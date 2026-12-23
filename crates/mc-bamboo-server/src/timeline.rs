@@ -24,9 +24,12 @@ use std::{
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mc_bamboo_game::lag::{LagPlace, LagSpot};
@@ -51,6 +54,8 @@ const KEPT: usize = 1_000;
 /// 退出前最多等写盘这么久，磁盘卡死不能把退出也卡死。
 /// The longest an exit waits for the file; a stuck disk must not hang it.
 const FLUSH_WAIT: Duration = Duration::from_secs(3);
+/// 有人等着、却没写成时，隔这么久再试。 / The gap between attempts while someone waits.
+const RETRY: Duration = Duration::from_millis(100);
 
 /// 谁做的。 / Who did it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +333,7 @@ impl Timeline {
         };
         let files = Files {
             directory: directory.clone(),
+            stuck: false,
         };
         let entries = Entries::load(&files);
         let files = Arc::new(Mutex::new(files));
@@ -492,16 +498,18 @@ impl Timeline {
         self.inner.changes.subscribe()
     }
 
-    /// 等记下的都写进文件，最多几秒。进程退出之前调。
-    /// Wait a few seconds at most for everything recorded to reach the file. Call it before the
-    /// process exits.
+    /// 等记下的都写进文件，最多几秒，写不成就在日志里说。进程退出之前调。
+    /// Wait a few seconds at most for everything recorded to reach the file, and say so in the
+    /// log if it did not. Call it before the process exits.
     pub fn flush(&self) {
         let Some(writer) = &self.inner.writer else {
             return;
         };
-        let (done, written) = mpsc::sync_channel::<()>(0);
-        if writer.sender.send(Message::Flush(done)).is_ok() {
-            let _ = written.recv_timeout(FLUSH_WAIT);
+        let (done, written) = mpsc::sync_channel(1);
+        let until = Instant::now() + FLUSH_WAIT;
+        let sent = writer.sender.send(Message::Flush { done, until });
+        if sent.is_err() || written.recv_timeout(FLUSH_WAIT).is_err() {
+            warn!("the latest entries of the timeline did not reach its file");
         }
     }
 
@@ -534,7 +542,14 @@ impl Timeline {
     /// 为了重启停下，却没能再开起来，多半没有人看着：和出错停下一样记，界面下次打开还看得到。
     /// Stopped in order to restart, but did not come back, and probably nobody was watching. It is
     /// recorded like a failure, and the UI still shows it the next time it opens.
+    ///
+    /// 开到一半崩掉的已经记过了，带着报告，不再记一条。
+    /// A crash on the way up has been recorded already, with its report.
     pub fn stayed_down(&self) {
+        let known = self.home().and_then(run_marker::bad_end);
+        if known.is_some_and(|end| end.reason == CrashReason::Error) {
+            return;
+        }
         self.record(&Event::Crashed {
             last_alive_ms: now_ms(),
             reason: CrashReason::Error,
@@ -580,6 +595,8 @@ impl Entries {
 /// The two files on disk, kept behind a lock so that none is replaced while being read.
 struct Files {
     directory: PathBuf,
+    /// 写满了却换不了，已经说过了。 / It is full but could not be replaced, and that was said.
+    stuck: bool,
 }
 
 impl Files {
@@ -611,9 +628,14 @@ impl Files {
         lines
     }
 
-    /// 写进文件，写好的从 `lines` 里拿走。 / Write to the file and take out what is written.
-    fn append(&self, lines: &mut Vec<Arc<str>>) -> io::Result<()> {
+    /// 写进文件，写好的从 `lines` 里拿走。旧的那份正被别的程序占着、换不了时，接着写在这一份
+    /// 后面，下一批再换。
+    ///
+    /// Write to the file and take out what is written. While another program holds the older file
+    /// and it cannot be replaced, this one grows on and the next batch tries again.
+    fn append(&mut self, lines: &mut Vec<Arc<str>>) -> io::Result<()> {
         let path = self.directory.join(FILE);
+        let mut replace = true;
         while !lines.is_empty() {
             let mut file = OpenOptions::new()
                 .create(true)
@@ -634,7 +656,9 @@ impl Files {
                 }
             }
             let mut count = 0;
-            while count < lines.len() && (count == 0 || size + (text.len() as u64) < MAX_FILE) {
+            while count < lines.len()
+                && (count == 0 || !replace || size + (text.len() as u64) < MAX_FILE)
+            {
                 text.push_str(&lines[count]);
                 text.push('\n');
                 count += 1;
@@ -642,10 +666,17 @@ impl Files {
             file.write_all(text.as_bytes())?;
             lines.drain(..count);
             size += text.len() as u64;
-            if size >= MAX_FILE {
+            if replace && size >= MAX_FILE {
                 // Windows 上要先关掉才能改名。 / Windows cannot rename an open file.
                 drop(file);
-                fs::rename(&path, self.directory.join(OLDER_FILE))?;
+                let replaced = fs::rename(&path, self.directory.join(OLDER_FILE));
+                if let Err(error) = &replaced
+                    && !self.stuck
+                {
+                    warn!(%error, "cannot replace {OLDER_FILE}; {FILE} grows until that works");
+                }
+                replace = replaced.is_ok();
+                self.stuck = !replace;
             }
         }
         Ok(())
@@ -654,8 +685,12 @@ impl Files {
 
 enum Message {
     Line(Arc<str>),
-    /// 写完前面的就丢掉它，等的一方据此知道。 / Dropped once everything before it is written.
-    Flush(mpsc::SyncSender<()>),
+    /// 前面的都写完了就回一声；到 `until` 还写不成，丢掉它。
+    /// Answered once everything before it is written, and dropped if it is not by `until`.
+    Flush {
+        done: mpsc::SyncSender<()>,
+        until: Instant,
+    },
 }
 
 struct Writer {
@@ -683,13 +718,21 @@ impl Writer {
 
 fn write_out(files: &Mutex<Files>, receiver: &mpsc::Receiver<Message>) {
     let mut lines = Vec::new();
+    let mut waiting = Vec::new();
     let mut failing = false;
-    while let Ok(first) = receiver.recv() {
-        let mut waiting = Vec::new();
-        for message in std::iter::once(first).chain(receiver.try_iter()) {
+    loop {
+        // 没写成、又有人等着：过一会儿再试，不等下一件事。
+        // Not written and someone is waiting: try again soon instead of with the next entry.
+        let first = if waiting.is_empty() {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            receiver.recv_timeout(RETRY)
+        };
+        let closed = matches!(first, Err(RecvTimeoutError::Disconnected));
+        for message in first.into_iter().chain(receiver.try_iter()) {
             match message {
                 Message::Line(line) => lines.push(line),
-                Message::Flush(done) => waiting.push(done),
+                Message::Flush { done, until } => waiting.push((done, until)),
             }
         }
         let written = files
@@ -697,7 +740,12 @@ fn write_out(files: &Mutex<Files>, receiver: &mpsc::Receiver<Message>) {
             .unwrap_or_else(PoisonError::into_inner)
             .append(&mut lines);
         match written {
-            Ok(()) => failing = false,
+            Ok(()) => {
+                failing = false;
+                for (done, _) in waiting.drain(..) {
+                    let _ = done.send(());
+                }
+            }
             // 没写成的留着，下次一起写；磁盘一直满着时只留最近的。
             // Keep the rest for the next write, the latest ones only while the disk stays full.
             Err(error) => {
@@ -706,7 +754,12 @@ fn write_out(files: &Mutex<Files>, receiver: &mpsc::Receiver<Message>) {
                 }
                 failing = true;
                 lines.drain(..lines.len().saturating_sub(KEPT));
+                waiting.retain(|(_, until)| *until > Instant::now());
             }
+        }
+        // 都关了：上面已经最后试过一次。 / Closed: that was the last attempt.
+        if closed {
+            return;
         }
     }
 }

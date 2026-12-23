@@ -342,7 +342,13 @@ impl ServerController {
                 }))
             }
             Err(error) => {
-                self.update(cx.host, |status| *status = Status::stopped(before.or(last)));
+                // 开到一半崩掉的，运行标记里写着；别的缘故没开起来，那里还是原来的问题。
+                // A crash on the way up is in the run marker; after any other failure it still
+                // has the earlier problem.
+                let directory = host::server_directory(cx.host).ok();
+                let kept = directory.and_then(|directory| run_marker::bad_end(&directory));
+                let problem = kept.map(Problem::from).or(before).or(last);
+                self.update(cx.host, |status| *status = Status::stopped(problem));
                 Err(error)
             }
         }

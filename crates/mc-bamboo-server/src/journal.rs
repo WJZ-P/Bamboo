@@ -51,12 +51,15 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// 进不来的人隔这么久没再试，下一次才另记一条。
 /// Attempts this long after the last one make a new entry.
 const RETRY_GAP: Duration = Duration::from_secs(10 * 60);
-/// 每小时最多另记这么多条，一个来源最多这么多；再多的按原因并成一条，只记次数。
-/// The most new entries per hour, in total and from one source. The rest is counted in one entry
-/// per reason.
+/// 每小时最多另记这么多条，一个外面来的来源最多这么多；再多的按原因并成一条，只记次数。一个来源
+/// 不等于一个人：宿舍、网吧共用一个出口，所以留到一半，一群朋友都看得到名字。
+///
+/// The most new entries per hour, in total and from one outside source. The rest is counted in
+/// one entry per reason. A source is not one person: a dormitory shares an address, so it gets
+/// half of the total and a group of friends keep their names.
 const REFUSAL_WINDOW: Duration = Duration::from_secs(60 * 60);
 const PER_WINDOW: usize = 30;
-const PER_SOURCE: usize = 6;
+const PER_SOURCE: usize = 15;
 /// 同一条改过几次之后开始放慢，从这么久一直加倍到约十分钟：一直有人试、一直时好时坏，也写不满
 /// 文件。
 ///
@@ -284,24 +287,27 @@ impl Journal {
         let Some(timeline) = &self.timeline else {
             return;
         };
-        self.caught_up();
-        let online = {
-            let mut notes = self.notes();
-            notes.settle(timeline, Instant::now() + RETRY_GAP);
-            notes.online()
-        };
+        let online = self.wrap_up(timeline);
         let report = || {
             let report = latest_report(timeline.home()?, self.began.1)?;
             Some(report.name)
         };
         let Some(opened) = self.opened.get() else {
-            // 没开起来：当面告诉过开服的人了，只有真的崩了才记。
-            // It never opened and whoever started it was told; only a real crash is recorded.
-            if let Some(report) = report() {
-                self.crashed(CrashReason::Error, Some(report), online);
+            // 没开起来：当面告诉过开服的人了，只有真的崩了才记，也才留着提醒：定时重启、开机自启
+            // 时没有人看着。
+            // It never opened and whoever started it was told; only a real crash is recorded and
+            // stays on show, since nobody watches a scheduled restart.
+            let report = report();
+            let crashed = report.is_some();
+            if crashed {
+                self.crashed(CrashReason::Error, report, online);
             }
             if let Some(marker) = self.marker.get() {
-                marker.abandon();
+                if crashed {
+                    marker.keep(CrashReason::Error);
+                } else {
+                    marker.abandon();
+                }
             }
             timeline.flush();
             return;
@@ -332,9 +338,9 @@ impl Journal {
         let Some(timeline) = &self.timeline else {
             return;
         };
+        let online = self.wrap_up(timeline);
         let opened = self.opened.get().is_some();
         if opened {
-            let online = self.notes().online();
             self.crashed(CrashReason::Unsaved, None, online);
         }
         if let Some(marker) = self.marker.get() {
@@ -345,6 +351,16 @@ impl Journal {
             }
         }
         timeline.flush();
+    }
+
+    /// 不会再有下文了：还在卡的到现在为止，攒着没写的都写下来。返回当时在线的人。
+    /// Nothing will follow any more: lag still going on ends now and whatever was held back is
+    /// written. Returns who was online.
+    fn wrap_up(&self, timeline: &Timeline) -> Vec<String> {
+        self.caught_up();
+        let mut notes = self.notes();
+        notes.settle(timeline, Instant::now() + RETRY_GAP);
+        notes.online()
     }
 
     fn crashed(&self, reason: CrashReason, report: Option<String>, online: Vec<String>) {
@@ -461,13 +477,34 @@ impl Budget {
         if self.used >= PER_WINDOW {
             return false;
         }
-        let from_there = self.sources.entry(source_key(source)).or_default();
-        if *from_there >= PER_SOURCE {
-            return false;
+        if !is_shared(source) {
+            let from_there = self.sources.entry(source_key(source)).or_default();
+            if *from_there >= PER_SOURCE {
+                return false;
+            }
+            *from_there += 1;
         }
-        *from_there += 1;
         self.used += 1;
         true
+    }
+}
+
+/// 本机、内网的地址：内网穿透和本机的转发把所有人都变成同一个，分不出谁是谁。
+/// This machine or the local network: behind a tunnel or a local relay everyone has the same one,
+/// so it tells nobody apart.
+fn is_shared(source: IpAddr) -> bool {
+    match source.to_canonical() {
+        IpAddr::V4(address) => {
+            let [a, b, ..] = address.octets();
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                // 运营商和虚拟局域网用的一段。 / Used by carriers and virtual networks.
+                || (a == 100 && b & 0xc0 == 64)
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
+        }
     }
 }
 

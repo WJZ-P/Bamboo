@@ -213,6 +213,64 @@ fn old_entries_are_read_from_the_files_and_the_files_stay_small() {
     check(&Timeline::open(directory.path()));
 }
 
+/// 旧的那份正被别的程序占着、换不了：照样一条不少地写下去，放开之后再换。
+/// Another program holds the older file so it cannot be replaced: every entry is still written,
+/// and it is replaced once let go.
+#[test]
+fn a_file_that_cannot_be_replaced_loses_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let older = directory.path().join(OLDER_FILE);
+    fs::create_dir_all(older.join("held")).unwrap();
+    let written = || {
+        let text = fs::read_to_string(directory.path().join(FILE)).unwrap();
+        text.lines().count()
+    };
+    let timeline = Timeline::open(directory.path());
+    let long = "x".repeat(1_000);
+    for _ in 0..1_500 {
+        timeline.record(&joined(&long));
+    }
+    timeline.flush();
+    assert_eq!(written(), 1_500);
+    for name in ["a", "b", "c"] {
+        timeline.record(&joined(name));
+    }
+    timeline.flush();
+    assert_eq!(written(), 1_503);
+
+    fs::remove_dir_all(&older).unwrap();
+    timeline.record(&joined("d"));
+    timeline.flush();
+    timeline.record(&joined("e"));
+    timeline.flush();
+    assert_eq!(written(), 1);
+    drop(timeline);
+    let again = Timeline::open(directory.path());
+    assert_eq!(again.page(None, 2_000, None).events.len(), 1_505);
+}
+
+/// 文件一时写不进去：等着的那一方多等一会儿，写成了才算完。
+/// The file cannot be written for a moment: whoever waits gets it written, not just an attempt.
+#[test]
+fn a_flush_tries_again_until_it_is_written() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(FILE);
+    let timeline = Timeline::open(directory.path());
+    fs::create_dir(&path).unwrap();
+    let freed = thread::spawn({
+        let path = path.clone();
+        move || {
+            thread::sleep(Duration::from_millis(400));
+            fs::remove_dir(path).unwrap();
+        }
+    });
+    timeline.record(&joined("a"));
+    timeline.record(&joined("b"));
+    timeline.flush();
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+    freed.join().unwrap();
+}
+
 /// 上一次跑着跑着没了：补记一条，时刻是最后活着的时候；没说完的卡顿也到那时为止。
 ///
 /// The last run vanished: it gets an entry at the time of its last sign of life, and the lag it
@@ -264,6 +322,8 @@ fn a_run_that_vanished_is_recorded_when_the_directory_is_opened() {
 fn a_restart_that_stayed_down_is_known_until_the_next_start() {
     let directory = tempfile::tempdir().unwrap();
     let timeline = Timeline::open(directory.path());
+    timeline.stayed_down();
+    // 崩在开服路上的已经记过一条。 / A crash on the way up has its entry already.
     timeline.stayed_down();
     drop(timeline);
     let timeline = Timeline::open(directory.path());

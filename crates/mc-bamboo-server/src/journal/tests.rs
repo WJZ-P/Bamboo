@@ -219,6 +219,19 @@ fn a_start_that_failed_changes_nothing() {
     assert_eq!((desk.kinds(), bad_end(desk.directory.path())), before);
     assert!(before.1.is_some());
 
+    // 开到一半真的崩了：有报告，记一条，提醒也留着，那时多半没人看着。
+    // A real crash on the way up: there is a report, so it is recorded and stays on show.
+    let crashed = Journal::new(Some(desk.timeline.clone()));
+    crashed.begin();
+    let reports = desk.directory.path().join("crash-reports");
+    fs::create_dir(&reports).unwrap();
+    fs::write(reports.join("crash-now-server.txt"), "Crash Report").unwrap();
+    crashed.ended(WorldStop::Failed);
+    let crash = desk.seen().pop().unwrap();
+    assert_eq!(crash["report"], "crash-now-server.txt");
+    let kept = bad_end(desk.directory.path()).unwrap();
+    assert_eq!(kept.reason, CrashReason::Error);
+
     // 没有服务器目录的嵌入用法什么都不记。 / Embedded use without a directory records nothing.
     let embedded = Journal::new(None);
     embedded.begin();
@@ -302,6 +315,36 @@ fn a_flood_of_strangers_leaves_the_timeline_readable() {
 
     desk.refuse("Late", SOURCE, RefuseReason::Auth, seconds(3_700));
     assert_eq!(desk.seen().pop().unwrap()["name"], "Late");
+}
+
+/// 走内网穿透、转发的人地址都一样：一群朋友个个有名字。同一个宿舍来的也够用。
+/// Behind a tunnel or relay everyone has the same address: a group of friends keep their names,
+/// and so do those from one dormitory.
+#[test]
+fn friends_behind_one_address_keep_their_names() {
+    for source in [
+        "127.0.0.1",
+        "::1",
+        "192.168.1.1",
+        "100.100.1.2",
+        "fd00::1",
+        SOURCE,
+    ] {
+        let desk = Desk::new();
+        let count = if source == SOURCE { 12 } else { PER_WINDOW };
+        for n in 0..count {
+            let name = format!("Friend{n}");
+            desk.refuse(&name, source, RefuseReason::Whitelist, seconds(n as u64));
+        }
+        let seen = desk.seen();
+        assert_eq!(seen.len(), count, "{source}");
+        assert!(seen.iter().all(|entry| entry["name"].is_string()));
+        // 总数还是有限的。 / The total is still limited.
+        for n in 0..100 {
+            desk.refuse(&format!("bot{n}"), source, RefuseReason::Auth, seconds(60));
+        }
+        assert!(desk.seen().len() <= PER_WINDOW + 1, "{source}");
+    }
 }
 
 #[test]
@@ -399,9 +442,24 @@ fn a_forced_quit_is_in_the_file_at_once() {
     let desk = Desk::new();
     desk.journal.opened();
     desk.journal.joined(Uuid::from_u128(1), "Steve", false);
+    // 正卡着、又有人反复进不来：最常强退的时候。 / Mid-lag, with someone knocking all along.
+    desk.journal.lagging(&slow("Steve", 80.0, MOBS));
+    for _ in 0..20 {
+        desk.refuse("Alex", SOURCE, RefuseReason::Whitelist, Duration::ZERO);
+    }
     desk.journal.stopping(None);
     desk.journal.forced();
-    let text = fs::read_to_string(desk.directory.path().join("bamboo-timeline.jsonl")).unwrap();
+    let path = desk.directory.path();
+    let text = fs::read_to_string(path.join("bamboo-timeline.jsonl")).unwrap();
+    let latest = |kind: &str| {
+        let mut entries = text.lines().rev().map(|line| {
+            let entry = serde_json::from_str::<Value>(line);
+            entry.unwrap()
+        });
+        entries.find(|entry| entry["kind"] == kind).unwrap()
+    };
+    assert!(latest("lag")["endedAtMs"].is_u64(), "卡到退出为止");
+    assert_eq!(latest("refused")["times"], 20);
     let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert_eq!(
         (&last["kind"], &last["reason"]),

@@ -54,6 +54,7 @@ pub fn bad_end(server: &Path) -> Option<BadEnd> {
 struct Marker {
     /// 只给人看：是哪个进程。 / For people to read: which process it was.
     pid: u32,
+    /// 不知道时是 0。 / 0 when unknown.
     started_at_ms: u64,
     alive_at_ms: u64,
     online: Vec<String>,
@@ -81,7 +82,11 @@ pub(crate) fn recover(directory: &Path, last_entry_ms: u64) -> Option<Lost> {
     let mut marker = read(&path).filter(|marker| marker.ended.is_none())?;
     marker.alive_at_ms = marker.alive_at_ms.max(last_entry_ms);
     let near = Duration::from_millis(marker.alive_at_ms).saturating_sub(NEAR_THE_END);
-    let report = latest_report(directory, UNIX_EPOCH + near);
+    // 开服之前的报告是再上一次的：崩了马上重开、又被杀时，两次只隔几秒。
+    // A report from before the start belongs to the run before: a crash, a quick restart and a
+    // kill can be seconds apart.
+    let since = near.max(Duration::from_millis(marker.started_at_ms));
+    let report = latest_report(directory, UNIX_EPOCH + since);
     let reason = match &report {
         Some(report) if report.watchdog => CrashReason::Watchdog,
         Some(_) => CrashReason::Error,
@@ -243,7 +248,6 @@ fn read(path: &Path) -> Option<Marker> {
         let modified = fs::metadata(path).ok()?.modified().ok()?;
         let at_ms = modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
         Some(Marker {
-            started_at_ms: at_ms,
             alive_at_ms: at_ms,
             ..Marker::default()
         })
@@ -275,9 +279,15 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
+    /// 刚写的一份。隔开几毫秒：有的系统文件时刻走得比钟慢一点。
+    /// One written just now, a few milliseconds apart from everything else, because file times
+    /// lag a little behind the clock on some systems.
     fn report(directory: &Path, name: &str, text: &str) {
+        let pause = || std::thread::sleep(Duration::from_millis(20));
+        pause();
         fs::create_dir_all(directory.join("crash-reports")).unwrap();
         fs::write(directory.join("crash-reports").join(name), text).unwrap();
+        pause();
     }
 
     #[test]
@@ -358,6 +368,7 @@ mod tests {
             "一小时前的不算"
         );
 
+        let marker = RunMarker::begin(directory);
         report(
             directory,
             "island-dead-1-server.txt",
@@ -368,18 +379,31 @@ mod tests {
             "crash-1-server.txt",
             "---- Bamboo Server Watchdog ----\nTime: ",
         );
-        drop(RunMarker::begin(directory));
+        drop(marker);
         let lost = recover(directory, 0).unwrap();
         assert_eq!(lost.reason, CrashReason::Watchdog);
         assert_eq!(lost.report.as_deref(), Some("crash-1-server.txt"));
 
-        fs::remove_file(directory.join("crash-reports/crash-1-server.txt")).unwrap();
+        // 马上又开、又被杀：几秒前那份是上一次的。
+        // Started again at once and killed: the report from seconds ago is the last run's.
+        drop(RunMarker::begin(directory));
+        let killed = recover(directory, 0).unwrap();
+        assert_eq!((killed.reason, killed.report), (CrashReason::Killed, None));
+
+        let marker = RunMarker::begin(directory);
         report(
             directory,
             "crash-2-server.txt",
             "---- Bamboo Crash Report ----\n",
         );
-        drop(RunMarker::begin(directory));
+        drop(marker);
+        let lost = recover(directory, 0).unwrap();
+        assert_eq!(lost.reason, CrashReason::Error);
+        assert_eq!(lost.report.as_deref(), Some("crash-2-server.txt"));
+
+        // 标记写坏了，不知道几点开的：前后两分钟里的照样算。
+        // A damaged marker does not say when it started; a report close to it still counts.
+        fs::write(directory.join(FILE), [0; 40]).unwrap();
         assert_eq!(recover(directory, 0).unwrap().reason, CrashReason::Error);
     }
 
