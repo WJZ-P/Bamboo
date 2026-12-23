@@ -273,7 +273,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `block_name` | 查询方块注册名 | `api.block_name(state)?` | 返回该状态所属方块的名称。完整属性另用 `format_state`。 |
 | `parse_state` | 解析带属性的状态 | `api.parse_state("minecraft:oak_log[axis=x]")?` | 省略的属性取默认值。未知属性、重复键或非法值会被拒绝，不修改世界。 |
 | `format_state` | 规范化状态字符串 | `api.format_state(state)?` | 返回命名空间、方块名和全部属性。可与 `parse_state` 配合使用。 |
-| `snapshot_blocks` | 批量读取区域方块 | `api.snapshot_blocks(area)?` | 一次最多 4,096 格，按 y、z、x 顺序返回，x 最快。不可读格为 `None`，与空气区分。写回前重新检查现场。 |
+| `snapshot_blocks` | 批量读取区域方块 | `api.snapshot_blocks(area)?` | 一次最多 32,768 格、16 个区块，按 y、z、x 顺序返回，x 最快。不可读格为 `None`，与空气区分。经常读就用 `api.read_blocks(area, &mut blocks)?`，`Blocks` 反复用不再分配，`blocks.get(pos)` 按坐标取。写回前重新检查现场。 |
 | `players_in` | 列出区域内玩家 | `api.players_in(area)?` | 返回按编号排列的句柄。必须持有全部区块列。候选上限 4,096，结果上限 256，超出返回 `REFUSED`。 |
 | `read_block_entity` | 读取方块实体数据 | `api.read_block_entity(dim, pos)?` | 返回未压缩的网络 NBT 字节，根为无名复合标签，包含位置和类型。 |
 | `write_block_entity` | 写回方块实体数据 | `api.write_block_entity(dim, pos, nbt_bytes)?` | 使用同一网络 NBT 格式。坐标和类型取目标实际值，通过校验后标记存档和客户端更新。 |

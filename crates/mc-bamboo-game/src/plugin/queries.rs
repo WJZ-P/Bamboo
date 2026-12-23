@@ -77,6 +77,58 @@ fn inside(area: abi::Area, at: mc_bamboo_core::Vec3) -> bool {
 }
 
 impl Call<'_, '_> {
+    /// 按列、按段抄，每列只查一次归属和加载。 / Copies by column and section, checking ownership
+    /// and loading once per column.
+    pub(super) fn copy_area(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let (region, whole) = match &self.access {
+            Access::Island(r) => (
+                (r.dim.index() as u64 == area.dimension).then_some(&**r),
+                false,
+            ),
+            Access::World(world) => {
+                let dim = dimension(area.dimension).ok();
+                (world.shares().find(|r| Some(r.dim) == dim), true)
+            }
+            _ => return Err(Status::UNAVAILABLE),
+        };
+        let row = (hi.x - lo.x) as usize;
+        let layer = row * (hi.z - lo.z) as usize;
+        for column in columns(area) {
+            let corner = [column.x * 16, column.z * 16];
+            let span = |lo: i32, hi: i32, corner: i32| {
+                (lo - corner).max(0) as usize..(hi - corner).min(16) as usize
+            };
+            let sides = [span(lo.x, hi.x, corner[0]), span(lo.z, hi.z, corner[1])];
+            let at = (corner[1] + sides[1].start as i32 - lo.z) as usize * row
+                + (corner[0] + sides[0].start as i32 - lo.x) as usize;
+            let out = &mut out[at..];
+            match region.filter(|r| world_api::owns_chunk(r, column, whole)) {
+                Some(r) => r.chunks.chunk(column).copy_blocks(
+                    sides,
+                    lo.y..hi.y,
+                    out,
+                    [row, layer],
+                    Handle::MAX,
+                ),
+                None => {
+                    for y in 0..(hi.y - lo.y) as usize {
+                        for z in 0..sides[1].len() {
+                            let at = y * layer + z * row;
+                            out[at..at + sides[0].len()]
+                                .fill(std::mem::MaybeUninit::new(Handle::MAX));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn query_region(&mut self, area: abi::Area, whole: bool) -> Result<&Region, Status> {
         let region = self.dimension_region(area.dimension)?;
         // A negative answer is meaningful only if the entire area is owned.

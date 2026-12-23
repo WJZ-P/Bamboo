@@ -2062,6 +2062,13 @@ impl Context for Call<'_, '_> {
         }
         .ok_or(Status::NOT_OWNED)
     }
+    fn read_blocks(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        self.copy_area(area, out)
+    }
     fn write_block(&mut self, dim: Handle, pos: abi::BlockPos, state: Handle) -> Status {
         let Ok(pos) = checked_pos(pos) else {
             return Status::NOT_OWNED;

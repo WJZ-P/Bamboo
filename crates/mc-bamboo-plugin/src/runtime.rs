@@ -951,6 +951,31 @@ pub trait Context {
     fn read_block(&self, _: Handle, _: abi::BlockPos) -> Result<Handle, Status> {
         Err(Status::NOT_OWNED)
     }
+    /// 读一整块长方体，按 y、z、x 排（x 最快），读不到的格子写 `Handle::MAX`。`out` 正好一格
+    /// 一个。
+    /// Read a box in y, z, x order (x fastest) with `Handle::MAX` for cells that cannot be read.
+    /// `out` holds exactly one entry per cell.
+    fn read_blocks(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let mut cells = out.iter_mut();
+        for y in lo.y..hi.y {
+            for z in lo.z..hi.z {
+                for x in lo.x..hi.x {
+                    let state = match self.read_block(area.dimension, abi::BlockPos { x, y, z }) {
+                        Ok(state) => state,
+                        Err(Status::NOT_OWNED) => Handle::MAX,
+                        Err(status) => return Err(status),
+                    };
+                    cells.next().ok_or(Status::INVALID)?.write(state);
+                }
+            }
+        }
+        Ok(())
+    }
     /// 修改方块 / Set an owned block.
     fn write_block(&mut self, _: Handle, _: abi::BlockPos, _: Handle) -> Status {
         Status::NOT_OWNED

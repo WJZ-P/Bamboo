@@ -1,5 +1,5 @@
 //! On-demand queries only. No ticking, chunk loading or cached world references.
-use super::{Context, Handle, Status, abi, context, fill, text};
+use super::{Handle, Status, abi, context, fill, text};
 use mc_bamboo_data::{self as data, registries, world_registries};
 use std::borrow::Cow;
 
@@ -143,34 +143,6 @@ fn volume(area: abi::Area) -> Result<usize, Status> {
     usize::try_from(n).map_err(|_| Status::REFUSED)
 }
 
-fn snapshot(ctx: &dyn Context, area: abi::Area) -> Result<Vec<Handle>, Status> {
-    let n = volume(area)?;
-    if n > 4096 {
-        return Err(Status::REFUSED);
-    }
-    if !matches!(
-        ctx.context_kind()?,
-        abi::CONTEXT_ISLAND | abi::CONTEXT_WORLD
-    ) {
-        return Err(Status::UNAVAILABLE);
-    }
-    let mut states = Vec::with_capacity(n);
-    for y in area.min.y..area.max.y {
-        for z in area.min.z..area.max.z {
-            for x in area.min.x..area.max.x {
-                states.push(
-                    match ctx.read_block(area.dimension, abi::BlockPos { x, y, z }) {
-                        Ok(v) => v,
-                        Err(Status::NOT_OWNED) => Handle::MAX,
-                        Err(s) => return Err(s),
-                    },
-                );
-            }
-        }
-    }
-    Ok(states)
-}
-
 unsafe fn copy_rows<T: Copy>(
     out: *mut T,
     capacity: u32,
@@ -196,13 +168,51 @@ unsafe fn copy_rows<T: Copy>(
     }
     Status::OK
 }
+/// 一次最多读这么多格，正好八个区块段。 / Most cells of one read, exactly eight sections.
+const SNAPSHOT_BLOCKS: usize = 32_768;
+
 pub(crate) unsafe extern "C" fn snapshot_blocks(
     area: abi::Area,
     out: *mut Handle,
     capacity: u32,
     count: *mut u32,
 ) -> Status {
-    context(|ctx, _| unsafe { copy_rows(out, capacity, count, snapshot(ctx, area)) })
+    context(|ctx, _| {
+        if count.is_null() {
+            return crate::fail!(INVALID, "the count pointer is null");
+        }
+        let cells = match volume(area) {
+            Ok(cells) if cells <= SNAPSHOT_BLOCKS => cells,
+            Ok(cells) => {
+                return crate::fail!(
+                    REFUSED,
+                    "{cells} blocks are over the {} of one call",
+                    SNAPSHOT_BLOCKS
+                );
+            }
+            Err(status) => return status,
+        };
+        match ctx.context_kind() {
+            Ok(abi::CONTEXT_ISLAND | abi::CONTEXT_WORLD) => {}
+            Ok(_) => {
+                return crate::fail!(
+                    UNAVAILABLE,
+                    "this callback holds only one block or entity; schedule a task to read more"
+                );
+            }
+            Err(status) => return status,
+        }
+        unsafe { count.write(cells as u32) };
+        if cells > capacity as usize {
+            return Status::TOO_OLD;
+        }
+        if out.is_null() {
+            return super::no_output();
+        }
+        // 直接写进插件自己的缓冲，中间不再倒一手。 / Written straight into the plugin's buffer.
+        let out = unsafe { std::slice::from_raw_parts_mut(out.cast(), cells) };
+        ctx.read_blocks(area, out).err().unwrap_or(Status::OK)
+    })
 }
 pub(crate) unsafe extern "C" fn players_in(
     area: abi::Area,
@@ -257,7 +267,7 @@ pub(crate) unsafe extern "C" fn raycast_entity(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::Context, *};
 
     #[test]
     fn lookup_and_tags_distinguish_bad_id_unknown_key_and_no_table() {
@@ -336,25 +346,17 @@ mod tests {
             min: abi::BlockPos { x: -1, y: 0, z: 0 },
             max: abi::BlockPos { x: 1, y: 2, z: 2 },
         };
-        let cells = snapshot(&Local, area).unwrap();
+        let mut cells = [std::mem::MaybeUninit::uninit(); 8];
+        Local.read_blocks(area, &mut cells).unwrap();
         assert_eq!(
-            cells,
+            cells.map(|cell| unsafe { cell.assume_init() }),
             [u64::MAX, 0, u64::MAX, 1, u64::MAX, 10, u64::MAX, 11]
         );
-        let mut out = 123;
-        let mut n = 0;
-        assert_eq!(
-            unsafe { copy_rows(&mut out, 1, &mut n, Ok(cells)) },
-            Status::TOO_OLD
-        );
-        assert_eq!((out, n), (123, 8));
         area.max.x = i32::MAX;
         assert_eq!(volume(area), Err(Status::INVALID));
         area.max.x = 256;
         assert_eq!(volume(area), Err(Status::REFUSED));
         area.max.x = 16;
-        area.max.y = 128;
-        assert_eq!(snapshot(&Local, area), Err(Status::REFUSED));
         area.max.y = 0;
         assert_eq!(volume(area), Err(Status::INVALID));
     }

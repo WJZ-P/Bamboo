@@ -19,7 +19,7 @@ pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
-pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
+pub use context::{Api, Blocks, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
 #[doc(hidden)]
 pub use instance::Instance;
 pub use island_local::IslandLocal;
