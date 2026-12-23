@@ -5698,11 +5698,6 @@ impl<'a> World<'a> {
     /// the comparator reads that put-back value.
     pub fn update_neighbour_for_output_signal(&mut self, pos: BlockPos, block: &'static Block) {
         self.note_access(pos, true);
-        // 比较器读容器内容时官方先 `unpackLootTable(null)`，见容器的
-        // `getItem` / `isEmpty`。这条通知会触发那次读，解包要排在前面。
-        // A comparator reads `getItem` / `isEmpty`, which unpacks the loot table first.
-        // This notification triggers that read, so unpack before it.
-        self.level.unpack_loot_table(pos);
         if self.block_entity_is_taken(pos) {
             self.defer_block_entity_read(DeferredRead::OutputSignal { pos, block });
             return;
@@ -5711,11 +5706,13 @@ impl<'a> World<'a> {
             let relative = pos.relative(direction);
             let state = self.block_state(relative);
             if state.is(blocks::COMPARATOR) {
+                self.level.unpack_loot_table(pos);
                 self.neighbor_changed_with_state(state, relative, block);
             } else if state.is_redstone_conductor() {
                 let beyond = relative.relative(direction);
                 let state = self.block_state(beyond);
                 if state.is(blocks::COMPARATOR) {
+                    self.level.unpack_loot_table(pos);
                     self.neighbor_changed_with_state(state, beyond, block);
                 }
             }

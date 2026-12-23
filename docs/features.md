@@ -1703,8 +1703,8 @@
   - 开关只看游戏规则 `command_blocks_work`（缺省开）：26.3 的 `server.properties` 没有 `enable-command-block` 这个键，jar 里也搜不到，`ServerLevel.isCommandBlockEnabled` 只读这条规则，Bamboo 也不认这个键。规则关掉时命令不跑、`SuccessCount` 清零、`LastExecution` 照记，编辑界面回 `advMode.setCommand.disabled`。
   - 存档：`Command`、`SuccessCount`、`TrackOutput`、`LastOutput`（跟踪输出时）、`UpdateLastExecution`、`LastExecution`（不是 -1 时）、`powered`、`conditionMet`、`auto` 随区块存盘，卸载重载后状态还在。编辑界面改命令（`setCommand` 里的 `setChanged`）标脏区块并让比较器重读。`/setblock` 把一种命令方块换成另一种时是新的空方块实体（官方 `LevelChunk.setBlockState`），编辑界面换种类时留着旧的。
   - **执行时机**：和官方一样在计划刻阶段当场执行（`ServerLevel.tickBlock` → `CommandBlock.tick`）。方块层碰不到游戏层的命令框架，计划刻由游戏层分段驱动：方块层跑到到期的命令方块那一条就停下交回，游戏层当场执行，再接着跑剩下的，同一刻排在后面的计划刻看得到命令的改动。到期列表里没有命令方块时方块层一次跑完，和以前一样，实测改前改后在噪声以内（数字见 `docs/world-model-design.md` 8.8.1）。命令方块矿车在实体阶段的激活点执行，见上面矿车一节。
-  - `/clone` 复制自动的命令方块：照官方 `loadCustomOnly` 里的 `setAutomatic`，自动、没通电的非连锁方块先 `markConditionMet` 再排第一刻；非 strict 的邻居更新在方块实体表放回之后做，命令方块的 `neighborChanged` 能改到 `powered`。
-  - `/clone … move` 清空源区（先屏障、再空气带邻居更新）时方块实体表留在世界里，旁边的命令方块断电、比较器重读身后的容器都和官方一样。
+  - `/clone` 复制自动的命令方块：照官方 `loadCustomOnly` 里的 `setAutomatic`，自动、没通电的非连锁方块先 `markConditionMet` 再排第一刻；非 strict 的邻居更新排在方块实体放好之后，命令方块的 `neighborChanged` 能改到 `powered`。
+  - `/clone … move` 清空源区（先屏障、再空气带邻居更新）时，旁边的命令方块断电、比较器重读身后的容器都和官方一样。
   - 对拍：`execute-oracle` 里 24 道命令方块题逐刻比方块、`#total` 分数、每个命令方块的 `SuccessCount` / `LastOutput`（时间戳抹掉）/ `powered` / `conditionMet` / `auto` / `LastExecution` 和比较器读数（脉冲、条件连锁成功和失败、循环、自动、条件型循环、超长连锁、连锁绕回、不记 `LastExecution` 的绕回、`/setblock` 的连锁型自带自动、连锁要通电、失败命令和比较器、分叉命令读自己的成功次数和输出、同一刻拆掉后一个、同一刻排在后面的仙人掌计划刻看得到命令拆掉的石头、`Searge`、不跟踪输出、规则关掉、`/say`），`--command-blocks-only` 只跑这一段。改坏确认：条件型不看身后的 `SuccessCount`、去掉「同一刻只跑一次」、命令方块改成等这一刻的计划刻跑完再执行、`tick` 末尾不更新比较器、连锁多跑一格，五处都在对拍里报出差异。探针缺省配置里有一项：`/setblock` 放脉冲命令方块、`/data merge` 写 `say`、放红石块通电，两名玩家都收到 `[@]` 署名的聊天。
   - **已知差异**：
     - 命令方块和命令矿车在自己的岛上跑：`@a`、`@e`、`if entity` 和方块条件只看得见这个岛，要动远处另一片玩家那里的东西，用玩家、控制台或 RCON 发命令（函数也行，`/function` 由他们发时看得见全部岛）。
@@ -1773,7 +1773,7 @@
   键带 `!` 前缀表示移除，值按每个组件自己的存档 codec 解）；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
   两个命令不写坐标时取命令来源的位置（玩家脚底、控制台出生点、命令方块中心，`/execute positioned` 等换过的也算）。
   难度默认 `easy`（和官方专用服务器一致），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings`；读配置文件启动时，`server.properties` 的 `difficulty` 每次启动都盖过存档里的值（官方 `forceDifficulty`，`/difficulty` 不写回这个文件，所以重启后回到文件里的难度），极限模式下一律是 HARD。默认游戏模式同理：`server.properties` 的 `gamemode`（官方默认生存）每次启动盖过存档，`/defaultgamemode` 只改运行值；不读配置文件的嵌入用法（测试、对拍、压测）默认仍是创造模式。`force-gamemode` 打开时 `/defaultgamemode` 同时切换所有在线玩家，进服的玩家也不看自己存档里的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
-  `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都可用（`command-oracle` 有对应题）；`insert` 照官方 `distributeToContainer` 从第 0 格往后找能放的空格或同种物品的格，补满再往后放；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体。
+  `/clone` 复制方块和整份方块实体（和 `/data block` 同一套读写，没建模的键和插件数据也带着；被盖掉、搬走的那一格开着的容器菜单关掉），上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的目标 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine`、`kill`、`fish` 都可用（`command-oracle` 有对应题）；`insert` 照官方 `distributeToContainer` 从第 0 格往后找能放的空格或同种物品的格，补满再往后放；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体。
   `/execute` 按官方 `ExecuteCommand` 注册：`as`、`at`、`positioned`、`rotated`、`facing`、
   `align`、`anchored`、`in`、`on`、`summon`、
   `if/unless block|blocks|entity|score|data|biome|dimension|loaded|predicate|function|stopwatch|items|slots`、

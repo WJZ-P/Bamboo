@@ -7039,7 +7039,7 @@ mod borrow_nobody_tests;
 mod command_dims;
 #[cfg(test)]
 #[path = "world/command_dims_tests.rs"]
-mod command_dims_tests;
+pub(crate) mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;

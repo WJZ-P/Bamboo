@@ -1640,6 +1640,27 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
     finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
+/// 这一格的方块实体被换掉了：关掉开着它的菜单。
+///
+/// The block entity in this cell was replaced: close the menus open on it.
+pub(crate) fn block_entity_removed(region: &mut Region, pos: BlockPos) {
+    if region.menus.is_empty() {
+        return;
+    }
+    let ids: Vec<PlayerId> = region
+        .menus
+        .iter()
+        .filter(|(_, menu)| match &menu.station {
+            Some(station) => station.backed_by(pos),
+            None => menu.target.contains(pos),
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        close_menu(region, id);
+    }
+}
+
 /// 客户端自己关掉了菜单。官方不看 `container_id`，也不回包。
 ///
 /// 官方 `doCloseContainer` 调的是 `containerMenu.removed`：没开别的菜单时关的就是物品栏

@@ -867,6 +867,24 @@ fn resend_book(region: &mut Region, id: PlayerId, pos: BlockPos, container_id: i
         );
     }
 }
+/// 这一格的讲台方块实体被换掉了：关掉看着它的菜单。
+///
+/// The lectern block entity in this cell was replaced: close the menus on it.
+pub(crate) fn block_entity_removed(region: &mut Region, pos: BlockPos) {
+    if region.lecterns.views.is_empty() {
+        return;
+    }
+    let views = &region.lecterns.views;
+    let ids: Vec<PlayerId> = views
+        .iter()
+        .filter(|(_, view)| view.pos == pos)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        close_view(region, id, true);
+    }
+}
+
 fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
     let Some(view) = region.lecterns.views.remove(&id) else {
         return;

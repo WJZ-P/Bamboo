@@ -116,6 +116,30 @@ fn script(scene: &mut Scene) -> Vec<(u64, Step)> {
             4,
             Step::Player(2, format!("loot insert {} loot {table}", c(1, 4, 1, 3))),
         ),
+        // 内容在方块实体里的：讲台的书、告示牌的字。跟着下面两次 `/clone` 走。
+        // Block entity contents, a lectern's book and a sign's text, for both clones below.
+        (
+            4,
+            Step::Player(
+                0,
+                format!(
+                    "setblock {} minecraft:lectern[has_book=true]{{Page:1,Book:{{\
+                     id:\"minecraft:writable_book\",count:1,components:{{\
+                     \"minecraft:writable_book_content\":{{pages:[\"a\",\"b\"]}}}}}}}}",
+                    c(1, 5, 1, 3)
+                ),
+            ),
+        ),
+        (
+            4,
+            Step::Player(
+                0,
+                format!(
+                    "setblock {} minecraft:oak_sign{{front_text:{{messages:[\"moved\",\"\",\"\",\"\"]}}}}",
+                    c(1, 6, 1, 3)
+                ),
+            ),
+        ),
         // 源在岛 1、目标在岛 2、发起人在岛 0。
         (
             5,
@@ -124,7 +148,7 @@ fn script(scene: &mut Scene) -> Vec<(u64, Step)> {
                 format!(
                     "clone {} {} {}",
                     c(1, 3, 1, 3),
-                    c(1, 4, 1, 3),
+                    c(1, 6, 1, 3),
                     c(2, 6, 1, 6)
                 ),
             ),
@@ -137,7 +161,7 @@ fn script(scene: &mut Scene) -> Vec<(u64, Step)> {
                 format!(
                     "clone {} {} {} replace move",
                     c(2, 6, 1, 6),
-                    c(2, 7, 1, 6),
+                    c(2, 9, 1, 6),
                     c(0, 2, 3, 2)
                 ),
             ),
