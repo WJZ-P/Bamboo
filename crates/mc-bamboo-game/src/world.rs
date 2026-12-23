@@ -920,6 +920,7 @@ impl World {
         admin: crate::admin::AdminInit,
         plugins: Option<mc_bamboo_plugin::HookTable>,
     ) -> Self {
+        crate::diagnostics::native::log_last_crash();
         Self::build(config, inbox, keys, Some(admin), false, plugins)
     }
 
