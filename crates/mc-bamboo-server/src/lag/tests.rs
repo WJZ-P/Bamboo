@@ -14,6 +14,7 @@ fn crowded() -> LagEvidence {
         tps: 20.0,
         target_tps: 20.0,
         place: area(&["Steve"]),
+        island: Some(3),
         tick_ms: 120.0,
         on_cpu: Some(0.97),
         costs: vec![(LagCost::Entities, 100.0), (LagCost::Redstone, 12.0)],

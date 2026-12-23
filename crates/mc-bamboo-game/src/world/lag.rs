@@ -228,6 +228,7 @@ mod tests {
                 matches!(evidence.place, LagPlace::Area { .. }),
                 "{evidence:?}"
             );
+            assert_eq!(evidence.island, Some(HOME_REGION));
             assert!(evidence.entities >= 50, "细看过：{evidence:?}");
             assert!(
                 evidence.on_cpu.is_some(),

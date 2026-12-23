@@ -100,6 +100,8 @@ pub struct LagDetail {
     pub until_ms: Option<u64>,
     pub causes: Vec<LagCause>,
     pub place: LagPlace,
+    /// 卡的是哪个岛；整台都卡时是空的。 / The slow island; empty when it is the whole server.
+    pub island: Option<u32>,
     pub tps: f64,
     pub target_tps: f64,
     pub tick_ms: f64,
@@ -238,6 +240,7 @@ impl Desk {
             target_tps: evidence.target_tps,
             tick_ms: evidence.tick_ms,
             place: evidence.place,
+            island: evidence.island,
             costs: shares(evidence.costs),
             spots: evidence.spots,
             entities: evidence.entities,

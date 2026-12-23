@@ -148,6 +148,8 @@ pub struct LagEvidence {
     pub tps: f64,
     pub target_tps: f64,
     pub place: LagPlace,
+    /// 卡的是哪个岛；整台都卡时是空的。 / The slow island; `None` when it is the whole server.
+    pub island: Option<RegionId>,
     /// 平均一刻多久。 / Mean length of a tick.
     pub tick_ms: f64,
     /// 其中线程真的在 CPU 上跑的比例；没量到是 `None`。
@@ -709,6 +711,7 @@ impl LagWatch {
             },
             costs,
             place,
+            island: worst,
             on_cpu,
             entities: survey.as_ref().map_or(0, |survey| survey.entities),
             spots,
