@@ -28,7 +28,11 @@ fn refusal_json(text: &mc_bamboo_game::admin::RefusalText) -> serde_json::Value 
             RefusalArg::Translate(key) => json!({ "translate": key }),
         })
         .collect();
-    let mut reason = json!({ "translate": text.key, "with": args });
+    let mut reason = json!({ "translate": text.key });
+    // 官方没有参数时不写 `with`。 / Vanilla leaves `with` out when there are no arguments.
+    if !args.is_empty() {
+        reason["with"] = args.into();
+    }
     if let Some((key, expires)) = &text.expiration {
         reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
     }
