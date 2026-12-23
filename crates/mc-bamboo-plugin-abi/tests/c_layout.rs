@@ -133,7 +133,8 @@ fn compile(tool: &cc::Tool, dir: &std::path::Path, source: &std::path::Path) -> 
     let mut command = tool.to_command();
     command.current_dir(dir);
     if tool.is_like_msvc() {
-        command.args(["/nologo", "/WX", "/Zs"]);
+        // 报错要带上那一行源码，字段名才看得到。 / Errors quote the line, which names the field.
+        command.args(["/nologo", "/WX", "/Zs", "/utf-8", "/diagnostics:caret"]);
     } else {
         command.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]);
     }
@@ -158,7 +159,9 @@ fn a_real_compiler_agrees_on_every_field() {
     let dir = tempfile::tempdir().unwrap();
     for (cpp, name) in [(false, "layout.c"), (true, "layout.cpp")] {
         let Some(tool) = compiler(cpp, dir.path()) else {
-            // CI 三个平台都有编译器，不许悄悄跳过。 / CI has compilers on all platforms, so never skip there.
+            // CI 在 Linux 和 Windows 上跑这一项，都有编译器，不许悄悄跳过；macOS 只在开发机上跑。
+            // CI runs this on Linux and Windows, which have compilers, so never skip there.
+            // macOS is only covered on development machines.
             assert!(std::env::var_os("CI").is_none(), "no compiler for {name}");
             eprintln!("skipped {name}: no C or C++ compiler found, set CC or CXX to use one");
             continue;
