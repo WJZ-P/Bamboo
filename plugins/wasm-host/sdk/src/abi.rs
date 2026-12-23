@@ -221,6 +221,7 @@ pub const WINDOW_DISPENSER: u8 = 2;
 pub const WINDOW_ANVIL: u8 = 3;
 pub const WINDOW_LOCK_INVENTORY: u8 = 1;
 pub const WINDOW_REPORT_INVENTORY: u8 = 2;
+pub const WINDOW_SETTLE_ON_CLOSE: u8 = 4;
 pub const EDIT_QUIET: u32 = 0;
 pub const EDIT_NEIGHBORS: u32 = 1;
 pub const EDIT_SHAPES: u32 = 2;

@@ -50,6 +50,7 @@ fn spec(cells: Vec<WindowCell>) -> mc_bamboo_plugin::Window {
         kind: abi::WINDOW_CHEST,
         lock_inventory: false,
         report_inventory: true,
+        settle_on_close: false,
         cells,
         user: 77,
     }
@@ -938,11 +939,11 @@ fn closing_inside_an_inventory_click_voids_it() {
 }
 
 /// 开着窗口时自动存盘，接着服务器崩了：玩家重进拿回自己放的和光标上的，插件放进来的和它读过的
-/// 不给，插件那边可能有记录，再给就是两份。
+/// 不给，插件那边可能有记录，再给就是两份。窗口带「关窗才入账」时读过的照还。
 ///
 /// An autosave with the window open, then a crash: on rejoining the player gets back what he put in
 /// and what was on his cursor, but nothing the plugin put in or has read, since the plugin may have
-/// it on record and that would make two.
+/// it on record and that would make two. A window that settles on close returns what was read.
 #[test]
 fn a_crash_with_a_window_open_returns_the_players_items_once() {
     use super::super::tests::{D6TempDir, Harness};
@@ -963,13 +964,24 @@ fn a_crash_with_a_window_open_returns_the_players_items_once() {
         (uuid, file.unwrap())
     };
     let gold = items::GOLD_INGOT;
-    for (read, full) in [(false, false), (false, true), (true, false)] {
+    for (read, full, settle) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
         let mut s = world();
         let c = s.guest("Guest");
         s.give(&c, 36, items::DIAMOND, 20);
         s.give(&c, 37, items::DIRT, 64);
         s.give(&c, 38, gold, 6);
-        let id = open(&mut s, &c, 0, mixed());
+        let id = s
+            .call(&c, |api, p| {
+                let mut window = spec(mixed());
+                window.settle_on_close = settle;
+                api.open_window(0, p, window)
+            })
+            .unwrap();
         // 6 号格是插件给的 11 颗，玩家再放 3 颗；土放进空格 40 块，光标上留 24 块。
         // Slot six holds eleven of the plugin's diamonds and three more go on top; forty dirt go
         // into an empty slot and twenty-four stay on the cursor.
@@ -987,6 +999,9 @@ fn a_crash_with_a_window_open_returns_the_players_items_once() {
         if read {
             let item = s.call(&c, |api, p| api.window_item(0, p, id, 7)).unwrap();
             assert_eq!(item.count, 40);
+            // 插件自己放的 11 颗读不读都是它的。 / The plugin's own eleven stay its own either way.
+            let item = s.call(&c, |api, p| api.window_item(0, p, id, 6)).unwrap();
+            assert_eq!(item.count, 14);
         }
         if full {
             for slot in (9..46).filter(|slot| *slot != 36) {
@@ -1006,10 +1021,15 @@ fn a_crash_with_a_window_open_returns_the_players_items_once() {
         for _ in 0..4 {
             s.tick();
         }
-        let dirt = if read { 24 } else { 64 };
-        assert_eq!(s.total(items::DIRT), dirt, "read {read} full {full}");
-        assert_eq!(s.total(items::DIAMOND), 20, "read {read} full {full}");
-        assert_eq!(s.total(gold), 6, "read {read} full {full}");
+        let recorded = read && !settle;
+        let at = format!("read {read} full {full} settle {settle}");
+        let dirt = if recorded { 24 } else { 64 };
+        assert_eq!(s.total(items::DIRT), dirt, "{at}");
+        // 钻石一读，这一种就全算插件知道了，玩家放进去的 3 颗也不还。
+        // Reading the diamonds marks the whole kind as known, the player's three included.
+        let diamonds = if recorded { 17 } else { 20 };
+        assert_eq!(s.total(items::DIAMOND), diamonds, "{at}");
+        assert_eq!(s.total(gold), 6, "{at}");
         let held = s
             .player(&c)
             .inventory

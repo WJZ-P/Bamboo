@@ -527,6 +527,7 @@ fn run(threads: usize, seed: i64, steps: usize) {
                         kind: abi::WINDOW_CHEST,
                         lock_inventory: roll(4) == 0,
                         report_inventory: true,
+                        settle_on_close: false,
                         cells: slots,
                         user: 3,
                     };

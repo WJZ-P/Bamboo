@@ -48,6 +48,8 @@ pub(crate) struct Window {
     rules: Vec<u8>,
     lock_inventory: bool,
     report_inventory: bool,
+    /// 插件说好关窗才入账，平时读格子只是看。 / The plugin records at the close, so a read is a look.
+    settle_on_close: bool,
     /// 铁砧窗口改名框里的字。 / The text field of an anvil window.
     text: Option<String>,
     /// 能放的格子里，插件自己可能另有记录的有几件，每种一堆：它放进来的，和它读过的。自动存盘时
@@ -344,6 +346,7 @@ pub(crate) fn open(
         rules,
         lock_inventory: window.lock_inventory,
         report_inventory: window.report_inventory,
+        settle_on_close: window.settle_on_close,
         text: (menu_type == menu::ANVIL).then(String::new),
         known: Vec::new(),
     };
@@ -618,7 +621,9 @@ pub(crate) fn item(
     } else {
         let window = own_window(r, id, owner, container)?;
         let stack = window.items.get(slot).ok_or_else(|| no_slot(slot))?.clone();
-        window.note_read(slot);
+        if !window.settle_on_close {
+            window.note_read(slot);
+        }
         stack
     };
     (!stack.is_empty())

@@ -39,6 +39,8 @@ pub struct Window {
     pub lock_inventory: bool,
     /// 上报点自己背包。 / Report clicks in the own inventory.
     pub report_inventory: bool,
+    /// 关窗前读格子不算入账。 / Reading a slot before the close does not count as recording it.
+    pub settle_on_close: bool,
     /// 各格。 / The slots.
     pub cells: Vec<WindowCell>,
     /// 插件自有值。 / Plugin cookie.
@@ -374,7 +376,8 @@ pub(crate) unsafe extern "C" fn open_window(
             )?;
             let lock = u32::from(abi::WINDOW_LOCK_INVENTORY);
             let report = u32::from(abi::WINDOW_REPORT_INVENTORY);
-            let flags = bits(spec.flags.into(), lock | report)?;
+            let settle = u32::from(abi::WINDOW_SETTLE_ON_CLOSE);
+            let flags = bits(spec.flags.into(), lock | report | settle)?;
             let title = args::component(spec.title)?;
             let slots = args::list(spec.slots, spec.count, 54)?;
             access(|frame, ctx, items| {
@@ -393,6 +396,7 @@ pub(crate) unsafe extern "C" fn open_window(
                     kind: spec.kind,
                     lock_inventory: flags & lock != 0,
                     report_inventory: flags & report != 0,
+                    settle_on_close: flags & settle != 0,
                     cells,
                     user: spec.user,
                 };
@@ -624,14 +628,14 @@ mod tests {
                 (abi::WINDOW_DISPENSER, 9),
                 (abi::WINDOW_ANVIL, 3),
             ] {
-                assert_eq!(open(kind, count, 3), Status::UNAVAILABLE, "{kind} {count}");
+                assert_eq!(open(kind, count, 7), Status::UNAVAILABLE, "{kind} {count}");
             }
             for (kind, count, flags) in [
                 (abi::WINDOW_CHEST, 0, 0),
                 (abi::WINDOW_CHEST, 10, 0),
                 (abi::WINDOW_CHEST, 63, 0),
                 (abi::WINDOW_HOPPER, 9, 0),
-                (abi::WINDOW_ANVIL, 3, 4),
+                (abi::WINDOW_ANVIL, 3, 8),
                 (4, 9, 0),
             ] {
                 assert_eq!(open(kind, count, flags), Status::INVALID, "{kind} {count}");

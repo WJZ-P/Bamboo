@@ -481,7 +481,7 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 `Slot { item, rule }` 说明一格放什么、能不能动：`SLOT_LOCKED`、`SLOT_TAKE`、`SLOT_PLACE` 或 `SLOT_FREE`。点击来 `WindowClick`，关掉来 `WindowClose`，两者都带着打开时的 `user`。每件东西只有一个主人：`SLOT_LOCKED`、`SLOT_TAKE` 格里的归插件，关窗时丢掉；`SLOT_PLACE`、`SLOT_FREE` 格里的归玩家，关窗时宿主还给他，只有 `WindowClose` 回调用 `window_item` 读过、并且正常返回的才归插件。
 
-开着窗口时服务器崩了，玩家放进格子、付款格和光标上的东西按最近一次自动存盘还给他。插件自己放进格子的、开着时用 `window_item` 读过的那种不还：插件那边可能已经记下了，再还就成了两份。边放边记账的窗口照常读就行；只想在关窗时收的，平时别去读。
+开着窗口时服务器崩了，玩家放进格子、付款格和光标上的东西按最近一次自动存盘还给他。插件自己放进格子的、开着时用 `window_item` 读过的那种不还：插件那边可能已经记下了，再还就成了两份。边放边记账的窗口照常读就行；开着时只想看一眼、关窗才收的，开窗时带上 `WINDOW_SETTLE_ON_CLOSE`：平时读过的照样还给玩家，只有 `WindowClose` 回调里读走的归插件，记账也放在那里。
 
 ```rust
 let mut slots = [Slot::EMPTY; 27];
@@ -499,8 +499,8 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `open_window` | 打开自定义窗口 | `api.open_window(player, window)?` | `Window` 填标题、种类、各格和 `user`，返回窗口编号。`WINDOW_LOCK_INVENTORY` 让玩家动不了自己的背包（拿到手里的还能放回去），`WINDOW_REPORT_INVENTORY` 连点自己背包也报。点击回调里也能开，那一下点完再换。被拦下、人死着、正在这个人的 `WindowClose` 里 `REFUSED`。 |
-| `window_item` | 复制窗口里的一格 | `api.window_item(player, window, 0)?` | 平时读只是看。`WindowClose` 回调里读了就是收走。空格、别的插件的窗口 `NOT_FOUND`。 |
+| `open_window` | 打开自定义窗口 | `api.open_window(player, window)?` | `Window` 填标题、种类、各格和 `user`，返回窗口编号。`WINDOW_LOCK_INVENTORY` 让玩家动不了自己的背包（拿到手里的还能放回去），`WINDOW_REPORT_INVENTORY` 连点自己背包也报，`WINDOW_SETTLE_ON_CLOSE` 让关窗前读过的格子崩服后仍还给玩家。三个可以相加。点击回调里也能开，那一下点完再换。被拦下、人死着、正在这个人的 `WindowClose` 里 `REFUSED`。 |
+| `window_item` | 复制窗口里的一格 | `api.window_item(player, window, 0)?` | 平时读不拿走东西，但窗口没带 `WINDOW_SETTLE_ON_CLOSE` 时，读过的那种崩服后不再还给玩家。`WindowClose` 回调里读了就是收走。空格、别的插件的窗口 `NOT_FOUND`。 |
 | `set_window_slots` | 改窗口里的几格 | `api.set_window_slots(player, window, &[(0, Slot::EMPTY)])?` | 只发变了的格，点击回调里也能用。直接覆盖原来的东西，能放东西的格子先读再改。一格写错整批不改。 |
 | `window_text` | 读铁砧窗口里改名框的字 | `api.window_text(player, window)?` | 只对 `WINDOW_ANVIL` 开的窗口有用。 |
 | `close_window` | 关窗口 | `api.close_window(player, None)?` | `None` 是不管开着什么。返回之前光标和合成格的东西已经退回背包，满了就掉在脚边。别人开的窗口也关得掉。 |
