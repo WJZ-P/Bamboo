@@ -1219,14 +1219,29 @@ impl Event<'_> {
         Status::OK
     }
 }
+/// 旧宿主给的记录短一截：有多少读多少，后来加的字段是缺省值。
+/// An older host hands over a shorter record: read what is there and default what came later.
+#[cold]
+pub(super) unsafe fn prefix<T: Copy + Default>(ptr: *const T, size: usize) -> T {
+    let mut value = T::default();
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            ptr.cast::<u8>(),
+            (&raw mut value).cast(),
+            size.min(size_of::<T>()),
+        );
+    }
+    value
+}
 pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, Status> {
     let header = unsafe { ptr.as_ref() }.ok_or(Status::INVALID)?;
     macro_rules! record {
         ($ty:ty) => {{
             if (header.size as usize) < size_of::<$ty>() {
-                return Err(Status::TOO_OLD);
+                unsafe { prefix::<$ty>(ptr.cast(), header.size as usize) }
+            } else {
+                unsafe { ptr.cast::<$ty>().read() }
             }
-            unsafe { ptr.cast::<$ty>().read() }
         }};
     }
     let mut network_reply = None;

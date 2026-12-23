@@ -11,6 +11,8 @@ use std::{
 struct Live<P> {
     plugin: P,
     log: Logger,
+    /// 宿主的小版本。 / The host's minor version.
+    minor: u16,
     /// 插件目录，开发重启存取状态用。 / Plugin directory for dev state.
     dir: PathBuf,
 }
@@ -123,6 +125,7 @@ impl<P: Plugin> Instance<P> {
                     let live = Box::new(Live {
                         plugin,
                         log: reg.log,
+                        minor: reg.api.0.abi_minor,
                         dir: reg.dir.clone(),
                     });
                     self.live.store(Box::into_raw(live), Ordering::SeqCst);
@@ -136,12 +139,11 @@ impl<P: Plugin> Instance<P> {
 
     #[doc(hidden)]
     pub fn callback(&self, f: impl FnOnce(&P) -> Result<(), Status>) -> Status {
-        self.with(|live| {
-            guarded(Some(live.log), || {
-                f(&live.plugin).err().unwrap_or(Status::OK)
-            })
-        })
-        .unwrap_or(Status::NO_CONTEXT)
+        self.callback_live(|live| f(&live.plugin))
+    }
+    fn callback_live(&self, f: impl FnOnce(&Live<P>) -> Result<(), Status>) -> Status {
+        self.with(|live| guarded(Some(live.log), || f(live).err().unwrap_or(Status::OK)))
+            .unwrap_or(Status::NO_CONTEXT)
     }
 
     /// # Safety
@@ -173,8 +175,18 @@ impl<P: Plugin> Instance<P> {
         user: u64,
         out: *mut u8,
     ) -> Status {
-        self.callback(|plugin| {
-            let subject = unsafe { subject.as_ref() }.ok_or(Status::INVALID)?;
+        self.callback_live(|live| {
+            if subject.is_null() {
+                return Err(Status::INVALID);
+            }
+            // 这份记录不带大小，`dimension` 是 1.4 加的，更旧的宿主那里没有。
+            // The record carries no size; hosts before 1.4 have no `dimension` at its end.
+            let known = if live.minor < 4 {
+                std::mem::offset_of!(abi::PermissionSubject, dimension)
+            } else {
+                size_of::<abi::PermissionSubject>()
+            };
+            let subject = unsafe { context::prefix(subject, known) };
             let (key, name) = unsafe { (key.as_str(), subject.name.as_str()) };
             if out.is_null() {
                 return Err(Status::INVALID);
@@ -186,7 +198,8 @@ impl<P: Plugin> Instance<P> {
                 level: subject.level,
                 dimension: subject.dimension,
             };
-            let answer = plugin.on_permission_query(player, key.ok_or(Status::INVALID)?, user)?;
+            let key = key.ok_or(Status::INVALID)?;
+            let answer = live.plugin.on_permission_query(player, key, user)?;
             unsafe { out.write(answer.map_or(abi::PERMISSION_DEFAULT, u8::from)) };
             Ok(())
         })
@@ -342,6 +355,7 @@ mod tests {
                 let live = Box::new(Live {
                     plugin: Whole(vec![7; 64]),
                     log: Logger(log),
+                    minor: 0,
                     dir: PathBuf::new(),
                 });
                 INSTANCE.live.store(Box::into_raw(live), Ordering::SeqCst);

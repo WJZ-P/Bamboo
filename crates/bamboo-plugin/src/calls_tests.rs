@@ -492,3 +492,74 @@ fn entity_data_beyond_the_limit_of_one_item_goes_both_ways() {
     assert!(HELD.with_borrow(Vec::len) > 2 << 20);
     assert!(api.entity_data(1).unwrap() == data);
 }
+
+#[test]
+fn records_from_an_older_host_read_with_defaults_for_what_came_later() {
+    // 1.3 的 `PlayerTeleport` 到 `cause` 为止，后面的内存不是它的。
+    // The 1.3 `PlayerTeleport` ends before `cause`; the memory after it is not part of it.
+    let mut event = abi::PlayerTeleport {
+        header: abi::EventHeader {
+            size: std::mem::offset_of!(abi::PlayerTeleport, cause) as u32,
+            kind: abi::PLAYER_TELEPORT,
+            flags: 0,
+        },
+        player: 6,
+        cause: 99,
+        ..Default::default()
+    };
+    event.to.x = 2.5;
+    let mut parsed = read(&mut event);
+    assert_eq!(parsed.player, 6);
+    assert!(
+        matches!(parsed.data, EventData::PlayerTeleport(e) if e.to.x == 2.5 && e.cause == 0),
+        "{:?}",
+        parsed.data
+    );
+    assert_eq!(parsed.set_cancelled(true), Status::OK);
+
+    struct Older;
+    impl Plugin for Older {
+        fn on_load(_: &Registrar) -> Result<Self, Status> {
+            Ok(Self)
+        }
+        fn on_permission_query(
+            &self,
+            player: PermissionPlayer<'_>,
+            _: &str,
+            _: u64,
+        ) -> Result<Option<bool>, Status> {
+            assert_eq!((player.level, player.dimension), (3, 0));
+            Ok(Some(true))
+        }
+    }
+    extern "C" fn log(_: u8, _: abi::Str) -> Status {
+        Status::OK
+    }
+    extern "C" fn listen(_: u16, _: u8, _: u8, _: Option<abi::ListenerFn>, _: u64) -> Status {
+        Status::OK
+    }
+    let host = abi::HostTable {
+        size: std::mem::offset_of!(abi::HostTable, player_view) as u32,
+        abi_minor: 3,
+        log: Some(log),
+        listen: Some(listen),
+        ..Default::default()
+    };
+    let dir = std::env::current_dir().unwrap();
+    let info = abi::LoadInfo {
+        size: size_of::<abi::LoadInfo>() as u32,
+        plugin_dir: abi::Str::borrowed(dir.to_str().unwrap()),
+    };
+    let instance = crate::Instance::<Older>::empty();
+    let entries = *api(abi::HostTable::default()).1;
+    assert_eq!(unsafe { instance.load(&host, &info, entries) }, Status::OK);
+    let subject = abi::PermissionSubject {
+        level: 3,
+        dimension: 99,
+        ..Default::default()
+    };
+    let mut answer = 9;
+    let node = abi::Str::borrowed("a.b");
+    let status = unsafe { instance.permission(&subject, node, 0, &mut answer) };
+    assert_eq!((status, answer), (Status::OK, 1));
+}
