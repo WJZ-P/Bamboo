@@ -22,13 +22,42 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
+/// 在线名单：主控在进服、离服时改，任何线程都能读。
+/// The online roster. The master edits it on join and leave; any thread may read it.
+pub(crate) type Roster = Arc<RwLock<Arc<BTreeMap<PlayerId, Online>>>>;
+
+/// 名单上的一名玩家。 / One player on the roster.
+#[derive(Clone)]
+pub(crate) struct Online {
+    pub name: String,
+    pub uuid: uuid::Uuid,
+}
 
 pub(crate) struct Session {
     pub controls_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Commands>,
-    pub names: Option<Names>,
+    pub roster: Roster,
+}
+
+impl Session {
+    /// 伤害来源里攻击者的 UUID。玩家近战的来源只带编号：那个字段还管着掉落归属，空着有它自己
+    /// 的意思，所以不在来源里补，交给插件时才按名单查。
+    ///
+    /// The attacker's UUID of a damage source. A player's melee source carries only the id:
+    /// that field also decides who owns the drops, where empty means something of its own, so
+    /// it is looked up on the roster here, on the way to plugins, and never filled in there.
+    fn attacker_uuid(&self, source: &mc_bamboo_blocks::entity::mob::DamageSource) -> abi::Uuid {
+        let known = source.attacker_uuid.map(uuid::Uuid::from_bytes);
+        let (high, low) = known
+            .or_else(|| {
+                let id = source.attacker.filter(|_| source.attacker_is_player)?;
+                Some(self.roster.read().unwrap().get(&PlayerId(id))?.uuid)
+            })
+            .unwrap_or_default()
+            .as_u64_pair();
+        abi::Uuid { high, low }
+    }
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -141,7 +170,7 @@ enum Access<'a, 'w> {
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
-        &'a BTreeMap<PlayerId, String>,
+        &'a BTreeMap<PlayerId, Online>,
     ),
 }
 pub(crate) mod chat_format;
@@ -515,10 +544,10 @@ impl BlockUseDispatch<'_> {
         }
     }
     fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
-        let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
+        let roster = self.session.roster.read().unwrap().clone();
         let mut call = Call {
             local: Some(self.bridge),
-            access: Access::Placing(world, self.dim, &names),
+            access: Access::Placing(world, self.dim, &roster),
             now: self.now,
             chat: None,
             damage: None,

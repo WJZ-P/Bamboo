@@ -235,7 +235,7 @@ pub(crate) fn hurt(
     let Some((p, local)) = parts.players.get(&id).zip(parts.plugins.as_deref()) else {
         return false;
     };
-    let mut damage = combat::DamageEdit::new(source, *amount, true);
+    let mut damage = combat::DamageEdit::new(&local.session, source, *amount, true);
     dispatch_player(
         local,
         *parts.now,

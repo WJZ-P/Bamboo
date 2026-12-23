@@ -17,8 +17,7 @@ impl World {
         let _bound = self.bind_data();
         let session = Arc::new(Session {
             controls_used: Default::default(),
-            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
-                .then(|| self.master.global.share_plugin_names()),
+            roster: self.master.global.share_plugin_roster(),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             hooks,
         });
@@ -669,3 +668,7 @@ mod change_tests;
 #[cfg(test)]
 #[path = "plugin/visibility_tests.rs"]
 mod visibility_tests;
+
+#[cfg(test)]
+#[path = "plugin/attack_tests.rs"]
+mod attack_tests;

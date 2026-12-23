@@ -61,6 +61,13 @@ pub(crate) struct RosterEntry {
 }
 
 impl RosterEntry {
+    fn online(&self) -> crate::plugin::Online {
+        crate::plugin::Online {
+            name: self.name.clone(),
+            uuid: self.uuid,
+        }
+    }
+
     fn tab_entry(&self) -> PlayerInfoEntry<'_> {
         PlayerInfoEntry {
             uuid: self.uuid,
@@ -93,7 +100,7 @@ pub(crate) struct Global {
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
     pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
-    plugin_names: Option<crate::plugin::Names>,
+    plugin_roster: Option<crate::plugin::Roster>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -410,7 +417,7 @@ impl Default for Global {
             plugin_session: None,
             plugin_world_effects: Vec::new(),
             plugin_ticket_changes: Vec::new(),
-            plugin_names: None,
+            plugin_roster: None,
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
@@ -1177,8 +1184,8 @@ impl Global {
             actions: PlayerInfoUpdate::ALL_ACTIONS,
             entries: &[entry.tab_entry()],
         });
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).insert(id, entry.name.clone());
+        if let Some(roster) = &self.plugin_roster {
+            Arc::make_mut(&mut roster.write().unwrap()).insert(id, entry.online());
         }
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).insert(id, crate::plugin::permissions::Profile::from(&entry));
@@ -1229,8 +1236,8 @@ impl Global {
                 self.tab_names = None;
             }
         }
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).remove(&id);
+        if let Some(roster) = &self.plugin_roster {
+            Arc::make_mut(&mut roster.write().unwrap()).remove(&id);
         }
         Some(encode_frames(&PlayerInfoRemove {
             profile_ids: &[entry.uuid],
@@ -1245,17 +1252,17 @@ impl Global {
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
     }
 
-    /// 放置上下文通过方块世界借本岛玩家；名字按名单变更发布。
-    /// Placement borrows local players through the block world; publish names on roster changes.
-    pub(crate) fn share_plugin_names(&mut self) -> crate::plugin::Names {
-        self.plugin_names
+    /// 装了插件时，名单变了就同步给插件用的那一份。
+    /// With plugins installed, roster changes are mirrored into the copy they read.
+    pub(crate) fn share_plugin_roster(&mut self) -> crate::plugin::Roster {
+        self.plugin_roster
             .get_or_insert_with(|| {
-                let names = self
+                let players = self
                     .roster
                     .iter()
-                    .map(|(&id, entry)| (id, entry.name.clone()))
+                    .map(|(&id, entry)| (id, entry.online()))
                     .collect();
-                Arc::new(std::sync::RwLock::new(Arc::new(names)))
+                Arc::new(std::sync::RwLock::new(Arc::new(players)))
             })
             .clone()
     }

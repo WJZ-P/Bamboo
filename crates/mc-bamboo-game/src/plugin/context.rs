@@ -1881,7 +1881,7 @@ impl Context for Call<'_, '_> {
                 })
                 .and_then(|id| r.players.get(&id))
                 .map(|p| (player_info(p, p.dim), p.name.as_str())),
-            Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
+            Access::Placing(world, dim, roster) => player_id(id).and_then(|id| {
                 let p = world.level().player_view(id.0)?;
                 let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
                 let info = abi::PlayerInfo {
@@ -1892,7 +1892,7 @@ impl Context for Call<'_, '_> {
                     z: p.position.z,
                     game_mode: p.game_mode as u8,
                 };
-                Some((info, names.get(&id)?.as_str()))
+                Some((info, roster.get(&id)?.name.as_str()))
             }),
         }
         .ok_or(Status::NOT_OWNED)

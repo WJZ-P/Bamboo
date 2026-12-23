@@ -7466,26 +7466,26 @@ impl<'a> World<'a> {
         source: Option<EntityUid>,
         ticks: i32,
     ) -> bool {
-        self.level.entity_hooks().rejects_combust(
-            || {
-                if target < crate::entity::FIRST_ENTITY_ID {
-                    self.level.player_view(target).map(|player| Subject {
-                        uid: target,
-                        uuid: player.uuid.unwrap_or_default(),
-                        kind: mc_bamboo_data::registries::entity_type::PLAYER,
-                        position: player.position,
-                    })
-                } else {
-                    self.level
-                        .entities_table()
-                        .public_at(target)
-                        .map(Subject::published)
-                }
-            },
-            cause,
-            source,
-            ticks,
-        )
+        self.level
+            .entity_hooks()
+            .rejects_combust(|| self.subject_of(target), cause, source, ticks)
+    }
+
+    /// 编号对应的事件主体，玩家和实体都认。 / The event subject of an ID, player or entity.
+    pub fn subject_of(&self, id: EntityUid) -> Option<Subject> {
+        if id < crate::entity::FIRST_ENTITY_ID {
+            self.level.player_view(id).map(|player| Subject {
+                uid: id,
+                uuid: player.uuid.unwrap_or_default(),
+                kind: mc_bamboo_data::registries::entity_type::PLAYER,
+                position: player.position,
+            })
+        } else {
+            self.level
+                .entities_table()
+                .public_at(id)
+                .map(Subject::published)
+        }
     }
 
     /// 攻击附带的点火，可单独拒绝。 / Ignition accompanying a hit can be refused separately.

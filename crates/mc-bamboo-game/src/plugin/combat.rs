@@ -220,6 +220,7 @@ pub(super) struct DamageEdit {
 }
 impl DamageEdit {
     pub fn new(
+        session: &Session,
         source: &mc_bamboo_blocks::entity::mob::DamageSource,
         original: f32,
         living: bool,
@@ -228,7 +229,7 @@ impl DamageEdit {
             damage_type: source.kind.registry_id().unwrap_or(0),
             attacker: source.attacker.map_or(0, |id| handle(PlayerId(id))),
             direct: source.direct.map_or(0, |id| handle(PlayerId(id))),
-            attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+            attacker_uuid: session.attacker_uuid(source),
             original,
             attacker_is_player: source.attacker_is_player.into(),
             editable: (living && !source.kind.bypasses_invulnerability()).into(),
