@@ -6573,6 +6573,7 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // 父类刻里的激流命中和用物结束都先于 Player.tick 更新充能和主手缓存。
     // Spin contact and item completion in the parent tick precede Player.tick's charge and hand check.
     crate::player_attack::tick(region);
+    crate::player_environment::tick_turtle_helmets(region);
     // 移动 / 跳跃 / 攻击 / 挖掘累计的饥饿消耗在 tick 末尾落到 FoodData。
     crate::player_exhaustion::flush(region);
     // 官方 `ServerPlayer.doTick`：总经验变了就给这名玩家补一包 `set_experience`。

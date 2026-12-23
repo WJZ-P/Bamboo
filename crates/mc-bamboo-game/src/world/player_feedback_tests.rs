@@ -5,8 +5,10 @@
 //! turtle shell. Each case checks who hears it: what the client plays by itself is not sent to
 //! that player, while `playSound(null, …)` reaches everyone.
 
-use mc_bamboo_core::Hand;
-use mc_bamboo_data::{items, packets::play::clientbound, sounds, sounds::SoundSource};
+use mc_bamboo_core::{BlockPos, Hand};
+use mc_bamboo_data::{
+    blocks, items, packets::play::clientbound, registries::mob_effect, sounds, sounds::SoundSource,
+};
 use mc_bamboo_protocol::{codec::Reader, item::ItemStack, packet::play::GameMode};
 
 use crate::{
@@ -223,4 +225,53 @@ fn every_fifth_level_plays_the_level_up_sound() {
     assert_eq!(give(&mut stage, 101, Change::SetLevel(34)), [0.0; 0]);
     assert_eq!(give(&mut stage, 0, Change::AddLevels(1)), [0.75]);
     assert_eq!(give(&mut stage, 101, Change::AddLevels(-5)), [0.0; 0]);
+}
+
+/// `Player.turtleHelmetTick`：头戴海龟壳、眼睛不在水里时每刻补满 200 刻水下呼吸（只有图标，
+/// 没有粒子）；下水之后开始倒数，10 秒后没了。拿在手里不算。
+///
+/// `Player.turtleHelmetTick`: a worn turtle shell tops water breathing up to 200 ticks every tick
+/// with the eyes above water (icon, no particles); under water it counts down and ends after ten
+/// seconds. Holding the shell does nothing.
+#[test]
+fn a_turtle_shell_gives_ten_seconds_of_water_breathing() {
+    let mut stage = Stage::new();
+    let hand = stage.player().inventory.hand_slot(Hand::Main);
+    stage.player().inventory.slots[hand] = ItemStack::new(items::TURTLE_HELMET, 1);
+    stage.server.tick();
+    assert!(!stage.player().effects.has(mob_effect::WATER_BREATHING));
+
+    let shell = std::mem::replace(
+        &mut stage.player().inventory.slots[hand],
+        ItemStack::empty(),
+    );
+    stage.player().inventory.slots[5] = shell;
+    for _ in 0..3 {
+        stage.server.tick();
+    }
+    let effect = stage
+        .player()
+        .effects
+        .get(mob_effect::WATER_BREATHING)
+        .expect("water breathing");
+    assert_eq!(effect.duration, 200);
+    assert_eq!(effect.amplifier, 0);
+    assert!(!effect.ambient && !effect.visible && effect.show_icon);
+
+    let feet = BlockPos::containing(stage.player().position());
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            for dy in 0..=2 {
+                stage
+                    .server
+                    .set_block(feet.offset(dx, dy, dz), blocks::WATER);
+            }
+        }
+    }
+    for _ in 0..199 {
+        stage.server.tick();
+    }
+    assert!(stage.player().effects.has(mob_effect::WATER_BREATHING));
+    stage.server.tick();
+    assert!(!stage.player().effects.has(mob_effect::WATER_BREATHING));
 }

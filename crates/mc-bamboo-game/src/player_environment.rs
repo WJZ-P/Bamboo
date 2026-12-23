@@ -1026,6 +1026,53 @@ pub(crate) fn tick_environment(region: &mut Region) {
     }
 }
 
+/// `Player.tick` 里 `Avatar.tick()` 之后的一段：眼睛不在水里、海龟壳穿在它的装备槽上，就
+/// `turtleHelmetTick`：200 刻水下呼吸，只显示图标。每刻都补，所以下水那一刻总还剩 200 刻。
+///
+/// The part of `Player.tick` after `Avatar.tick()`: with the eyes out of water and a turtle shell
+/// worn in its slot, `turtleHelmetTick` gives 200 ticks of water breathing, icon only. It tops up
+/// every tick, so there are always 200 ticks left on going under.
+pub(crate) fn tick_turtle_helmets(region: &mut Region) {
+    use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+    use mc_bamboo_protocol::components::ComponentPatch;
+
+    let view = EnvironmentView::new(&region.chunks);
+    let wearing: Vec<PlayerId> = region
+        .players
+        .values()
+        .filter(|player| {
+            crate::entity_sync::EQUIPMENT_SLOTS.into_iter().any(|slot| {
+                player.inventory.equipment(slot).is_some_and(|stack| {
+                    stack.item == mc_bamboo_data::items::TURTLE_HELMET
+                        && ComponentPatch::from_opaque(stack)
+                            .is_ok_and(|patch| crate::player_glide::worn_in(stack, &patch, slot))
+                })
+            }) && !player.dead
+                && player.spawn_pending.is_none()
+                && {
+                    let at = player.position();
+                    let eye = Vec3::new(at.x, at.y + player.eye_height(), at.z);
+                    !view
+                        .state(BlockPos::containing(eye))
+                        .fluid()
+                        .is_tagged(fluid_tags::WATER)
+                }
+        })
+        .map(|player| player.id)
+        .collect();
+    for id in wearing {
+        let mut effect = EffectInstance::with_flags(
+            mc_bamboo_data::registries::mob_effect::WATER_BREATHING,
+            200,
+            0,
+            false,
+            false,
+        );
+        effect.show_icon = true;
+        crate::player_effects::give(region, id, effect);
+    }
+}
+
 /// 只推进给定玩家（对拍假世界里的观察者不参与）。
 ///
 /// Advances only the given players (an oracle observer does not take part).

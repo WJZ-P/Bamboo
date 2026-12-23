@@ -33,6 +33,15 @@ fn can_glide_using(stack: &ItemStack, slot: EquipmentSlot) -> bool {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return false;
     };
+    defaults::resolve(stack.item, &patch, components::GLIDER).is_some()
+        && worn_in(stack, &patch, slot)
+        && !next_damage_will_break(stack)
+}
+
+/// `equippable` 组件的槽位就是 `slot`。
+///
+/// Whether the `equippable` component names `slot`.
+pub(crate) fn worn_in(stack: &ItemStack, patch: &ComponentPatch, slot: EquipmentSlot) -> bool {
     // 装备组件用 EquipmentSlot.id，装备包用 ordinal。
     // The component uses EquipmentSlot.id, while the equipment packet uses its ordinal.
     let slot_id = match slot {
@@ -45,12 +54,10 @@ fn can_glide_using(stack: &ItemStack, slot: EquipmentSlot) -> bool {
         EquipmentSlot::Body => 6,
         EquipmentSlot::Saddle => 7,
     };
-    defaults::resolve(stack.item, &patch, components::GLIDER).is_some()
-        && matches!(
-            defaults::resolve(stack.item, &patch, components::EQUIPPABLE),
-            Some(ComponentValue::Equippable(equippable)) if equippable.slot == slot_id
-        )
-        && !next_damage_will_break(stack)
+    matches!(
+        defaults::resolve(stack.item, patch, components::EQUIPPABLE),
+        Some(ComponentValue::Equippable(equippable)) if equippable.slot == slot_id
+    )
 }
 
 /// `Player.canGlide`：不在能力飞行，加上 `LivingEntity.canGlide` 的不在地上、不是乘客、

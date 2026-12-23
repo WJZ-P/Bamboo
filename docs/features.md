@@ -1554,6 +1554,7 @@
 - 玩家吃喝时每 4 刻一口、吃完再一口（`Consumable.emitParticlesAndSounds`），发给附近的人，本人不发，客户端自己会放。
   食物吃完另有一声进食（`NEUTRAL`）和打嗝（`entity.player.burp`，`PLAYERS`，音量 0.5），本人和旁人都由服务端发。
   喝牛奶、药水没有打嗝。音高和粒子的随机数照官方从玩家自己的随机源取，粒子只在客户端显示。
+- 头戴海龟壳时每刻把水下呼吸补到 10 秒，眼睛没入水中后开始倒数。只显示图标，没有粒子。
 - 升到 5 的倍数级时放 `entity.player.levelup`，本人和附近的人都收到。音量随等级变大，30 级以后不变；
   离上一声不到 100 刻的不放。捡经验球、`/experience add` 和进度奖励都算，`/experience set` 不算。
   音效包里没显式给出的种子，官方来自 `Level.soundSeedGenerator`（由世界种子初始化）。Bamboo 用单独的 `LevelRandom`，
