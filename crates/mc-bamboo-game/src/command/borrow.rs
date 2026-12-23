@@ -116,13 +116,17 @@ pub(crate) fn plan_borrow(
         return Borrow::All;
     }
     // `run` 后面可能是插件的命令，要用这名玩家的整棵树解析。规划器不认得它，会借整个世界。
+    // 和执行时一样绑上数据包：认不出包里的谓词就成了解析失败，一座岛都借不到。
     // A plugin command may follow `run`, which takes this player's whole tree to parse. The planner
-    // does not know it and borrows the whole world.
-    let parsed = if matches!(root, "execute" | "return") {
-        super::player_graph(&home.region, id, level).parse(command, level)
-    } else {
-        commands().graph.parse(command, level)
-    };
+    // does not know it and borrows the whole world. Data packs are bound as for running it: a
+    // predicate from a pack that is not known here would fail the parse and borrow no island at all.
+    let parsed = home.region.global.data.with_parser(|| {
+        if matches!(root, "execute" | "return") {
+            super::player_graph(&home.region, id, level).parse(command, level)
+        } else {
+            commands().graph.parse(command, level)
+        }
+    });
     let Ok(parsed) = parsed else {
         return Borrow::All;
     };

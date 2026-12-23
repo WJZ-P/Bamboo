@@ -382,3 +382,52 @@ fn a_taken_name_still_answers_to_its_plugin() {
         h.world.plugins.as_ref().unwrap().hooks.disable();
     }
 }
+
+/// `run` 前面的条件可能是数据包里的谓词。借岛那一步也得认得它，不然一座岛都借不到，命令只改得了
+/// 敲命令的人那座岛。官方的命令和插件的一样。
+///
+/// A condition before `run` may name a predicate from a data pack. The step that borrows islands
+/// has to know it too, or none is lent and the command only reaches the island of whoever typed
+/// it. Vanilla commands and plugin commands alike.
+#[test]
+fn a_predicate_from_a_data_pack_does_not_hide_the_command_after_run() {
+    use crate::datapack::PackState;
+    use mc_bamboo_datapack::PackConfig;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let packs = std::env::temp_dir().join(format!("bamboo-run-packs-{}", std::process::id()));
+    for (path, text) in [
+        (
+            "t/pack.mcmeta",
+            r#"{"pack":{"description":"t","min_format":121,"max_format":121}}"#,
+        ),
+        (
+            "t/data/t/predicate/dry.json",
+            r#"{"type":"minecraft:weather_check","raining":false}"#,
+        ),
+    ] {
+        let path = packs.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let stone = mc_bamboo_data::block_by_name("minecraft:stone").map(|b| b.default_state);
+    for threads in [0, 2] {
+        let (mut h, alice, bob) = setup(threads, false);
+        h.world.master.global.packs =
+            PackState::open(Some(packs.clone()), &PackConfig::default(), 2).unwrap();
+        h.world.publish_global();
+        let BlockPos { x, y, z } = NEAR;
+        for (command, logged) in [
+            ("/set stone".to_owned(), &["set stone"][..]),
+            (format!("setblock {x} {y} {z} stone"), &[]),
+        ] {
+            let line = format!("/execute if predicate t:dry run {command}");
+            assert_eq!(typed(&mut h, &bob, &line), logged, "{line} {threads}");
+            // Bob 在另一座岛上。 / Bob is on the other island.
+            let chunks = &mut h.player_region(&alice).chunks;
+            assert_eq!(chunks.block(NEAR), stone, "{line} {threads}");
+            chunks.set_block(NEAR, 0);
+        }
+        h.world.plugins.as_ref().unwrap().hooks.disable();
+    }
+    std::fs::remove_dir_all(packs).unwrap();
+}
