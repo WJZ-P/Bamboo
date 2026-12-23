@@ -137,6 +137,26 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 26.3 客户端先验签，再应用聊天类型装饰。签名输入含正文、时间、盐、已读签名以及发件人的链身份。发件人、会话相同且链序号递增即可通过链检查，允许跳号。系统重发在发件人验签之后发生，所以发件人的链继续推进，接收连接的发包序号、缓存和待确认状态继续只随实际发出的玩家聊天变化。保留正文的类型装饰不改签名，也适用于仅显示安全聊天的客户端。客户端仍以渲染结果是否包含签名正文判断是否标记消息已修改。
 
+`Api::chat_recipients` 挑这句话发给谁，发送者自己总收得到；几个监听器都挑过就取交集，空列表是只有自己看得到。`Api::chat_content` 只换显示的正文，走协议的 `unsigned_content`，签名链不断，客户端会标成改过。后面的监听器读到的都是原话，返回错误的监听器改的不算。
+
+### 谁在执行命令
+
+`sender_info` 把「真正敲命令的人」和「以谁的身份执行」分开给：
+
+| `kind` | 从哪来 | `player` | `level` |
+| --- | --- | --- | --- |
+| `SENDER_PLAYER` | 玩家敲的，或者点了告示牌、书里的命令 | 这名玩家 | 玩家自己的等级，告示牌固定 2 |
+| `SENDER_CONSOLE` | 控制台、`run_command(None, ..)` | 0 | 4，`run_command` 按传的 |
+| `SENDER_RCON` | RCON | 0 | 4 |
+| `SENDER_COMMAND_BLOCK` | 命令方块、命令方块矿车 | 0 | 2 |
+| `SENDER_FUNCTION` | 数据包函数 | 0 | `function-permission-level` |
+
+`entity` 是当前的执行者：`/execute as 某人 run 插件命令` 时是某人，`player` 仍是敲命令的那个人，`level` 也仍是他的，不会因为换了执行者就变高。`location` 跟着 `/execute at`、`positioned` 走。`on_command` 的第一个参数是真正敲命令的玩家，没有就是 0。要问「谁付钱」看 `player`，要问「对谁生效」看 `entity`。
+
+插件的命令在命令方块、告示牌、数据包函数里都能用，和原版命令一样按来源的等级判断。绑着权限节点的命令，来源不是玩家时按节点的缺省等级判断。
+
+`override_command` 让短名归插件，原版那条留着 `minecraft:` 开头的全名。数据包函数和命令方块里写的短名也归插件，装之前先看看有没有数据包在用。
+
 ### 参数命令和补全
 
 `Registrar::command_tree(scope, nodes)` 登记一棵父节点在前的树。根必须是字面量，`parent = None`，每个子节点写它的父下标和权限等级。节点有 `execute` 时可执行，参数节点有 `suggest` 时客户端向服务器请求补全。命令同时登记 `<id>:<根>` 形式，未加前缀的根由装载顺序决定。旧式 `Registrar::command` 仍支持一个根加可选的贪婪原文。
@@ -703,7 +723,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | Paper 事件 | 这里 |
 | --- | --- |
 | `PlayerJoinEvent`、`PlayerQuitEvent` | 0 `PlayerJoin`、1 `PlayerQuit` |
-| `AsyncPlayerPreLoginEvent`、`PlayerLoginEvent` | 48 `PreLogin` |
+| `AsyncPlayerPreLoginEvent`、`PlayerLoginEvent` | 48 `PreLogin`、213 `LoginVerdict` |
 | `AsyncChatEvent`、`AsyncPlayerChatEvent` | 2 `PlayerChat`（另见[聊天格式](#聊天格式)） |
 | `PlayerCommandPreprocessEvent`、`ServerCommandEvent` | 3 `PlayerCommand`、47 `ConsoleCommand` |
 | `PaperServerListPingEvent`、`ServerListPingEvent` | 49 `ServerListPing` |
@@ -843,7 +863,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 编号 205–216，先提供给原生插件，组件插件暂时收不到。
 
-> 事件还在分批接上，接上之前可以登记，但不会来。
+> 208、212、213 能用了，其余的还在分批接上，接上之前可以登记，但不会来。
 
 | 编号 | 事件 | 什么时候来 | 能做什么 |
 |---|---|---|---|
@@ -854,13 +874,15 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 | 209 | `WindowClick` | 点了插件开的窗口，应用之前 | 可取消，只发给开窗的插件。`region` 说明点在窗口、自己背包还是窗外 |
 | 210 | `WindowClose` | 插件开的窗口关掉了 | 只读，只发给开窗的插件，回调里还能用 `window_item` |
 | 211 | `PlayerDying` | 血量归零、进入死亡流程之前，虚空和 `/kill` 也问 | 可取消，取消后停在 1 点血 |
-| 212 | `Announcement` | 进服、离服、死亡、进度广播之前 | 可取消，用 `set_event_text` 换文字 |
+| 212 | `Announcement` | 进服、离服、死亡、进度广播之前。`kind` 是 `ANNOUNCE_*`，死亡时 `killer` 是凶手的句柄 | 可取消，用 `set_event_text` 换文字 |
 | 213 | `LoginVerdict` | 原版的封禁、白名单、满员检查做完之后 | 取消位先按原版结论置好，清掉就放行，置上就拒绝，用 `deny_login_json` 写原因 |
 | 214 | `ContainerChange` | 点击以后容器里真变了一格 | 只读，完整物品用 `event_item_copy(0)` 和 `(1)` |
 | 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因，没说的插件收不到 |
 | 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 只发给圈这片区域的插件。区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
 
 1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
+
+212 在主控上问，原版本来就不广播的（规则关了、队伍设了不显示）不问。改字只改大家看到的那句，死者自己的死亡画面和离服的人看到的不变。有人对进出广播隐身时照样问，只是看不见他的人收不到。
 
 ### 玩家状态事件
 
@@ -1165,11 +1187,27 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 分数和队伍成员使用计分对象的名称。在线玩家使用玩家名，其它实体使用 UUID 字符串。`Display` 的 0、1、2 分别为列表、侧栏、名牌下，3–18 为按颜色区分的侧栏。目标和队伍标题、前缀以及后缀使用 JSON 文本组件。队伍颜色用 0–15，缺省颜色用 `None`。名牌可见性用 0–3，顺序为始终、从不、对其它队伍隐藏、对本队伍隐藏。
 
+碰撞规则（`TEAM_COLLISION`）和名牌可见性用同一套编号，`TEAM_SEE_INVISIBLE` 用 0 和 1。
+
 C 入口 `scoreboard_read` 输出 JSON。查询目标和队伍时，字段与 SDK 的 `Objective` 和 `Team` 相同。分数查询返回整数。显示位置和所属队伍查询返回字符串或 `null`。写入入口按操作取用相应的 `id`、`argument`、`number` 和 `component`。三种名称写入和前后缀用 `component`，新增目标另用 `argument` 指定准则，加入队伍及分数操作用 `argument` 指定计分对象。显示位置及队伍数值选项用 `number`。清除显示位置传空 `id`，缺省颜色传 -1。
+
+### 名牌
+
+`Api::set_name_tag` 给一个人的名牌加前后缀、颜色和显示规则，每个插件一层，不碰存档里的计分板。发给客户端的是合成后的一份：
+
+- 前缀按插件装载的先后排在前面，真队伍的前缀在最后，挨着名字；后缀反过来，真队伍的先，插件的跟在后面。
+- 颜色、可见性、碰撞、看不看得见隐身队友各取最后一层写了的，都没写就用真队伍的，没有队伍用原版缺省。
+- Tab 名单里的名字也跟着变，因为客户端按队伍画名字；聊天里的不变，要改用 `decorate_chat`。`/team`、选择器的 `team=` 和存档只认真队伍。
+
+客户端按队伍决定三件事：名牌只给本队看、按队碰撞、看得见隐身队友。真队伍用了其中一样，而队员的名牌又各不相同，拆开就会改了玩法，所以这一队整个照真队伍显示。`/team add` 建的队缺省就看得见隐身队友，想给队员各配前后缀，先 `/team modify <队> seeFriendlyInvisibles false`。
+
+碰撞规则服务端也按合成后的算。人走了，他身上的几层一起撤掉，进服时再设一次；插件停用时撤掉它的那一层。
 
 ### Tab 列表
 
 `Api::set_tab_header_footer` 给指定玩家发送页眉和页脚，`None` 清除对应位置。`Api::set_tab_display_name` 修改名单中的显示名，在线及随后加入的客户端都能看到，`None` 恢复通常的显示。组件接受 JSON，写入由主控按提交顺序应用。
+
+`Api::set_tab_order` 定列表里的次序，大的在前，缺省 0。几个插件都设过时后装载的算数，人走了或者插件停用就还原成 0。
 
 ### Boss 栏
 
@@ -1185,11 +1223,40 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 
 参数树用 `Registrar::command_tree_with_permissions` 随节点提供同样长度的权限名单。`None` 沿用该节点的 OP 等级。指定节点名时填写等级 0。宿主用同一权限策略过滤客户端命令树和补全，并在执行时检查从根到执行节点的权限。控制台及其它无在线玩家的来源按已登记的最低等级检查。
 
+有提供者时，原版命令也归它管。节点是 `minecraft.command.<顶层命令>`，例如 `minecraft.command.gamemode`，选择器是 `minecraft.command.selector`；`permission_node_at` 会把它们连同缺省等级一起列出来。顶层放行，它下面不比顶层要求更高的节点一起放行；要求更高的那几个（例如需要 3 级的子命令）仍看等级。提供者没意见就照原版的等级，所以没配过的服务器行为不变。
+
+答案记在玩家身上，等级、维度没变就一直用，改了权限要调 `refresh_commands`，它同时重发命令树。提供者拿到的 `PermissionPlayer::dimension` 是玩家所在的维度，进服途中按主世界算。
+
+## 隐身
+
+`Api::set_hidden` 按 UUID 记，重进还在，到插件停用或关服为止；要跨重启就自己存下来，在 `PlayerJoin` 里再设。几个插件各记各的，加起来算。`Api::set_sees_hidden` 让一个人看得见所有隐身的人。自己总看得见自己。没有人用时每处最多多看一个字节。
+
+| 位 | 藏什么 |
+| --- | --- |
+| `HIDE_BODY` | 身体、名牌、定位栏和地图上的标记；他弄出的声音、粒子、挖掘裂纹；他开的箱子盖子不动也不响，对谁都一样 |
+| `HIDE_LISTED` | Tab 名单、`/list`、命令补全、选择器和按名字找人、旁观者菜单、服务器列表和查询协议的人数和名字 |
+| `HIDE_PHYSICAL` | 世界当他不在：不被选为目标，不撞人也不被撞，不踩压力板、不绊线，不捡东西，不挡别人放方块，不算睡觉人数，不引来刷怪、袭击和巡逻队，不惊动监听器 |
+| `HIDE_ANNOUNCED` | 进服、离服、死亡、进度广播 |
+
+身体和名单是两位：只隐身体的人还在名单上；只隐名单的人看得见，客户端仍认得他，只是不列。两位都隐的，客户端完全不知道有这个人，他说的话改用不带签名的系统格式发给看不见他的人。
+
+命令看不看得见他，看是谁敲的：控制台和 RCON 看得见；`set_sees_hidden` 的玩家看得见；其余玩家、命令方块和数据包函数看不见，像他不在线一样报「没有找到」。`@s` 总是自己。
+
+这些不藏：他改掉的方块和方块带来的后果（门、红石、音符盒），他射出去的箭、扔出去的东西和骑着的坐骑，别人的死亡消息里的凶手名字，`set_name_tag` 和队伍包里的名字，管理员看到的命令反馈，以及插件自己的查询，例如 `online_players`。
+
+`HIDE_PHYSICAL` 的人，弹射物、爆炸和横扫这类范围伤害都碰不到他；直接点中身体的近战、摔落、岩浆和窒息照常受伤，不想受伤就在 `PlayerHurt` 里取消。他也能把方块放进自己站的地方。
+
+### 逐玩家隐藏一个目标
+
+`hide_from`、`show_to` 只管一对人：这名观察者看不见这个目标。目标可以只给 UUID，人不在线、实体没加载也先记着，来了就藏。它只管追踪，声音、名单和选择器不受影响，要全面隐身用 `set_hidden`。
+
 ## 网络与数据包 API
 
 ### 登录前和服务器列表
 
 登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。启用后从提交到工作池开始计时，2 秒内未完成或队列已满则告警、放行，原有封禁和白名单照常检查。
+
+`LoginVerdict`（213）在原版的封禁、白名单、IP 封禁和满员都查完之后问，取消位先按原版的结论置好，`reason` 是原版要显示的原因。清掉取消位就放他进来，满员也进；置上就拒绝，用 `event.deny_login_json(api, json)` 写带颜色的原因。检查完又被人抢了最后一个位置时，会带着「满员」再问一次。
 
 服务器列表事件 `ServerListPing` 只影响本次请求。在 `event.server_list()?` 返回的副本上修改 `motd`、`online` 和 `sample`，用 `event.set_server_list(&value)?` 写回。连接等待监听器顺序执行，150 毫秒超时返回原缓存，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
 

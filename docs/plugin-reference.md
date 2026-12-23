@@ -213,7 +213,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 | 接口 | 作用 | 原生 Rust 示例 | 约束 |
 |---|---|---|---|
-| `hide_from` | 对单名玩家隐藏目标 | `api.hide_from(viewer, target)?` | 目标为玩家或非玩家实体，下一次追踪同步时移除。只给 UUID 的 `abi::DataTarget::uuid` 还在接，现在是 `INVALID`。 |
+| `hide_from` | 对单名玩家隐藏目标 | `api.hide_from(viewer, target)?` | 目标为玩家或非玩家实体，下一次追踪同步时移除。也可以只给 UUID（`abi::DataTarget::uuid(uuid)`），玩家和实体都行，人不在线、离得远也先记着。藏自己是 `INVALID`。 |
 | `show_to` | 撤销本插件的隐藏 | `api.show_to(viewer, target)?` | 仅撤销自己的标记，保持其他插件的隐藏规则。 |
 | `is_hidden_from` | 查询合并的隐藏状态 | `api.is_hidden_from(viewer, target)?` | 只查插件规则，距离、旁观和区块条件仍由游戏决定。 |
 | `is_hidden_by_me` | 查询自身隐藏标记 | `api.is_hidden_by_me(viewer, target)?` | 只查询本插件对该观察者的规则。 |
@@ -322,7 +322,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `scoreboard_read` | 查询目标、分数、显示位或队伍 | `api.score("kills", holder)?` | 得分对象用玩家名或实体 UUID 字符串。其他查询用 `objective`、`score_display`、`team`、`team_of`。 |
-| `scoreboard_write` | 提交一条计分板变更 | `api.edit_scoreboard(ScoreboardEdit::SetScore("kills", holder, 3))?` | `ScoreboardEdit` 可增删目标、设置得分和队伍。1.4 新加的 `Collision`、`SeeInvisible` 还在接，现在是 `INVALID`。提交成功不保证只读准则或已删除的目标能写入。 |
+| `scoreboard_write` | 提交一条计分板变更 | `api.edit_scoreboard(ScoreboardEdit::SetScore("kills", holder, 3))?` | `ScoreboardEdit` 可增删目标、设置得分和队伍。`Collision` 用 `abi::NAME_TAG_*` 的编号，`SeeInvisible` 是看不看得见隐身的队友。提交成功不保证只读准则或已删除的目标能写入。 |
 | `boss_bar_read` | 读取本插件的 Boss 栏 | `api.boss_bar("raid")?` | 按栏 ID 返回标题、进度、样式和观看者快照。 |
 | `boss_bar_write` | 创建、修改或移除 Boss 栏 | `api.edit_boss_bar("raid", BossBarEdit::Progress(0.5))?` | 进度范围为 0 到 1，C 接口传浮点位模式。创建用 `Create`，增删观看者用 `Viewer`。 |
 
@@ -351,7 +351,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 玩家与名单（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `set_hidden`、`set_sees_hidden`、`set_name_tag`、`set_tab_order` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
@@ -371,10 +371,10 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `restore_player` | 把存下的写回去 | `api.restore_player(player, &data, abi::PART_INVENTORY, 1)?` | 写完在 `on_task` 收到 `1`，没办成进 `on_retired`。含位置时先传送、落地后才算完。死着的人 `REFUSED`，一样都不写。 |
 | `player_spawn` | 读床或重生锚记的点 | `api.player_spawn(player)?` | 返回 `SpawnPoint`。没设过 `NOT_FOUND`。 |
 | `set_player_spawn` | 设置或清除个人重生点 | `api.set_player_spawn(player, None, false)?` | `None` 是清掉，最后一项是「没有床也算数」。被 `PlayerSetSpawn` 的监听器拦下 `REFUSED`。 |
-| `set_hidden` | 让一个人隐身 | `api.set_hidden(player, abi::HIDE_BODY)?` | `HIDE_*` 相加：身体、名单、碰撞和选敌、进出广播，0 是现身。下一刻生效，按 UUID 记住，重进还在。不在线 `GONE`。 |
-| `set_sees_hidden` | 设置能否看见隐身的人 | `api.set_sees_hidden(player, true)?` | 给管理员用。不在线 `GONE`。 |
-| `set_name_tag` | 设置名牌前后缀、颜色和可见性 | `api.set_name_tag(player, None)?` | 传 `Some(NameTag {..})` 设置，`None` 撤掉自己这一层。不动存档里的计分板队伍。不在线 `GONE`。 |
-| `set_tab_order` | 设置列表里的次序 | `api.set_tab_order(player, 10)?` | 大的在前。不在线 `GONE`。 |
+| `set_hidden` | 让一个人隐身 | `api.set_hidden(player, abi::HIDE_BODY)?` | `HIDE_*` 相加：身体、名单、碰撞和选敌、进出广播，0 是现身，范围见[隐身](plugin-api.md#隐身)。下一刻生效，按 UUID 记到插件停用或关服，重进还在。几个插件各记各的，合起来算。不在线 `GONE`。 |
+| `set_sees_hidden` | 设置能否看见隐身的人 | `api.set_sees_hidden(player, true)?` | 给管理员用，也按 UUID 记。不在线 `GONE`。 |
+| `set_name_tag` | 设置名牌前后缀、颜色和可见性 | `api.set_name_tag(player, None)?` | 传 `Some(NameTag {..})` 设置，`None` 撤掉自己这一层，人走了也撤。和计分板队伍合成一份，不动存档，规则见[名牌](plugin-api.md#名牌)。不在线 `GONE`。 |
+| `set_tab_order` | 设置列表里的次序 | `api.set_tab_order(player, 10)?` | 大的在前，缺省 0，几个插件都设过时后装载的算数，人走了就还原。不在线 `GONE`。 |
 | `open_player` | 打开离线玩家的存档 | `api.open_player(uuid, 1)?` | 读好以后在 `on_task` 里拿到存档句柄，用 `abi::DataTarget::player_file` 包起来读写背包和持久数据。人在线时改到他的岛上回调。没来过走 `on_retired`。 |
 | `close_player` | 关掉离线存档 | `api.close_player(data, true)?` | 第二项是要不要存盘。关掉以后句柄作废。 |
 
@@ -440,7 +440,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 事件里的物品、聊天和死亡（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `set_event_sign_lines`、`chat_recipients`、`chat_content`、`set_event_text`、`deny_login_json` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 只在对应的事件回调里能用，别的事件里是 `UNAVAILABLE`，不在回调里是 `NO_CONTEXT`。普通监听器能改，`on_monitor` 只能读。
 
@@ -451,12 +451,12 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_event_item_copies` | 换掉事件的物品 | `api.set_event_item_copies(&items)?` | 可以比原来多，最多 64 件，空列表清空。 |
 | `event_grid` | 复制合成材料格 | `api.event_grid(0)?` | `PrepareResult`、`CraftResult`。空格 `NOT_FOUND`。 |
 | `set_event_result` | 换掉成品 | `api.set_event_result(None)?` | `PrepareResult`、`CraftResult`。`None` 是没有成品。 |
-| `set_event_sign_lines` | 换掉告示牌的四行 | `api.set_event_sign_lines(["\"a\"", "\"\"", "\"\"", "\"\""])?` | `SignEdit`，四行都是 JSON。 |
+| `set_event_sign_lines` | 换掉告示牌的四行 | `api.set_event_sign_lines(["\"a\"", "\"\"", "\"\"", "\"\""])?` | `SignEdit`，四行都是 JSON，颜色、点击都行。 |
 | `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。 |
 | `set_death_outcome` | 决定死亡以后怎么办 | `api.set_death_outcome(abi::DEATH_KEEP_ITEMS)?` | `PlayerDeath`。保留物品、保留经验、物品直接消失、立刻重生可以相加，前者和第三者不能一起用。 |
-| `chat_recipients` | 这句话只发给这些人 | `api.chat_recipients(&players)?` | `PlayerChat`。发送者总收得到，签名照走。 |
-| `chat_content` | 只换显示的正文 | `api.chat_content(r#"{"text":"hi"}"#)?` | `PlayerChat`。签名照走，客户端会标成改过。 |
-| `set_event_text` | 把广播换成别的话 | `api.set_event_text(r#"{"text":"Welcome"}"#)?` | `Announcement`。 |
+| `chat_recipients` | 这句话只发给这些人 | `api.chat_recipients(&players)?` | `PlayerChat`。发送者总收得到，签名照走。几个监听器都挑过就取交集，空列表是只有自己看得到。 |
+| `chat_content` | 只换显示的正文 | `api.chat_content(r#"{"text":"hi"}"#)?` | `PlayerChat`。签名照走，客户端会标成改过。后面的监听器读到的仍是原话。 |
+| `set_event_text` | 把广播换成别的话 | `api.set_event_text(r#"{"text":"Welcome"}"#)?` | `Announcement`。后面的监听器读到的仍是原来那句，最后写的算数。 |
 | `deny_login_json` | 用组件写拒绝登录的原因 | `event.deny_login_json(api, r#"{"text":"Closed"}"#)?` | `PreLogin`、`LoginVerdict`，顺手把事件取消。别的事件 `INVALID`。 |
 
 ## 窗口与商人（1.4）
@@ -530,16 +530,16 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 命令、权限和控制台（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `reply` | 回给执行命令的人 | `api.reply("Saved")?` | 只在命令回调里，别处 `NO_CONTEXT`。玩家进聊天，控制台进日志，RCON 进回包，命令方块进它的输出。组件用 `api.reply_json`。 |
-| `sender_info` | 读执行命令的来源 | `api.sender_info()?` | 只在命令回调里，别处 `NO_CONTEXT`。`kind` 是 `SENDER_*`，另有玩家、实体、等级和位置。 |
-| `run_command` | 替控制台或玩家执行命令 | `api.run_command(None, 4, "save-all", Some(1))?` | `None` 是控制台。等级 0–4，命令最长 32,767 字节，不带斜杠。做完 `on_task`，第一个参数是结果值；不关心结果就传 `None`。 |
+| `reply` | 回给执行命令的人 | `api.reply("Saved")?` | 只在命令回调里，别处 `NO_CONTEXT`。玩家进聊天，控制台进日志，RCON 进回包，命令方块进它的输出；函数和告示牌是静默的，谁都收不到。组件用 `api.reply_json`。 |
+| `sender_info` | 读执行命令的来源 | `api.sender_info()?` | 只在命令回调里，别处 `NO_CONTEXT`。`kind` 是 `SENDER_*`，`player` 是真正敲命令的人，`entity` 是以谁的身份执行，另有等级和位置，详见[谁在执行命令](plugin-api.md#谁在执行命令)。 |
+| `run_command` | 替控制台或玩家执行命令 | `api.run_command(None, 4, "save-all", Some(1))?` | `None` 是控制台。等级 0–4，命令最长 32,767 字节，不带斜杠。排到下一刻，做完进 `on_task`，第一个参数是结果值，没做成是 0；不关心结果就传 `None`。 |
 | `permission_node_at` | 列出权限节点 | `api.permission_node_at(0)?` | 任何线程。返回名字和缺省等级，从 0 数到 `NOT_FOUND` 为止。原版命令和选择器也在里面。 |
 | `refresh_commands` | 重发命令树 | `api.refresh_commands(None)?` | 改了权限以后调。`None` 是所有人，一刻合并一次。已经不在线 `GONE`。 |
-| `override_command` | 让短名归插件 | `registrar.override_command("tpa")?` | 只在 `on_load`，先登记这条命令。原版那条改名成 `minecraft:<名字>`。没登记过 `INVALID`，别的插件先占了 `REFUSED`。 |
+| `override_command` | 让短名归插件 | `registrar.override_command("tpa")?` | 只在 `on_load`，先登记这条命令。原版那条仍能用 `minecraft:<名字>`，`/plugins` 会写明谁占了哪个名字。没登记过 `INVALID`，别的插件先占了 `REFUSED`。 |
 
 ## 共享账本和同步调用（1.4）
 
@@ -555,7 +555,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 自己的线程、合岛和出错原因（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`；`remote_schedule` 和 `remote_log` 因为还拿不到有效的句柄，返回 `NO_CONTEXT`。组件插件暂时没有这些函数。
+> `remote`、`remote_schedule`、`remote_log` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 插件自己起的线程不能直接用 `Api`。先在任意回调里取一个 `Remote`，它能跨线程传，插件停用以后失效。
 
@@ -613,7 +613,7 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
 | 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
 | 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
-| 权限 | `on_permission`、`on_permission_query` | `on_permission` | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（维度还在接，现在是 0）。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
+| 权限 | `on_permission`、`on_permission_query` | `on_permission` | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（进服途中等还不知道时是 0）。原版命令（`minecraft.command.<名字>`）和选择器（`minecraft.command.selector`）也问它。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
 | 区块副本 | `on_chunk` | 暂无 | `read_chunk` 读好了，在后台线程上收到 `ChunkCopy`，没有这一块时是 `None`。 |
 | 合岛 | `on_islands_merged` | 暂无 | 两座岛并成一座时，返回这个岛内临时值该留下什么。 |
 | 同步调用 | `on_service_call` | 暂无 | 别的插件调了你用 `provide_call` 发布的服务，返回答复。 |
