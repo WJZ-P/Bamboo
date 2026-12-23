@@ -680,7 +680,13 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     // 官方的服务端 tick 收尾在 `Entity.move` 之后做这件事，所以放在这里。
     // `LivingEntity.aiStep` resets fall distance while slow falling or
     // levitating; vanilla does this at the end of the server tick.
-    if player.effects.has(mob_effect::SLOW_FALLING) || player.effects.has(mob_effect::LEVITATION) {
+    // `Player.aiStep`：飞着的也清，不然收回飞行时会按飞过的整段高度摔死。
+    // `Player.aiStep` does the same while flying; otherwise losing flight would count the whole
+    // height descended on the wing as a fall.
+    if player.effects.has(mob_effect::SLOW_FALLING)
+        || player.effects.has(mob_effect::LEVITATION)
+        || (player.sync.flying && player.riding.vehicle.is_none())
+    {
         player.motion.fall_distance = 0.0;
     }
     let here = player.position();
