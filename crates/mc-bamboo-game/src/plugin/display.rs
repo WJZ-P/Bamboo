@@ -105,20 +105,18 @@ impl Call<'_, '_> {
         roster.is_some_and(|roster| roster.read().unwrap().contains_key(&id))
     }
 
-    /// 这名玩家就在手边时给出他所在的 `Region`，包可以当场发。主控为命令临时拼岛时别的岛上的人也在
+    /// 这名玩家就在手边时给出岛上的 `Region`，包可以当场发。主控为命令临时拼岛时别的岛上的人也在
     /// 手边：读写他们要守 [`Ownership`]，给他们发包不用。消息和展示都走这里，先后才一致。
     ///
-    /// The `Region` holding this player when they are at hand, so packets can go out at once.
-    /// While the master joins islands for a command, players of other islands are at hand too:
-    /// reading or changing them respects [`Ownership`], sending to them need not. Messages and
-    /// displays share this so that their order holds.
+    /// The island's `Region` when this player is at hand, so packets can go out at once. While
+    /// the master joins islands for a command, players of other islands are at hand too: reading
+    /// or changing them respects [`Ownership`], sending to them need not. Messages and displays
+    /// share this so that their order holds.
     pub(super) fn at_hand(&mut self, id: PlayerId) -> Option<&mut Region> {
-        let region = match &mut self.access {
-            Access::Island(r) => r,
-            Access::World(world) => world.holder_mut(crate::command::select::Target::Player(id)),
-            _ => return None,
-        };
-        region.players.contains_key(&id).then_some(region)
+        match &mut self.access {
+            Access::Island(r) if r.players.contains_key(&id) => Some(r),
+            _ => None,
+        }
     }
 
     /// 人在手边就当场给他看，不在就排给主控送过去。不在线返回 `NOT_OWNED`。

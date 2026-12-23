@@ -160,12 +160,16 @@ impl Lane {
     }
 
     fn drive(&mut self, x: f64) {
+        self.steer(x, -90.0);
+    }
+
+    fn steer(&mut self, x: f64, yaw: f32) {
         let position = Vec3::new(x, self.at.y, self.at.z);
         self.h.request(
             &self.alice,
             PlayRequest::MoveVehicle {
                 position,
-                yaw: -90.0,
+                yaw,
                 pitch: 0.0,
                 on_ground: true,
             },
@@ -317,6 +321,13 @@ fn one_refused_passenger_stops_the_boat_for_everyone() {
             lane.steps(lane.alice.id),
             [(17, 18, false), (18, 19, false), (19, 18, false)]
         );
+        // 原地掉头会把后座甩到前面去：不许时朝向也退回。
+        // Turning around on the spot swings the back seat to the front: a refusal undoes the turn.
+        lane.steer(18.5, 90.0);
+        lane.h.tick();
+        assert_eq!(lane.steps(lane.bob.id), [(17, 19, true)]);
+        let boat = lane.region().entities.public_at(boat).unwrap();
+        assert_eq!((boat.position.x, boat.yaw), (18.5, -90.0));
         lane.h.shut_down();
     }
 }

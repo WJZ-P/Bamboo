@@ -26,6 +26,8 @@ use std::sync::{
 static TARGET: AtomicU64 = AtomicU64::new(0);
 /// 前后各发一条消息。 / Send a message before and after.
 static CHATTY: AtomicBool = AtomicBool::new(true);
+/// 下一个送到的区块也触发一次。 / The next delivered chunk triggers it as well.
+static CHUNK: AtomicBool = AtomicBool::new(false);
 /// 每次回调的上下文和四个函数的返回。 / The context and the four results of each callback.
 #[expect(clippy::type_complexity)]
 static LOG: Mutex<Vec<(u8, [Result<(), Status>; 4])>> = Mutex::new(Vec::new());
@@ -62,7 +64,12 @@ impl Herald {
 impl Plugin for Herald {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.command("herald", 0, 0)?;
-        for kind in [abi::FOOD_CHANGE, abi::ENTITY_HURT, abi::BLOCK_PLACE] {
+        for kind in [
+            abi::FOOD_CHANGE,
+            abi::ENTITY_HURT,
+            abi::BLOCK_PLACE,
+            abi::CHUNK_DELIVERED,
+        ] {
             reg.event(kind, abi::NORMAL, false, 0)?;
         }
         Ok(Self(reg.api()))
@@ -78,6 +85,7 @@ impl Plugin for Herald {
             EventData::FoodChange(_) | EventData::EntityHurt(_) | EventData::Place(..) => {
                 self.announce()
             }
+            EventData::ChunkDelivered(_) if CHUNK.swap(false, Relaxed) => self.announce(),
             _ => Ok(()),
         }
     }
@@ -312,6 +320,24 @@ fn titles_sounds_and_particles_reach_players_on_other_islands() {
                     "{case}"
                 );
             }
+        }
+
+        // 区块送到时的回调没有岛可借，照样送得到别的岛。
+        // The callback of a delivered chunk borrows no island and still reaches other islands.
+        TARGET.store(crate::plugin::handle(stage.alice.id), Relaxed);
+        stage.alice.take_frames();
+        CHUNK.store(true, Relaxed);
+        stage.h.move_to(&stage.bob, 1280.5, 8.5);
+        for _ in 0..4 {
+            stage.h.tick();
+        }
+        assert_eq!(
+            std::mem::take(&mut *LOG.lock().unwrap()),
+            [(abi::CONTEXT_GLOBAL, [Ok(()); 4])]
+        );
+        let frames = stage.alice.take_frames();
+        for body in stage.expected(&stage.alice, true) {
+            assert!(frames.iter().any(|frame| frame.body == body));
         }
 
         // 下线了、从来没有过的编号、不是玩家：哪里都是 `NOT_OWNED`。

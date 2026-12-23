@@ -105,7 +105,10 @@ fn names_and_ids_can_be_looked_up_before_there_is_a_world() {
     for threads in [0, 2] {
         LOG.lock().unwrap().clear();
         let mut h = Harness::new_islands(2, threads);
+        // 装载的线程上碰巧绑着世界也一样。 / Loading on a thread bound to a world changes nothing.
+        let bound = (threads == 0).then(|| h.world.bind_data());
         install_fixture(&mut h, bamboo_plugin_v1);
+        drop(bound);
         let started = Instant::now();
         while LOG.lock().unwrap().len() < 4 && started.elapsed() < Duration::from_secs(10) {
             h.tick();

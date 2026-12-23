@@ -23,8 +23,13 @@ unsafe extern "C" fn branded(event: *mut abi::EventHeader, _: u64) -> abi::Statu
     assert_eq!(shown["motd"], "A Bamboo Server");
     assert_eq!(shown["address"], "127.0.0.1");
     // 有一项不合格就整份不收，接着写的照样算。 / A refused reply does not spoil the next one.
-    let bad = json!({ "max": 7, "favicon": "icon.png" }).to_string();
-    assert_eq!(reply(event, &bad), abi::Status::INVALID);
+    let long = "x".repeat(32767);
+    for bad in [
+        json!({ "max": 7, "favicon": "icon.png" }),
+        json!({ "max": 7, "motd": long }),
+    ] {
+        assert_eq!(reply(event, &bad.to_string()), abi::Status::INVALID);
+    }
     let title = json!({ "text": shown["host"], "color": "gold" });
     let status = reply(event, &json!({ "description": title }).to_string());
     if shown["client_protocol"] == PROTOCOL_VERSION {
