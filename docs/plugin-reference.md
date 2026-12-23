@@ -613,7 +613,7 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
 | 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
 | 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
-| 权限 | `on_permission`、`on_permission_query` | `on_permission` | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（进服途中等还不知道时是 0）。原版命令（`minecraft.command.<名字>`）和选择器（`minecraft.command.selector`）也问它。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
+| 权限 | `on_permission`、`on_permission_query` | `on_permission` | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（进服途中按主世界算）。原版命令（`minecraft.command.<名字>`）和选择器（`minecraft.command.selector`）也问它。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
 | 区块副本 | `on_chunk` | 暂无 | `read_chunk` 读好了，在后台线程上收到 `ChunkCopy`，没有这一块时是 `None`。 |
 | 合岛 | `on_islands_merged` | 暂无 | 两座岛并成一座时，返回这个岛内临时值该留下什么。 |
 | 同步调用 | `on_service_call` | 暂无 | 别的插件调了你用 `provide_call` 发布的服务，返回答复。 |

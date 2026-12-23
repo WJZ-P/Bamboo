@@ -149,7 +149,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `SENDER_CONSOLE` | 控制台、`run_command(None, ..)` | 0 | 4，`run_command` 按传的 |
 | `SENDER_RCON` | RCON | 0 | 4 |
 | `SENDER_COMMAND_BLOCK` | 命令方块、命令方块矿车 | 0 | 2 |
-| `SENDER_FUNCTION` | 数据包函数 | 0 | `function-permission-level` |
+| `SENDER_FUNCTION` | 数据包函数 | 玩家用 `/function` 跑的是这名玩家，`#tick` 之类是 0 | 玩家跑的是玩家自己的，其余是函数的等级，缺省 2 |
+| `SENDER_ENTITY` | 不属于上面几种的实体 | 0 | 0 |
 
 `entity` 是当前的执行者：`/execute as 某人 run 插件命令` 时是某人，`player` 仍是敲命令的那个人，`level` 也仍是他的，不会因为换了执行者就变高。`location` 跟着 `/execute at`、`positioned` 走。`on_command` 的第一个参数是真正敲命令的玩家，没有就是 0。要问「谁付钱」看 `player`，要问「对谁生效」看 `entity`。
 
@@ -882,7 +883,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
 
-212 在主控上问，原版本来就不广播的（规则关了、队伍设了不显示）不问。改字只改大家看到的那句，死者自己的死亡画面和离服的人看到的不变。有人对进出广播隐身时照样问，只是看不见他的人收不到。
+212 在主控上问，原版本来就不广播的（规则关了、队伍设了不显示）不问。改字只改聊天栏里的那句，死者自己的死亡画面不变。有人对进出广播隐身时照样问，只是看不见他的人收不到。
 
 ### 玩家状态事件
 
@@ -1235,7 +1236,7 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 | --- | --- |
 | `HIDE_BODY` | 身体、名牌、定位栏和地图上的标记；他弄出的声音、粒子、挖掘裂纹；他开的箱子盖子不动也不响，对谁都一样 |
 | `HIDE_LISTED` | Tab 名单、`/list`、命令补全、选择器和按名字找人、旁观者菜单、服务器列表和查询协议的人数和名字 |
-| `HIDE_PHYSICAL` | 世界当他不在：不被选为目标，不撞人也不被撞，不踩压力板、不绊线，不捡东西，不挡别人放方块，不算睡觉人数，不引来刷怪、袭击和巡逻队，不惊动监听器 |
+| `HIDE_PHYSICAL` | 世界当他不在：不被选为目标，不撞人也不被撞，不踩压力板、不绊线，不捡东西，不挡别人放方块，不算睡觉人数，不引来刷怪、袭击和巡逻队，不触发幽匿感测体和尖啸体 |
 | `HIDE_ANNOUNCED` | 进服、离服、死亡、进度广播 |
 
 身体和名单是两位：只隐身体的人还在名单上；只隐名单的人看得见，客户端仍认得他，只是不列。两位都隐的，客户端完全不知道有这个人，他说的话改用不带签名的系统格式发给看不见他的人。
