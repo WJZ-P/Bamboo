@@ -391,6 +391,24 @@ fn sliding_down_a_honey_block_resets_the_fall_distance() {
     assert_eq!(fixture.player().motion.fall_distance, 0.0);
 }
 
+/// 飞着降下来时每刻清摔落距离，落地前切回生存不会按整段高度摔死；没在飞的照旧累计。
+/// Flying down resets the fall distance every tick, so turning to survival just above the ground
+/// is not a fall from the whole height. Someone who is not flying keeps falling.
+#[test]
+fn flying_down_does_not_add_up_to_a_fall() {
+    for flying in [true, false] {
+        let mut fixture = Fixture::new();
+        fixture.move_to(Vec3::new(0.5, f64::from(Fixture::ground() + 3), 0.5));
+        let player = fixture.player();
+        player.on_ground = false;
+        player.sync.flying = flying;
+        player.motion.fall_distance = 40.0;
+        crate::player_move::finish_tick(&mut fixture.region);
+        let left = fixture.player().motion.fall_distance;
+        assert_eq!(left == 0.0, flying, "flying: {flying}, left: {left}");
+    }
+}
+
 /// 站在蜂蜜块旁边不动不算滑落。
 #[test]
 fn standing_next_to_a_honey_block_does_not_count() {
