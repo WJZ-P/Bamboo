@@ -126,6 +126,23 @@ impl WanderingTraderSpawner {
     /// `SPAWN_WANDERING_TRADERS` game rule; with it off nothing runs and no
     /// random numbers are drawn. Returns whether a trader was spawned.
     pub fn tick(&mut self, world: &mut World, players: &[Vec3], enabled: bool) -> bool {
+        if !self.advance(enabled) {
+            return false;
+        }
+        let spawned = self.spawn(world, players);
+        if spawned {
+            self.data.spawn_chance = MIN_SPAWN_CHANCE;
+        }
+        spawned
+    }
+
+    /// `tick` 里调 `spawn` 之前的那一段：倒数、改存档计时、抬高概率、按抬高前的概率抽签。
+    /// 返回这一刻要不要试着刷一名商人。
+    ///
+    /// The part of `tick` before it calls `spawn`: count down, update the saved timer, raise
+    /// the chance and roll against the chance before the raise. Returns whether to try to spawn
+    /// a trader now.
+    pub fn advance(&mut self, enabled: bool) -> bool {
         if !enabled {
             return false;
         }
@@ -145,14 +162,14 @@ impl WanderingTraderSpawner {
             (old_chance + SPAWN_CHANCE_INCREASE).clamp(MIN_SPAWN_CHANCE, MAX_SPAWN_CHANCE);
         // 官方用 clamp 之前的 `oldChance` 判定；25→50 还是按 25% 抽。
         // Vanilla rolls against `oldChance`, before the clamp: 25→50 still rolls 25%.
-        if self.random.next_int(100) > old_chance {
-            return false;
-        }
-        let spawned = self.spawn(world, players);
-        if spawned {
-            self.data.spawn_chance = MIN_SPAWN_CHANCE;
-        }
-        spawned
+        self.random.next_int(100) <= old_chance
+    }
+
+    /// `spawn` 选中玩家之后的十分之一。
+    ///
+    /// The one-in-ten of `spawn` once a player is picked.
+    pub fn one_in_ten(&self) -> bool {
+        self.random.next_int(SPAWN_ONE_IN_X_CHANCE) == 0
     }
 
     /// `WanderingTraderSpawner.spawn(level)`。
@@ -172,10 +189,14 @@ impl WanderingTraderSpawner {
             return true;
         }
         let index = world.random().next_int(players.len() as i32) as usize;
-        if self.random.next_int(SPAWN_ONE_IN_X_CHANCE) != 0 {
-            return false;
-        }
-        let player_pos = BlockPos::containing(players[index.min(players.len() - 1)]);
+        self.one_in_ten() && self.spawn_near(world, players[index.min(players.len() - 1)])
+    }
+
+    /// `spawn` 剩下的部分：在选中的玩家附近找落点，刷一名商人和他的羊驼。
+    ///
+    /// The rest of `spawn`: find a spot near the picked player for a trader and his llamas.
+    pub fn spawn_near(&mut self, world: &mut World, player: Vec3) -> bool {
+        let player_pos = BlockPos::containing(player);
         // `PoiManager.find(holder.is(PoiTypes.MEETING), pos -> true, pos, 48, ANY)`：
         // 找不到村庄钟就退回玩家位置。
         // `PoiManager.find(...)`: fall back to the player position when no bell exists.

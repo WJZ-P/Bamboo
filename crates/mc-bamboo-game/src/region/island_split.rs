@@ -767,6 +767,7 @@ impl Region {
             // Multiple islands read the master's plan. Only a single island runs local timers.
             phantom_spawner: self.phantom_spawner,
             wandering_trader_spawner: self.wandering_trader_spawner,
+            spawn_plan_done: self.spawn_plan_done,
             cat_spawner: self.cat_spawner,
             // 围城的进度跟着已选落点搬，不能在两边继续各刷一波。
             // A siege follows the chosen spawn chunk so the two halves never duplicate a wave.
@@ -1017,6 +1018,7 @@ impl Region {
             sleep: _,
             phantom_spawner: _,
             wandering_trader_spawner: _,
+            spawn_plan_done,
             cat_spawner: _,
             village_siege,
             pending_triggers,
@@ -1038,6 +1040,10 @@ impl Region {
         if village_siege.has_setup_siege {
             self.village_siege = village_siege;
         }
+        // 两边各自做过的计划里取新的，合并后不把同一份再做一遍。
+        // Keep the newer of the plans each side has carried out, so the merged island does
+        // not repeat it.
+        self.spawn_plan_done = self.spawn_plan_done.max(spawn_plan_done);
         let identity = IslandIdentity {
             plugins,
             random,

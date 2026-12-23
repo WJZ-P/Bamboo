@@ -12,6 +12,7 @@
 use mc_bamboo_blocks::World;
 use mc_bamboo_blocks::entity::mob::patrol::{self, PatrolFacts};
 use mc_bamboo_data::gamerules::SPAWN_PATROLS;
+use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
@@ -22,6 +23,26 @@ pub(crate) fn tick(region: &mut Region) {
     // 官方只给主世界登记自定义刷怪器。
     // Vanilla registers custom spawners for the overworld only.
     if !crate::village_spawn::has_custom_spawners(region) {
+        return;
+    }
+    if let Some(plan) = region.global.spawn_plan {
+        // 多岛时计时在主控上，这里只管选中的玩家在不在这个岛上。
+        // With several islands the timer is on the master; all that is left is whether the
+        // picked player is on this one.
+        let Some((position, spectator)) = plan
+            .patrol
+            .and_then(|id| region.players.get(&id))
+            .map(|player| (player.position(), player.game_mode == GameMode::Spectator))
+        else {
+            return;
+        };
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            patrol::try_spawn(&mut world, position, spectator);
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
         return;
     }
     let facts = PatrolFacts {

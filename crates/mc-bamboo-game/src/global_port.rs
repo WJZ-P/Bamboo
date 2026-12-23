@@ -188,6 +188,10 @@ pub(crate) enum GlobalEffect {
     WanderingTraderData(
         mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData,
     ),
+    /// 主控选中的那次流浪商人刷出来了：概率重置。
+    ///
+    /// The wandering trader the master asked for has spawned: the chance is reset.
+    WanderingTraderSpawned,
     /// 岛每刻算出的地图采样增量、失效展示框与玩家持有者同步；由主控合并进权威 [`MapStore`]
     /// 并给本岛玩家发包。
     ///
@@ -240,6 +244,7 @@ impl GlobalEffect {
             Self::PluginTask { .. }
             | Self::PluginTicket(_)
             | Self::WanderingTraderData(_)
+            | Self::WanderingTraderSpawned
             | Self::InsertMaps(_)
             | Self::MapTick(_)
             | Self::FramedMapTick(_)
@@ -282,6 +287,7 @@ impl GlobalEffect {
             Self::PluginTask { .. }
                 | Self::PluginTicket(_)
                 | Self::WanderingTraderData(_)
+                | Self::WanderingTraderSpawned
                 | Self::InsertMaps(_)
                 | Self::MapTick(_)
                 | Self::FramedMapTick(_)
@@ -855,6 +861,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             global.set_wandering_trader_data(data);
             global.publish(region);
         }
+        GlobalEffect::WanderingTraderSpawned => global.wandering_trader_spawned(),
         GlobalEffect::InsertMaps(maps) => {
             let store = global.maps_mut();
             store.maps.extend(maps);

@@ -419,11 +419,12 @@ pub(crate) struct Region {
     pub(crate) villager_lobotomize_interval: i32,
     pub(crate) villager_lobotomize_wait_trade_lock: bool,
     pub(crate) villager_sleep_brain_interval: i32,
-    /// `ServerLevel.customSpawners` 里的 `PatrolSpawner`。每岛一份，和官方的每维度一份
-    /// 对应，岛拆分时两边各带自己的计时器。
+    /// `ServerLevel.customSpawners` 里的 `PatrolSpawner`。只有单岛时用；多岛时整个维度的
+    /// 一份计时在主控的 [`crate::village_spawn::Schedule`] 上。
     ///
-    /// The `PatrolSpawner` of `ServerLevel.customSpawners`. One per island, matching
-    /// vanilla's one per dimension; a split carries the timer with each side.
+    /// The `PatrolSpawner` of `ServerLevel.customSpawners`. Used with one island only; with
+    /// several, the dimension's one timer is on the master's
+    /// [`crate::village_spawn::Schedule`].
     pub(crate) patrol_spawner: mc_bamboo_blocks::entity::mob::patrol::PatrolSpawner,
     /// `ServerLevel.raids`：本岛的袭击表。每岛一份，拆/合岛时跟着袭击中心搬；
     /// 存盘时所有岛汇总成一份 `raids.dat`，`next_id` 是全服的全局计数。
@@ -529,15 +530,21 @@ pub(crate) struct Region {
     /// `PhantomSpawner.nextTick`: the custom spawner's countdown, kept across ticks.
     pub(crate) phantom_spawner: mc_bamboo_blocks::entity::mob::phantom_spawner::PhantomSpawner,
     /// `WanderingTraderSpawner` 的内存状态：`tickDelay` 和随机源内部种子。
-    /// 存档的两个字段在 `GlobalView::wandering_trader_data` 里，全服一份。
+    /// 存档的两个字段在 `GlobalView::wandering_trader_data` 里，全服一份。多岛时计时在
+    /// 主控上，这里只有随机源还在用（找落点）。
     ///
     /// `WanderingTraderSpawner`'s in-memory state: `tickDelay` and the RNG's
-    /// internal seed; the two saved fields are the global snapshot.
+    /// internal seed; the two saved fields are the global snapshot. With several islands
+    /// the timer is on the master and only the RNG is still used here, to find a spot.
     pub(crate) wandering_trader_spawner: WanderingTraderSpawnerState,
     /// `CatSpawner.nextTick`：村庄刷猫的倒数，不存档。
     ///
     /// `CatSpawner.nextTick`: the village cat countdown; not saved.
     pub(crate) cat_spawner: mc_bamboo_blocks::entity::mob::village_spawners::CatSpawner,
+    /// 做过的最后一份主控刷怪计划，见 [`crate::village_spawn::begin`]。
+    ///
+    /// The last spawn plan of the master carried out, see [`crate::village_spawn::begin`].
+    pub(crate) spawn_plan_done: u64,
     /// `VillageSiege` 的全部内存状态，不存档。
     ///
     /// All of `VillageSiege`'s in-memory state; not saved.
@@ -817,6 +824,7 @@ impl Region {
             sleep: crate::sleep::SleepTally::default(),
             phantom_spawner: Default::default(),
             wandering_trader_spawner: WanderingTraderSpawnerState::default(),
+            spawn_plan_done: 0,
             cat_spawner: Default::default(),
             village_siege: Default::default(),
         }

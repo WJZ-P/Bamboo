@@ -3190,8 +3190,24 @@ impl World {
             let rules = self.master.global.rules().block_snapshot();
             let clock = self.master.global.clock().total_ticks;
             let bright = self.master.global.sky_darken_of(DimId::Overworld) < 4;
-            if let Some(schedule) = &mut self.master.global.spawners {
-                schedule.advance(&self.islands, rules, clock, bright);
+            let global = &mut self.master.global;
+            let switches = crate::village_spawn::Switches {
+                patrols: global
+                    .rules()
+                    .bool(mc_bamboo_data::gamerules::SPAWN_PATROLS),
+                traders: global
+                    .rules()
+                    .bool(mc_bamboo_data::gamerules::SPAWN_WANDERING_TRADERS),
+            };
+            if let Some(schedule) = &mut global.spawners {
+                schedule.advance(
+                    &self.islands,
+                    rules,
+                    clock,
+                    bright,
+                    switches,
+                    &mut global.wandering_trader_data,
+                );
             }
         }
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
@@ -6345,6 +6361,7 @@ pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalP
     // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
     // `CatSpawner`, `VillageSiege`, `WanderingTraderSpawner`, all after the random
     // ticks and before block events and entities.
+    crate::village_spawn::begin(region);
     crate::phantom_spawn::tick(region);
     crate::patrol_spawn::tick(region);
     crate::village_spawn::tick(region);

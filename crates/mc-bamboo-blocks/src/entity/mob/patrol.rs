@@ -15,6 +15,7 @@ use super::{MobType, natural, pillager, raider, spawn};
 use crate::{
     World,
     entity::{Entity, ctx::BlockView},
+    random::LegacyRandom,
 };
 
 /// `PatrolSpawner.nextTick`，开局是 0（第一刻就重排计时）。
@@ -68,22 +69,7 @@ pub const EARLY_GAME_END: i64 = 120000;
 /// [`crate::Level::can_pillager_patrol_spawn`] and
 /// [`crate::Level::patrol_chunks_loaded`].
 pub fn tick(world: &mut World, spawner: &mut PatrolSpawner, facts: PatrolFacts) {
-    if !facts.spawn_enemies || !facts.spawn_patrols {
-        return;
-    }
-    spawner.next_tick -= 1;
-    if spawner.next_tick > 0 {
-        return;
-    }
-    // `world.random()` 返回带内部可变性的 `&LegacyRandom`，但它是绑在 `&World` 上的；
-    // 每次取数现取现用，免得这个不可变借用跨过下面 `spawn_member(&mut world)`。
-    // `world.random()` returns a `&LegacyRandom` tied to `&World`; fetch it per draw
-    // so no immutable borrow survives into `spawn_member(&mut world)` below.
-    spawner.next_tick += 12000 + world.random().next_int(1200);
-    if !world.level().is_bright_outside() {
-        return;
-    }
-    if world.random().next_int(5) != 0 {
+    if !spawner.advance(world.random(), facts, || world.level().is_bright_outside()) {
         return;
     }
     // `level.players()`：全部玩家都算进 playerCount，旁观者被选中后跳过。
@@ -98,6 +84,37 @@ pub fn tick(world: &mut World, spawner: &mut PatrolSpawner, facts: PatrolFacts) 
     }
     let index = world.random().next_int(players.len() as i32) as usize;
     let (_, position, spectator) = *players.select_nth_unstable_by_key(index, |p| p.0).1;
+    try_spawn(world, position, spectator);
+}
+
+impl PatrolSpawner {
+    /// `tick` 里选玩家之前的那一段：倒数、重排计时、要求白天、抽 `nextInt(5)`。返回这一刻
+    /// 要不要挑一名玩家试着刷一队。
+    ///
+    /// The part of `tick` before a player is picked: count down, re-arm the timer, require
+    /// daylight and draw `nextInt(5)`. Returns whether to pick a player and try a patrol now.
+    pub fn advance(
+        &mut self,
+        random: &LegacyRandom,
+        facts: PatrolFacts,
+        bright: impl FnOnce() -> bool,
+    ) -> bool {
+        if !facts.spawn_enemies || !facts.spawn_patrols {
+            return false;
+        }
+        self.next_tick -= 1;
+        if self.next_tick > 0 {
+            return false;
+        }
+        self.next_tick += 12000 + random.next_int(1200);
+        bright() && random.next_int(5) == 0
+    }
+}
+
+/// `tick` 选中一名玩家之后的那一段：在他 24–47 格外刷一队。
+///
+/// The part of `tick` after a player is picked: a patrol 24–47 blocks from them.
+pub fn try_spawn(world: &mut World, position: Vec3, spectator: bool) {
     if spectator {
         return;
     }

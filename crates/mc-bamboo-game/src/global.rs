@@ -969,6 +969,14 @@ impl Global {
         self.wandering_trader_data = data;
     }
 
+    /// `WanderingTraderSpawner.tick`：刷出来以后概率回到 25。
+    ///
+    /// `WanderingTraderSpawner.tick`: the chance goes back to 25 after a spawn.
+    pub(crate) fn wandering_trader_spawned(&mut self) {
+        self.wandering_trader_data.spawn_chance =
+            mc_bamboo_blocks::entity::mob::wandering_trader_spawner::MIN_SPAWN_CHANCE;
+    }
+
     /// 权威的世界设置，可写。
     ///
     /// The authoritative world settings, writable.

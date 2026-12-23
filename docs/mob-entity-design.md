@@ -2564,11 +2564,11 @@ main 的结构取并集：`README.md` 的已建模生物清单合到牛/猪/羊/
   `PatrollingMonster.checkPatrollingMonsterSpawnRules`（方块光 ≤ 8、脚下是有效生成方块、
   `PathfinderMob.checkSpawnRules`），最后 `setPos` + `finalizeSpawn(PATROL)`。
 - 接入：`game/src/patrol_spawn.rs` 在随机刻之后调用（官方 `tickChunks` 末尾的
-  `tickCustomSpawners`）。`PatrolSpawner` 每岛一份，拆岛时两边各带一份计时器副本，合并时保留
-  吸收方的。
+  `tickCustomSpawners`）。单岛时 `PatrolSpawner` 在岛上；多岛时整个主世界一份，
+  在主控的 `village_spawn::Schedule` 上倒数并抽玩家，岛只负责落点和生成。
 - 位置门槛由 `Level` 的两个钩子给：`can_pillager_patrol_spawn`（主世界时钟 ≥ 120000 且群系不是
   蘑菇岛）和 `patrol_chunks_loaded`（`hasChunksAt` 的四个角区块都已加载）。
-- **村庄检测跳过**：村庄 / POI 已接入，但 `PatrolSpawner` 这条 `isCloseToVillage` 仍按任务要求不判（对拍夹具没有村庄数据）。
+- **村庄检测**：抽中的玩家离村庄不超过两段时跳过（`isCloseToVillage(pos, 2)`）。
 - **阵营**：`spawn_monsters` 与 `spawn_patrols` 都为真才跑；任一为假时整段不取随机数、计时器不动。
 
 ### 12.4 结构刷怪覆盖
@@ -2605,8 +2605,8 @@ main 的结构取并集：`README.md` 的已建模生物清单合到牛/猪/羊/
   两个覆盖盒重叠时返回哪一个可能不同，目前没有任何两个结构的覆盖盒会重叠。
 - **结构查询开销**：每次自然刷怪位置都会问一次引用（线程本地缓存命中后是一次 `BTreeMap` 查找）；
   第一次问某个区块要重算 17×17 起点。缓存按 (种子, 设置) 分线程。
-- **巡逻队的玩家顺序**：`Level::for_each_player` 按玩家 ID（`BTreeMap`）遍历，官方按加入顺序的
-  `List`；`nextInt(playerCount)` 选中的人可能不同。夹具只有一名玩家，未覆盖多玩家。
+- **巡逻队的玩家顺序**：单岛按加入顺序抽，和官方的 `List` 一致（场景 `patrol_day_multiplayer`）；
+  多岛时主控按玩家编号排好再抽，编号按加入顺序发。
 - **实体随机源**：掠夺者构造时 `LivingEntity` 用不带种子的随机源抽初始朝向，`findPatrolTarget`
   也用它；对拍里这两项不可比（Java 夹具把朝向记 0，巡逻目标只比是否非空），位置 / 装备 /
   状态 / 队长 / 世界随机源全部逐位一致。正式世界里 `PatrolSpawner` 生成成员时

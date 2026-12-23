@@ -3,16 +3,19 @@
 //! 官方把 `WanderingTraderSpawner` 登记在主世界的 `customSpawners` 里，排在
 //! `CatSpawner` / `VillageSiege`（见 [`crate::village_spawn`]）之后，位置在随机刻之后、
 //! 方块事件和实体之前。
-//! `SPAWN_WANDERING_TRADERS` 由方块层再查一次；每 1200 刻改一次的存档计时
-//! 通过 [`GlobalPort`](crate::global_port::GlobalPort) 交给主控，写进
-//! `data/minecraft/wandering_trader.dat`。
+//! 单岛时计时在岛上，每 1200 刻改一次的存档计时通过
+//! [`GlobalPort`](crate::global_port::GlobalPort) 交给主控，写进
+//! `data/minecraft/wandering_trader.dat`；多岛时计时在主控的
+//! [`Schedule`](crate::village_spawn::Schedule) 上，岛只负责落点和生成。
 //!
 //! The island tick for the vanilla `WanderingTraderSpawner` (part of
 //! `ServerLevel.tickCustomSpawners`). Vanilla registers it after the cat and
 //! village-siege spawners (see [`crate::village_spawn`]), after random ticks and
-//! before block events and entities. The saved
-//! timer, changed every 1200 ticks, goes through `GlobalPort` to the master
-//! for `data/minecraft/wandering_trader.dat`.
+//! before block events and entities. With one island the timer lives on it and the
+//! saved part, changed every 1200 ticks, goes through `GlobalPort` to the master
+//! for `data/minecraft/wandering_trader.dat`; with several it lives on the master's
+//! [`Schedule`](crate::village_spawn::Schedule) and an island only finds the spot
+//! and spawns.
 
 use mc_bamboo_blocks::{
     World,
@@ -48,8 +51,40 @@ pub(crate) fn tick(region: &mut Region, port: &mut GlobalPort<'_>) {
     if !crate::village_spawn::has_custom_spawners(region) {
         return;
     }
-    let enabled = region.global.rules.bool(SPAWN_WANDERING_TRADERS);
     let state = region.wandering_trader_spawner;
+    if let Some(plan) = region.global.spawn_plan {
+        // 多岛时倒数和概率都在主控上，这里只在选中的玩家身边找落点。
+        // With several islands the countdown and the chance are on the master; this only
+        // looks for a spot near the picked player.
+        let Some(position) = plan
+            .trader
+            .and_then(|id| region.players.get(&id))
+            .filter(|player| !player.health.is_dead_or_dying())
+            .map(|player| player.position())
+        else {
+            return;
+        };
+        let mut spawner = WanderingTraderSpawner {
+            random: mc_bamboo_blocks::random::LegacyRandom::from_raw_seed(state.random_seed),
+            ..Default::default()
+        };
+        let (spawned, effects) = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            let spawned = spawner.spawn_near(&mut world, position);
+            (spawned, world.into_effects())
+        };
+        region.wandering_trader_spawner.random_seed = spawner.random.seed();
+        if spawned {
+            port.submit(region, GlobalEffect::WanderingTraderSpawned);
+        }
+        crate::interaction::send_effects(region, None, &effects);
+        return;
+    }
+    // 官方只有在 `SPAWN_MOBS` 为真时才调 `tickCustomSpawners`。
+    // Vanilla calls `tickCustomSpawners` only with `SPAWN_MOBS` on.
+    let enabled =
+        region.global.block_rules.spawn_mobs && region.global.rules.bool(SPAWN_WANDERING_TRADERS);
     // 只有尝试生成的那一刻才需要按进服顺序准备存活玩家。
     // Only a spawn attempt needs living players in level insertion order.
     let players = if enabled
@@ -90,6 +125,18 @@ mod tests {
     use crate::{inbound::PlayerId, player::Player};
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
     use uuid::Uuid;
+
+    #[test]
+    fn no_trader_countdown_while_mob_spawning_is_off() {
+        let mut region = Region::new(10, 20, false);
+        for (spawn_mobs, moved) in [(false, 0), (true, 1)] {
+            region.global.block_rules.spawn_mobs = spawn_mobs;
+            let before = region.wandering_trader_spawner.tick_delay;
+            let mut effects = Vec::new();
+            tick(&mut region, &mut GlobalPort::Queued(&mut effects));
+            assert_eq!(before - region.wandering_trader_spawner.tick_delay, moved);
+        }
+    }
 
     #[test]
     fn trader_samples_players_in_join_order_including_spectators() {

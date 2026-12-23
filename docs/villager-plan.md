@@ -1117,7 +1117,7 @@ meeting + beehive + lightning_rod，跨 3 个高度段 / 多个区块，含拆�
 | `MerchantOffers.CODEC` / `STREAM_CODEC` | `mc-bamboo-nbt`、`protocol/packet/play/menu.rs`、`mc-bamboo-protocol/src/item.rs::ItemStack` | 新结构 + 编解码；`ItemCost` / `ItemStackTemplate` 要接现有组件系统 |
 | `OpenScreen` / `MERCHANT_OFFERS` / `SELECT_TRADE` | `protocol/packet/play/menu.rs:15`、`generated/packets.rs:121,266`、`protocol/packet/play/request.rs::decode`、`game/menu.rs` | 两个新包 + 一个请求分支 + `Menu::Target` 的实体变体（现有 `Target` 只有 `BlockPos`） |
 | `Region.menus` | `game/region.rs:249`、`game/region/column.rs`（拆合时菜单跟着玩家） | 交易菜单指向实体而不是方块，拆岛时要按「玩家和他附近的区块总是一起搬」的既有不变量处理；实体 ID 在两个岛间由共享分配器保证唯一（`island-implementation-plan.md` §1 第 14 条） |
-| `customSpawners` 顺序 | `game/world.rs:3447-3448`、`game/patrol_spawn.rs` | 幻翼 / 巡逻队之后按顺序加猫、围攻占位、流浪商人；**每岛一份计时器**是既有约定，与官方「每维度一份」有已知差异（`patrol_spawner` 注释已写明），要一并记录 |
+| `customSpawners` 顺序 | `game/world.rs:3447-3448`、`game/patrol_spawn.rs` | 幻翼 / 巡逻队之后按顺序加猫、围攻占位、流浪商人；计时器整个主世界一份，多岛时放在主控上（见 11） |
 | `WanderingTraderData` | `game/world_state.rs`、`storage/world_dir.rs::saved_data` | `data/minecraft/wandering_trader.dat`，照 `world_border.dat` / `chunk_tickets.dat` 的路径规则 |
 | `Mob.convertTo` / `ConversionTracker` | `mob/conversion.rs` | 复用 `SINGLE` 分支；补 `CONVERSION` / `MOB_SUMMONED` / `BREEDING` / `EVENT` 四种 `EntitySpawnReason`（`mob/spawn.rs` 现在只有 4 种） |
 | `StructureTemplate.placeEntities` | `worldgen/structure/jigsaw/place.rs:201` 的 `place_entities` / `PlacedEntity`、`worldgen/structure/place_step.rs:668`、`game/worldgen.rs::GeneratedChunk` | 产出已有，缺「`PlacedBlocks.entities` → `GeneratedChunk.entities` → `Region.entities`」管线 |
@@ -1185,6 +1185,8 @@ meeting + beehive + lightning_rod，跨 3 个高度段 / 多个区块，含拆�
     与官方「每主世界一份」不同。猫 / 流浪商人也照此做时，
     多岛下的生成频率会随岛数翻倍；要么沿用并标注，要么把计时器放到
     `Global` 用快照下发（改动更大）。建议先沿用既有约定并在文档里记。
+    2026-12-23 起五个刷怪器都改成后一种：多岛时计时在主控的
+    `village_spawn::Schedule` 上，整个主世界一份。
 12. **世界随机源取数顺序。** 新增刷怪器会插进 `run_island_simulation`
     的随机刻之后、幻翼 / 巡逻队附近，**改变后续所有 `level.random` 取数**。
     现有 `mob-oracle` 的 1841 例全量回归会立刻暴露；必须按顺序插入，

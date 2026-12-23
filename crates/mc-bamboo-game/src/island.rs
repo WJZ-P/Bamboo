@@ -1239,6 +1239,33 @@ impl Islands {
         ids
     }
 
+    /// 一个维度里满足 `keep` 的玩家，升序。不在主控手里的岛看不到玩家的状态，全部算上。
+    ///
+    /// The players of a dimension that satisfy `keep`, ascending. Those on islands that are
+    /// away cannot be looked at and all count.
+    pub(crate) fn players_in(
+        &self,
+        dim: DimId,
+        keep: impl Fn(&crate::player::Player) -> bool,
+    ) -> Vec<crate::inbound::PlayerId> {
+        let mut ids = Vec::new();
+        for (_, slot) in self.slots.range(ids_of(dim)) {
+            match slot.parked() {
+                Some(island) => {
+                    let players = island.region.players.values();
+                    ids.extend(
+                        players
+                            .filter(|player| keep(player))
+                            .map(|player| player.id),
+                    );
+                }
+                None => ids.extend_from_slice(&slot.away_players),
+            }
+        }
+        ids.sort_unstable();
+        ids
+    }
+
     /// 不在主控手里的岛 `id` 上的玩家。 / The players on island `id` while it is away.
     pub(crate) fn players_away_on(&self, id: RegionId) -> &[crate::inbound::PlayerId] {
         self.slots.get(&id).map_or(&[], |slot| &slot.away_players)
