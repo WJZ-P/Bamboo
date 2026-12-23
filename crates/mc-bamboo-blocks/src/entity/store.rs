@@ -3780,12 +3780,6 @@ impl EntityStore {
         self.ids.registered_uid(self.dimension, uuid).is_some()
     }
 
-    /// 命令借岛时判断本岛是否持有召唤树中已登记的成员。
-    /// Whether this island holds a registered member of the summon tree for command borrowing.
-    pub fn contains_summoned_uuid(&self, uuids: &HashSet<[u8; 16]>) -> bool {
-        uuids.iter().any(|uuid| self.uid_by_uuid(uuid).is_some())
-    }
-
     fn finish_read_anger(row: &mut EntityRow) {
         if matches!(&row.state.kind, KindState::Mob(mob) if mob.anger_read.is_some()) {
             let mut entity = row.clone().into_entity();

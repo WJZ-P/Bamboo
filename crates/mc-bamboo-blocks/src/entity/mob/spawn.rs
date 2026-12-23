@@ -532,15 +532,14 @@ fn prepare_tree(
         }
         built.push((entity, fresh));
     }
-    if !identities.is_empty()
-        && (world
-            .level()
-            .entities_table()
-            .contains_summoned_uuid(&identities)
-            || world
-                .player_views()
-                .iter()
-                .any(|p| p.uuid.is_some_and(|uuid| identities.contains(&uuid))))
+    // 官方 `tryAddFreshEntityWithPassengers` 先问整个维度（`knownUuids`）再加，别的岛上的也算。
+    // Vanilla `tryAddFreshEntityWithPassengers` asks the whole dimension (`knownUuids`) before
+    // adding anything, so entities on other islands count too.
+    if identities.iter().any(|uuid| world.has_mob_uuid(uuid))
+        || world
+            .player_views()
+            .iter()
+            .any(|p| p.uuid.is_some_and(|uuid| identities.contains(&uuid)))
     {
         return Err(SummonError::DuplicateUuid);
     }
