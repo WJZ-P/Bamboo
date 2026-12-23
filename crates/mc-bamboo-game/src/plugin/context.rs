@@ -1126,15 +1126,22 @@ impl Context for Call<'_, '_> {
         }
         let value = mc_bamboo_core::Vec3::new(value.x, value.y, value.z);
         if self.owned_region(entity).is_ok() {
-            // 和官方推人走同一条路：速度事件能拒绝，追踪器下一次同步时发给他自己和旁人。
-            // The official push path: the velocity event may veto, and the tracker sends the
-            // motion to the player and to onlookers.
+            // 和官方推人走同一条路，速度事件能拒绝。玩家自己的移动由客户端算，要像官方受击那样
+            // （`hurtMarked`）标上，追踪器才把速度也发给他自己。
+            // The official push path, which the velocity event may veto. A player's own movement
+            // is computed by the client, so mark it as an official hit does (`hurtMarked`) for the
+            // tracker to send the motion to that player too.
             let (r, id) = self.owned_region(entity)?;
             let now = combat::live_player(r, id)?.motion.delta;
             let push = value.add(mc_bamboo_core::Vec3::new(-now.x, -now.y, -now.z));
-            return crate::player_hurt::push_player(&mut r.hurt_parts(), id, push)
-                .map(|_| ())
-                .ok_or(Status::REFUSED);
+            crate::player_hurt::push_player(&mut r.hurt_parts(), id, push)
+                .ok_or(Status::REFUSED)?;
+            r.players
+                .get_mut(&id)
+                .ok_or(Status::NOT_OWNED)?
+                .sync
+                .sync_velocity = true;
+            return Ok(());
         }
         self.mutate_entity(entity, |e| {
             e.set_velocity(value);

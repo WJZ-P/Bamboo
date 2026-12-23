@@ -142,6 +142,16 @@ mod entity_services {
                 CALLS.lock().unwrap().push((4, COUNT.get(api)?));
                 return Ok(());
             }
+            if args.trim() == "dash" {
+                let dash = abi::Velocity {
+                    x: 1.5,
+                    y: 0.4,
+                    z: 0.0,
+                };
+                api.set_entity_velocity(p, dash)?;
+                assert_eq!(api.entity_velocity(p)?, dash);
+                return Ok(());
+            }
             if args.trim() == "morph" {
                 let slime = api.spawn_entity(SLIME, pos)?;
                 api.set_entity_type(slime, MAGMA_CUBE)?;
@@ -270,6 +280,18 @@ mod entity_services {
                 seen.position,
             );
             assert_ne!(actual, &slime.kind.mob().unwrap().attributes);
+            // 玩家的移动由客户端算，速度得发给他本人才动得起来。
+            // A player's client computes the movement, so the motion must reach that player.
+            guest.take_frames();
+            h.request(&guest, PlayRequest::unsigned_command("entities dash"));
+            h.tick();
+            h.tick();
+            let pushed = guest.take_frames().into_iter().any(|frame| {
+                frame.id == mc_bamboo_data::packets::play::clientbound::SET_ENTITY_MOTION
+                    && mc_bamboo_protocol::codec::Reader::new(&frame.body).varint()
+                        == Ok(guest.id.0)
+            });
+            assert!(pushed, "the pushed player was not told");
             let mut row = h
                 .world
                 .islands
