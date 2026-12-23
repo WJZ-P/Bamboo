@@ -1353,10 +1353,21 @@ impl Islands {
     /// boundary only, with every island parked.
     pub(crate) fn ensure(&mut self, id: RegionId, origin: SectionPos) -> &mut Island {
         if !self.slots.contains_key(&id) {
+            // 一轮光照算到一半的岛不能拆：先找别的岛，都这样就把这座的算完。
+            // An island in the middle of a light round cannot be split: take another one, or finish
+            // the light here when none is ready.
             let template = self.template().expect("建空岛要有一个停放着的岛当模板");
+            let ready = |id: &RegionId| self.slots[id].region.chunks.ready_to_split();
+            let template = std::iter::once(template)
+                .chain(self.parked_ids())
+                .find(ready)
+                .unwrap_or(template);
             let time = self.slots[&template].region.global.time.0;
             let salt = self.derivation_salt(origin, time);
             let home = &mut **self.slots.get_mut(&template).expect("模板在表里");
+            if !home.region.chunks.ready_to_split() {
+                home.region.chunks.finish_light_updates();
+            }
             let random = home
                 .region
                 .derive_island_random(home.region.global.seed ^ salt, origin);
