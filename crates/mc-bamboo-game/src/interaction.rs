@@ -13,6 +13,7 @@ pub(crate) use mining::tick_mining;
 
 use std::{collections::BTreeSet, mem};
 
+use mc_bamboo_blocks::block_hooks::{Blame, Cause, Who};
 use mc_bamboo_blocks::{
     Actor, BlockHit, BlockState, Effect, ExplosionStyle, InteractionResult, LevelSideState,
     Observation, Trigger,
@@ -94,6 +95,8 @@ pub(crate) struct BlockChanges {
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
     /// 群系改过、刻末要重发的区块。 / Chunks whose biomes changed and go out again this tick.
     pub(crate) biomes: std::collections::BTreeSet<ChunkPos>,
+    /// 插件要的变化记录，没人要就没有。 / The record plugins asked for, absent when nobody did.
+    pub(crate) log: Option<Box<crate::plugin::block_log::Log>>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -860,6 +863,10 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
     // tick; ticks scheduled earlier are first recorded as ordinary changes.
     note_tick_changes(region);
     region.dirty.set_growing(true);
+    let outer = region.block_changes.blame(Blame {
+        cause: Cause::Growth,
+        actor: Who::Nobody,
+    });
     // 整个阶段只建一个方块世界，效果攒到阶段末尾一起发（计划刻阶段同样如此）：
     // 每个区块各建一次 `RegionLevel` / `World` 是这一段的大头固定开销。取数顺序不变。
     // One block world for the whole phase, effects sent once at its end (like
@@ -880,6 +887,7 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::tick_chunks(&mut level, ticks, &chunks, speed);
     send_effects(region, None, &outcome.effects);
+    region.block_changes.blame(outer);
     note_tick_changes(region);
     region.dirty.set_growing(false);
 }

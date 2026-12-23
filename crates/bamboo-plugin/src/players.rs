@@ -177,18 +177,21 @@ impl Api {
         result(unsafe { f(player, optional(&at), forced.into()) })
     }
     /// 打开不在线的人的存档。`on_task` 的第一个参数是存档句柄，配 [`DataTarget::player_file`] 用；
-    /// 他在线时回调在他的岛上。用完要 [`Self::close_player`]。
+    /// 他在线时回调在他的岛上。没来过进 `on_retired`，已经有插件开着是
+    /// `BUSY`。用完要 [`Self::close_player`]。
     ///
     /// Open the save of someone offline. The first argument of `on_task` is the save's handle for
-    /// [`DataTarget::player_file`]; when online the callback runs on their island. Finish with
-    /// [`Self::close_player`].
+    /// [`DataTarget::player_file`]; when online the callback runs on their island. Ends in
+    /// `on_retired` for someone who never played, and `BUSY` means a plugin has the save open.
+    /// Finish with [`Self::close_player`].
     pub fn open_player(self, uuid: Uuid, user: u64) -> Result<(), Status> {
         let f = self.0.open_player.ok_or(Status::TOO_OLD)?;
         let task = self.task(user);
         result(unsafe { f(uuid, user, task.call, task.retired) })
     }
-    /// 关掉 [`Self::open_player`] 打开的存档，`save` 时写回去。
-    /// Close a save from [`Self::open_player`], writing it when `save`.
+    /// 关掉 [`Self::open_player`] 打开的存档，`save` 时写回去，否则丢掉改动。他已经进服就丢不掉了。
+    /// Close a save from [`Self::open_player`], writing it when `save` and dropping the changes
+    /// otherwise, which is too late once they have joined.
     pub fn close_player(self, data: Handle, save: bool) -> Result<(), Status> {
         let f = self.0.close_player.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(data, save.into()) })

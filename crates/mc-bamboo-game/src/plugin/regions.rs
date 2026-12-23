@@ -12,7 +12,7 @@
 //! by cell, players crossing regions, island subscription bits that follow the regions, what each
 //! plugin holds and saves, and what any thread may ask. The master's half is in
 //! `world/plugin/regions.rs`.
-use super::{Access, Call, EntityBridge, IslandPlugins, Session, Status, dimension};
+use super::{Access, Call, EntityBridge, IslandPlugins, Session, Status, chunks, dimension};
 use crate::{
     gamerules::{Assignment, GameRuleSet},
     global_port::GlobalEffect,
@@ -68,6 +68,8 @@ pub(crate) enum Request {
     Unwatch(Handle),
     Wait(Wait),
     Together(Together),
+    Read(chunks::Read),
+    Discard(chunks::Regenerate),
 }
 
 /// 各岛和主控都有的几样，从自己手里的快照读。 / Facts every context has in its own snapshot.
@@ -118,10 +120,10 @@ impl Call<'_, '_> {
     }
 
     /// 主控的上下文经快照拿到它。 / The master's context reaches it through its snapshot.
-    fn session(&self) -> Result<&Session, Status> {
+    pub(super) fn session(&self) -> Result<&Arc<Session>, Status> {
         let session = match (self.local, &self.access) {
             (Some(local), _) => Some(local.session()),
-            (None, Access::Global(snapshot)) => snapshot.session.as_deref(),
+            (None, Access::Global(snapshot)) => snapshot.session.as_ref(),
             _ => None,
         };
         session.ok_or_else(|| fail!(UNAVAILABLE, "this callback cannot reach the server"))
@@ -170,7 +172,7 @@ impl Call<'_, '_> {
 }
 
 /// 这个维度，没有就是 `NOT_FOUND`。 / The dimension, or `NOT_FOUND`.
-fn known(dim: Handle) -> Result<DimId, Status> {
+pub(super) fn known(dim: Handle) -> Result<DimId, Status> {
     dimension(dim).map_err(|_| fail!(NOT_FOUND, "there is no dimension {dim}"))
 }
 

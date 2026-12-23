@@ -9,6 +9,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
 use mc_bamboo_core::{BlockPos, DimId};
@@ -16,6 +17,7 @@ use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
+use crate::plugin::block_log::COMMAND;
 use crate::{
     command::{
         blocks::{block_position, loaded, required_block_pos, update_neighbours},
@@ -323,6 +325,10 @@ fn with_sides<R>(
     id: PlayerId,
     work: impl for<'a, 'w, 't> FnOnce(Side<'a, 'w, 't>, Option<Side<'a, 'w, 't>>) -> R,
 ) -> R {
+    let outer = source.block_changes.blame(COMMAND);
+    let target_outer = target
+        .as_deref_mut()
+        .map(|r| r.block_changes.blame(COMMAND));
     let mut source_tables = Tables::take(source);
     let mut target_tables = target.as_deref_mut().map(Tables::take);
     let (result, source_effects, target_effects) = {
@@ -348,6 +354,10 @@ fn with_sides<R>(
         let target_effects = target_world.map(World::into_effects);
         (result, source_effects, target_effects)
     };
+    source.block_changes.blame(outer);
+    if let (Some(outer), Some(target)) = (target_outer, target.as_deref_mut()) {
+        target.block_changes.blame(outer);
+    }
     source_tables.put(source);
     if let (Some(tables), Some(target)) = (target_tables, target.as_deref_mut()) {
         tables.put(target);
@@ -579,7 +589,9 @@ fn clone_command(
                 let effects = {
                     let (mut level, ticks) = source.block_level();
                     let mut world = World::new(&mut level, ticks);
-                    clear_sources(&mut world, &plan.sources, style.strict);
+                    world.causing(Cause::Command, |world| {
+                        clear_sources(world, &plan.sources, style.strict);
+                    });
                     world.into_effects()
                 };
                 interaction::send_effects(source, Some(id), &effects);
@@ -600,9 +612,11 @@ fn clone_command(
                 let effects = {
                     let (mut level, ticks) = side.block_level();
                     let mut world = World::new(&mut level, ticks);
-                    for (pos, previous) in updates.iter().rev() {
-                        update_neighbours(&mut world, *pos, *previous);
-                    }
+                    world.causing(Cause::Command, |world| {
+                        for (pos, previous) in updates.iter().rev() {
+                            update_neighbours(world, *pos, *previous);
+                        }
+                    });
                     world.into_effects()
                 };
                 interaction::send_effects(side, Some(id), &effects);

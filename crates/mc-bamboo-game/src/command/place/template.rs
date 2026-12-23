@@ -2,6 +2,7 @@
 //!
 //! Template options and the live-level adapter for template blocks and entities.
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{
     World,
     archive::entity::read_entity_tree,
@@ -261,7 +262,9 @@ impl BlockAccess for LiveTemplate<'_> {
         let effects = {
             let (mut level, ticks) = self.region.block_level();
             let mut world = World::new(&mut level, ticks);
-            world.update_neighbors_at(BlockPos::new(x, y, z), block);
+            world.causing(Cause::Command, |world| {
+                world.update_neighbors_at(BlockPos::new(x, y, z), block);
+            });
             world.into_effects()
         };
         interaction::send_effects(self.region, Some(self.source), &effects);

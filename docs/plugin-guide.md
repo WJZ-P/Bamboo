@@ -18,8 +18,8 @@
 | 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [用 C 写](#用-c-写原生插件) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.4.0](../plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 341 个，另有补全、网络回复和自己的数据八个辅助导入 |
-| 事件 | 217 种，1.4 的 12 种正在分批接上 | 213 种，含登录、服务器列表、插件消息、窗口、区域和状态变化 |
+| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 加了 125 个 | 341 个，另有补全、网络回复和自己的数据八个辅助导入 |
+| 事件 | 217 种，1.4 加了 12 种 | 216 种，含登录、服务器列表、插件消息、窗口、区域和状态变化 |
 
 第一次开发建议从 Rust 入手。两套 SDK 都能处理计分板和游戏网络事件。对高频实体回调，可先按实际负载测量 CPU 和延迟。
 聊天过滤、入服提示和常规命令适合 WASM。用其他语言时按 `bamboo:plugin@1.4.0` 的 `base`
@@ -215,6 +215,10 @@ fn load(reg: &Registrar) -> Result<Config, Status> {
 | `Break` `UseBlock` `ContainerOpen` `WindowClose` `PlayerRespawn` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
 | `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `teleport` `place_structure` `when_loaded` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
 | `run_exclusive` `run_together` | 全世界 | `bamboo-world` |
+| `regenerate_chunk` | 全局 | `bamboo-world` |
+| `open_player` | 本岛或全局 | `bamboo-world` 或 `bamboo-island-*` |
+| `BlockChanges` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_chunk` | 都碰不到 | `bamboo-plugin-chunk-*` |
 | `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` `PlayerHurt` `PlayerDying` `PlayerExhaustionChange` `PlayerItemDamage` `PlayerItemBreak` `RegionCross` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
 | `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `EntityWaterChange` `EntityKnockback` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
 | `EntityDamaged` | 这个玩家或这个实体 | `bamboo-world` 或 `bamboo-island-*` |
@@ -227,7 +231,7 @@ fn load(reg: &Registrar) -> Result<Config, Status> {
 | `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
 | `on_suggestion` | 都碰不到 | 每个插件自己一条 |
 
-- `run_…`、`schedule`、`request_teleport`、`teleport`、`place_structure`、`when_loaded`、`restore_player` 指它们排的 `on_task`。
+- `run_…`、`schedule`、`request_teleport`、`teleport`、`place_structure`、`when_loaded`、`restore_player`、`regenerate_chunk`、`open_player` 指它们排的 `on_task`。
 - 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
 - 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。`run_together` 只合那几个人的岛，便宜得多，也只碰得到那几座。
 - 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。

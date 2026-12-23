@@ -1064,6 +1064,21 @@ impl PlayerSaves {
     }
 }
 
+/// 一个不在线的人最新的存档：还没写完的从内存里读，别的从盘上读。没有就是没来过。
+/// The latest save of someone offline: from memory while it is being written, from the disk
+/// otherwise. `None` for someone who never played.
+pub(crate) fn load_player_save(
+    root: &std::path::Path,
+    person: uuid::Uuid,
+    files: &PlayerFiles,
+) -> Option<Box<PlayerData>> {
+    let uuid = mc_bamboo_storage::world_dir::player_uuid_string(person.as_bytes());
+    let read = || {
+        mc_bamboo_storage::world_dir::read_player_data(&WorldDir::new(root), &uuid).map(Box::new)
+    };
+    files.unwritten_save(&uuid).or_else(read)
+}
+
 /// 玩家存档的原始 gzip 字节。
 #[cfg(test)]
 pub(crate) fn load_player_bytes(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<Vec<u8>> {

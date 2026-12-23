@@ -355,7 +355,7 @@ Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&
 
 ## 玩家与名单（1.4）
 
-> 还没接上的：`open_player`、`close_player`，现在返回 `UNAVAILABLE`。组件插件没有这两个。
+> 组件插件没有 `open_player`、`close_player`。
 
 标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。别的只能对自己这个岛上的人用，不在手里是 `NOT_OWNED`；只借到事件主体的回调里除了 `player_view` 都是 `UNAVAILABLE`，用 `run_on_player` 等一刻再做。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
@@ -379,8 +379,8 @@ Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&
 | `set_sees_hidden` | 设置能否看见隐身的人 | `api.set_sees_hidden(player, true)?` | 给管理员用，也按 UUID 记。不在线 `GONE`。 |
 | `set_name_tag` | 设置名牌前后缀、颜色和可见性 | `api.set_name_tag(player, None)?` | 传 `Some(NameTag {..})` 设置，`None` 撤掉自己这一层，人走了也撤。和计分板队伍合成一份，不动存档，规则见[名牌](plugin-api.md#名牌)。不在线 `GONE`。 |
 | `set_tab_order` | 设置列表里的次序 | `api.set_tab_order(player, 10)?` | 大的在前，缺省 0，几个插件都设过时后装载的算数，人走了就还原。不在线 `GONE`。 |
-| `open_player` | 打开离线玩家的存档 | `api.open_player(uuid, 1)?` | 读好以后在 `on_task` 里拿到存档句柄，用 `abi::DataTarget::player_file` 包起来读写背包和持久数据。人在线时改到他的岛上回调。没来过走 `on_retired`。 |
-| `close_player` | 关掉离线存档 | `api.close_player(data, true)?` | 第二项是要不要存盘。关掉以后句柄作废。 |
+| `open_player` | 打开离线玩家的存档 | `api.open_player(uuid, 1)?` | 读好以后在 `on_task` 里拿到存档句柄，用 `abi::DataTarget::player_file` 包起来用。人在线时改到他的岛上回调。没来过走 `on_retired`（`GONE`）。同一个人已经有插件开着 `BUSY`，自己同时开着的到了 256 份 `REFUSED`。能做什么、他中途进服怎样见[离线玩家的存档](plugin-api.md#离线玩家的存档14)。 |
+| `close_player` | 关掉离线存档 | `api.close_player(data, true)?` | 第二项是要不要存盘，`false` 丢掉这次改的；他已经进服的话改动已经交给他了，丢不掉。关掉以后句柄作废，再关 `NOT_FOUND`。 |
 
 ## 标题、侧栏和假画面（1.4）
 
@@ -502,7 +502,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 方块、结构和地图（1.4）
 
-> 还没接上的：`read_chunk`、`regenerate_chunk`、`watch_blocks`，现在返回 `UNAVAILABLE`，组件插件没有这几个。组件的 `write_area` 用 `None` 表示不动的格。
+> 组件插件没有 `read_chunk`、`regenerate_chunk`、`watch_blocks`。组件的 `write_area` 用 `None` 表示不动的格。
 
 `edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。这些写法都不发事件，和 `write_block` 一样。先后顺序、出错和各种场合的结果见[批量写方块和结构](plugin-api.md#批量写方块和结构14)。
 
@@ -524,9 +524,9 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 | `create_map` | 新建一张地图 | `api.create_map()?` | 返回地图编号，写进物品的 `minecraft:map_id` 组件。建出来就是锁着的，拿在手里不会画上地形。 |
 | `paint_map` | 画地图 | `api.paint_map(map, MapRect::ALL, &colors)?` | 颜色是官方 0–247 调色板，一个像素一字节。所有拿着这张图的人都看得到，也存盘。同一刻画几次合成一次发。没有这张图 `NOT_FOUND`。 |
 | `send_map` | 只给一个人看的地图画面 | `api.send_map(player, map, MapRect::ALL, &colors)?` | 不存盘，别人看不到。不用持有这个人，已经不在线 `GONE`。真的地图以后变了，变的那块会盖回去。 |
-| `read_chunk` | 在后台线程读一块区块 | `api.read_chunk(dim, 0, 0, abi::READ_FROM_DISK, 1)?` | 副本交给 `Plugin::on_chunk`，不占岛的时间。没加载时要加 `READ_FROM_DISK`，盘上也没有要再加 `READ_GENERATE`，否则收到 `None`。每个插件同时最多等 256 块。 |
-| `regenerate_chunk` | 丢掉一块，下次重新生成 | `api.regenerate_chunk(dim, 0, 0, 1)?` | 丢掉以后 `on_task`，有人看着或有票持着进 `on_retired`。 |
-| `watch_blocks` | 要哪些原因的方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_EXPLOSION)?` | 只在 `on_load`。登记以后 `BlockChanges` 才会来，没人要的原因不记。 |
+| `read_chunk` | 在后台线程读一块区块 | `api.read_chunk(dim, 0, 0, abi::READ_FROM_DISK, 1)?` | 副本交给 `Plugin::on_chunk`，不占岛的时间。没加载时要加 `READ_FROM_DISK`，盘上也没有要再加 `READ_GENERATE`，否则收到 `None`。每个插件同时最多等 256 块，超了 `REFUSED`。副本是哪一刻的、坏区块怎样见[读一块、重新生成一块](plugin-api.md#读一块重新生成一块14)。 |
+| `regenerate_chunk` | 丢掉一块，下次重新生成 | `api.regenerate_chunk(dim, 0, 0, 1)?` | 丢掉以后 `on_task`，箱子和实体一起没了。有人看着、有票持着、在出生点保护里进 `on_retired`（`REFUSED`），世界原样不动。 |
+| `watch_blocks` | 要哪些原因的方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_EXPLOSION)?` | 只在 `on_load`，说几次就加在一起。另外照常用 `monitor` 或 `listen_in` 登记 `BLOCK_CHANGES`。没人要的原因不记。 |
 
 ## 维度、区域和区块票（1.4）
 
@@ -698,7 +698,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 - `TOO_OLD`：宿主没有这个函数。1.3 以前的函数在 C 插件给的缓冲不够大时也是它，需要的长度写在长度参数里。
 - `TOO_SMALL`：只有 1.4 的函数会返回，缓冲不够大，需要的长度同样写回。这两种 Rust SDK 都会自己加大缓冲再读。
 
-表里的 `UNAVAILABLE` 除非另有说明，都是「当前这种回调碰不到它」，见[在哪条线程上](plugin-guide.md#你的代码会在哪条线程上跑)。1.4 里还没接上的函数一律返回它，哪些没接上写在各节的开头，表里写的是接好以后的样子。做完才回头叫你的函数（返回以后进 `on_task` 或 `on_retired`）还会因为等着的太多返回 `REFUSED`，和 `run_global` 一样。失败的函数名和原因写在日志的 `last_failed_call` 里。这几张表由测试 `statuses` 拿随机参数在各种回调里核对。
+表里的 `UNAVAILABLE` 除非另有说明，都是「当前这种回调碰不到它」，见[在哪条线程上](plugin-guide.md#你的代码会在哪条线程上跑)。做完才回头叫你的函数（返回以后进 `on_task` 或 `on_retired`）还会因为等着的太多返回 `REFUSED`，和 `run_global` 一样。失败的函数名和原因写在日志的 `last_failed_call` 里。目标是 `open_player` 的存档时，还可能是 `NOT_FOUND`（已经关了）、`GONE`（他进服以后又走了）、`BUSY`（他这一刻正在进服）。这几张表由测试 `statuses` 拿随机参数在各种回调里核对。
 
 #### 登记与日志
 
@@ -852,12 +852,12 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `effects` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：不是生物，或已经死了 |
 | `set_held_slot` `set_player_spawn` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：被监听器拒绝 |
 | `respawn` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：人没死 |
-| `capture_player` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：死着的人、有物品编不出来，或超过 100 MiB |
-| `restore_player` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` `TOO_OLD` | `REFUSED`：死着的人，或换模式被监听器拒绝。`TOO_OLD`：数据比服务端新 |
+| `capture_player` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：传的存档句柄已经关了。`REFUSED`：死着的人、有物品编不出来，或超过 100 MiB |
+| `restore_player` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` `TOO_OLD` | `NOT_FOUND` 同上。`REFUSED`：死着的人，或换模式被监听器拒绝。`TOO_OLD`：数据比服务端新 |
 | `player_spawn` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没设过 |
 | `set_hidden` `set_sees_hidden` `set_name_tag` `set_tab_order` | `GONE` | `GONE`：已经不在线 |
-| `open_player` | `REFUSED` | 没来过走 `on_retired` |
-| `close_player` | `NOT_FOUND` `REFUSED` | `NOT_FOUND`：不是自己打开的，或已经关了。`REFUSED`：存不进去 |
+| `open_player` | `BUSY` `REFUSED` | `BUSY`：这个人已经有插件开着。`REFUSED`：自己开着的太多。没来过走 `on_retired` |
+| `close_player` | `NOT_FOUND` | `NOT_FOUND`：不是自己打开的，或已经关了 |
 | `title_json` `clear_title` `action_bar_json` `kick_json` `set_sidebar` `show_experience` `send_resource_pack` `remove_resource_pack` | `GONE` | `GONE`：已经不在线。在别的岛由宿主转交，不算错误 |
 | `show_blocks` | `GONE` `NOT_OWNED` `REFUSED` | `GONE` 同上。`NOT_OWNED`：没有这个维度。`REFUSED`：他看到的假方块太多了 |
 | `particles_at` `sound_at` | `NOT_OWNED` | `NOT_OWNED`：没有这个维度 |
@@ -904,7 +904,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `place_structure` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND` 同上。`NOT_OWNED`：`PLACE_NOW` 时有一列不在手里 |
 | `create_map` | `UNAVAILABLE` `REFUSED` | `REFUSED`：编号用完了 |
 | `paint_map` `send_map` | `NOT_FOUND` `UNAVAILABLE` `GONE` | `NOT_FOUND`：没有这张图。`GONE`：`send_map` 的人已经不在线 |
-| `read_chunk` `regenerate_chunk` | `NOT_FOUND` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有这个维度。`REFUSED`：等着的太多 |
+| `read_chunk` `regenerate_chunk` | `NOT_FOUND` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有这个维度。`REFUSED`：`read_chunk` 等着的太多 |
 | `watch_blocks` | — | 只能在 `on_load` 里调，别处是 `NO_CONTEXT` |
 
 #### 维度、区域和区块票（1.4）

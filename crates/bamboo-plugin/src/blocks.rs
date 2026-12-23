@@ -347,10 +347,11 @@ impl Api {
 
 impl Api {
     /// 在后台线程上读一块，从 `on_chunk` 拿到副本，不占岛的时间。`flags` 是 `READ_*`；每个插件同时
-    /// 最多 256 块。
+    /// 最多 256 块。这一块在手里时抄的是调用那一刻的。
     ///
     /// Read a chunk on a background thread and receive a copy in `on_chunk` without using island
-    /// time. `flags` holds `READ_*`; at most 256 per plugin at once.
+    /// time. `flags` holds `READ_*`; at most 256 per plugin at once. When the chunk is at hand the
+    /// copy is of the moment of the call.
     pub fn read_chunk(
         self,
         dim: Handle,
@@ -362,8 +363,12 @@ impl Api {
         let f = self.0.read_chunk.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(dim, x, z, flags, Some(self.1.chunk), user) })
     }
-    /// 没人看着时丢掉这一块，下次加载重新生成。做完 `on_task`。
-    /// Discard a chunk while nobody watches it, so it generates anew. Ends with `on_task`.
+    /// 没人看着时丢掉这一块，下次加载重新生成，箱子里的东西和实体一起没了。做完 `on_task`；有人看着、
+    /// 有票时进 `on_retired`，原样不动。
+    ///
+    /// Discard a chunk while nobody watches it, so it generates anew; items in containers and
+    /// entities go with it. Ends with `on_task`, or with `on_retired` and nothing changed when it
+    /// is watched or ticketed.
     pub fn regenerate_chunk(self, dim: Handle, x: i32, z: i32, user: u64) -> Result<(), Status> {
         let f = self.0.regenerate_chunk.ok_or(Status::TOO_OLD)?;
         let task = self.task(user);
@@ -373,7 +378,9 @@ impl Api {
 
 impl Registrar {
     /// 说好 `BlockChanges` 要哪些原因的变化，`causes` 是几个 `1 << CAUSE_*` 合起来。没说就一条都不来。
+    /// 事件本身照常登记。不会因此停掉红石缓存。
     /// Choose which causes `BlockChanges` reports, as `1 << CAUSE_*` bits. Without this none arrive.
+    /// The event itself is registered as usual. The redstone cache keeps working.
     pub fn watch_blocks(&self, causes: u32) -> Result<(), Status> {
         let f = self.api.0.watch_blocks.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(causes) })

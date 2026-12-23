@@ -71,7 +71,7 @@ impl EntityBridge {
             state: Mutex::default(),
         }
     }
-    pub(super) fn session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Arc<Session> {
         &self.session
     }
     pub(super) fn index(&self) -> Arc<super::regions::Index> {
@@ -251,6 +251,7 @@ pub(crate) fn bind_borrowed_entities(
         Arc<EntityBridge>,
     )>,
 ) {
+    super::block_log::bind(r);
     let Some(local) = &r.plugins else { return };
     // 按岛自己的监听位：只在区域里听的，别的岛不受影响。
     // By the island's own bits, so listeners bounded by regions leave other islands alone.
@@ -1090,6 +1091,8 @@ mod label_tests {
         let bridge = EntityBridge::new(Arc::new(Session {
             controls_used: Default::default(),
             extras_used: Default::default(),
+            reads: Default::default(),
+            files: Default::default(),
             roster: super::super::Roster::new(),
             regions: super::super::regions::Shared::new(&hooks, None),
             hooks,

@@ -22,10 +22,11 @@ const MAP: u16 = 128;
 /// 地图调色板最后一个编号。 / Last map palette index.
 const MAP_COLOR: u8 = 247;
 
-/// `read_chunk` 的回调。拿着它读完以后交给 [`HookTable::chunk_view`]，恰好一次。
-/// 等着的时候占插件的一个名额，和回执一样。
+/// `read_chunk` 的回调。拿着它读完以后交给 [`HookTable::chunk_view`]，停用或关服时交给
+/// [`HookTable::forget_reader`]，恰好一次。等着的时候占插件的一个名额，和回执一样。
 ///
-/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] exactly once when done. It
+/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] when done, or to
+/// [`HookTable::forget_reader`] when its plugin is disabled or the server stops, exactly once. It
 /// takes one of the plugin's places while waiting, like a receipt.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkReader {
@@ -130,6 +131,13 @@ impl HookTable {
                 reader.user,
             )
         });
+    }
+}
+
+impl HookTable {
+    /// 不回调了，只还名额。 / Give the place back without a callback.
+    pub fn forget_reader(&self, reader: ChunkReader) {
+        self.frozen.plugins[reader.plugin].settled();
     }
 }
 
@@ -494,13 +502,13 @@ pub(crate) unsafe extern "C" fn send_map(
 }
 
 pub(crate) unsafe extern "C" fn watch_blocks(causes: u32) -> Status {
-    traced!(args::status(args::loading(|_| {
+    traced!(args::status(args::loading(|frame| {
         // 每个 CAUSE_* 一位，第 0 位没有意思。 / One bit per CAUSE_*; bit 0 means nothing.
         let known = (2u32 << abi::CAUSE_COMMAND) - 2;
         check(causes != 0, (), "no cause is asked for")?;
-        bits(causes, known)?;
-        // 交给 `BlockChanges` 那一路接。 / Wired up together with `BlockChanges`.
-        Err(Status::UNAVAILABLE)
+        // 分几次说的都算。 / Asking several times adds up.
+        frame.causes |= bits(causes, known)?;
+        Ok(())
     })))
 }
 pub(crate) unsafe extern "C" fn read_chunk(
@@ -689,9 +697,13 @@ mod tests {
             read_chunk(0, 0, 0, 0, None, 0);
             regenerate_chunk(0, 0, 0, 0, None, None);
         });
-        judge!(None, passes {
-            watch_blocks(1 << abi::CAUSE_PLAYER | 1 << abi::CAUSE_COMMAND);
-        } fails {
+        assert_eq!(unsafe { watch_blocks(2) }, Status::NO_CONTEXT);
+        super::super::probe::loading(|| {
+            for cause in [abi::CAUSE_PLAYER, abi::CAUSE_COMMAND] {
+                assert_eq!(unsafe { watch_blocks(1 << cause) }, Status::OK);
+            }
+        });
+        judge!(None, passes {} fails {
             watch_blocks(0);
             watch_blocks(1);
             watch_blocks(2 << abi::CAUSE_COMMAND);

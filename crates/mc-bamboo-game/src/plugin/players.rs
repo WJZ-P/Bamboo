@@ -15,7 +15,7 @@ use mc_bamboo_protocol::packet::{
 
 mod extras;
 mod roster;
-mod save;
+pub(super) mod save;
 pub(crate) use extras::{PlayerExtras, sweep};
 pub(super) use roster::Online;
 pub(crate) use roster::{Profile, Roster};
@@ -66,6 +66,13 @@ fn within_world(at: &abi::Location) -> Result<DimId, Status> {
 }
 
 impl Call<'_, '_> {
+    /// 当场就办完了的事，下一刻在主控上收回执。
+    /// Something already done, whose receipt comes from the master next tick.
+    pub(super) fn settle(&mut self, receipt: Receipt) -> Result<(), Status> {
+        let status = self.schedule(receipt.schedule(Target::Global, 1));
+        (status == Status::OK).then_some(()).ok_or(status)
+    }
+
     pub(super) fn roster(&self) -> Option<&Roster> {
         match (&self.local, &self.access) {
             (Some(local), _) => Some(&local.session().roster),
@@ -195,18 +202,43 @@ impl PlayersContext for Call<'_, '_> {
         Ok(entries.iter().map(entity_events::mob_effect).collect())
     }
 
-    fn capture_player(&mut self, player: Handle, parts: u32) -> Result<mc_bamboo_nbt::Tag, Status> {
+    fn capture_player(
+        &mut self,
+        mut player: Handle,
+        parts: u32,
+    ) -> Result<mc_bamboo_nbt::Tag, Status> {
+        if let Some(session) = self.saved_or_player(&mut player)? {
+            return session.files.read(player, |data| {
+                if player_files::dead(data) {
+                    return Err(fail!(REFUSED, "the player is dead"));
+                }
+                save::parts_of(data, parts)
+            });
+        }
         let (r, id) = self.owned_region(player)?;
         save::capture(r, id, parts)
     }
 
     fn restore_player(
         &mut self,
-        player: Handle,
+        mut player: Handle,
         data: &mc_bamboo_nbt::Tag,
         parts: u32,
         receipt: Receipt,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_or_player(&mut player)? {
+            let save = save::Save::read(data, parts)?;
+            if let Some((at, ..)) = save.landing() {
+                within_world(&at)?;
+            }
+            session.files.edit(player, |file| {
+                if player_files::dead(file) {
+                    return Err(fail!(REFUSED, "the player is dead"));
+                }
+                save.apply_to_file(file)
+            })?;
+            return self.settle(receipt);
+        }
         let (r, id) = self.owned_region(player)?;
         let who = &r.players[&id];
         if who.dead || who.health.is_dead_or_dying() {
@@ -231,6 +263,14 @@ impl PlayersContext for Call<'_, '_> {
             None => self.schedule(done),
         };
         (status == Status::OK).then_some(()).ok_or(status)
+    }
+
+    fn open_player(&mut self, uuid: abi::Uuid, receipt: Receipt) -> Result<(), Status> {
+        self.open_file(uuid, receipt)
+    }
+
+    fn close_player(&mut self, plugin: usize, data: Handle, keep: bool) -> Result<(), Status> {
+        self.close_file(plugin, data, keep)
     }
 
     fn player_spawn(&mut self, player: Handle) -> Result<abi::SpawnPoint, Status> {

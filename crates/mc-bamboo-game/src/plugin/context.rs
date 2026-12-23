@@ -1713,9 +1713,14 @@ impl Context for Call<'_, '_> {
     }
     fn copy_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
     ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session
+                .files
+                .read(target.owner, |data| player_files::slot(data, slot));
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.copy_container_slot(target.owner, target.pos, slot);
         }
@@ -1749,10 +1754,15 @@ impl Context for Call<'_, '_> {
     }
     fn write_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
         item: &mc_bamboo_protocol::item::ItemStack,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session.files.edit(target.owner, |data| {
+                player_files::set_slot(data, slot, item)
+            });
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.write_container_slot(target.owner, target.pos, slot, item);
         }
@@ -2043,7 +2053,9 @@ impl Context for Call<'_, '_> {
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
             {
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
+                w.blamed(super::block_log::PLUGIN, |w| {
+                    w.set_block(pos, BlockState(id), UPDATE_ALL)
+                });
             }
             Access::Entity(_) | Access::Subject(..) | Access::Blocks(_) => {
                 return Status::UNAVAILABLE;
@@ -2067,7 +2079,9 @@ impl Context for Call<'_, '_> {
 fn write_region_block(region: &mut Region, pos: BlockPos, state: u32) {
     let (mut level, ticks) = region.block_level();
     let mut world = BlockWorld::new(&mut level, ticks);
-    world.set_block(pos, BlockState(state), UPDATE_ALL);
+    world.blamed(super::block_log::PLUGIN, |world| {
+        world.set_block(pos, BlockState(state), UPDATE_ALL)
+    });
     let effects = world.into_effects();
     crate::plugin::hiding::send_openly(region, &effects);
 }

@@ -2,6 +2,7 @@
 
 use std::slice;
 
+use mc_bamboo_blocks::block_hooks::Blame;
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockGameRules, BlockState, Combined, Container, EntityStore,
     EntityTables, HopperEntity, Level, LevelRandom, LevelTables, RedstoneMemory, ShulkerSlots,
@@ -422,6 +423,14 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn logs_writes(&self) -> bool {
+        self.changes.log.is_some()
+    }
+
+    fn blame(&mut self, blame: Blame) -> Blame {
+        self.changes.blame(blame)
+    }
+
     fn locates_structures(&self) -> bool {
         self.world_gen.generate_structures
     }
@@ -1415,6 +1424,9 @@ impl Level for RegionLevel<'_> {
                 self.changes
                     .lodestones
                     .insert(pos, state.0 == blocks::LODESTONE);
+            }
+            if let Some(log) = &mut self.changes.log {
+                log.note(pos, old, state.0, flags);
             }
         }
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。

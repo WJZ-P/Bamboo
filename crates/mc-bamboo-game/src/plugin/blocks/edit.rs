@@ -15,7 +15,9 @@ use mc_bamboo_world::{
     palette::{BLOCKS_PER_SECTION, PalettedContainer},
 };
 
-use super::super::{entity_api::block_world, queries::columns, world_api::owns_chunk, *};
+use super::super::{
+    block_log::PLUGIN, entity_api::block_world, queries::columns, world_api::owns_chunk, *,
+};
 
 /// 段里要写的不超过这么多格时逐格写更便宜。
 /// Up to this many cells in a section are cheaper to write one by one.
@@ -146,6 +148,13 @@ impl Sections {
         crate::interaction::level::bump_block_change_stamp(&r.block_change_stamp);
         let cells = || self.edit.changes().map(|(cell, ..)| cell_pos(corner, cell));
         r.block_changes.changed.extend(cells());
+        if let Some(log) = &mut r.block_changes.log {
+            let outer = log.blame(PLUGIN);
+            for (cell, old, new) in self.edit.changes() {
+                log.note(cell_pos(corner, cell), old, new, 0);
+            }
+            log.blame(outer);
+        }
         if r.block_entities.has_any_watchers() {
             for pos in cells() {
                 r.block_entities.notify_cell(pos);

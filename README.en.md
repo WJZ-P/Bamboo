@@ -222,8 +222,8 @@ Native and WASM plugins can run together. The native SDK has 349 host functions 
 | Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap gets a new instance and only repeated ones disable that guest |
-| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; the 125 added in 1.4 are being connected in stages | 341, plus eight helpers for suggestions, network replies and the component's own data |
-| Events | 217; the 12 added in 1.4 are being connected in stages | 213, including login, server list queries, plugin messages, windows, regions and state changes |
+| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; 125 of them added in 1.4 | 341, plus eight helpers for suggestions, network replies and the component's own data |
+| Events | 217; 12 of them added in 1.4 | 216, including login, server list queries, plugin messages, windows, regions and state changes |
 
 With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 

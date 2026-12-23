@@ -165,6 +165,55 @@ pub const PLACE_ENTITY: Mask = 1 << 63;
 /// 玩家取出或种入盆栽 / Player emptying or planting a pot.
 pub const FLOWER_POT: Mask = 1 << 64;
 
+/// 方块是因为什么变的，给插件的变化记录用。
+/// Why blocks change, for the record of changes given to plugins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// 方块自己那一套：计划刻、方块事件、方块实体。原因从新旧状态看出来，所以红石缓存重放和真跑
+    /// 一遍记得一样；只有不进缓存的地方才能用别的。
+    /// The blocks' own workings: scheduled ticks, block events and block entities. The cause is told
+    /// from the states, so a redstone cache replay records the same as a real run. The others are
+    /// only for places the cache never covers.
+    #[default]
+    Blocks,
+    Player,
+    /// 没了依托掉下来。[`Self::Blocks`] 里不用说，看得出来。
+    /// Lost its support. Needs no saying within [`Self::Blocks`], where it can be told.
+    Drop,
+    Fluid,
+    Fire,
+    Explosion,
+    Entity,
+    /// 随机刻。 / Random ticks.
+    Growth,
+    Plugin,
+    Command,
+    /// 监听器不许，写回原样：记过的一笔勾销。
+    /// A listener refused and the old state is written back, which cancels the record.
+    Undo,
+}
+
+/// 是谁改的。 / Who changes blocks.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Who {
+    /// 还是现在这一个 / The current one stays.
+    Same,
+    /// 没有人 / Nobody.
+    #[default]
+    Nobody,
+    /// 这个实体或玩家 / This entity or player.
+    Is(crate::entity::hooks::Subject),
+}
+
+/// 原因和是谁。 / The cause and who did it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Blame {
+    /// 原因 / Cause.
+    pub cause: Cause,
+    /// 是谁 / Who.
+    pub actor: Who,
+}
+
 /// 展示框动作 / Item frame action.
 #[derive(Clone, Copy)]
 pub enum FrameAction {
@@ -2257,17 +2306,51 @@ impl crate::world::World<'_> {
         (result, changed)
     }
 
+    /// 这一段写的方块算在 `cause` 头上，是谁沿用外面的。
+    /// Put the blocks written by `work` down to `cause`, keeping who did it.
+    pub fn causing<R>(&mut self, cause: Cause, work: impl FnOnce(&mut Self) -> R) -> R {
+        let actor = Who::Same;
+        self.blamed(Blame { cause, actor }, work)
+    }
+
+    /// 同 [`Self::causing`]，是谁也一起换。 / Like [`Self::causing`], naming who as well.
+    pub fn blamed<R>(&mut self, blame: Blame, work: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.level_mut().blame(blame);
+        let result = work(self);
+        self.level_mut().blame(outer);
+        result
+    }
+
+    /// 从现在起写的方块算在这个实体头上。 / Blocks written from now on are put down to this entity.
+    #[cold]
+    pub(crate) fn blame_entity(&mut self, entity: &crate::entity::Entity) {
+        // 下落的沙子落地是掉落那一回事的后一半。
+        // Falling sand coming to rest is the second half of losing its support.
+        let cause = if matches!(entity.kind, crate::entity::EntityKind::FallingBlock(_)) {
+            Cause::Drop
+        } else {
+            Cause::Entity
+        };
+        let actor = crate::entity::hooks::Subject::of(entity, entity.kind.entity_type());
+        self.level_mut().blame(Blame {
+            cause,
+            actor: Who::Is(actor),
+        });
+    }
+
     /// 倒着写回被拒绝或删掉的格，不再触发连锁。 / Write back refused or dropped cells.
     fn restore(&mut self, changed: &[(BlockPos, BlockState)], all: bool, kept: &[BlockPos]) {
-        for &(at, old) in changed.iter().rev() {
-            if all || !kept.contains(&at) {
-                self.set_block(
-                    at,
-                    old,
-                    crate::world::UPDATE_CLIENTS | crate::world::UPDATE_SKIP_ALL_SIDEEFFECTS,
-                );
+        self.causing(Cause::Undo, |world| {
+            for &(at, old) in changed.iter().rev() {
+                if all || !kept.contains(&at) {
+                    world.set_block(
+                        at,
+                        old,
+                        crate::world::UPDATE_CLIENTS | crate::world::UPDATE_SKIP_ALL_SIDEEFFECTS,
+                    );
+                }
             }
-        }
+        });
     }
 }
 

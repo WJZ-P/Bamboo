@@ -400,7 +400,6 @@ fn host_functions_return_only_the_codes_the_reference_lists() {
         return;
     };
     let listed = listed(&docs);
-    let unfinished = unfinished(&docs);
     let old = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_3.h");
     let old = std::fs::read_to_string(old).unwrap();
@@ -419,9 +418,6 @@ fn host_functions_return_only_the_codes_the_reference_lists() {
         };
         let everywhere = ["INVALID", "NO_CONTEXT", short];
         for code in codes.iter().filter(|code| !everywhere.contains(code)) {
-            if *code == "UNAVAILABLE" && unfinished.contains(*name) {
-                continue;
-            }
             if !listed.contains(*code) {
                 wrong.push(format!("{name} returned {code}, which is not listed"));
             }
@@ -457,33 +453,6 @@ fn host_functions_return_only_the_codes_the_reference_lists() {
             );
         }
     }
-}
-
-/// 各节开头写着「还没接上」的函数。接好以后去掉那句话，这里就按表里写的核对。
-/// Functions their section says are not wired up yet. Once that line is gone they are held to the
-/// tables.
-fn unfinished(docs: &str) -> BTreeSet<String> {
-    let names = |text: &str| -> Vec<String> {
-        let quoted = text.split('`').skip(1).step_by(2);
-        quoted.map(str::to_owned).collect()
-    };
-    let mut unfinished = BTreeSet::new();
-    for section in docs.split("\n## ") {
-        let note = section.lines().find(|line| line.starts_with("> "));
-        match note {
-            Some(note) if note.contains("还没接上的：") => {
-                unfinished.extend(names(note.split('，').next().unwrap()));
-            }
-            Some(note) if note.contains("实现还在接") => {
-                let done = names(note.split("实现还在接").next().unwrap());
-                let rows = section.lines().filter(|line| line.starts_with("| `"));
-                let rows = rows.filter_map(|row| names(row).into_iter().next());
-                unfinished.extend(rows.filter(|name| !done.contains(name)));
-            }
-            _ => {}
-        }
-    }
-    unfinished
 }
 
 /// 速查表里每个函数写的错误码。 / The codes the reference lists for every function.

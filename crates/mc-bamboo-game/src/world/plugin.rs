@@ -3,6 +3,10 @@ use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target, abi};
 use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
 use std::collections::{BTreeMap, btree_map};
+#[path = "plugin/chunks.rs"]
+mod chunks;
+#[path = "plugin/player_files.rs"]
+mod player_files;
 #[path = "plugin/regions.rs"]
 mod regions;
 #[path = "plugin/server.rs"]
@@ -57,6 +61,8 @@ impl World {
             commands,
             nodes: crate::plugin::permissions::nodes(&hooks),
             roster,
+            files: Default::default(),
+            reads: crate::plugin::chunks::Reads::new(hooks.plugins().len()),
             hooks,
         });
         session
@@ -602,6 +608,8 @@ pub(super) struct Tickets {
     owned: BTreeMap<u64, abi::ChunkTicket>,
     columns: BTreeMap<Hold, usize>,
     ground: regions::Ground,
+    chunks: chunks::Chunks,
+    files: player_files::Openings,
 }
 
 /// 票表里的一格：维度、区块、种类、等级。同样的只挂一张，数着有几个人要。
@@ -735,11 +743,17 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/chunk_tests.rs"]
+mod chunk_tests;
+#[cfg(test)]
 #[path = "plugin/network_tests.rs"]
 mod network_tests;
 #[cfg(test)]
 #[path = "plugin/phase3_tests.rs"]
 mod phase3_tests;
+#[cfg(test)]
+#[path = "plugin/player_file_tests.rs"]
+mod player_file_tests;
 
 #[cfg(test)]
 #[path = "plugin/entity_action_tests.rs"]
@@ -872,6 +886,10 @@ mod placing_tests;
 #[cfg(test)]
 #[path = "plugin/bulk_tests.rs"]
 mod bulk_tests;
+
+#[cfg(test)]
+#[path = "plugin/block_log_tests.rs"]
+mod block_log_tests;
 
 #[cfg(test)]
 #[path = "plugin/region_tests.rs"]
