@@ -242,3 +242,34 @@ fn whoever_execute_puts_in_charge_is_the_speaker() {
         assert_eq!(describe(&name), "entity.minecraft.pig");
     });
 }
+
+/// `Scoreboard$1.set`：打开 `displayAutoUpdate` 时分数的显示名换成持有者的 `getDisplayName()`。
+///
+/// `Scoreboard$1.set`: with `displayAutoUpdate` on, the score's display becomes the holder's
+/// `getDisplayName()`.
+#[test]
+fn auto_updated_scores_show_the_entity_name() {
+    on_every_drive(|scene| {
+        scene.run("scoreboard objectives add hits dummy");
+        scene.run("scoreboard objectives setdisplay sidebar hits");
+        scene.run("scoreboard objectives modify hits displayautoupdate true");
+        for line in [
+            "scoreboard players set @e[type=cow] hits 3",
+            "scoreboard players add @e[type=cow] hits 3",
+            "execute as @e[type=cow] store result score @s hits run data get entity @s Pos[1]",
+        ] {
+            scene.run("scoreboard players reset * hits");
+            let frames = scene.run(line);
+            let found = frames_with_id(&frames, clientbound::SET_SCORE);
+            assert_eq!(found.len(), 1, "`{line}`");
+            let mut body = mc_bamboo_protocol::codec::Reader::new(&found[0].body);
+            let owner = body.string(32767).expect("持有者").to_owned();
+            body.string(32767).expect("目标");
+            body.varint().expect("分数");
+            assert!(body.bool().expect("有显示名"), "`{line}`");
+            let shown = text(body.remaining()).0;
+            assert_eq!(describe(&shown), "Bessie", "`{line}`");
+            assert_eq!(*field(&shown, "insertion"), Tag::String(owner));
+        }
+    });
+}

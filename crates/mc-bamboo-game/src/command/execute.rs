@@ -1984,7 +1984,11 @@ fn apply_binding(
                 let auto = *selected && global.scoreboard().auto_updates(name);
                 let holder = crate::scoreboard::Holder {
                     name: name.clone(),
-                    display: auto.then(|| global.scoreboard().format_player_name(name)),
+                    display: auto
+                        .then(|| {
+                            crate::scoreboard::holder_display(region, global.scoreboard(), name)
+                        })
+                        .flatten(),
                 };
                 global
                     .scoreboard_mut()

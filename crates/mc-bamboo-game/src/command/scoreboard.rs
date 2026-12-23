@@ -190,7 +190,12 @@ fn holders(
     })
 }
 
-fn holder_of(global: &Global, holders: &Holders, name: &str) -> Holder {
+fn holder_of(
+    global: &Global,
+    region: &impl crate::command::command_world::Dims,
+    holders: &Holders,
+    name: &str,
+) -> Holder {
     // 显示自动更新只对选择器选出来的实体生效：`ScoreHolder.forNameOnly` 的
     // `getDisplayName()` 是 null。
     //
@@ -199,7 +204,9 @@ fn holder_of(global: &Global, holders: &Holders, name: &str) -> Holder {
     let auto = holders.selected && global.scoreboard().auto_updates(name);
     Holder {
         name: name.to_owned(),
-        display: auto.then(|| global.scoreboard().format_player_name(name)),
+        display: auto
+            .then(|| crate::scoreboard::holder_display(region, global.scoreboard(), name))
+            .flatten(),
     }
 }
 
@@ -777,7 +784,7 @@ fn write_score(
     let holders = holders(global, region, id, parsed, "targets")?;
     let mut response = Response::new();
     for name in &holders.names {
-        let holder = holder_of(global, &holders, name);
+        let holder = holder_of(global, region, &holders, name);
         let value = if action.add {
             global
                 .scoreboard_mut()
@@ -940,7 +947,7 @@ pub(crate) fn players_enable(
     // Official `CommandResponseTracker.track` only counts names unlocked by this command.
     let mut unlocked: Vec<String> = Vec::new();
     for name in &holders.names {
-        let holder = holder_of(global, &holders, name);
+        let holder = holder_of(global, region, &holders, name);
         if global.scoreboard_mut().unlock(&holder, &objective, region) {
             unlocked.push(name.clone());
         }
@@ -987,9 +994,9 @@ pub(crate) fn players_operation(
     let formatted = objective_name(global, target_objective)?;
     let mut response = Response::new();
     for target in &targets.names {
-        let target_holder = holder_of(global, &targets, target);
+        let target_holder = holder_of(global, region, &targets, target);
         for source in &sources.names {
-            let source_holder = holder_of(global, &sources, source);
+            let source_holder = holder_of(global, region, &sources, source);
             match global.scoreboard_mut().operate(
                 &target_holder,
                 target_objective,
@@ -1057,7 +1064,7 @@ pub(crate) fn players_display_name(
         Some(component(global, region, id, parsed, "name")?)
     };
     for name in &holders.names {
-        let holder = holder_of(global, &holders, name);
+        let holder = holder_of(global, region, &holders, name);
         global
             .scoreboard_mut()
             .set_score_display(&holder, &objective, display.clone(), region);
@@ -1129,7 +1136,7 @@ pub(crate) fn players_display_numberformat(
     let holders = holders(global, region, id, parsed, "targets")?;
     let formatted = objective_name(global, &objective)?;
     for name in &holders.names {
-        let holder = holder_of(global, &holders, name);
+        let holder = holder_of(global, region, &holders, name);
         global
             .scoreboard_mut()
             .set_score_format(&holder, &objective, format.clone(), region);

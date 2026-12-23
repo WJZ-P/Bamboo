@@ -55,7 +55,7 @@ pub(crate) use format::{
     boss_name, format_green_names, format_list, format_list_with, format_player_names,
     objective_name, team_name,
 };
-pub(crate) use holders::{entity_display, entity_holder, holder_names};
+pub(crate) use holders::{entity_display, entity_holder, holder_display, holder_names};
 
 /// 一条玩家死亡消息发给谁（官方 `Team.Visibility` 在 `ServerPlayer.die` 里的四个分支）。
 ///
@@ -1499,7 +1499,7 @@ pub(crate) fn flush_scores_of(
             .global
             .scoreboard
             .auto_updates(&name)
-            .then(|| entity_display(world, &name))
+            .then(|| holder_display(world, &world.global.scoreboard, &name))
             .flatten();
         port.submit_in(
             world,

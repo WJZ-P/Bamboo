@@ -40,6 +40,33 @@ pub(crate) fn holder_names(region: &Region, targets: &[Target]) -> Vec<String> {
         .collect()
 }
 
+/// 选择器选出来的持有者的显示名（官方 `ScoreHolder.getDisplayName`），分数打开「显示自动更新」时
+/// 用：实体是它的 `Entity.getDisplayName()`，看得到的岛上都没有它时返回 `None`，不把 UUID 当名字。
+///
+/// The display name of a holder picked by a selector (official `ScoreHolder.getDisplayName`), for
+/// scores with display auto-update: an entity's `Entity.getDisplayName()`, or `None` rather than
+/// the bare UUID when no island in sight has it.
+pub(crate) fn holder_display(
+    world: &impl Dims,
+    board: &super::Scoreboard,
+    holder: &str,
+) -> Option<Component> {
+    match Uuid::parse_str(holder) {
+        Ok(uuid) => Some(crate::vehicle_display_name::entity(
+            board,
+            entity_of(world, uuid)?,
+        )),
+        Err(_) => Some(board.format_player_name(holder)),
+    }
+}
+
+fn entity_of(world: &impl Dims, uuid: Uuid) -> Option<&EntityPublic> {
+    world.all_grounds().find_map(|region| {
+        let uid = region.entities.uid_by_uuid(uuid.as_bytes())?;
+        region.entities.public_at(uid)
+    })
+}
+
 /// 一个 UUID 形式的记分板名字对应的实体的显示名：自定义名，没有就是实体类型的翻译键。
 /// 看得到的岛上都没有这只实体时返回 `None`，调用方按纯名字显示。
 ///
@@ -47,11 +74,7 @@ pub(crate) fn holder_names(region: &Region, targets: &[Target]) -> Vec<String> {
 /// or the entity type's translation key. `None` when no island in sight has such an entity;
 /// the caller then shows the bare name.
 pub(crate) fn entity_display(world: &impl Dims, holder: &str) -> Option<Component> {
-    let uuid = Uuid::parse_str(holder).ok()?;
-    let public = world.all_grounds().find_map(|region| {
-        let uid = region.entities.uid_by_uuid(uuid.as_bytes())?;
-        region.entities.public_at(uid)
-    })?;
+    let public = entity_of(world, Uuid::parse_str(holder).ok()?)?;
     if let KindPublic::Mob(mob) = &public.kind
         && let Some(tag) = &mob.custom_name
     {
