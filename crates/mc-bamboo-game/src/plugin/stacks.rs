@@ -429,6 +429,12 @@ impl StacksContext for Call<'_, '_> {
         owner: Option<abi::Uuid>,
     ) -> Result<Handle, Status> {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        // 和 `set_entity_velocity` 同一个范围，再快的话移动一刻要扫的方块多到卡住世界。
+        // The range of `set_entity_velocity`: anything faster sweeps so many blocks in one tick
+        // that the world stalls.
+        if velocity.is_some_and(|v| [v.x, v.y, v.z].iter().any(|axis| axis.abs() > 10.0)) {
+            return Err(Status::INVALID);
+        }
         let whole = matches!(self.access, Access::World(_));
         let r = self.dimension_region(at.dimension)?;
         let pos = entity_api::valid_position(r, at, whole)?;

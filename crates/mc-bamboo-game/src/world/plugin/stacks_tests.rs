@@ -362,6 +362,14 @@ fn dropped_items_can_have_a_single_owner() {
             );
             away.dimension = 9;
             assert!(api.drop_item(away, &gem, None, None).is_err());
+            // 太快的一刻要扫过几十亿格，世界会卡死。 / Too fast would sweep billions of blocks a tick.
+            for (x, y) in [(10.5, 0.0), (0.0, -1e300)] {
+                let fast = abi::Velocity { x, y, z: 0.0 };
+                assert_eq!(
+                    api.drop_item(here, &gem, Some(fast), None),
+                    Err(Status::INVALID)
+                );
+            }
             (mine, theirs)
         });
         assert_ne!(mine, theirs);
@@ -815,4 +823,45 @@ fn furnaces_report_changes_from_clicks_and_the_recipe_book() {
     assert_eq!(s.window(&c), None);
     assert_eq!(stored(&mut s, &c, pos, items::RAW_IRON), 9);
     assert_eq!(s.total(items::RAW_IRON) + s.total(items::COAL), 0);
+}
+
+/// 数字给到头：不溢出、不多给，放不下的如实报回来。
+/// Numbers at their limits: no overflow, nothing extra, and what did not fit is reported.
+#[test]
+fn extreme_numbers_stay_exact() {
+    let mut s = stage(2, &[abi::EXPERIENCE_CHANGE], |_, _, _| Ok(()));
+    let c = s.guest("Guest");
+    s.give(&c, 20, items::DIAMOND_PICKAXE, 1);
+    let chest = block(&s, &c, 1);
+    s.player_region(&c).chunks.set_block(chest, blocks::BARREL);
+    let sword = sample(items::DIAMOND_SWORD);
+    let left = s.call(&c, |api, p| {
+        let me = abi::DataTarget::player(p);
+        api.damage_item(p, 20, 3).unwrap();
+        api.damage_item(p, 20, i32::MAX).unwrap();
+        assert_eq!(api.damage_item(p, 20, 1), Err(Status::NOT_FOUND));
+        for points in [i32::MAX, i32::MAX, i32::MIN, i32::MIN, 7] {
+            api.give_experience(p, points).unwrap();
+        }
+        assert_eq!(api.experience(p).unwrap().level, 1);
+        api.set_cooldown(p, "a:b", i32::MAX).unwrap();
+        assert!(api.cooldown(p, "a:b").unwrap() > 1_000_000);
+        // 每件占一格的：36 格放满，最多再掉 1024 件，余下的报回来。
+        // One per slot: 36 fit, at most 1024 more drop, and the rest is reported.
+        assert_eq!(
+            api.give_item(me, &sword, 1_000_000, true, false),
+            Ok(1_000_000)
+        );
+        assert_eq!(api.count_items(me, &sword), Ok((0, 36)));
+        let left = api.give_item(me, &sword, 1_000_000, false, true).unwrap();
+        assert_eq!(left, 1_000_000 - 36 - 1024);
+        assert_eq!(
+            api.give_item(at(chest), &sword, 1_000_000, false, false),
+            Ok(1_000_000 - 27)
+        );
+        assert_eq!(api.take_items(at(chest), &sword, 1_000_000, true), Ok(0));
+        assert_eq!(api.take_items(at(chest), &sword, 1_000_000, false), Ok(27));
+        left
+    });
+    assert_eq!(s.total(items::DIAMOND_SWORD), i64::from(1_000_000 - left));
 }
