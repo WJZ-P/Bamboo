@@ -7099,6 +7099,9 @@ mod island_alone_tests;
 #[path = "world/island_borrow_tests.rs"]
 mod island_borrow_tests;
 #[cfg(test)]
+#[path = "world/island_clone_tests.rs"]
+mod island_clone_tests;
+#[cfg(test)]
 #[path = "world/island_command_tests.rs"]
 mod island_command_tests;
 #[cfg(test)]
