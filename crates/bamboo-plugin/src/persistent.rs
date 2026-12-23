@@ -4,14 +4,21 @@ use crate::{
     context::{bytes, read, result, with_bytes},
 };
 pub use mc_bamboo_nbt::Tag;
-use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader};
+use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader, UNCOMPRESSED_QUOTA};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 /// 带原始 NBT 类型的复合字段。 / Compound fields retaining their NBT types.
 pub type Compound = Vec<(String, Tag)>;
 
 pub(crate) fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
-    let mut r = Reader::new(bytes, Accounter::new(DEFAULT_QUOTA));
+    unpack_within(bytes, DEFAULT_QUOTA)
+}
+/// 整个实体的 NBT，上限和宿主一样是 100 MiB。 / A whole entity's NBT, up to 100 MiB like the host.
+pub(crate) fn unpack_entity(bytes: &[u8]) -> Result<Tag, Status> {
+    unpack_within(bytes, UNCOMPRESSED_QUOTA)
+}
+fn unpack_within(bytes: &[u8], quota: u64) -> Result<Tag, Status> {
+    let mut r = Reader::new(bytes, Accounter::new(quota));
     let tag = r.tag().map_err(|_| Status::INVALID)?;
     if r.read() != bytes.len() {
         return Err(Status::INVALID);
@@ -19,6 +26,13 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
     Ok(tag)
 }
 pub(crate) fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
+    pack_within(tag, DEFAULT_QUOTA)
+}
+/// 同 [`unpack_entity`] 的上限。 / The limit of [`unpack_entity`].
+pub(crate) fn pack_entity(tag: &Tag) -> Result<Vec<u8>, Status> {
+    pack_within(tag, UNCOMPRESSED_QUOTA)
+}
+fn pack_within(tag: &Tag, quota: u64) -> Result<Vec<u8>, Status> {
     let mut bytes = Vec::with_capacity(16);
     tag.write_network(&mut bytes);
     if !matches!(tag, Tag::String(_) | Tag::List(_) | Tag::Compound(_)) {
@@ -26,7 +40,7 @@ pub(crate) fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
     }
     // 存档字符串有长度上限；发现截断时让写入失败。
     // Detect string truncation before submitting the value.
-    let decoded = unpack(&bytes)?;
+    let decoded = unpack_within(&bytes, quota)?;
     if !same_value(tag, &decoded) {
         return Err(Status::INVALID);
     }

@@ -61,7 +61,7 @@ pub(super) fn status(r: Result<()>) -> Status {
     r.err().unwrap_or(Status::OK)
 }
 
-pub(super) unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
+unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     if bytes.len == 0 {
         return Ok(&[]);
     }
@@ -70,11 +70,12 @@ pub(super) unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     }
     Ok(unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len) })
 }
-pub(super) fn decode(bytes: &[u8]) -> Result<Tag> {
-    let mut reader = Reader::new(
-        bytes,
-        Accounter::with_depth(DEFAULT_QUOTA, fields::VALUE_DEPTH),
-    );
+fn decode(bytes: &[u8]) -> Result<Tag> {
+    decode_within(bytes, DEFAULT_QUOTA)
+}
+/// 读完整的一个标签，占用不超过 `quota`。 / Read exactly one tag within `quota`.
+pub(super) fn decode_within(bytes: &[u8], quota: u64) -> Result<Tag> {
+    let mut reader = Reader::new(bytes, Accounter::with_depth(quota, fields::VALUE_DEPTH));
     let tag = reader.tag().map_err(|_| Status::INVALID)?;
     if reader.read() != bytes.len() {
         return Err(Status::INVALID);

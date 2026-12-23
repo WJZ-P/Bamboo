@@ -132,10 +132,13 @@ impl Api {
         rows(|out, n, count| unsafe { f(target, out, n, count) })
     }
     /// 把 `PART_*` 指定的几部分存成一段字节，能直接写进持久键或文件，以后交给
-    /// [`Self::restore_player`]。带背包时先关掉他开着的窗口。
+    /// [`Self::restore_player`]。带背包时先关掉他开着的窗口。通常几千字节，一盒写满的书就有几兆：
+    /// 持久键最多 2 MiB，装不下的写文件；超过 100 MiB 的读不回来，当场 `REFUSED`。
     ///
     /// Save the `PART_*` parts as bytes you can keep in a persistent key or file and later hand to
-    /// [`Self::restore_player`]. Including the inventory first closes the open window.
+    /// [`Self::restore_player`]. Including the inventory first closes the open window. Usually a few
+    /// kilobytes, but one box of full books takes megabytes: a persistent key holds 2 MiB, so keep
+    /// larger ones in a file. Beyond 100 MiB it could not be read back and is `REFUSED` at once.
     pub fn capture_player(self, player: Handle, parts: u32) -> Result<Vec<u8>, Status> {
         let f = self.0.capture_player.ok_or(Status::TOO_OLD)?;
         bytes(|out| unsafe { f(player, parts, out) })

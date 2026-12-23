@@ -4,7 +4,7 @@
 use super::{Context, NAMES, Scheduled, Target, abi, context, frame};
 use abi::{Handle, Status};
 use mc_bamboo_data::blocks::TOTAL_STATES;
-use mc_bamboo_nbt::{Tag, json::json_to_tag};
+use mc_bamboo_nbt::{Tag, UNCOMPRESSED_QUOTA, json::json_to_tag};
 use mc_bamboo_protocol::{components::text::checked_component, text::Component};
 
 pub(super) type Result<T> = std::result::Result<T, Status>;
@@ -128,14 +128,30 @@ pub(super) unsafe fn bytes<'a>(value: abi::Bytes, limit: usize) -> Result<&'a [u
     unsafe { value.as_slice() }.ok_or(Status::INVALID)
 }
 
+/// 整个玩家或实体的 NBT 最多占这么多，字节数和展开后的内存都算，和官方读存档一样。一盒写满字的
+/// 书就有几兆，单件物品的上限装不下。
+/// Limit for the NBT of a whole player or entity, in bytes and once expanded, as vanilla applies to
+/// saves. One box of full books takes megabytes, beyond the limit of a single item.
+pub(super) const ENTITY: u64 = UNCOMPRESSED_QUOTA;
+
 /// 无名的 NBT 复合标签，空字节串是空标签。 / An unnamed NBT compound; no bytes means an empty one.
 pub(super) unsafe fn compound(value: abi::Bytes) -> Result<Tag> {
-    let bytes = unsafe { super::items::input(value) }?;
+    let bytes = unsafe { bytes(value, ENTITY as usize) }?;
     if bytes.is_empty() {
         return Ok(Tag::Compound(Default::default()));
     }
-    let tag = super::items::decode(bytes)?;
+    let tag = super::items::decode_within(bytes, ENTITY)?;
     check(matches!(tag, Tag::Compound(_)), tag)
+}
+
+/// 编成字节，先确认 [`compound`] 读得回来；读不回来的当场 `REFUSED`，不等到还的时候才发现。
+/// Encode, making sure [`compound`] can read it back; refuse now rather than when it is restored.
+pub(super) fn readable(tag: &Tag) -> Result<Vec<u8>> {
+    let bytes = super::items::encode(tag);
+    match unsafe { compound(abi::Bytes::borrowed(&bytes)) } {
+        Ok(_) => Ok(bytes),
+        Err(_) => Err(Status::REFUSED),
+    }
 }
 
 pub(super) fn finite(values: &[f64]) -> Result<()> {

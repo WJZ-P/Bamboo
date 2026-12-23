@@ -1,7 +1,7 @@
 //! 1.4 的包装怎么把 Rust 的写法换成契约里的数。 / How the 1.4 wrappers spell Rust values in the contract.
 use crate::{
     Api, DataTarget, Entries, Event, EventData, ItemCopy, NameTag, PermissionPlayer, Plugin,
-    Registrar, Slot, Status, TitleTimes, Window, abi, context,
+    Registrar, Slot, Status, Tag, TitleTimes, Window, abi, context,
 };
 use abi::Handle;
 use std::{cell::RefCell, sync::OnceLock};
@@ -461,4 +461,34 @@ fn lookups_that_find_nothing_are_none() {
     assert_eq!(api.raycast_block(at, at, 1).unwrap().unwrap().face, 2);
     let hurt = api.damage(DataTarget::player(3), 1., Default::default());
     assert_eq!(hurt, Ok(3.));
+}
+
+#[test]
+fn entity_data_beyond_the_limit_of_one_item_goes_both_ways() {
+    thread_local! { static HELD: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+    unsafe extern "C" fn get(_: Handle, out: *mut abi::TextBuffer) -> Status {
+        HELD.with_borrow(|held| unsafe {
+            let out = &mut *out;
+            out.len = held.len();
+            if held.len() > out.capacity {
+                return Status::TOO_SMALL;
+            }
+            std::ptr::copy_nonoverlapping(held.as_ptr(), out.ptr, held.len());
+            Status::OK
+        })
+    }
+    unsafe extern "C" fn put(_: Handle, data: abi::Bytes) -> Status {
+        HELD.set(unsafe { data.as_slice() }.unwrap().to_vec());
+        Status::OK
+    }
+    let api = api(abi::HostTable {
+        entity_data: Some(get),
+        merge_entity_data: Some(put),
+        ..Default::default()
+    });
+    let book = Tag::List(vec![Tag::String("a".repeat(1000)); 100]);
+    let data = Tag::Compound(vec![("Items".into(), Tag::List(vec![book; 27]))]);
+    api.merge_entity_data(1, &data).unwrap();
+    assert!(HELD.with_borrow(Vec::len) > 2 << 20);
+    assert!(api.entity_data(1).unwrap() == data);
 }

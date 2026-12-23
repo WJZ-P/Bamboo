@@ -3,7 +3,6 @@
 use super::{
     anywhere::anywhere,
     args::{self, Receipt, Result, act, check, one, rows, run, sized},
-    items::encode,
 };
 use crate::abi::{self, DataTarget, Handle, Status, Uuid};
 use mc_bamboo_nbt::Tag;
@@ -42,7 +41,8 @@ defaults! {
         fn respawn(player: Handle, at: Option<abi::Location>) -> ();
         /// 玩家和生物。 / Players and mobs.
         fn effects(target: DataTarget) -> Vec<abi::MobEffect>;
-        /// 要带数据版本。 / The tag must carry its data version.
+        /// 要带数据版本。写回时读不回来的，宿主替你答 `REFUSED`。
+        /// The tag must carry its data version. The host refuses one that could not be read back.
         fn capture_player(player: Handle, parts: u32) -> Tag;
         /// 位置落地后回执，别的当场写完；死着的人一样都不写。
         /// Settles after landing when moving, otherwise at once; a dead player is left untouched.
@@ -188,7 +188,7 @@ pub(crate) unsafe extern "C" fn capture_player(
     unsafe {
         args::blob(data, || {
             let what = parts(what)?;
-            run(|ctx, _| ctx.capture_player(player, what)).map(|tag| encode(&tag))
+            run(|ctx, _| ctx.capture_player(player, what)).and_then(|tag| args::readable(&tag))
         })
     }
 }
@@ -488,5 +488,87 @@ mod tests {
         assert_eq!(data, Tag::Compound([("parts".into(), Tag::Int(5))].into()));
         assert_eq!((parts, receipt.plugin()), (5, 0));
         assert_eq!(game.1.len(), 1);
+    }
+
+    #[test]
+    fn whatever_was_captured_can_be_restored() {
+        struct Game(Tag, Option<Tag>);
+        impl crate::StacksContext for Game {}
+        impl crate::BlocksContext for Game {}
+        impl crate::RegionsContext for Game {}
+        impl crate::ServerContext for Game {}
+        impl crate::Context for Game {}
+        impl crate::EntitiesContext for Game {
+            fn merge_entity_data(&mut self, _: Handle, data: &Tag) -> Result<()> {
+                self.1 = Some(data.clone());
+                Ok(())
+            }
+        }
+        impl PlayersContext for Game {
+            fn capture_player(&mut self, _: Handle, _: u32) -> Result<Tag> {
+                Ok(self.0.clone())
+            }
+            fn restore_player(&mut self, _: Handle, data: &Tag, _: u32, _: Receipt) -> Result<()> {
+                self.1 = Some(data.clone());
+                Ok(())
+            }
+        }
+        fn field(name: &str, value: Tag) -> Tag {
+            Tag::Compound([(name.into(), value)].into())
+        }
+        fn capture(game: &mut Game) -> (Status, Vec<u8>) {
+            let mut bytes = Vec::new();
+            let mut status = Status::OK;
+            inside(TASK, game, || unsafe {
+                let mut out = abi::TextBuffer::default();
+                status = capture_player(1, abi::PART_INVENTORY, &mut out);
+                if status == Status::TOO_SMALL {
+                    bytes.resize(out.len, 0);
+                    out.ptr = bytes.as_mut_ptr();
+                    out.capacity = bytes.len();
+                    status = capture_player(1, abi::PART_INVENTORY, &mut out);
+                }
+            });
+            (status, bytes)
+        }
+
+        // 一盒写满的书：字节数就超过单件物品的 2 MiB。很多小标签：字节不多，展开后超过 2 MiB。
+        // A box of full books is past the 2 MiB of one item in bytes, many small tags once expanded.
+        let page = Tag::String("a".repeat(1000));
+        let book = Tag::List(vec![page; 100]);
+        let books = field("Inventory", Tag::List(vec![book; 27]));
+        let small = field(
+            "Inventory",
+            Tag::List(vec![field("a", Tag::Byte(1)); 60_000]),
+        );
+        for (tag, large) in [(books, true), (small, false)] {
+            let mut game = Game(tag, None);
+            let (status, saved) = capture(&mut game);
+            assert_eq!(status, Status::OK);
+            assert_eq!(saved.len() > 2 << 20, large);
+            for restore in [true, false] {
+                inside(TASK, &mut game, || unsafe {
+                    let data = abi::Bytes::borrowed(&saved);
+                    let status = if restore {
+                        restore_player(1, data, 1, 0, Some(done), Some(done))
+                    } else {
+                        super::super::entities::merge_entity_data(1, data)
+                    };
+                    assert_eq!(status, Status::OK);
+                });
+                assert!(game.1.take().unwrap() == game.0);
+            }
+        }
+
+        // 还的时候读不回来的，存的时候就说。 / What could not be read back is refused up front.
+        let mut deep = Tag::Byte(1);
+        for _ in 0..crate::fields::VALUE_DEPTH {
+            deep = field("a", deep);
+        }
+        assert_eq!(capture(&mut Game(deep.clone(), None)).0, Status::OK);
+        let deeper = field("a", deep);
+        assert_eq!(capture(&mut Game(deeper, None)).0, Status::REFUSED);
+        let not_compound = Game(Tag::Int(1), None);
+        assert_eq!(capture(&mut { not_compound }).0, Status::REFUSED);
     }
 }
