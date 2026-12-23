@@ -558,6 +558,24 @@ fn clone_command(
     let to = dimension("targetDimension")?;
     region.region_or_blank(from);
     region.region_or_blank(to);
+    let source_box = (begin, end);
+    let far = |corner: i32, a: i32, b: i32| {
+        corner.saturating_add(i32::try_from(a.abs_diff(b)).unwrap_or(i32::MAX))
+    };
+    let target_box = (
+        destination,
+        BlockPos::new(
+            far(destination.x, begin.x, end.x),
+            destination.y,
+            far(destination.z, begin.z, end.z),
+        ),
+    );
+    if from == to {
+        region.stand_among(from, &[], &[source_box, target_box]);
+    } else {
+        region.stand_among(from, &[], &[source_box]);
+        region.stand_among(to, &[], &[target_box]);
+    }
     let result = {
         let (source, mut target) = region.pair_mut(from, to);
         let filter = SourceFilter::new(source, begin, end, filter.as_ref());

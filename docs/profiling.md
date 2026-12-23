@@ -72,12 +72,12 @@ BAMBOO_PROFILE=10 cargo run --release --bin bamboo
 | `master_busy` | 只在分离驱动（`island_threads ≥ 1`）下记：主控线程这一刻自己干活的时间，即 `tick_total` 减去等岛交回的那段（岛的实施计划第 7 步） |
 | `island_busy` | 只在分离驱动下记：岛这一刻在 tick 线程上跑的时间 |
 | `island_handoff` | 只在分离驱动下记：交接本身，派出到 tick 线程开跑，加上岛跑完（主控自己的活也做完）到主控接着干活 |
-| `island_unify` / `island_divide` | 多岛：要整个世界的命令把全部岛临时拼成一个 / 再按原样拆回去的耗时（每次一条样本，第 10 步 c 段） |
-| `island_world_command` | 多岛：这条命令本身在拼好的世界上执行的耗时，夹在拼和拆之间（每次一条样本，第 12 步） |
-| `island_borrowed_islands` | 多岛：按需借岛的命令借了几个岛，含发起人的岛，1 表示只用自己的岛、没拼，全拼兜底 = 全部岛（每次一条样本，第 13 步 / 计划 4.5.1） |
-| `island_world_command_fallbacks` | 多岛：按需借算不出岛集合、退回全拼的次数（每兜底一次一条样本，计划 4.5.1；看压测里的比例） |
+| `island_unify` / `island_divide` | 多岛：一条命令把几个岛临时拼成一个 / 再按原样拆回去的耗时（真的拼了才有一条样本；2026-12-23 以前没拼的也记一条 0） |
+| `island_world_command` | 多岛：要看全部岛的命令本身执行的耗时，不含拼和拆（每条命令一条样本，第 12 步） |
+| `island_borrowed_islands` | 多岛：这条命令动过几个岛，含发起人的岛，1 表示只在自己的岛上动手（只看不动的不算），退回全拼 = 全部岛（每条命令一条样本，计划 4.5.1） |
+| `island_world_command_fallbacks` | 多岛：说不清要碰哪些岛、把全部岛拼起来的次数（每次一条样本，计划 4.5.1；看压测里的比例） |
 | `island_borrowed_gamemode` / `_hurt` / `_effect` / `_execute` | 多岛：同 `island_borrowed_islands`，只记 `/gamemode`、`/kill` 和 `/damage`、`/effect`、`/execute` 这一类（按顶层字面量分，每条一条样本，计划 4.5.1） |
-| `island_fallback_gamemode` / `_hurt` / `_effect` / `_execute` | 多岛：上面四类各自退回全拼的次数（每兜底一次一条样本） |
+| `island_fallback_gamemode` / `_hurt` / `_effect` / `_execute` | 多岛：上面四类各自把全部岛拼起来的次数（每次一条样本） |
 | `island_split_deferrals` | 多岛：因为某名玩家跟踪的区块跨了拆分切口而推迟的次数（每推迟一次一条样本，第 12 步；见 18.5） |
 
 分离驱动下 `delivery` 阶段记的是和岛并行的那段里主控推进 Director 的耗时；岛在 tick 线程上

@@ -92,7 +92,7 @@ impl World {
         }
         let mut previous = None;
         while let Some(from) = self.islands.next_position_handoff(previous) {
-            self.handoff_data_position_changes(from);
+            self.handoff_moved_entities(from);
             self.refresh_rider_origins(from);
             previous = Some(from);
         }
@@ -620,10 +620,13 @@ impl World {
             .rider_origins = origins;
     }
 
-    /// 只检查数据写入实际移出本岛的实体。没加载的落点保留，等区块在任一岛交付。
-    /// Check only entities moved outside this island by data writes. Keep pending moves
-    /// to unloaded chunks until the chunk is delivered to an island.
-    pub(super) fn handoff_data_position_changes(&mut self, from: RegionId) {
+    /// 只看命令放到本岛没加载的区块里的那几个实体（[`crate::region::Region::entity_data_moves`]）。
+    /// 哪个岛都没加载的落点留着，等区块在任一岛交付。
+    ///
+    /// Look only at the entities a command put on a chunk this island lacks
+    /// ([`crate::region::Region::entity_data_moves`]). Where no island is loaded they stay noted
+    /// until the chunk is delivered to one.
+    pub(super) fn handoff_moved_entities(&mut self, from: RegionId) {
         let Some(island) = self.islands.get_mut(from) else {
             return;
         };
@@ -700,10 +703,25 @@ impl World {
             .entities
             .take_persistent_data(tree.iter().copied());
         carrier.region.entities.persistent_data_mut().extend(data);
-        for uid in tree {
+        for &uid in &tree {
             if let Some(row) = source.region.entities.take_row(uid) {
                 carrier.region.entities.insert_row_preserving(row);
             }
+        }
+        if !tree.is_empty() {
+            // 追踪条目跟着实体走（官方的 `ServerEntity` 从头到尾是同一个）：留在原岛的观察者
+            // 当场收移除包，新岛接着原来的同步基准发。
+            // Tracking entries follow their entities (vanilla keeps one `ServerEntity`
+            // throughout): viewers staying behind get the removal now, and the new island
+            // syncs on from the same baseline.
+            let region = &mut source.region;
+            let tracking = region.entity_tracking.split_off_after_command(
+                &tree.into_iter().collect(),
+                &BTreeSet::from([id]),
+                &region.entities,
+                &mut region.links,
+            );
+            carrier.region.entity_tracking.absorb(tracking);
         }
         let target = self.islands.ensure(to, origin);
         let delta = target.region.tick.game_time() - carrier.region.tick.game_time();

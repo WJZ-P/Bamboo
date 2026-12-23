@@ -3378,6 +3378,10 @@ impl World {
         {
             borrow = Borrow::World(*class);
         }
+        debug_assert!(
+            !matches!(borrow, Borrow::Seats(_)),
+            "坐着的世界走 on_master_world"
+        );
         #[cfg(test)]
         {
             if self.islands.always_borrow && matches!(borrow, Borrow::Nobody) {
@@ -3440,47 +3444,14 @@ impl World {
             self.islands.divide(into, unified);
             let divided = dividing.elapsed();
             let (borrowed, class, fallback) = match &borrow {
-                Borrow::World(class) => (self.islands.ids().len() as u64, *class, true),
-                Borrow::Islands(ids, class) => (ids.len() as u64, *class, false),
+                Borrow::World(class) => (self.islands.ids().len(), *class, true),
+                Borrow::Islands(ids, class) => (ids.len(), *class, false),
                 _ => (0, BorrowClass::Other, false),
             };
-            #[cfg(test)]
-            {
-                self.islands.last_borrowed = borrowed as usize;
-                self.islands.last_fallback = fallback;
-            }
-            let profiler = self.profiler();
-            profiler.record_duration(Metric::IslandUnify, joined);
-            profiler.record_duration(Metric::IslandWorldCommand, worked);
-            profiler.record_duration(Metric::IslandDivide, divided);
-            profiler.record(Metric::IslandBorrowedIslands, borrowed);
-            if fallback {
-                profiler.record(Metric::IslandWorldCommandFallbacks, 1);
-            }
-            // 每类命令各记一条「借了几个岛」/「兜底了一次」（计划 4.5.1 第 8 节）。
-            // One borrowed-island sample and one fallback sample per class
-            // (plan 4.5.1, section 8).
-            let borrowed_metric = match class {
-                BorrowClass::Other => None,
-                BorrowClass::Gamemode => Some(Metric::IslandBorrowedGamemode),
-                BorrowClass::Hurt => Some(Metric::IslandBorrowedHurt),
-                BorrowClass::Effect => Some(Metric::IslandBorrowedEffect),
-                BorrowClass::Execute => Some(Metric::IslandBorrowedExecute),
-            };
-            if let Some(metric) = borrowed_metric {
-                profiler.record(metric, borrowed);
-                if fallback {
-                    let metric = match class {
-                        BorrowClass::Gamemode => Metric::IslandFallbackGamemode,
-                        BorrowClass::Hurt => Metric::IslandFallbackHurt,
-                        BorrowClass::Effect => Metric::IslandFallbackEffect,
-                        _ => Metric::IslandFallbackExecute,
-                    };
-                    profiler.record(metric, 1);
-                }
-            }
+            let joins = (borrowed > 1).then_some((joined, divided));
+            self.record_borrow(class, borrowed, fallback, joins, worked);
             self.publish_global();
-            self.handoff_data_position_changes(into);
+            self.handoff_moved_entities(into);
             if has_credits {
                 self.master.dim_transits.credits.apply_fan_out(&fan_out);
             }
@@ -3492,7 +3463,7 @@ impl World {
         let (away, fan_out_credits) = match borrow {
             Borrow::All => (away, has_credits),
             Borrow::PlayersOf(_) => (Vec::new(), false),
-            Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
+            Borrow::Seats(_) | Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
                 unreachable!("上面已经返回")
             }
         };
@@ -3524,6 +3495,54 @@ impl World {
             self.post_fan_out(&away, fan_out);
         }
         out
+    }
+
+    /// 一条借岛的命令记一次：碰了几个岛、是不是退回全部拼起来、拼和拆各多久（没拼就不记）、
+    /// 命令本身多久；每类命令另记一条「碰了几个岛」/「退回了一次」（计划 4.5.1 第 8 节）。
+    ///
+    /// Record one island-borrowing command: how many islands it touched, whether it fell back
+    /// to joining everything, how long joining and dividing took (nothing without a join) and
+    /// how long it ran, plus one touched-islands sample and one fallback sample per class
+    /// (plan 4.5.1, section 8).
+    fn record_borrow(
+        &mut self,
+        class: BorrowClass,
+        borrowed: usize,
+        fallback: bool,
+        joins: Option<(Duration, Duration)>,
+        worked: Duration,
+    ) {
+        #[cfg(test)]
+        {
+            self.islands.last_borrowed = borrowed;
+            self.islands.last_fallback = fallback;
+            self.islands.reached += usize::from(borrowed > 1);
+        }
+        let borrowed = borrowed as u64;
+        let profiler = self.profiler();
+        if let Some((joined, divided)) = joins {
+            profiler.record_duration(Metric::IslandUnify, joined);
+            profiler.record_duration(Metric::IslandDivide, divided);
+        }
+        profiler.record_duration(Metric::IslandWorldCommand, worked);
+        profiler.record(Metric::IslandBorrowedIslands, borrowed);
+        if fallback {
+            profiler.record(Metric::IslandWorldCommandFallbacks, 1);
+        }
+        let (borrows, fallbacks) = match class {
+            BorrowClass::Other => return,
+            BorrowClass::Gamemode => (
+                Metric::IslandBorrowedGamemode,
+                Metric::IslandFallbackGamemode,
+            ),
+            BorrowClass::Hurt => (Metric::IslandBorrowedHurt, Metric::IslandFallbackHurt),
+            BorrowClass::Effect => (Metric::IslandBorrowedEffect, Metric::IslandFallbackEffect),
+            BorrowClass::Execute => (Metric::IslandBorrowedExecute, Metric::IslandFallbackExecute),
+        };
+        profiler.record(borrows, borrowed);
+        if fallback {
+            profiler.record(fallbacks, 1);
+        }
     }
 
     /// [`Self::on_master`] 的 [`Borrow::Nobody`]：别的岛一个玩家都不动，给他们的投递收集下来，
@@ -7090,6 +7109,9 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+#[path = "world/island_wide_tests.rs"]
+mod island_wide_tests;
 #[cfg(test)]
 #[path = "world/light_backlog_bench.rs"]
 mod light_backlog_bench;

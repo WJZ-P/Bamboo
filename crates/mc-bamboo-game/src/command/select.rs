@@ -21,6 +21,7 @@ use crate::{
         source,
     },
     inbound::PlayerId,
+    island::{BorrowBreak, broken},
     player::Player,
     region::Region,
 };
@@ -182,96 +183,6 @@ pub(crate) fn may_include_non_players(selector: &EntitySelector) -> bool {
     selector.includes_entities || selector.uuid.is_some()
 }
 
-/// 规划期只读枚举：这个岛上过选择器全部过滤条件的候选（玩家和非玩家实体）。
-/// 和执行期共用 `matches` / `volume_box` / `selector.position`，但**不排序、不
-/// 截断、不取随机数、不受 `limit` 影响**：`sort=nearest` / `random` 要先看到
-/// 全部候选才知道谁命中，所以借的是「有候选的岛」，不是「最终选中者所在的岛」
-/// （计划 4.5.1 第 3 节）。
-///
-/// Read-only planning pass: every candidate on this island passing all filters
-/// (players and non-player entities). Shares `matches`, `volume_box` and
-/// `selector.position` with execution, but never sorts, truncates, draws
-/// randomness or honours `limit`: nearest/random ordering needs the complete
-/// candidate set before it can tell who wins (plan 4.5.1, section 3).
-pub(crate) fn candidates(
-    region: &Region,
-    source: source::Source,
-    selector: &EntitySelector,
-    origin: Vec3,
-) -> Vec<Target> {
-    let origin = selector.position(origin);
-    let volume = volume_box(origin, selector);
-    // 名字 / UUID / `@s` 的短路形式：和执行期一样，名字和 UUID 不再过其余过滤。
-    // Name / UUID / `@s` short-circuit like execution: names and UUIDs do not
-    // run the remaining filters.
-    if let Some(name) = &selector.player_name {
-        return player_by_name(region, name).into_iter().collect();
-    }
-    if let Some(uuid) = selector.uuid {
-        return entity_by_uuid(region, uuid).into_iter().collect();
-    }
-    if selector.current_entity {
-        let Some(entity) = source.entity else {
-            return Vec::new();
-        };
-        return matches::<true>(
-            region,
-            entity,
-            selector,
-            origin,
-            volume,
-            Some(&region.global.scoreboard),
-        )
-        .then_some(entity)
-        .into_iter()
-        .collect();
-    }
-    let mut found = Vec::new();
-    let limited_type = positive_type(selector);
-    let skip_players =
-        selector.level.is_some() || limited_type.is_some_and(|id| id != entity_type::PLAYER);
-    let skip_entities =
-        !selector.includes_entities || limited_type.is_some_and(|id| id == entity_type::PLAYER);
-    if !skip_players {
-        for player in region.players.keys() {
-            if matches::<true>(
-                region,
-                Target::Player(*player),
-                selector,
-                origin,
-                volume,
-                Some(&region.global.scoreboard),
-            ) {
-                found.push(Target::Player(*player));
-            }
-        }
-    }
-    if !skip_entities {
-        for_each_candidate_entity(
-            region,
-            volume,
-            selector.distance,
-            origin,
-            limited_type,
-            &mut |public| {
-                let target = Target::World(public.uid);
-                if matches::<true>(
-                    region,
-                    target,
-                    selector,
-                    origin,
-                    volume,
-                    Some(&region.global.scoreboard),
-                ) {
-                    found.push(target);
-                }
-                true
-            },
-        );
-    }
-    found
-}
-
 /// 官方 `EntitySelector.findEntities`：先按名字/UUID 短路，再收集候选、排序、截断。
 ///
 /// Official `EntitySelector.findEntities`: short-circuit on a name/UUID, then
@@ -321,6 +232,10 @@ fn find_with_source(
     }
     let origin = selector.position(source.position);
     let volume = volume_box(origin, selector);
+    // 没戴帽子的岛上的快照可能旧了：`scores=` / `team=` 一律读当前这份。
+    // The snapshot on an island without the hat may be stale: `scores=` / `team=` always read
+    // the current one.
+    let board = Some(board.unwrap_or(&world.here().global.scoreboard));
     // 官方 `findEntities` / `findPlayers`：名字走 `PlayerList.getPlayerByName`，UUID 遍历
     // `getAllLevels()`，都是全服找。
     // Official `findEntities` / `findPlayers`: a name goes through
@@ -339,7 +254,8 @@ fn find_with_source(
             // then reports notfound.
             return Ok(Vec::new());
         };
-        return Ok(matches::<false>(
+        return Ok(matches(
+            world,
             world.holder(entity),
             entity,
             selector,
@@ -398,7 +314,7 @@ fn find_with_source(
             }
             for (player, region) in players {
                 let target = Target::Player(player);
-                if matches::<false>(region, target, selector, origin, volume, board) {
+                if matches(world, region, target, selector, origin, volume, board) {
                     found.push(target);
                     if found.len() >= limit {
                         return Ok(found);
@@ -437,7 +353,7 @@ fn find_with_source(
                     continue;
                 }
                 let target = Target::Player(*player);
-                if matches::<false>(region, target, selector, origin, volume, board) {
+                if matches(world, region, target, selector, origin, volume, board) {
                     found.push(target);
                     if found.len() >= limit {
                         continue 'dims;
@@ -446,21 +362,62 @@ fn find_with_source(
             }
         }
         if !skip_entities && found.len() < limit {
-            for_each_candidate_entity(
-                region,
-                volume,
-                selector.distance,
-                origin,
-                limited_type,
-                &mut |public| {
-                    let target = Target::World(public.uid);
-                    if matches::<false>(region, target, selector, origin, volume, board) {
-                        found.push(target);
-                        return found.len() < limit;
+            // 平常只有一块地；主控让全部岛坐着时逐块筛，再按 uid 归并：和同一张表里从头走到尾
+            // 先后相同，每块地最多也只要剩下的那几个。谓词可能取随机数，取的先后也要一样，
+            // 所以带谓词的先归并，再一个个问。
+            // Normally one ground. With every island seated, filter each and merge by uid: the
+            // same order as walking one table, and no ground needs more than what is left. A
+            // predicate may draw random numbers, whose order has to match too, so with one the
+            // candidates are merged first and then asked one by one.
+            let start = found.len();
+            let dim = region.dim;
+            let ask_in_order =
+                selector.filters.iter().any(|filter| {
+                    matches!(filter, mc_bamboo_command::SelectorFilter::Predicate(..))
+                }) && world.grounds(dim).nth(1).is_some();
+            let mut waiting: Vec<(i32, usize, &Region)> = Vec::new();
+            let mut grounds = 0;
+            for (ground, region) in world.grounds(dim) {
+                let first = found.len();
+                let enough = limit.saturating_add(first - start);
+                for_each_candidate_entity(
+                    region,
+                    volume,
+                    selector.distance,
+                    origin,
+                    limited_type,
+                    &mut |public| {
+                        if ask_in_order {
+                            waiting.push((public.uid, ground, region));
+                            return true;
+                        }
+                        let target = Target::World(public.uid);
+                        if matches(world, region, target, selector, origin, volume, board) {
+                            found.push(target);
+                            world.note(public.uid, ground);
+                            return found.len() < enough;
+                        }
+                        true
+                    },
+                );
+                grounds += usize::from(found.len() > first);
+            }
+            if grounds > 1 && !broken(BorrowBreak::MissMerge) {
+                found[start..].sort_by_key(|target| match *target {
+                    Target::Player(PlayerId(id)) | Target::World(id) => id,
+                });
+            }
+            waiting.sort_unstable_by_key(|&(uid, ..)| uid);
+            for (uid, ground, region) in waiting {
+                let target = Target::World(uid);
+                if matches(world, region, target, selector, origin, volume, board) {
+                    found.push(target);
+                    world.note(uid, ground);
+                    if found.len() >= limit {
+                        break;
                     }
-                    true
-                },
-            );
+                }
+            }
         }
     }
     Ok(sort_and_limit(world, found, selector, origin))
@@ -592,9 +549,10 @@ pub(super) fn entity_by_uuid(world: &impl Dims, uuid: uuid::Uuid) -> Option<Targ
         .shares()
         .find_map(|region| player_by_uuid_in(region, uuid))
         .or_else(|| {
-            world
-                .shares()
-                .find_map(|region| entity_by_uuid_in(region, uuid))
+            mc_bamboo_core::DimId::ALL
+                .into_iter()
+                .flat_map(|dim| world.grounds(dim))
+                .find_map(|(_, region)| entity_by_uuid_in(region, uuid))
         })
 }
 
@@ -616,7 +574,8 @@ pub(super) fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Tar
 }
 
 /// 一个候选过不过全部选项。
-fn matches<const PLANNING: bool>(
+fn matches(
+    world: &impl Dims,
     region: &Region,
     target: Target,
     selector: &EntitySelector,
@@ -642,7 +601,6 @@ fn matches<const PLANNING: bool>(
     matches_facts(facts, selector, origin, volume, board, |filter| {
         use mc_bamboo_command::SelectorFilter;
         match filter {
-            SelectorFilter::Nbt(_, _) if PLANNING => true,
             SelectorFilter::Nbt(tag, inverted) => {
                 let found = match target {
                     Target::Player(_) => player.map(crate::player_save::entity_tag),
@@ -653,17 +611,15 @@ fn matches<const PLANNING: bool>(
                 found.is_some_and(|found| mc_bamboo_loot::compare_nbt(tag, &found)) != *inverted
             }
             SelectorFilter::Predicate(name, inverted) => {
-                PLANNING
-                    || super::predicate_view::named(
-                        region,
-                        player
-                            .map(Player::position)
-                            .or_else(|| public.map(|p| p.position))
-                            .unwrap_or(origin),
-                        name,
-                        || super::predicate_view::entity_view(region, target, 0),
-                    )
-                    .is_some_and(|pass| pass != *inverted)
+                let position = player
+                    .map(Player::position)
+                    .or_else(|| public.map(|p| p.position))
+                    .unwrap_or(origin);
+                let sight = world.sight(region.dim);
+                super::predicate_view::named(sight, position, name, || {
+                    super::predicate_view::entity_view(sight, target, 0)
+                })
+                .is_some_and(|pass| pass != *inverted)
             }
             SelectorFilter::Advancements(tests) => player.is_some_and(|player| {
                 use mc_bamboo_loot::LevelView;
@@ -690,19 +646,24 @@ fn matches<const PLANNING: bool>(
 /// 实体尚未入表时，从这行直接读 NBT 或构造谓词视角。
 /// Read NBT and predicate data from the detached source before it enters the entity table.
 pub(super) fn matches_self(
-    region: &Region,
+    world: &impl Dims,
+    dim: mc_bamboo_core::DimId,
     row: &mc_bamboo_blocks::entity::EntityRow,
     selector: &EntitySelector,
 ) -> bool {
     use mc_bamboo_command::SelectorFilter;
     let origin = selector.position(row.public.position);
+    let region = world.ground(
+        dim,
+        mc_bamboo_core::BlockPos::containing(row.public.position),
+    );
     Facts::of(None, Some(&row.public), Some(row)).is_some_and(|facts| {
         matches_facts(
             facts,
             selector,
             origin,
             volume_box(origin, selector),
-            &region.global.scoreboard,
+            &world.here().global.scoreboard,
             |filter| match filter {
                 SelectorFilter::Nbt(tag, inverted) => {
                     super::data_source::selector_entity_tag(region, row)
@@ -710,8 +671,9 @@ pub(super) fn matches_self(
                         != *inverted
                 }
                 SelectorFilter::Predicate(name, inverted) => {
-                    super::predicate_view::named(region, row.public.position, name, || {
-                        Some(super::predicate_view::row_view(region, row, 0))
+                    let sight = world.sight(dim);
+                    super::predicate_view::named(sight, row.public.position, name, || {
+                        Some(super::predicate_view::row_view(sight, region, row, 0))
                     })
                     .is_some_and(|pass| pass != *inverted)
                 }
@@ -1210,8 +1172,6 @@ mod predicate_tests {
         }
         let after_roll = parse("@s[predicate=test:roll,nbt={missing:1}]");
         let selector = after_roll.as_entity().unwrap();
-        let _ = candidates(&region, source, selector, source.position);
-        assert_eq!(region.random.source().seed(), before);
         assert!(targets_with(&region, source, 2, selector).is_ok_and(|found| found.is_empty()));
         assert_ne!(region.random.source().seed(), before);
         region.global.data = Default::default();

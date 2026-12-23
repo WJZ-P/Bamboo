@@ -146,6 +146,7 @@ fn run(
     // 在目标所在的维度里读写它的属性。
     // Read and write the target's attributes in its own dimension.
     let dim = region.dim_of(target).unwrap_or(region.current());
+    region.region_of(target);
     region.with_dim(dim, |region| run_on(region, id, parsed, request, target))
 }
 

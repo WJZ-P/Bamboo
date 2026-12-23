@@ -444,63 +444,65 @@ pub(crate) enum Metric {
     IslandSplitDeferrals,
     /// 多岛：这一刻跨岛搬过去的玩家数。
     IslandCrossings,
-    /// 多岛：要整个世界的命令把全部岛拼成一个的耗时（每次一条样本，计划 4.5）。
+    /// 多岛：一条命令把几个岛临时拼成一个的耗时（真的拼了才有一条样本，计划 4.5.1）。
     ///
-    /// Multi-island: joining every island into one for a whole-world command
-    /// (one sample per command, plan 4.5).
+    /// Multi-island: joining several islands into one for a command (one
+    /// sample per command that joined any, plan 4.5.1).
     IslandUnify,
-    /// 多岛：命令做完把拼起来的世界按原样拆回各岛的耗时（每次一条样本）。
+    /// 多岛：命令做完把拼起来的岛按原样拆回去的耗时（真的拼了才有一条样本）。
     ///
-    /// Multi-island: splitting the joined world back into its islands after
-    /// the command (one sample per command).
+    /// Multi-island: splitting the joined islands apart again after the
+    /// command (one sample per command that joined any).
     IslandDivide,
-    /// 多岛：要整个世界的命令在拼好的世界上执行本身的耗时（拼和拆之间，每次一条样本）。
+    /// 多岛：要看得见全部岛的命令执行本身的耗时，不算拼和拆（每条命令一条样本）。
     ///
-    /// Multi-island: running a whole-world command itself on the joined
-    /// world, between the join and the split (one sample per command).
+    /// Multi-island: running a command that sees every island, joining and
+    /// splitting not included (one sample per command).
     IslandWorldCommand,
-    /// 多岛：按需借岛的命令借了几个岛（0 表示没拼，全拼兜底 = 全部；每次一条样本）。
+    /// 多岛：要看得见全部岛的命令动了几个岛（发起人的岛总算一个，全部拼起来的算全部；
+    /// 每条命令一条样本）。
     ///
-    /// Multi-island: how many islands an on-demand command borrowed (0 means
-    /// no join; a full-join fallback borrows all of them; one sample per command).
+    /// Multi-island: how many islands a command that sees every island acted
+    /// on (the sender's always counts, a full join counts all of them; one
+    /// sample per command).
     IslandBorrowedIslands,
-    /// 多岛：按需借算不出岛集合、退回全拼的次数（每兜底一次一条样本）。
+    /// 多岛：说不清要碰哪些岛、把全部岛拼起来的次数（每次一条样本）。
     ///
-    /// Multi-island: fallbacks to a full join when the island set cannot be
-    /// planned (one sample per fallback).
+    /// Multi-island: full joins because a command's reach is unknown (one
+    /// sample each).
     IslandWorldCommandFallbacks,
-    /// 多岛：每条 `/gamemode` 借了几个岛（含发起人的岛；兜底 = 全部岛）。
+    /// 多岛：每条 `/gamemode` 动了几个岛（算法同 [`Self::IslandBorrowedIslands`]）。
     ///
-    /// Multi-island: islands borrowed by each `/gamemode` (the sender's
-    /// included; a fallback counts every island).
+    /// Multi-island: islands each `/gamemode` acted on (counted as in
+    /// [`Self::IslandBorrowedIslands`]).
     IslandBorrowedGamemode,
-    /// 多岛：每条 `/kill` / `/damage` 借了几个岛。
+    /// 多岛：每条 `/kill` / `/damage` 动了几个岛。
     ///
-    /// Multi-island: islands borrowed by each `/kill` or `/damage`.
+    /// Multi-island: islands each `/kill` or `/damage` acted on.
     IslandBorrowedHurt,
-    /// 多岛：每条 `/effect` 借了几个岛。
+    /// 多岛：每条 `/effect` 动了几个岛。
     ///
-    /// Multi-island: islands borrowed by each `/effect`.
+    /// Multi-island: islands each `/effect` acted on.
     IslandBorrowedEffect,
-    /// 多岛：每条 `/execute` 借了几个岛。
+    /// 多岛：每条 `/execute` 动了几个岛。
     ///
-    /// Multi-island: islands borrowed by each `/execute`.
+    /// Multi-island: islands each `/execute` acted on.
     IslandBorrowedExecute,
-    /// 多岛：`/gamemode` 退回全拼的次数（每兜底一次一条样本）。
+    /// 多岛：`/gamemode` 把全部岛拼起来的次数（每次一条样本）。
     ///
-    /// Multi-island: `/gamemode` fallbacks to a full join (one sample each).
+    /// Multi-island: full joins by `/gamemode` (one sample each).
     IslandFallbackGamemode,
-    /// 多岛：`/kill` / `/damage` 退回全拼的次数。
+    /// 多岛：`/kill` / `/damage` 把全部岛拼起来的次数。
     ///
-    /// Multi-island: `/kill` and `/damage` fallbacks to a full join.
+    /// Multi-island: full joins by `/kill` and `/damage`.
     IslandFallbackHurt,
-    /// 多岛：`/effect` 退回全拼的次数。
+    /// 多岛：`/effect` 把全部岛拼起来的次数。
     ///
-    /// Multi-island: `/effect` fallbacks to a full join.
+    /// Multi-island: full joins by `/effect`.
     IslandFallbackEffect,
-    /// 多岛：`/execute` 退回全拼的次数。
+    /// 多岛：`/execute` 把全部岛拼起来的次数。
     ///
-    /// Multi-island: `/execute` fallbacks to a full join.
+    /// Multi-island: full joins by `/execute`.
     IslandFallbackExecute,
     /// 混合驱动：岛派出时全部 tick 线程都忙着，从派出到开跑等了多久（每次一条样本）。
     /// 这一段不算交接（`island_handoff` 只记线程空着时的唤醒和交回）。

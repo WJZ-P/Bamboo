@@ -40,6 +40,7 @@ use mc_bamboo_protocol::{
 };
 
 use crate::{
+    command::CommandWorld,
     global_port::{GlobalEffect, GlobalPort},
     item_use_stats::{ScoreChange, ScoreKey},
     links::encode_frames,
@@ -1464,29 +1465,42 @@ impl Scoreboard {
 /// 生物死亡归属先于尸体移除，队伍和分数在销毁时一起清掉。
 /// Credit the kill before the corpse is destroyed and its scores and membership removed.
 pub(crate) fn flush_entity_scores(port: &mut GlobalPort<'_>, region: &mut Region) {
-    for (uuid, criterion) in std::mem::take(&mut region.team_kill_victims) {
+    let destroyed = region.entities.take_destroyed_holders();
+    flush_scores_of(port, &mut CommandWorld::single(region), destroyed);
+}
+
+/// 同 [`flush_entity_scores`]，被销毁的持有者由调用方给（一条命令在几块地上杀了实体时按死的
+/// 先后并好）。
+///
+/// [`flush_entity_scores`] with the destroyed holders given by the caller (merged in order of
+/// death when one command killed entities on several grounds).
+pub(crate) fn flush_scores_of(
+    port: &mut GlobalPort<'_>,
+    world: &mut CommandWorld<'_>,
+    destroyed: Vec<[u8; 16]>,
+) {
+    for (uuid, criterion) in std::mem::take(&mut world.team_kill_victims) {
         let name = uuid::Uuid::from_bytes(uuid).to_string();
-        let display = region
+        let display = world
             .global
             .scoreboard
             .auto_updates(&name)
-            .then(|| entity_display(region, &name))
+            .then(|| entity_display(world, &name))
             .flatten();
-        port.submit(
-            region,
+        port.submit_in(
+            world,
             GlobalEffect::TeamKillVictim {
                 holder: Holder { name, display },
                 criterion,
             },
         );
     }
-    let groups = region.entities.take_team_conversions();
+    let groups = world.entities.take_team_conversions();
     if !groups.is_empty() {
-        port.submit(region, GlobalEffect::ConvertTeamMembers(groups));
+        port.submit_in(world, GlobalEffect::ConvertTeamMembers(groups));
     }
-    let names = region.entities.take_destroyed_holders();
-    if !names.is_empty() {
-        port.submit(region, GlobalEffect::RemoveEntityScores(names));
+    if !destroyed.is_empty() {
+        port.submit_in(world, GlobalEffect::RemoveEntityScores(destroyed));
     }
 }
 

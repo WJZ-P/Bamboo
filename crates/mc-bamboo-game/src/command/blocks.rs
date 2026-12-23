@@ -14,7 +14,7 @@ use mc_bamboo_command::{BlockPredicateInput, BlockStateInput, Coordinates, Parse
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_protocol::text::TranslateArg;
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -142,20 +142,18 @@ pub(crate) fn fill_strict(
 }
 
 fn set_block(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     destroy: bool,
     keep: bool,
     strict: bool,
 ) -> Result<(), CommandFail> {
-    let (pos, input) = {
-        let source = source::of(region, id);
-        let pos = block_position(required_block_pos(parsed, "pos")?, source);
-        chunk_loaded(region, pos)?;
-        let input = required_state(parsed, "block")?;
-        (pos, input)
-    };
+    let source = source::of(world, id);
+    let pos = block_position(required_block_pos(parsed, "pos")?, source);
+    let region = world.ground_mut(pos);
+    chunk_loaded(region, pos)?;
+    let input = required_state(parsed, "block")?;
     if input.nbt.is_some() {
         set_block_in(
             &mut RegionBlocks { region, id },
@@ -213,25 +211,24 @@ fn set_block_in(
 }
 
 fn fill(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     mode: FillMode,
     strict: bool,
     keep: bool,
 ) -> Result<(), CommandFail> {
-    let (from, to, input, filter) = {
-        let source = source::of(region, id);
-        let from = block_position(required_block_pos(parsed, "from")?, source);
-        let to = block_position(required_block_pos(parsed, "to")?, source);
-        chunk_loaded(region, from)?;
-        chunk_loaded(region, to)?;
-        let input = required_state(parsed, "block")?;
-        let filter = parsed
-            .get("filter")
-            .and_then(|value| value.as_block_predicate());
-        (from, to, input, filter)
-    };
+    let source = source::of(world, id);
+    let from = block_position(required_block_pos(parsed, "from")?, source);
+    let to = block_position(required_block_pos(parsed, "to")?, source);
+    world.stand_on(world.current(), from, to);
+    let region: &mut Region = world;
+    chunk_loaded(region, from)?;
+    chunk_loaded(region, to)?;
+    let input = required_state(parsed, "block")?;
+    let filter = parsed
+        .get("filter")
+        .and_then(|value| value.as_block_predicate());
     let style = FillStyle { mode, strict, keep };
     let mut access = RegionBlocks { region, id };
     let count = if input.nbt.is_some() || filter.is_some_and(|filter| filter.nbt().is_some()) {

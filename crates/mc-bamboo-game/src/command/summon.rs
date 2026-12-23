@@ -7,11 +7,11 @@ use mc_bamboo_blocks::{
     entity::mob::spawn::{SummonError, prepare_summon},
 };
 use mc_bamboo_command::ParsedCommand;
-use mc_bamboo_core::Vec3;
+use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -115,12 +115,15 @@ fn summon(
 }
 
 fn create(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     entity: &str,
     position: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<(i32, [u8; 16]), CommandFail> {
+    let dim = world.current();
+    world.stand_to_place(dim, BlockPos::containing(position));
+    let region: &mut Region = world;
     let (result, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -135,10 +138,11 @@ fn create(
         SummonError::DuplicateUuid => fail("commands.summon.failed.uuid"),
     })?;
     tree.resolve_displays(|row| {
-        super::text::display::resolve(region, row, Tag::String(String::new()), region.dim, |pos| {
-            super::data_source::block_entity_tag(region, pos).ok()
+        super::text::display::resolve(&*world, row, Tag::String(String::new()), dim, |pos| {
+            super::data_source::block_entity_tag(world.ground(dim, pos), pos).ok()
         });
     });
+    let region: &mut Region = world;
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
     let uuid = tree.root_uuid();
@@ -154,7 +158,7 @@ fn create(
 ///
 /// `SummonCommand.createEntity(..., true)`: spawn and return the entity without command feedback.
 pub(crate) fn spawn_for_execute(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     entity_type: &str,
     position: Vec3,

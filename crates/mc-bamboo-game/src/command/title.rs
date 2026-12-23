@@ -70,7 +70,7 @@ pub(crate) enum Action {
 
 pub(crate) fn run(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     action: Action,

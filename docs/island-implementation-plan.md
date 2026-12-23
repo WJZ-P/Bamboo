@@ -338,7 +338,7 @@
 |---|---|---|
 | 多岛 = 单岛，逐字节（每组内容指纹、岛时钟、每名玩家收到的全部字节，每刻比；多岛那份每刻另查「每个岛上的每一类东西都属于它」和 6.2 第 3 条的不变量） | `commands_reaching_other_islands_match_one_island`：两个种子（挑有一对组在同一条轴线上的），19 步、30 刻。`/setblock` 到别的岛（玩家发）；同一刻里两个岛上的玩家先后放、拆同一处光源；别的岛上放箱子、`/loot insert` 往里装；`/clone` 源在岛 1、目标在岛 2、发起人在岛 0；再由岛 1 上的人 `clone … replace move` 从岛 2 搬到岛 0（带箱子里的东西，三个岛各不相同）；`/fill` 两头各在一个岛上、中间穿过没加载的区块；`/loot spawn` 和 `/summon minecraft:cow` 到别的岛；`/tp` 以后 `/gamemode`（`@a` 和点名）、控制台 `/defaultgamemode`、控制台 `/gamemode`（读别的岛上玩家脚下的方块）；哪个岛都没加载的位置（两边报同样的错）；别的岛上 `fill … hollow`；`/loot replace block`；换一个发起人再改同一处；控制台发的 `/setblock`（见下「控制台」）。收尾断言跨岛的 fill 两头都填上了、牛在岛 1、掉落物在岛 2、搬到岛 0 的箱子带着东西、要整个世界的命令都拼过 | `seeing_only_the_senders_island_is_caught`：把「整个世界」退回只借玩家，同一个种子在第一条跨岛命令那一刻（第 1 刻）就失败 |
 | 取随机数用发起人岛的、别的岛的不被推进 | 同一条测试每刻断言：发起人以外的岛的 `Level.random`、音效种子源、实体种子源的状态前后相同。取实体种子的命令都由同一个发起人发，他的岛和对照那一个岛对齐成同样的状态，所以生成的牛和掉落物逐字节相同 | — |
-| 只碰玩家的命令不拼；拼完每个岛还是原来那个 | `joining_for_a_command_leaves_every_island_as_it_was`：`/msg`、`/list`、`/clear`、`/time` 之后拼的次数是 0（`/give` 要在目标玩家的世界里扔物品、放音效，按目标借岛，见 `giving_borrows_the_target_players_island`）；两条 `/setblock` 之后是 2，每个岛的编号、区块、玩家、四个随机源的状态、信箱里的位置都和之前相同 | — |
+| 只碰玩家的命令不拼；拼完每个岛还是原来那个 | `joining_for_a_command_leaves_every_island_as_it_was`：`/msg`、`/list`、`/clear`、`/time` 之后拼的次数是 0（`/give` 要在目标玩家的世界里扔物品、放音效，见 `giving_borrows_the_target_players_island`）；改别的岛上一格的两条 `/setblock` 之后仍是 0（4.5.1 第 11 节，以前是 2），从一个岛到另一个岛的 `/clone` 和说不清范围的 `/waypoint list` 各拼一次。每一步之后每个岛的编号、区块、玩家、四个随机源的状态、信箱里的位置都和之前相同 | — |
 | 52 个顶层字面量都定了范围 | `command::class::tests::every_root_literal_is_classified_and_registers_matching_actions`（范围表和注册的顶层字面量逐个对上）、`the_scope_of_a_line_follows_its_first_word` | — |
 | 光照任务跟着区块拆合 | `mc-bamboo-world` 的 `queued_light_tasks_travel_with_their_chunks`（不到一轮、超过一轮两种：改完不算就拆、各自算，结果和「变过的段」与不拆直接算相同；两边各自排着任务并起来再算也相同）、`an_island_split_waits_for_a_running_light_round` | 拆分时丢掉排着的任务：失败在「两边都还有没算的光照」 |
 | 混合驱动「都按时 = 齐步」 | `hybrid_with_every_island_on_time_matches_lockstep` 的脚本里加了 `/setblock` 到别的岛、别的岛上的 `/fill`、跨岛 `/clone`、`/gamemode adventure @a`、控制台 `/gamemode`，以及（第 10 步 c 段前提复查时补）`/summon` 牛到别的岛、`/loot spawn` 到别的岛、控制台 `/gamemode survival @a`；收尾断言牛和掉落物真的落在了对应的岛上 | 原有的 `the_on_time_comparison_catches_a_broken_borrow` |
@@ -350,9 +350,11 @@
 
 **没有的命令**：`/kill`、`/execute`、`/data` 和能选中非玩家实体的 `@e` 现在都不存在（见本节开头），任务书里点名的 `/kill @e`、带 `sort=nearest,limit=` 的 `@e`、`/tp @e`、`/execute as @e at @s run …`、`/execute if block`、`/data get block|entity` 没法测，也没有「悄悄只作用于一部分」的问题（单岛同样选不到）。选择器只选玩家的部分（`@a`、`@p`、带排序和数量上限）照旧借全部玩家，由原有的 `cross_island_commands_and_chat_match_one_island` 覆盖。
 
-**第 12 步之后的状态**：拼 / 拆的代价已经压到「只和搬动的内容成正比」（18.2），但 4.5 的范围语义没改：一次 `World` 命令仍要把**全部**岛的 `Region` 搬两遍，4 岛 × 4900 dense 上界 ≈ 69 ms。下一步改成按需借，见 4.5.1。
+**第 12 步之后的状态**：拼 / 拆的代价已经压到「只和搬动的内容成正比」（18.2），但 4.5 的范围语义没改：一次 `World` 命令仍要把**全部**岛的 `Region` 搬两遍，4 岛 × 4900 dense 上界 ≈ 69 ms。后来先改成按需借，再改成谁也不先拼，见 4.5.1（现状在它的第 11 节）。
 
 #### 4.5.1 命令按需借岛（2026-11-19，设计已审）
+
+> **现状看第 11 节。** 第 1–5 节和第 10 节写的是「执行前先算出要借哪几个岛、拼起来」的规划器，2026-12-23 换成了「岛坐着不拼，命令走过去」，规划器的代码已经删掉。那几节里命令会碰到哪些东西的分析、第 1 节的性质 2 和 3、第 6 节没加载的地方怎么算、第 7 节的双跑对照仍然成立。
 
 **目标**：一条命令真正涉及几个岛，就只把那几个岛的 `Region` 拼起来；能不拼就不拼。范围语义不变——命令在所涉及的那片世界上看到的东西，必须和现在「全部岛拼成一个」逐字节相同。齐步（`island_threads = 0`）与显式精确模式的结果不变，对照测试、不变量断言、全量对照、拆合「不改内容」一条不删、不放宽。
 
@@ -495,6 +497,49 @@
 - 借岛数（含发起人的岛，1 = 不拼）写死在 `narrow_commands_borrow_only_their_targets`：`gamemode creative` 1、`gamemode survival <别的岛的人>` 2、`execute as @s at @s run setblock ~ ~-1 ~ stone` 1、`effect give @s speed` 1、`effect give @e[type=cow] slowness` 3（三座岛各一头牛）、`effect clear @a` 1、`damage <别的岛的人> 1` 2、`kill @e[type=cow,distance=..5]` 1、`kill @e[type=cow]` 3、`kill @s` 1，并断言都没有退回全拼。
 - 逐命令用例和模糊池加了 `/effect`、分叉上 `@s` 是牛的 `/execute`、`at` 别的岛的人之后按距离选、`damage ... by`、`positioned <pos>` 之后的相对坐标、`store ... entity` 的零上下文；逐命令用例改成每条用自己种子的布局算坐标（以前坐标按种子 51 算、跑在别的种子里，跨岛用例有一部分落空）。模糊测试 500 轮 × 8 条 = 4000 条。改坏 ⑦⑧ 在整串用例里和各自的单条命令里都抓到。
 - `islands-roam` 10 分钟：`gamemode` / `kill @s` / `effect` 三类借岛均值 1.192 / 1.000 / 1.000、最大 2 / 1 / 1，全拼兜底 0；数字与口径见 `docs/profiling.md` 19.3。
+
+##### 11. 第三轮：岛坐着不拼，命令走过去（2026-12-23，分支 `wide-commands`）
+
+按需借救了「只碰一两处」的命令，选实体的命令还是一样贵：`kill @e[type=item]`、`tag @e[…] add …` 的候选遍布各岛，「借有候选的岛」就等于全部拼；`/execute` 没有 `run`、链里再套 `run execute`、`function`、`tag`、`item`、`ride` 这些规划器算不出来的写法直接退回全拼。这一轮谁也不先拼。改前改后的数字见 `docs/performance-optimizations.md`「选实体的命令不再让全服顿一下」一节。
+
+执行前只分两种（`command::plan_borrow`）：只碰玩家和全局状态的借全服玩家（`Borrow::All`），别的让全部岛坐着（`Borrow::Seats`）。解析不了、没有权限的一行归前一种。
+
+**帽子**（`region/island_hat.rs`）。一份 `Region` 里跟着命令走的东西叫帽子：全部玩家和他们的链路、发起人的岛的随机源、全局快照、排着的全局改动；其余的是地。命令开始时每个维度的玩家都借到这个维度的家（发起人的岛，别的维度取编号最小的岛），要在哪个岛上动手就把帽子换过去，只对调几十个字段，和岛有多大无关。随机源跟着帽子，所以在哪个岛上动手取的都是发起人的岛的随机数，性质 2、3 照旧成立。`swap_hat` 逐个字段解构 `Region`，以后加字段没决定归哪边就编译不过。两个岛的时钟不同时，玩家身上按岛时钟记的时刻按时钟差平移。
+
+**座位**（`island/seats.rs`）。全部岛并排坐着。只看不动的（选择器、`if` 的各种条件、谓词、`data get`、文本里的选择器）直接看那个岛，帽子不用动：`Dims::grounds` 给出一个维度的每块地，`Dims::holder` 找拿着某个实体的，`Dims::ground` 找加载了某一格的。几个岛上选出来的实体按编号归并，先后和只有一个岛时相同。
+
+**动手之前站好**（`command/settle.rs` 和 `CommandWorld` 的 `region_of`、`region_around`、`stand_on`、`stand_to_move`、`stand_to_place`）：
+
+| 命令要动的 | 站到哪 |
+|---|---|
+| 一个生物、掉落物、盔甲架 | 它所在的岛 |
+| 玩家自己的状态、发给他的包 | 不用动，玩家跟着帽子 |
+| 玩家脚下的地（死亡掉东西、下载具、`gamemode` 看脚下那格） | 他站着的岛 |
+| 方块盒（`setblock`、`fill`、`clone`、`loot insert`） | 盒外扩两个区块（第 4 节）碰得到的岛：一个就站过去，几个就拼起来 |
+| 把实体挪到一个位置（`tp`、`data` 改 `Pos`） | 落点还在它那个岛上就站那里；不在就把两边拼起来，拆岛时按落点决定归谁 |
+| 新生成的实体（`summon`、掉落物） | 加载了那里的岛；命令做完再查一遍有没有落在外面的（`gather_strays`） |
+| 说不清的 | 全部岛拼起来，和以前的兜底一样 |
+
+说不清的只剩 `place`、`locate`、`waypoint`、`test`、`fetchprofile`、`spectate`、`spreadplayers` 七个顶层命令（`settle::STANDS` 之外的 `World` 类），计进 `island_world_command_fallbacks`。一条命令里拼过的岛一直拼到它做完，所以 `/function` 里的许多条命令最多拼一次。
+
+**加新命令时**：`CommandScope::World` 的新命令默认归「说不清」，结果一定对，只是慢。要让它不拼，把选目标、算位置写成收 `&impl Dims` 或 `&mut CommandWorld`，动手前调上表里对应的那个，再加进 `STANDS`，并在 `world/island_wide_tests.rs` 里补一类。**动作里写成 `&mut Region` 的函数只看得到戴帽子的那一个岛**：`CommandWorld` 会自动解引用成它，编译不会报错，选择器会悄悄少选。
+
+**装了插件的服**：帽子不动，碰到哪个岛就把它拼进家（和第二轮的按需借一样）。实体钩子按岛的桥认事件属于谁，那一套只认拼好的 `Region`。插件自己声明要看整个世界的命令仍然全部拼。
+
+**没加载的地方**（第 6 节）：实体被挪到或生成在哪个岛都没加载的区块里时记进 `Region::entity_data_moves`，等那个区块交付给某个岛，主控就把它交过去。这之前它停在哪个岛上和全部拼成一个时可能不同（全拼时每条命令都把它改归发起人的岛），没有玩家看得到那里。
+
+**对照**：第 7 节的双跑对照原样保留（逐条命令、4000 条模糊、间隔带、岛数写死的那条），另加：
+
+| 要求 | 测试 | 改坏确认 |
+|---|---|---|
+| 每一类选实体的命令和全部拼成一个逐字节相同：条件、链、关系、`store`、计分板、队伍、标签、杀、挪、骑乘、物品、属性、数据、函数、消息、同一刻连发……，三个种子；名单外的命令一条都不许退回全拼 | `every_class_of_selecting_command_matches_a_full_join` | `every_break_is_caught_by_commands_that_step_on_it`：12 处改坏（漏一个岛、漏选、漏玩家、不管落点、不管脚下、不按编号归并、随机源或全局快照不跟着帽子……）各配一小串命令，不改坏时两边相等，改坏时一定对不上 |
+| 各岛时钟不同（丢过刻）时也一样 | `islands_on_different_clocks_match_a_full_join` | — |
+| 打散重排 160 轮 × 12 步 | `shuffled_selecting_commands_match_a_full_join` | — |
+| 跨维度选择、传送、复制 | `several_dimensions_match_a_full_join` | — |
+| 对照没有空转：每一行都解析得了 | `every_wide_line_parses` | — |
+| 停在没加载处的实体等加载了再交过去 | `an_entity_teleported_into_an_unloaded_chunk_is_handed_over_once_it_loads` | 不记这一笔，失败 |
+| 载具连同骑手换岛，看着它的人只收一次增减 | `a_ridden_vehicle_sent_to_another_island_changes_viewers_once` | 追踪条目不跟着搬，失败 |
+| 骑着的船被别的岛上的人杀掉，骑手的落点和在自己岛上杀的一样 | `killing_a_ridden_boat_from_another_island_lands_its_rider_in_the_same_place` | 「谁被甩下来」的记录不跟着玩家回去，失败 |
 
 ---
 

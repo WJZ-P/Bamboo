@@ -168,7 +168,7 @@ fn data_target(
 /// The function arguments: none, an inline compound, or read from a data source by
 /// `with` (official `FunctionCustomExecutor.arguments`).
 fn arguments(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Option<Tag>, CommandFail> {
@@ -179,7 +179,7 @@ fn arguments(
         return Ok(None);
     };
     let target = data_target(region, id, value)?;
-    let whole = data_source::read_view(&region.global, region, &target).map_err(fail)?;
+    let whole = data_source::read_view_in(region, &target).map_err(fail)?;
     let Some(path_text) = parsed.get("path").and_then(Value::as_str) else {
         return Ok(Some(whole));
     };

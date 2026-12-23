@@ -1010,6 +1010,67 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
     }
 }
 
+/// 同上，看的是客户端：留在原岛的玩家收一次移除，目的地的玩家收一次生成；骑手和官方一样，新地方
+/// 的区块发到之前先收移除，发到以后再收一次生成。
+///
+/// The same seen by the clients: a player staying behind gets one removal and one at the
+/// destination one spawn; the rider, as in vanilla, gets a removal until the chunks of the new
+/// place arrive and one spawn afterwards.
+#[test]
+fn a_ridden_vehicle_sent_to_another_island_changes_viewers_once() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let rider = h.join_and_settle("Rider");
+            let at = h.player(&rider).position();
+            let region = h.player_region(&rider);
+            let boat = region.entities.spawn(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                at,
+            ));
+            crate::riding::mount(region, rider.id, boat);
+            for _ in 0..4 {
+                h.tick();
+            }
+            assert_eq!(
+                entity_packets(&old, boat).first(),
+                Some(&clientbound::ADD_ENTITY)
+            );
+            assert_eq!(
+                entity_packets(&rider, boat).first(),
+                Some(&clientbound::ADD_ENTITY)
+            );
+            assert!(entity_packets(&new, boat).is_empty());
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(
+                    "tp @e[type=minecraft:oak_boat,limit=1] AwayKeeper".to_owned(),
+                ),
+            );
+            for _ in 0..12 {
+                h.tick();
+            }
+            assert_eq!(entity_packets(&old, boat), [clientbound::REMOVE_ENTITIES]);
+            let shown = entity_packets(&new, boat);
+            assert_eq!(shown.first(), Some(&clientbound::ADD_ENTITY), "{shown:?}");
+            assert!(
+                shown[1..].iter().copied().all(is_position_sync),
+                "{shown:?}"
+            );
+            let own = entity_packets(&rider, boat);
+            assert_eq!(
+                own[..2],
+                [clientbound::REMOVE_ENTITIES, clientbound::ADD_ENTITY],
+                "骑手：{own:?}"
+            );
+            assert!(own[2..].iter().copied().all(is_position_sync), "{own:?}");
+            let region = h.player_region(&new);
+            assert_eq!(region.players[&rider.id].riding.vehicle, Some(boat));
+            h.shut_down();
+        }
+    });
+}
+
 /// 从别的岛上杀掉玩家骑着的船：命令做完拆岛时船已经离表，「谁被甩下来」的记录跟着玩家回到他
 /// 自己的岛，落点和在自己岛上杀的一样。
 ///
@@ -1222,7 +1283,7 @@ fn data_position_modify_value_reassigns_entity_viewers() {
 fn data_position_modify_from_entity_reassigns_entity_viewers() {
     with_stack(|| {
         for threads in [0, 2] {
-            check_data_position_command(threads, 1, |uuid| {
+            check_data_position_command(threads, 2, |uuid| {
                 format!("data modify entity {uuid} Pos set from entity AwayKeeper Pos")
             });
         }
@@ -1254,7 +1315,7 @@ fn data_position_remove_reassigns_entity_viewers() {
 fn data_position_execute_store_reassigns_entity_viewers() {
     with_stack(|| {
         for threads in [0, 2] {
-            check_data_position_command(threads, 1, |uuid| {
+            check_data_position_command(threads, 2, |uuid| {
                 format!(
                     "execute store result entity {uuid} Pos[0] double 408.5 run \
                      data get entity {uuid} NoAI"
@@ -1370,19 +1431,33 @@ fn data_position_command_block_reassigns_entity_viewers() {
 
 #[test]
 fn data_position_in_an_unloaded_chunk_is_hidden_until_the_chunk_loads() {
-    with_stack(|| {
+    check_unloaded_landing(|uuid| {
+        format!("data merge entity {uuid} {{Pos:[808.5d,-60d,8.5d],Motion:[0.125d,0d,0d]}}")
+    });
+}
+
+/// `/tp` 到哪个岛都没加载的地方：实体留在那里不动，区块在哪个岛上加载，就归哪个岛、那里的
+/// 玩家就看得见。
+///
+/// `/tp` to where no island is loaded: the entity stays there untouched, and whichever island
+/// loads the chunk gets it, with its players seeing it.
+#[test]
+fn an_entity_teleported_into_an_unloaded_chunk_is_handed_over_once_it_loads() {
+    check_unloaded_landing(|uuid| format!("tp {uuid} 808.5 -60 8.5"));
+    check_unloaded_landing(|uuid| {
+        format!("execute as {uuid} positioned 808.5 -60 8.5 run tp ~ ~ ~")
+    });
+}
+
+fn check_unloaded_landing(command: fn(uuid::Uuid) -> String) {
+    with_stack(move || {
         for threads in [0, 2] {
             let (mut h, old, new) = tracking_islands(threads);
             let (uid, uuid) = spawn_tracked_cow(&mut h, &old);
             let position = Vec3::new(808.5, -60.0, 8.5);
             let chunk = BlockPos::containing(position).chunk();
             assert_eq!(h.world.islands.island_of_chunk(chunk), None);
-            h.request(
-                &old,
-                PlayRequest::unsigned_command(format!(
-                    "data merge entity {uuid} {{Pos:[808.5d,-60d,8.5d],Motion:[0.125d,0d,0d]}}"
-                )),
-            );
+            h.request(&old, PlayRequest::unsigned_command(command(uuid)));
             for _ in 0..8 {
                 h.tick();
             }

@@ -15,7 +15,7 @@ use mc_bamboo_protocol::text::Component;
 use crate::{
     command::{
         CommandWorld,
-        command_world::Dims,
+        command_world::{Dims, Sight},
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
         function, predicate_view,
@@ -991,6 +991,7 @@ fn run_action(
     // references, anything else publishes in full); the queued port hands it to the master
     // together with this context.
     let outcome = if matches!(action, Some(super::Action::Spread)) {
+        super::settle::settle(region, context.source, parsed, action);
         match super::spread::start(region, context.source, parsed, || {
             Some(SpreadCallbacks {
                 stores: branch.stores.clone(),
@@ -1086,7 +1087,8 @@ fn apply_step(
                 .and_then(Value::as_str)
                 .ok_or_else(|| fail("command.failed"))?;
             let pos = BlockPos::containing(context.position);
-            if !region.chunks.is_loaded(pos.chunk()) {
+            let ground = region.ground(context.dim, pos);
+            if !ground.chunks.is_loaded(pos.chunk()) {
                 return Err(fail("argument.pos.unloaded"));
             }
             let kind = mc_bamboo_data::heightmaps::TYPES
@@ -1097,7 +1099,7 @@ fn apply_step(
             let height = if super::blocks::outside_horizontal_bounds(pos) {
                 crate::spawn_landing::search_from(region).level_flags().1 + 1
             } else {
-                region
+                ground
                     .chunks
                     .column_height(kind, pos.x, pos.z)
                     .ok_or_else(|| fail("argument.pos.unloaded"))?
@@ -1274,7 +1276,7 @@ fn relation(
     let Some(entity) = context.entity else {
         return Ok(Some(Vec::new()));
     };
-    let targets = relations::targets(region.holder(entity), entity, name.unwrap_or_default());
+    let targets = relations::targets(region, entity, name.unwrap_or_default());
     Ok(Some(
         targets
             .into_iter()
@@ -1300,11 +1302,13 @@ fn condition_holds(
 /// `if biome <pos> <biome>`：`ResourceOrTagArgument.Result.test(level.getBiome(pos))`。
 ///
 /// `if biome <pos> <biome>`: `ResourceOrTagArgument.Result.test(level.getBiome(pos))`.
-fn biome_matches(region: &Region, pos: BlockPos, wanted: &str) -> Result<bool, CommandFail> {
-    let pos = super::blocks::loaded_block(region, pos)?;
-    let biome = predicate_view::biome_at(region, pos).ok_or_else(|| fail("command.failed"))?;
+fn biome_matches(sight: Sight<'_>, pos: BlockPos, wanted: &str) -> Result<bool, CommandFail> {
+    let ground = sight.under(pos);
+    let pos = super::blocks::loaded_block(ground, pos)?;
+    let biome = predicate_view::biome_at(ground, pos).ok_or_else(|| fail("command.failed"))?;
     Ok(match wanted.strip_prefix('#') {
-        Some(tag) => region
+        Some(tag) => sight
+            .hat
             .global
             .data
             .tag_snapshot
@@ -1364,9 +1368,10 @@ fn named_condition(
     let position = |name: &str| block(region, value(name), context);
     Some(match layer_branch(parsed, step)? {
         "biome" => position("pos")
-            .and_then(|pos| biome_matches(region, pos, text("biome")?))
+            .and_then(|pos| biome_matches(region.sight(context.dim), pos, text("biome")?))
             .map(Verdict::Bool),
-        "loaded" => position("pos").map(|pos| Verdict::Bool(chunk_loaded(region, pos))),
+        "loaded" => position("pos")
+            .map(|pos| Verdict::Bool(chunk_loaded(region.ground(context.dim, pos), pos))),
         "dimension" => text("dimension")
             .and_then(|name| dimension_matches(name, context.dim))
             .map(Verdict::Bool),
@@ -1505,9 +1510,10 @@ fn slots_condition(
             total = total.wrapping_add(count(&view));
         }
     } else if Value::as_block_pos(source).is_some() {
-        let pos = super::blocks::loaded_block(region, block(region, Some(source), context)?)?;
+        let pos = block(region, Some(source), context)?;
+        super::blocks::loaded_block(region.ground(context.dim, pos), pos)?;
         total = count(&crate::command::slots::block_items(
-            region,
+            region.ground_mut(pos),
             pos,
             ids,
             predicate.is_some() || slots.is_filtered() || slots.uses_tree(),
@@ -1526,17 +1532,17 @@ fn slots_condition(
 /// one, the target needs one too, with the same type, components and `saveCustomOnly`. The
 /// full save without its coordinates is exactly those three. Nothing is compared when the
 /// source has none.
-fn same_block_entity(region: &Region, source: BlockPos, target: BlockPos) -> bool {
+fn same_block_entity(from: &Region, source: BlockPos, to: &Region, target: BlockPos) -> bool {
     use crate::region::block_entity_cell;
-    let Some(kind) = block_entity_cell::type_name(region, source) else {
+    let Some(kind) = block_entity_cell::type_name(from, source) else {
         return true;
     };
-    if block_entity_cell::type_name(region, target) != Some(kind) {
+    if block_entity_cell::type_name(to, target) != Some(kind) {
         return false;
     }
     let (Ok(left), Ok(right)) = (
-        block_entity_cell::read(region, source),
-        block_entity_cell::read(region, target),
+        block_entity_cell::read(from, source),
+        block_entity_cell::read(to, target),
     ) else {
         return false;
     };
@@ -1593,16 +1599,17 @@ fn evaluate(
     let passed = if let Some(coords) = value("pos").and_then(Value::as_block_pos) {
         let pos = BlockPos::containing(source::position(coords, base_source(region, context)));
         if let Some(predicate) = value("block").and_then(Value::as_block_predicate) {
-            let state = region
+            let ground = region.ground(context.dim, pos);
+            let state = ground
                 .chunks
                 .block(pos)
                 .map(mc_bamboo_blocks::BlockState)
                 .unwrap_or(mc_bamboo_blocks::BlockState(0));
             predicate.matches(state, || {
-                crate::region::block_entity_cell::read(region, pos).ok()
+                crate::region::block_entity_cell::read(ground, pos).ok()
             })
         } else {
-            region.chunks.block(pos).is_some()
+            region.ground(context.dim, pos).chunks.block(pos).is_some()
         }
     } else if value("start").is_some() {
         let from = block(region, value("start"), context)?;
@@ -1615,20 +1622,43 @@ fn evaluate(
         // Official `BoundingBox.fromCorners(start, end)` counts from the minimum corner;
         // the destination box's minimum corner is `destination` itself.
         let corner = BlockPos::new(from.x.min(to.x), from.y.min(to.y), from.z.min(to.z));
+        // 两个盒平常各在一块地上，跨了几块地时才逐格去找。
+        // Each box normally lies on one ground; only one spanning several looks per block.
+        let grounds = |corner: BlockPos| {
+            region.grounds_near(
+                context.dim,
+                corner,
+                corner.offset(volume.0 - 1, volume.1 - 1, volume.2 - 1),
+            )
+        };
+        let (sources, targets) = (grounds(corner), grounds(destination));
+        fn ground_at<'r>(
+            world: &'r CommandWorld<'_>,
+            context: Context,
+            grounds: &[&'r Region],
+            pos: BlockPos,
+        ) -> &'r Region {
+            match grounds {
+                &[only] => only,
+                _ => world.ground(context.dim, pos),
+            }
+        }
         let mut count = Some(0);
         'outer: for x in 0..volume.0 {
             for y in 0..volume.1 {
                 for z in 0..volume.2 {
                     let source_pos = corner.offset(x, y, z);
                     let target_pos = destination.offset(x, y, z);
-                    let left = region.chunks.block(source_pos);
+                    let source_ground = ground_at(region, context, &sources, source_pos);
+                    let left = source_ground.chunks.block(source_pos);
                     // 官方 `skipAir`：源方块是空气时不比较也不计数。
                     // Official `skipAir`: an air source block is neither compared nor counted.
                     if masked && left.is_some_and(|state| state == 0) {
                         continue;
                     }
-                    if left != region.chunks.block(target_pos)
-                        || !same_block_entity(region, source_pos, target_pos)
+                    let target_ground = ground_at(region, context, &targets, target_pos);
+                    if left != target_ground.chunks.block(target_pos)
+                        || !same_block_entity(source_ground, source_pos, target_ground, target_pos)
                     {
                         count = None;
                         break 'outer;

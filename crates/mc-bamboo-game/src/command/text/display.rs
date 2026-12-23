@@ -124,7 +124,8 @@ impl<D: Dims> Context<'_, D> {
 
     fn selected(&self, selector: &EntitySelector) -> Option<Vec<Selected>> {
         if selector.current_entity {
-            let found = select::matches_self(self.world.here(), self.row, selector);
+            let dim = self.source.dim.unwrap_or(self.world.here_dim());
+            let found = select::matches_self(self.world, dim, self.row, selector);
             return Some(found.then_some(Selected::Source).into_iter().collect());
         }
         select::targets_with(self.world, self.source, permission::GAMEMASTERS, selector)

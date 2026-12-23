@@ -317,6 +317,10 @@ impl Links {
         if self.depth > 0 {
             return;
         }
+        self.empty_mailbox();
+    }
+
+    fn empty_mailbox(&mut self) {
         for mail in std::mem::take(&mut self.mail) {
             match mail {
                 FrameMail::To(to, frames) => self.send_frames(to, &frames),
@@ -326,6 +330,25 @@ impl Links {
                 FrameMail::FanOut(task) => self.fan_out(|| task),
             }
         }
+    }
+
+    /// 信箱开着的时候要在岛之间搬链路（命令做到一半发现要拼岛）：把投进去的当场写掉、关上，
+    /// 搬完用 [`Self::resume_mailbox`] 照原来的层数开回来。写的先后和一直开着相同。
+    ///
+    /// Links have to move between islands while the mailbox is open (a command finds halfway
+    /// that it must join islands): write what was posted and close it, then reopen to the same
+    /// depth with [`Self::resume_mailbox`]. Packets keep the order they would have had.
+    pub(crate) fn pause_mailbox(&mut self) -> usize {
+        debug_assert_eq!(self.muted, 0, "不出声的一段里不拼岛");
+        let depth = std::mem::take(&mut self.depth);
+        self.empty_mailbox();
+        depth
+    }
+
+    /// 见 [`Self::pause_mailbox`]。 / See [`Self::pause_mailbox`].
+    pub(crate) fn resume_mailbox(&mut self, depth: usize) {
+        debug_assert!(!self.posting(), "信箱已经开着");
+        self.depth = depth;
     }
 
     fn posting(&self) -> bool {

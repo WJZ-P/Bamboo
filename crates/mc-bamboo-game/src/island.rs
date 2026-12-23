@@ -50,6 +50,9 @@ use crate::{
     region::{Region, RegionColumn, content_id::miss, dirty::EntitySaves},
 };
 
+mod seats;
+pub(crate) use seats::Seats;
+
 /// 收回的积压大了之后，每刻收掉其中的这么多分之一。
 ///
 /// 交付的上限是为了削进服的尖峰；收回要是也卡死在固定的个数上，很多人同时
@@ -745,6 +748,9 @@ pub(crate) struct Islands {
     /// 测试专用：最近一条借岛的命令是不是退回了全拼。
     #[cfg(test)]
     pub(crate) last_fallback: bool,
+    /// 测试专用：有几条命令动过发起人以外的岛。
+    #[cfg(test)]
+    pub(crate) reached: usize,
     /// 测试专用：故意改坏按需借（等价性对照的改坏确认）。
     #[cfg(test)]
     pub(crate) borrow_break: BorrowBreak,
@@ -790,6 +796,8 @@ impl Islands {
             last_borrowed: 0,
             #[cfg(test)]
             last_fallback: false,
+            #[cfg(test)]
+            reached: 0,
             #[cfg(test)]
             borrow_break: BorrowBreak::None,
         }
@@ -1551,7 +1559,7 @@ impl Islands {
             return gathered;
         }
         let others: Vec<RegionId> = match borrow {
-            Borrow::All | Borrow::World(_) | Borrow::Islands(..) => self
+            Borrow::All | Borrow::World(_) | Borrow::Islands(..) | Borrow::Seats(_) => self
                 .parked_ids()
                 .into_iter()
                 .filter(|&id| id != into)
@@ -1725,49 +1733,36 @@ impl Islands {
             .filter(|&id| id != into && islands.contains(&id) && dim_of(id) == dim)
             .collect();
         for id in others {
-            let region = &mut self.get_mut(id).expect("在表里").region;
-            let chunks: std::collections::BTreeSet<ChunkPos> =
-                region.chunks.loaded_positions().into_iter().collect();
-            let players: std::collections::BTreeSet<_> = region.players.keys().copied().collect();
-            crate::region::island_split::lap("unify record");
-            if chunks.is_empty() && players.is_empty() {
-                continue;
-            }
-            if !region.chunks.ready_to_split() {
-                region.chunks.finish_light_updates();
-            }
-            let island = self.slots.get_mut(&id).expect("在表里").lift();
-            let (shell, region) = island.into_shell();
-            let target = &mut self.get_mut(into).expect("发起人的岛在表里").region;
-            if !target.chunks.ready_to_split() {
-                target.chunks.finish_light_updates();
-            }
-            let delta = target.tick.game_time() - region.tick.game_time();
-            let identity = target.absorb_island_keeping(region, delta);
-            crate::region::island_split::lap("unify absorbed");
-            unified.0.push(UnifiedIsland {
-                shell,
-                chunks,
-                players,
-                identity,
-                delta,
-            });
+            let [target, slot] = self.pair_mut(into, id);
+            let target = &mut target.parked_mut().expect("发起人的岛停放着").region;
+            unified.0.extend(absorb_slot(target, slot));
         }
         if !unified.0.is_empty() {
-            let r = &mut self.get_mut(into).expect("joined island").region;
-            if r.entities.hooks.mask != 0 {
-                let owners = unified
-                    .0
-                    .iter()
-                    .filter_map(|part| {
-                        let local = part.identity.plugins.as_ref()?;
-                        Some((part.chunks.clone(), local.bridge.clone()))
-                    })
-                    .collect();
-                crate::plugin::bind_borrowed_entities(r, owners);
-            }
+            let owners = plugin_owners(unified.0.iter());
+            bind_joined(
+                &mut self.get_mut(into).expect("joined island").region,
+                owners,
+            );
         }
         unified
+    }
+
+    /// 两个不同的槽位，同时可写。 / Two different slots, writable at once.
+    fn pair_mut(&mut self, a: RegionId, b: RegionId) -> [&mut IslandSlot; 2] {
+        let (low, high) = (a.min(b), a.max(b));
+        let mut slots = self
+            .slots
+            .range_mut(low..=high)
+            .filter(|(id, _)| **id == low || **id == high)
+            .map(|(_, slot)| slot);
+        let (Some(first), Some(second)) = (slots.next(), slots.next()) else {
+            unreachable!("两个岛都在表里");
+        };
+        if a < b {
+            [first, second]
+        } else {
+            [second, first]
+        }
     }
 
     /// [`Self::unify`] 的逆操作：把每个并进来的岛按记下的区块和玩家拆回去，换上它自己的
@@ -1833,29 +1828,83 @@ impl Islands {
     }
 }
 
-/// 测试专用：故意漏借一类东西，验证等价性对照真的能抓到（计划 4.5.1 第 7 节）。
+/// 故意弄坏命令看全部岛时的一处，验证等价性对照真的能抓到（计划 4.5.1 第 7 节）。只有测试会
+/// 打开（`Islands::borrow_break`）。
 ///
-/// Test-only: deliberately miss a class so the equivalence checks must fail.
-#[cfg(test)]
+/// Break one part of how a command sees every island on purpose, so the equivalence checks
+/// must fail (plan 4.5.1, section 7). Only tests switch it on (`Islands::borrow_break`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "改坏开关只在测试里打开"))]
 pub(crate) enum BorrowBreak {
     None,
-    /// 规划器漏借一个涉及的岛。
+    /// 方块盒碰到别的岛也留在家里动手。 / Act at home though the block box is elsewhere.
     MissIsland,
-    /// 选择器筛查漏一个岛的实体。
+    /// 选择器漏看一个岛上的实体。 / Selectors skip one island's entities.
     MissSelector,
-    /// 不借 `R` 外的玩家。
+    /// 不借别的岛上的玩家。 / Other islands' players are not lent.
     MissPlayers,
-    /// `/tp` 非玩家实体到别的岛时漏借目的地岛。
+    /// 实体要挪到别的岛上时不管落点。 / An entity's landing island is ignored.
     MissDestination,
-    /// 规划期漏查 `/summon` NBT 里的显式 UUID。
+    /// 别的岛上用掉的 UUID 没登记。 / A UUID used on another island is not registered.
     MissUuid,
-    /// `divide` 少还原一个岛的随机源。
+    /// 拆岛时少还原一个岛的时钟。 / Splitting forgets one island's clock.
     MissIdentity,
-    /// 候选筛查漏掉目标玩家（`gamemode` / `kill` / `damage` / `/execute`）。
+    /// 不管目标玩家脚下是哪个岛。 / The island under a target player is ignored.
     MissCandidatePlayer,
-    /// `/effect` 漏借目标非玩家实体所在的岛。
+    /// 要动别的岛上的实体时不站过去。 / Not standing on the island of a target entity.
     MissEffect,
+    /// 几个岛上选出来的实体不按编号归并。 / Entities of several islands are not merged by id.
+    MissMerge,
+    /// 新生成的实体落在没加载的地方时不收拢。
+    /// New entities off the loaded ground are not gathered.
+    MissStrays,
+    /// 随机源不跟着帽子走。 / The random sources do not travel with the hat.
+    MissRandom,
+    /// 全局快照不跟着帽子走。 / The global snapshot does not travel with the hat.
+    MissSnapshot,
+}
+
+#[cfg(test)]
+thread_local! {
+    static BREAK: std::cell::Cell<BorrowBreak> = const { std::cell::Cell::new(BorrowBreak::None) };
+}
+
+/// 这一处是不是被故意弄坏了（正式构建恒为假）。
+///
+/// Whether this part is broken on purpose (always false in release builds).
+#[inline]
+pub(crate) fn broken(which: BorrowBreak) -> bool {
+    #[cfg(test)]
+    {
+        BREAK.get() == which
+    }
+    #[cfg(not(test))]
+    {
+        let _ = which;
+        false
+    }
+}
+
+/// 测试专用：活着的期间 [`broken`] 认这一处，同一条线程上的别的世界不受影响。
+///
+/// Test-only: while alive, [`broken`] answers for this part; other worlds on the thread are
+/// left alone.
+#[cfg(test)]
+struct Broken;
+
+#[cfg(test)]
+impl Broken {
+    fn enter(which: BorrowBreak) -> Self {
+        BREAK.set(which);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Broken {
+    fn drop(&mut self) {
+        BREAK.set(BorrowBreak::None);
+    }
 }
 
 /// 按命令类别给借岛采样（计划 4.5.1：每类命令分开看借了几个岛、兜底几次）。
@@ -1888,15 +1937,23 @@ pub(crate) enum Borrow {
     ///
     /// Every island's players: selectors, server-wide broadcasts, feedback to ops.
     All,
-    /// 整个世界：全部岛的 `Region` 临时拼成一个（[`Islands::unify`]），命令里的方块坐标、
-    /// 容器、实体和读方块的玩家命令都和整个世界一个岛时一样（计划 4.5）。现在只作按需借
-    /// 算不出范围时的兜底（计划 4.5.1）。要全部岛停放。
+    /// 整个世界，谁也不先拼：全部岛并排坐着，命令要在哪个岛上动手就把帽子换过去，一件事同时
+    /// 要几个岛的地才拼那几个（[`Seats`]，计划 4.5.1）。命令、函数和 `/execute` 链走这条。
+    /// 要全部岛停放。
     ///
-    /// The whole world: every island's `Region` is temporarily joined
-    /// ([`Islands::unify`]) so block positions, containers, entities and
-    /// player commands that read blocks behave as on a single island (plan
-    /// 4.5). Now only the fallback when on-demand borrowing cannot work out
-    /// the island set (plan 4.5.1). Needs every island parked.
+    /// The whole world with nothing joined up front: every island sits side by side, the hat
+    /// moves to whichever island the command acts on, and only an action needing the ground of
+    /// several islands at once joins those ([`Seats`], plan 4.5.1). Commands, functions and
+    /// `/execute` chains take this. Needs every island parked.
+    Seats(BorrowClass),
+    /// 整个世界：全部岛的 `Region` 临时拼成一个（[`Islands::unify`]），做的事看到的方块坐标、
+    /// 容器和实体都和整个世界一个岛时一样（计划 4.5）。给不经过命令那一套、直接拿 `Region`
+    /// 用的主控任务。要全部岛停放。
+    ///
+    /// The whole world: every island's `Region` is temporarily joined ([`Islands::unify`]) so
+    /// block positions, containers and entities look as on a single island (plan 4.5). For
+    /// master tasks that use a `Region` directly instead of going through commands. Needs
+    /// every island parked.
     World(BorrowClass),
     /// 只把这几座岛的 `Region` 并进发起人的岛，其余岛只借玩家（计划 4.5.1）。
     /// 集合恒含发起人的岛；只有一座岛时完全不拼。
@@ -1939,6 +1996,67 @@ struct UnifiedIsland {
     identity: crate::region::IslandIdentity,
     /// 发起人的岛的时钟减它的时钟（并进去时平移了这么多，拆回来时平移回去）。
     delta: i64,
+}
+
+/// 把 `slot` 里停放着的岛的 `Region` 整个并进 `target`（同一个维度），返回拆回去要的东西。
+/// 什么都没有的岛（没有区块也没有玩家，比如空着的家岛）不并：拆的时候按区块和玩家分，它没有
+/// 这两样，并进来的东西就回不去了。正好有算到一半的光照轮次就先算完。
+///
+/// Pour the `Region` of the parked island in `slot` into `target` (same dimension) and return
+/// what splitting it back needs. An island with neither chunks nor players (an empty home) is
+/// left alone: the split goes by those two, so nothing of it could come back. A half-done light
+/// round is finished first.
+fn absorb_slot(target: &mut Region, slot: &mut IslandSlot) -> Option<UnifiedIsland> {
+    let region = &mut slot.parked_mut().expect("只能拼停放着的岛").region;
+    let chunks: BTreeSet<ChunkPos> = region.chunks.loaded_positions().into_iter().collect();
+    let players: BTreeSet<_> = region.players.keys().copied().collect();
+    crate::region::island_split::lap("unify record");
+    if chunks.is_empty() && players.is_empty() {
+        return None;
+    }
+    if !region.chunks.ready_to_split() {
+        region.chunks.finish_light_updates();
+    }
+    let (shell, region) = slot.lift().into_shell();
+    if !target.chunks.ready_to_split() {
+        target.chunks.finish_light_updates();
+    }
+    let delta = target.tick.game_time() - region.tick.game_time();
+    let identity = target.absorb_island_keeping(region, delta);
+    crate::region::island_split::lap("unify absorbed");
+    Some(UnifiedIsland {
+        shell,
+        chunks,
+        players,
+        identity,
+        delta,
+    })
+}
+
+/// 装了插件时每个并进来的岛的区块和它的桥（见 [`bind_joined`]）。
+///
+/// With plugins, the chunks and the bridge of each joined island (see [`bind_joined`]).
+fn plugin_owners<'a>(
+    parts: impl Iterator<Item = &'a UnifiedIsland>,
+) -> Vec<(BTreeSet<ChunkPos>, Arc<crate::plugin::EntityBridge>)> {
+    parts
+        .filter_map(|part| {
+            let local = part.identity.plugins.as_ref()?;
+            Some((part.chunks.clone(), local.bridge.clone()))
+        })
+        .collect()
+}
+
+/// 拼好以后让实体钩子按区块认出事件属于哪个岛。
+///
+/// After joining, let entity hooks tell each event's island by its chunk.
+fn bind_joined(
+    region: &mut Region,
+    owners: Vec<(BTreeSet<ChunkPos>, Arc<crate::plugin::EntityBridge>)>,
+) {
+    if region.entities.hooks.mask != 0 {
+        crate::plugin::bind_borrowed_entities(region, owners);
+    }
 }
 
 /// 一个岛除了 `Region` 以外的全部字段（见 [`Island::into_shell`]）。

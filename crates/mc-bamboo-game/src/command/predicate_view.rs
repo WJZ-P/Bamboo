@@ -29,6 +29,7 @@ use serde_json::Value as Json;
 
 use crate::{
     command::{
+        command_world::{Dims, Sight},
         data_source,
         feedback::{CommandFail, fail},
         select::Target,
@@ -50,20 +51,21 @@ const MAX_VEHICLE_DEPTH: usize = 4;
 /// Evaluate one inline predicate. `tag` is the SNBT value written in the command; its tags
 /// and references by name resolve in the world's current generation.
 pub(crate) fn test(
-    region: &Region,
+    world: &impl Dims,
     origin: Vec3,
     entity: Option<Target>,
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
+    let sight = world.sight(world.here_dim());
     let json = tag_to_json(tag, None);
-    let data = region.global.data.clone();
+    let data = sight.hat.global.data.clone();
     let condition = data
         .loot
         .scope(|| LootCondition::parse(&json))
         .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
     let looking_at = json.to_string().contains("looking_at");
-    test_condition(region, origin, &condition, looking_at, || {
-        entity.and_then(|target| entity_view(region, target, 0))
+    test_condition(sight, origin, &condition, looking_at, || {
+        entity.and_then(|target| entity_view(sight, target, 0))
     })
 }
 
@@ -71,12 +73,13 @@ pub(crate) fn test(
 ///
 /// Evaluate one name of the `predicate` registry in the world's current generation.
 pub(crate) fn test_named(
-    region: &Region,
+    world: &impl Dims,
     origin: Vec3,
     entity: Option<Target>,
     name: &str,
 ) -> Result<bool, CommandFail> {
-    let data = region.global.data.clone();
+    let sight = world.sight(world.here_dim());
+    let data = sight.hat.global.data.clone();
     let missing = || {
         crate::command::feedback::fail_with(
             "argument.resource_or_id.no_such_element",
@@ -89,11 +92,11 @@ pub(crate) fn test_named(
         .map_err(|_| fail("command.failed"))?
         .ok_or_else(missing)?;
     test_condition(
-        region,
+        sight,
         origin,
         &condition,
         named_looks_at(&data.loot, name),
-        || entity.and_then(|target| entity_view(region, target, 0)),
+        || entity.and_then(|target| entity_view(sight, target, 0)),
     )
 }
 
@@ -104,14 +107,14 @@ pub(crate) fn test_named(
 /// Vanilla `EntitySelectorOptions` fails the candidate when the name is missing, inverted
 /// or not; this returns `None` then.
 pub(super) fn named(
-    region: &Region,
+    sight: Sight<'_>,
     origin: Vec3,
     name: &str,
     view: impl FnOnce() -> Option<EntityView>,
 ) -> Option<bool> {
-    let loot = &region.global.data.loot;
+    let loot = &sight.hat.global.data.loot;
     let condition = loot.predicate(name).ok()??;
-    test_condition(region, origin, &condition, named_looks_at(loot, name), view).ok()
+    test_condition(sight, origin, &condition, named_looks_at(loot, name), view).ok()
 }
 
 /// 引用别的谓词时不往下追原文，直接当作可能用到 `looking_at`。
@@ -123,7 +126,7 @@ fn named_looks_at(loot: &mc_bamboo_loot::LootData, name: &str) -> bool {
 }
 
 fn test_condition(
-    region: &Region,
+    sight: Sight<'_>,
     origin: Vec3,
     condition: &LootCondition,
     looking_at: bool,
@@ -141,17 +144,17 @@ fn test_condition(
         let rays: Vec<(String, Option<Target>)> = names
             .into_iter()
             .filter_map(|name| {
-                let id = region.players.values().find(|p| p.name == name)?.id;
-                Some((name, crate::command::looking_at::target(region, id)))
+                let id = sight.hat.players.values().find(|p| p.name == name)?.id;
+                Some((name, crate::command::looking_at::target(sight, id)))
             })
             .collect();
-        fill_looking_at(region, &rays, view);
+        fill_looking_at(sight, &rays, view);
     }
-    let level = CommandLevel::new(region);
+    let level = CommandLevel::over(sight);
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
     params.this_entity = this_entity;
-    let random = region.random.source();
+    let random = sight.hat.random.source();
     match condition.test(&LootContext::new(&params, random)) {
         Ok(passed) => Ok(passed),
         // 还没建模的谓词部分明确报错，不静默判假。
@@ -179,24 +182,24 @@ fn players_in(view: &EntityView, out: &mut Vec<String>) {
 /// 把射线结果填进视角树里每名玩家的 `looking_at`。
 ///
 /// Fill each player's `looking_at` in the view tree with its ray result.
-fn fill_looking_at(region: &Region, rays: &[(String, Option<Target>)], view: &mut EntityView) {
+fn fill_looking_at(sight: Sight<'_>, rays: &[(String, Option<Target>)], view: &mut EntityView) {
     let name = view.scoreboard_name.clone();
     if let Some(player) = view.player.as_mut()
         && let Some((_, seen)) = rays.iter().find(|(ray, _)| Some(ray) == name.as_ref())
     {
         player.looking_at = Some(
-            seen.and_then(|target| entity_view(region, target, 1))
+            seen.and_then(|target| entity_view(sight, target, 1))
                 .map(Box::new),
         );
     }
     if let Some(vehicle) = view.vehicle.as_deref_mut() {
-        fill_looking_at(region, rays, vehicle);
+        fill_looking_at(sight, rays, vehicle);
     }
     for passenger in &mut view.passengers {
-        fill_looking_at(region, rays, passenger);
+        fill_looking_at(sight, rays, passenger);
     }
     if let Some(target) = view.targeted_entity.as_deref_mut() {
-        fill_looking_at(region, rays, target);
+        fill_looking_at(sight, rays, target);
     }
 }
 
@@ -221,13 +224,22 @@ pub(crate) fn tag_to_json(tag: &Tag, key: Option<&str>) -> Json {
 ///
 /// What a command target looks like to a predicate, or `None` once it is gone, which is
 /// an absent `THIS_ENTITY` in vanilla.
-pub(crate) fn entity_view(region: &Region, target: Target, depth: usize) -> Option<EntityView> {
+pub(crate) fn entity_view<'a>(
+    sight: impl Into<Sight<'a>>,
+    target: Target,
+    depth: usize,
+) -> Option<EntityView> {
+    let sight = sight.into();
+    let region = sight.grounds.holding(target);
     let mut view = match target {
         Target::Player(id) => region
             .players
             .get(&id)
-            .map(|player| player_view(region, player)),
-        Target::World(uid) => world_entity_view(region, uid, depth),
+            .map(|player| player_view(sight, player)),
+        Target::World(uid) => region
+            .entities
+            .row_at(region.entities.row_of(uid)?)
+            .map(|row| row_view(sight, region, row, depth)),
     }?;
     // `minecraft:slots` 子谓词按 `SlotProvider.getSlot` 逐格问。
     // The `minecraft:slots` sub-predicate queries `SlotProvider.getSlot` per id.
@@ -243,19 +255,19 @@ pub(crate) fn entity_view(region: &Region, target: Target, depth: usize) -> Opti
 /// passenger is either a player (id below `FIRST_ENTITY_ID`) or a world entity; each is
 /// turned into a full view. Vehicle and passenger chains share one depth cap so a
 /// cyclic riding tree cannot recurse forever.
-fn passenger_views(region: &Region, uid: i32, depth: usize) -> Vec<EntityView> {
+fn passenger_views(sight: Sight<'_>, passengers: &[i32], depth: usize) -> Vec<EntityView> {
     if depth >= MAX_VEHICLE_DEPTH {
         return Vec::new();
     }
-    crate::riding::passengers(region, uid)
-        .into_iter()
-        .filter_map(|passenger| {
+    passengers
+        .iter()
+        .filter_map(|&passenger| {
             let target = if passenger < FIRST_ENTITY_ID {
                 Target::Player(crate::inbound::PlayerId(passenger))
             } else {
                 Target::World(passenger)
             };
-            entity_view(region, target, depth + 1)
+            entity_view(sight, target, depth + 1)
         })
         .collect()
 }
@@ -283,13 +295,15 @@ fn effect_views<'a>(
         .collect()
 }
 
-fn player_view(region: &Region, player: &Player) -> EntityView {
+fn player_view(sight: Sight<'_>, player: &Player) -> EntityView {
     let mut view = player_entity_view(player);
-    if region.global.data.loot.entity_inputs.profile {
+    if sight.hat.global.data.loot.entity_inputs.profile {
         add_profile(&mut view, player);
     }
-    player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
-    view.team = region
+    let ground = sight.under(BlockPos::containing(player.position()));
+    player_world_fields(&ground.chunks, &ground.block_entities, player, &mut view);
+    view.team = sight
+        .hat
         .global
         .scoreboard
         .team_of(&player.name)
@@ -392,7 +406,7 @@ pub(crate) fn advancement_player_view(
     looking_at: bool,
 ) -> Option<EntityView> {
     let seen = if looking_at {
-        super::looking_at::target(region, id)
+        super::looking_at::target(&*region, id)
     } else {
         None
     };
@@ -405,11 +419,11 @@ pub(crate) fn advancement_player_view(
         .team_of(&player.name)
         .map(str::to_owned);
     if let Some(vehicle) = player.riding.vehicle {
-        view.vehicle = entity_view(region, Target::World(vehicle), 1).map(Box::new);
+        view.vehicle = entity_view(&*region, Target::World(vehicle), 1).map(Box::new);
     }
     if looking_at && let Some(player) = view.player.as_mut() {
         player.looking_at = Some(
-            seen.and_then(|target| entity_view(region, target, 1))
+            seen.and_then(|target| entity_view(&*region, target, 1))
                 .map(Box::new),
         );
     }
@@ -539,11 +553,6 @@ fn loot_slot(slot: WireSlot) -> EquipmentSlot {
     }
 }
 
-fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityView> {
-    let row = region.entities.row_at(region.entities.row_of(uid)?)?;
-    Some(row_view(region, row, depth))
-}
-
 pub(crate) fn row_base(row: &mc_bamboo_blocks::entity::EntityRow) -> EntityView {
     let public = &row.public;
     let mut view = EntityView::new(public.kind.entity_type());
@@ -570,16 +579,20 @@ pub(crate) fn row_base(row: &mc_bamboo_blocks::entity::EntityRow) -> EntityView 
     view
 }
 
+/// 一行实体的视角。`region` 是这一行所在（或者将要放进）的那块地，嵌套的乘客行从那里读。
+///
+/// The view of one entity row. `region` is the ground the row is on (or about to join), where
+/// nested passenger rows are read.
 pub(super) fn row_view(
+    sight: Sight<'_>,
     region: &Region,
     row: &mc_bamboo_blocks::entity::EntityRow,
     depth: usize,
 ) -> EntityView {
     let public = &row.public;
-    let uid = public.uid;
     let mut view = row_base(row);
     entity_world_fields(
-        &region.chunks,
+        &sight.under(BlockPos::containing(public.position)).chunks,
         public.position,
         row.state.main_supporting_block,
         row.state.in_water,
@@ -594,7 +607,12 @@ pub(super) fn row_view(
     // scoreboard and tests false instead of reporting unsupported.
     let name =
         uuid::Uuid::from_bytes(mc_bamboo_blocks::archive::entity::entity_uuid_of(row)).to_string();
-    view.team = region.global.scoreboard.team_of(&name).map(str::to_owned);
+    view.team = sight
+        .hat
+        .global
+        .scoreboard
+        .team_of(&name)
+        .map(str::to_owned);
     view.scoreboard_name = Some(name);
     if let KindState::Mob(mob) = &row.state.kind {
         view.scoreboard_tags = mob.tags.clone();
@@ -609,7 +627,7 @@ pub(super) fn row_view(
             } else {
                 Target::World(target)
             };
-            view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
+            view.targeted_entity = entity_view(sight, target, depth + 1).map(Box::new);
         }
     }
     view.nbt = data_source::selector_entity_tag(region, row);
@@ -620,9 +638,9 @@ pub(super) fn row_view(
     if depth < MAX_VEHICLE_DEPTH
         && let Some(vehicle) = public.vehicle
     {
-        view.vehicle = world_entity_view(region, vehicle, depth + 1).map(Box::new);
+        view.vehicle = entity_view(sight, Target::World(vehicle), depth + 1).map(Box::new);
     }
-    view.passengers = passenger_views(region, uid, depth);
+    view.passengers = passenger_views(sight, &public.passengers, depth);
     view
 }
 
@@ -633,15 +651,19 @@ pub(super) fn row_view(
 /// and structures come from the chunk store and world-gen data; weather, time and the
 /// scoreboard from the island's global snapshot; advancements, statistics and recipes from the player table.
 pub(crate) struct CommandLevel<'a> {
-    region: &'a Region,
+    sight: Sight<'a>,
     source: &'a Region,
 }
 
 impl<'a> CommandLevel<'a> {
     pub(crate) fn new(region: &'a Region) -> Self {
+        Self::over(region.into())
+    }
+
+    pub(crate) fn over(sight: Sight<'a>) -> Self {
         Self {
-            region,
-            source: region,
+            sight,
+            source: sight.hat,
         }
     }
 
@@ -650,14 +672,23 @@ impl<'a> CommandLevel<'a> {
         Self { source, ..self }
     }
 
+    /// 不看位置的查询用的视图。 / The view for queries without a position.
     fn chunks(&self) -> crate::block_drops::ChunkLevel<'_> {
-        let mut view = crate::block_drops::ChunkLevel::new(
-            &self.region.chunks,
-            &self.region.global,
-            self.region.facts,
-        )
-        .with_entities(&self.region.players, &self.region.entities);
-        view.cells = Some(self.region);
+        self.on(self.sight.hat)
+    }
+
+    /// 看某一格的查询用的视图：那一格所在的地。
+    /// The view for queries about one block: the ground under it.
+    fn chunks_at(&self, x: i32, y: i32, z: i32) -> crate::block_drops::ChunkLevel<'_> {
+        self.on(self.sight.under(BlockPos::new(x, y, z)))
+    }
+
+    fn on<'s>(&'s self, ground: &'s Region) -> crate::block_drops::ChunkLevel<'s> {
+        let hat = self.sight.hat;
+        let mut view =
+            crate::block_drops::ChunkLevel::new(&ground.chunks, &hat.global, ground.facts)
+                .with_entities(&hat.players, &ground.entities);
+        view.cells = Some(ground);
         view
     }
 }
@@ -678,20 +709,18 @@ impl LevelView for CommandLevel<'_> {
                     .find(|player| player.name == name)
             })
         else {
-            return self.chunks().resolve_text(source, lines);
+            let mut level = self.chunks();
+            level.elsewhere = self.sight.grounds.elsewhere(self.sight.hat);
+            return level.resolve_text(source, lines);
         };
         Some(
             lines
                 .iter()
                 .map(|line| {
-                    let component = super::text::resolve(
-                        &self.region.global.scoreboard,
-                        self.region,
-                        player.id,
+                    let component = self.sight.grounds.resolve_text(
                         player.id,
                         player.uuid,
                         &mc_bamboo_loot::json_to_tag(line),
-                        0,
                     );
                     tag_to_json(component.tag(), None)
                 })
@@ -704,15 +733,15 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        self.chunks().is_loaded(x, y, z)
+        self.chunks_at(x, y, z).is_loaded(x, y, z)
     }
 
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
-        self.chunks().block_state(x, y, z)
+        self.chunks_at(x, y, z).block_state(x, y, z)
     }
 
     fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
-        self.chunks().block_entity_nbt(x, y, z)
+        self.chunks_at(x, y, z).block_entity_nbt(x, y, z)
     }
 
     fn block_entity_components(
@@ -721,26 +750,26 @@ impl LevelView for CommandLevel<'_> {
         y: i32,
         z: i32,
     ) -> mc_bamboo_loot::Result<Option<std::collections::BTreeMap<String, serde_json::Value>>> {
-        self.chunks().block_entity_components(x, y, z)
+        self.chunks_at(x, y, z).block_entity_components(x, y, z)
     }
 
     fn loot_data(&self) -> &mc_bamboo_loot::LootData {
-        &self.region.global.data.loot
+        &self.sight.hat.global.data.loot
     }
 
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
-        self.region.global.data.recipe_source.manager()
+        self.sight.hat.global.data.recipe_source.manager()
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        self.chunks().biome(x, y, z)
+        self.chunks_at(x, y, z).biome(x, y, z)
     }
 
     /// `BlockAndLightGetter.canSeeSky`：天空光亮度是否达到 15。
     ///
     /// `BlockAndLightGetter.canSeeSky`: whether the sky light level reaches 15.
     fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        self.chunks().can_see_sky(x, y, z)
+        self.chunks_at(x, y, z).can_see_sky(x, y, z)
     }
 
     fn is_smokey(&self, x: i32, y: i32, z: i32) -> Option<bool> {
@@ -750,25 +779,19 @@ impl LevelView for CommandLevel<'_> {
         // blocked, check only the block directly below the obstruction.
         let post = Aabb::new(6.0 / 16.0, 0.0, 6.0 / 16.0, 10.0 / 16.0, 1.0, 10.0 / 16.0);
         let lit = |state: BlockState| state.is_tagged(block_tags::CAMPFIRES) && state.get(LIT);
-        let state_at = |pos| {
-            self.region
-                .chunks
-                .block(pos)
-                .map_or(BlockState::AIR, BlockState)
-        };
+        let ground = self.sight.under(pos);
+        let state_at = |pos| ground.chunks.block(pos).map_or(BlockState::AIR, BlockState);
         for distance in 1..=5 {
             let check = pos.offset(0, -distance, 0);
             let state = state_at(check);
             if lit(state) {
                 return Some(true);
             }
-            let piston = self
-                .region
+            let piston = ground
                 .block_entities
                 .get::<PistonMoving>(pos)
                 .map(PistonMoving::collision_shape);
-            let shulker = self
-                .region
+            let shulker = ground
                 .block_entities
                 .get::<ShulkerBoxEntity>(pos)
                 .map(|block| block.bounding_box(state));
@@ -824,7 +847,9 @@ impl LevelView for CommandLevel<'_> {
         name: &str,
         origin: Option<(i32, i32, i32)>,
     ) -> Option<serde_json::Value> {
-        self.chunks().environment_attribute(name, origin)
+        origin
+            .map_or_else(|| self.chunks(), |(x, y, z)| self.chunks_at(x, y, z))
+            .environment_attribute(name, origin)
     }
 
     fn clock_time(&self, clock: &str) -> Option<i64> {
@@ -841,7 +866,7 @@ impl LevelView for CommandLevel<'_> {
     /// `LevelReader.getMaxLocalRawBrightness(pos)`: 15 outside the horizontal
     /// world bounds as in vanilla, otherwise `max(block light, sky light - skyDarken)`.
     fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        self.chunks().light(x, y, z)
+        self.chunks_at(x, y, z).light(x, y, z)
     }
 
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`：
@@ -857,7 +882,8 @@ impl LevelView for CommandLevel<'_> {
         z: i32,
         structures: &[String],
     ) -> Option<bool> {
-        self.chunks().structure_with_piece_at(x, y, z, structures)
+        self.chunks_at(x, y, z)
+            .structure_with_piece_at(x, y, z, structures)
     }
 
     fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
@@ -884,7 +910,7 @@ impl LevelView for CommandLevel<'_> {
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
-        let tree = self.region.global.data.advancements.tree();
+        let tree = self.sight.hat.global.data.advancements.tree();
         let Some(index) = tree.index(id) else {
             return Some(None);
         };

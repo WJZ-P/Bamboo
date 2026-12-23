@@ -67,6 +67,7 @@ pub(crate) mod content_snapshot;
 pub(crate) mod dirty;
 #[cfg(any(test, debug_assertions))]
 pub(crate) mod disk_check;
+mod island_hat;
 pub(crate) mod island_split;
 pub(crate) mod parking;
 pub(crate) mod partition;
@@ -300,8 +301,12 @@ pub(crate) struct Region {
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
     /// Route pickups to the thrower and reward functions to the first full-world borrow.
     pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
-    /// 数据命令移到未在本岛加载区块的实体，等主控交给落点岛。
-    /// Entities moved by data commands to chunks this island lacks, awaiting handoff.
+    /// 命令放到本岛没加载的区块里的实体（`/tp`、`/data` 改 `Pos`、`/summon`……），等那个区块
+    /// 在哪个岛上，主控就交过去（`World::handoff_moved_entities`）。
+    ///
+    /// Entities a command put on a chunk this island lacks (`/tp`, `/data` changing `Pos`,
+    /// `/summon`, ...); the master hands them to whichever island has that chunk
+    /// (`World::handoff_moved_entities`).
     pub(crate) entity_data_moves: BTreeSet<i32>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///

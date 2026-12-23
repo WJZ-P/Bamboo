@@ -46,7 +46,7 @@ pub(crate) fn gamemode(
     for target in targets {
         // 在目标玩家自己所在的那一份里切模式（读他脚下的方块、发 Tab 名单）。
         // Switch the mode in the target's own share (the block under them, the tab list).
-        let region = region.region_of(select::Target::Player(target));
+        let region = region.region_around(select::Target::Player(target));
         if apply_mode(port, region, id, target, mode, protocol) {
             changed += 1;
         }
@@ -164,13 +164,7 @@ pub(crate) fn teammsg(
     let _ = port;
     let entity = source::entity_or_exception(source::of(region, id))?;
     let board = std::sync::Arc::clone(&region.global.scoreboard);
-    let holder = match entity {
-        select::Target::Player(player) => region.players.get(&player).map(|p| p.name.clone()),
-        select::Target::World(uid) => region
-            .entities
-            .public_at(uid)
-            .map(crate::scoreboard::entity_holder),
-    };
+    let holder = super::command_world::holder_names(&*region, &[entity]).pop();
     let Some(team) = holder.as_deref().and_then(|holder| board.team_of(holder)) else {
         return Err(fail("commands.teammsg.failed.noteam"));
     };

@@ -20,14 +20,13 @@ use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 官方 `randomSample`：不带序列名时从 `Level.random` 取数，带序列名时从
 /// 服务器的 `RandomSequences` 取。范围按 `MinMaxBounds.Ints` 解析。
 pub(crate) fn sample(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     roll: bool,

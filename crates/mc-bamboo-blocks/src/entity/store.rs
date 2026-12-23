@@ -4650,6 +4650,14 @@ impl EntityStore {
         self.spawn_snapshots.get(index)
     }
 
+    /// 刚进世界、同步层还没给它们建跟踪状态的实体，按 uid 升序。
+    ///
+    /// Entities new to the world that the sync layer has not set up tracking for yet, by
+    /// ascending uid.
+    pub fn new_entities(&self) -> impl Iterator<Item = EntityUid> + '_ {
+        self.spawn_snapshots.iter().map(|snapshot| snapshot.uid)
+    }
+
     /// 取走这一刻刚进世界的实体快照（uid 升序），同步层用它建跟踪状态。
     ///
     /// Take this tick's spawn snapshots in uid order for the sync layer.

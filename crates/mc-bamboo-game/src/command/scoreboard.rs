@@ -132,7 +132,7 @@ fn writable<'a>(
 
 fn component(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     parsed: &ParsedCommand,
     name: &str,
@@ -152,7 +152,7 @@ fn styled(parsed: &ParsedCommand) -> Result<NumberFormat, CommandFail> {
 
 fn fixed(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<NumberFormat, CommandFail> {
@@ -209,7 +209,12 @@ fn holder_of(global: &Global, holders: &Holders, name: &str) -> Holder {
 /// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`). An entity
 /// picked by a selector uses its display name in team format; a typed name or `*` shows
 /// the bare name.
-fn display_for(global: &Global, region: &Region, holders: &Holders, name: &str) -> Component {
+fn display_for(
+    global: &Global,
+    region: &impl crate::command::command_world::Dims,
+    holders: &Holders,
+    name: &str,
+) -> Component {
     if !holders.selected {
         return Component::text(name);
     }
@@ -624,7 +629,6 @@ pub(crate) fn players_get(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let holder = holders(global, region, id, parsed, "target")?;
     let name = holder.first_name().to_owned();
     let objective = goal(global, parsed, "objective")?;
@@ -638,15 +642,12 @@ pub(crate) fn players_get(
             ]),
         ));
     };
+    let shown = display_for(global, region, &holder, &name);
     ok(
         region,
         id,
         "commands.scoreboard.players.get.success",
-        args([
-            display_for(global, region, &holder, &name).into(),
-            value.into(),
-            formatted.into(),
-        ]),
+        args([shown.into(), value.into(), formatted.into()]),
         false,
     );
     feedback::set_result(value);
@@ -739,7 +740,7 @@ impl ScoreAction {
 
 fn write_score(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     action: ScoreAction,
@@ -928,7 +929,6 @@ pub(crate) fn players_enable(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let objective = goal(global, parsed, "objective")?;
     if !global.scoreboard().is_trigger(&objective) {
         return Err(fail("commands.scoreboard.players.enable.invalid"));
@@ -949,14 +949,12 @@ pub(crate) fn players_enable(
         return Err(fail("commands.scoreboard.players.enable.failed"));
     }
     if unlocked.len() == 1 {
+        let shown = display_for(global, region, &holders, &unlocked[0]);
         ok(
             region,
             id,
             "commands.scoreboard.players.enable.success.single",
-            args([
-                formatted.into(),
-                display_for(global, region, &holders, &unlocked[0]).into(),
-            ]),
+            args([formatted.into(), shown.into()]),
             true,
         );
     } else {
@@ -978,7 +976,6 @@ pub(crate) fn players_operation(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let target_objective = writable(global, parsed, "targetObjective")?;
     let source_objective = goal(global, parsed, "sourceObjective")?;
     let operation = parsed
@@ -1021,15 +1018,12 @@ pub(crate) fn players_operation(
         response.track(value);
     }
     if response.count == 1 {
+        let shown = display_for(global, region, &targets, targets.first_name());
         ok(
             region,
             id,
             "commands.scoreboard.players.operation.success.single",
-            args([
-                formatted.into(),
-                display_for(global, region, &targets, targets.first_name()).into(),
-                response.total.into(),
-            ]),
+            args([formatted.into(), shown.into(), response.total.into()]),
             true,
         );
     } else {
@@ -1053,7 +1047,6 @@ pub(crate) fn players_display_name(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let objective = goal(global, parsed, "objective")?;
     let holders = holders(global, region, id, parsed, "targets")?;
     let formatted = objective_name(global, &objective)?;
@@ -1070,17 +1063,14 @@ pub(crate) fn players_display_name(
             .set_score_display(&holder, &objective, display.clone(), region);
     }
     let one = holders.len() == 1;
+    let first = display_for(global, region, &holders, holders.first_name());
     if let Some(display) = display {
         if one {
             ok(
                 region,
                 id,
                 "commands.scoreboard.players.display.name.set.success.single",
-                args([
-                    display.into(),
-                    display_for(global, region, &holders, holders.first_name()).into(),
-                    formatted.into(),
-                ]),
+                args([display.into(), first.into(), formatted.into()]),
                 true,
             );
         } else {
@@ -1101,10 +1091,7 @@ pub(crate) fn players_display_name(
             region,
             id,
             "commands.scoreboard.players.display.name.clear.success.single",
-            args([
-                display_for(global, region, &holders, holders.first_name()).into(),
-                formatted.into(),
-            ]),
+            args([first.into(), formatted.into()]),
             true,
         );
     } else {
@@ -1133,7 +1120,7 @@ pub(crate) fn players_display_clear(
 
 pub(crate) fn players_display_numberformat(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     format: Option<NumberFormat>,

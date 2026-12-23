@@ -157,9 +157,10 @@ pub(crate) fn read_in(
     read_with(&global.command_storage, world, source)
 }
 
-/// 同 [`read_view`]，实体在拿着它的那一份里读。
+/// 同 [`read_in`]，命令存储从快照里读（`/execute if data`、宏函数的 `with` 在岛上也跑）。
 ///
-/// Like [`read_view`], reading an entity from the share holding it.
+/// Like [`read_in`], with the command storage read from the snapshot (`/execute if data` and
+/// the `with` of macro functions also run on islands).
 pub(crate) fn read_view_in(
     world: &impl crate::command::command_world::Dims,
     source: &Source,
@@ -179,23 +180,16 @@ pub(crate) fn write_in(
     write(global, world, source, tag)
 }
 
-/// 读写这个来源的那一份：实体看拿着它的，方块看当前维度。
+/// 读写这个来源的那一份：实体看拿着它的，方块看当前维度里那一格所在的地。
 ///
-/// The share a source reads from: the holder for an entity, the current one for a block.
+/// The share a source reads from: the holder for an entity, the ground under the block in the
+/// current dimension for a block.
 fn holder<'a>(world: &'a impl crate::command::command_world::Dims, source: &Source) -> &'a Region {
-    match source.entity {
-        Some(entity) if source.kind == Kind::Entity => world.holder(entity),
+    match (source.kind, source.entity, source.block) {
+        (Kind::Entity, Some(entity), _) => world.holder(entity),
+        (Kind::Block, _, Some(pos)) => world.ground(world.here_dim(), pos),
         _ => world.here(),
     }
-}
-
-/// 只有 `GlobalView` 的来源（`/execute if data` 在岛上跑）用这一份只读快照。
-pub(crate) fn read_view(
-    view: &crate::global::GlobalView,
-    region: &Region,
-    source: &Source,
-) -> Result<Tag, &'static str> {
-    read_with(&view.command_storage, region, source)
 }
 
 /// 两种读法共用：命令存储从给定的那一份读（权威的或者快照里的），方块和实体从岛上读。
@@ -225,7 +219,7 @@ fn read_with(
                         let mut data = crate::player_save::runtime_player_data(p);
                         data.ender_pearls = crate::ender_pearl::ordered_tags(p, |uid| {
                             world
-                                .shares()
+                                .all_grounds()
                                 .find_map(|region| crate::ender_pearl::local_tag(region, uid))
                         });
                         crate::player_save::comparison_tag(p, data)
@@ -286,13 +280,13 @@ pub(crate) fn write(
                             &mut rebuilt,
                             previous.clone(),
                             region.dim,
-                            |pos| block_entity_tag(region, pos).ok(),
+                            |pos| block_entity_tag(world.ground(region.dim, pos), pos).ok(),
                         );
                     }
                 }
-                let region = world.holder_mut(target);
-                crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
                 let position = rebuilt.public.position;
+                let region = world.holder_to_move(target, position);
+                crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
                 if region.entities.reload(
                     uid,
                     rebuilt,
@@ -314,9 +308,6 @@ pub(crate) fn write(
                     let chunk = BlockPos::containing(position).chunk();
                     region.dirty.mark_entities(old_chunk);
                     region.dirty.mark_entities(chunk);
-                    if chunk != old_chunk && !region.chunks.is_loaded(chunk) {
-                        region.entity_data_moves.insert(uid);
-                    }
                 }
                 // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
                 // Displays: vanilla `readAdditionalSaveData` always forces the
@@ -333,7 +324,7 @@ pub(crate) fn write(
         },
         Kind::Block => {
             let pos = source.block.ok_or("command.failed")?;
-            block_entity_cell::set_data(world.here_mut(), pos, tag).map_err(cell_error)
+            block_entity_cell::set_data(world.ground_mut(pos), pos, tag).map_err(cell_error)
         }
     }
 }
@@ -356,22 +347,6 @@ fn keep_identity(tag: &Tag, row: &EntityRow) -> Tag {
         }
     }
     Tag::Compound(entries)
-}
-
-/// 用执行期的实体编解码预测字面量写入的落点区块。
-/// Predict the landing chunk for a literal write using the execution-time entity codec.
-pub(super) fn position_after_edit(
-    region: &Region,
-    uid: i32,
-    edit: &super::data::LiteralEntityEdit<'_>,
-) -> Option<mc_bamboo_core::ChunkPos> {
-    let row = entity_row(region, uid)?;
-    let mut tag = entity_tree(region, &row).ok()?;
-    if !edit.apply(&mut tag) {
-        return None;
-    }
-    let rebuilt = read_entity(&keep_identity(&tag, &row), uid).ok()??;
-    Some(rebuilt.public.chunk_position())
 }
 
 /// 载具和乘客使用同一棵存档树。Save the root and its passengers together.

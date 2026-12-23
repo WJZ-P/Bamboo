@@ -17,10 +17,15 @@ use mc_bamboo_blocks::{
     BlockState, CollisionContext, EntityContext, PistonMoving, ShulkerBoxEntity,
     entity::arrow::clip_entity, shape,
 };
-use mc_bamboo_core::{Aabb, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Vec3};
 use mc_bamboo_protocol::packet::play::GameMode;
 
-use crate::{command::select::Target, inbound::PlayerId, region::Region};
+use crate::{
+    command::{command_world::Sight, select::Target},
+    inbound::PlayerId,
+    player::Player,
+    region::Region,
+};
 
 /// 官方 `PlayerPredicate.LOOKING_AT_RANGE`。
 const RANGE: f64 = 100.0;
@@ -34,8 +39,72 @@ const SIGHT_RANGE: f64 = 128.0;
 ///
 /// The entity the player is looking at and can see, or `None`; also `None` when the
 /// player is gone.
-pub(crate) fn target(region: &Region, id: PlayerId) -> Option<Target> {
-    Scene::from(region).target(id)
+pub(crate) fn target<'a>(sight: impl Into<Sight<'a>>, id: PlayerId) -> Option<Target> {
+    let sight = sight.into();
+    let (from, to) = Ray::of(sight.hat.players.get(&id)?).ends();
+    let near = sight.grounds.near(
+        sight.dim,
+        BlockPos::containing(from),
+        BlockPos::containing(to),
+    );
+    // 视线两头都没加载时只看得到玩家。
+    // With nothing loaded along the ray only players can be seen.
+    let grounds = if near.is_empty() {
+        vec![sight.hat]
+    } else {
+        near
+    };
+    let scenes: Vec<Scene<'_>> = grounds
+        .into_iter()
+        .map(|ground| Scene {
+            players: &sight.hat.players,
+            ..Scene::from(ground)
+        })
+        .collect();
+    seen_by(&scenes, id)
+}
+
+/// 玩家的视线：从眼睛出去 [`RANGE`] 格。 / A player's ray, [`RANGE`] blocks from the eyes.
+struct Ray {
+    from: Vec3,
+    to: Vec3,
+}
+
+impl Ray {
+    fn of(player: &Player) -> Self {
+        let from = player
+            .position()
+            .add(Vec3::new(0.0, player.eye_height(), 0.0));
+        let look = Vec3::view_vector(player.head_yaw, player.pitch);
+        let to = from.add(Vec3::new(look.x * RANGE, look.y * RANGE, look.z * RANGE));
+        Self { from, to }
+    }
+
+    fn ends(&self) -> (Vec3, Vec3) {
+        (self.from, self.to)
+    }
+}
+
+/// 视线扫过的几块地合在一起看：最近的实体，而且哪块地上的方块都没挡住它。
+///
+/// The grounds a ray crosses seen as one: the nearest entity, with no block of any ground in
+/// the way.
+fn seen_by(scenes: &[Scene<'_>], id: PlayerId) -> Option<Target> {
+    let first = scenes.first()?;
+    let (from, to) = Ray::of(first.players.get(&id)?).ends();
+    let context = collision_context(first, id)?;
+    let (hit, scene) = scenes
+        .iter()
+        .filter_map(|scene| Some((nearest_hit(scene, id, from, to)?, scene)))
+        .min_by(|((_, a), _), ((_, b), _)| a.total_cmp(b))
+        .map(|((hit, _), scene)| (hit, scene))?;
+    let eye = eye_of(scene, hit)?;
+    // `hasLineOfSight` 从 `(getX(), getEyeY(), getZ())` 出发，就是射线的起点。
+    // `hasLineOfSight` starts at `(getX(), getEyeY(), getZ())`, the ray's own start.
+    scenes
+        .iter()
+        .all(|scene| sees(scene, from, eye, context))
+        .then_some(hit)
 }
 
 /// 命令与掉落共用的射线输入。掉落时整个岛已经分借。
@@ -60,18 +129,7 @@ impl<'a> From<&'a Region> for Scene<'a> {
 
 impl Scene<'_> {
     pub(crate) fn target(&self, id: PlayerId) -> Option<Target> {
-        let player = self.players.get(&id)?;
-        let from = player
-            .position()
-            .add(Vec3::new(0.0, player.eye_height(), 0.0));
-        let look = Vec3::view_vector(player.head_yaw, player.pitch);
-        let to = from.add(Vec3::new(look.x * RANGE, look.y * RANGE, look.z * RANGE));
-        let context = collision_context(self, id)?;
-        let hit = nearest_hit(self, id, from, to)?;
-        let eye = eye_of(self, hit)?;
-        // `hasLineOfSight` 从 `(getX(), getEyeY(), getZ())` 出发，就是射线的起点。
-        // `hasLineOfSight` starts at `(getX(), getEyeY(), getZ())`, the ray's own start.
-        sees(self, from, eye, context).then_some(hit)
+        seen_by(std::slice::from_ref(self), id)
     }
 }
 
@@ -125,7 +183,7 @@ fn collision_context(region: &Scene<'_>, id: PlayerId) -> Option<CollisionContex
 ///
 /// `getEntityHitResult`: among the non-spectator entities other than the player inside
 /// the search box, the nearest `AABB.clip`.
-fn nearest_hit(region: &Scene<'_>, id: PlayerId, from: Vec3, to: Vec3) -> Option<Target> {
+fn nearest_hit(region: &Scene<'_>, id: PlayerId, from: Vec3, to: Vec3) -> Option<(Target, f64)> {
     let area = Aabb::new(
         from.x.min(to.x),
         from.y.min(to.y),
@@ -162,7 +220,7 @@ fn nearest_hit(region: &Scene<'_>, id: PlayerId, from: Vec3, to: Vec3) -> Option
                 consider(Target::World(row.public.uid), row.public.bounding_box());
             }
         });
-    found
+    found.map(|target| (target, nearest))
 }
 
 /// `LivingEntity.hasLineOfSight(target, COLLIDER, NONE, target.getEyeY())`。
@@ -181,7 +239,7 @@ pub(crate) fn clip_at(
     region: &Scene<'_>,
     from: Vec3,
     to: Vec3,
-    pos: mc_bamboo_core::BlockPos,
+    pos: BlockPos,
     context: CollisionContext,
 ) -> Option<mc_bamboo_blocks::BlockHit> {
     let state = region.chunks.block(pos).map_or(BlockState::AIR, BlockState);
@@ -199,7 +257,6 @@ pub(crate) fn clip_at(
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_core::BlockPos;
     use mc_bamboo_world::flat;
 
     use crate::command::{predicate_view, tests::world_with};

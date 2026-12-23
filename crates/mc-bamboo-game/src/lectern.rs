@@ -97,6 +97,15 @@ impl Tables {
         self.books.take_touched(chunk)
     }
 
+    /// 和另一个岛对调跟着玩家走的两张表，书留在原处（`Region::swap_hat`）。
+    ///
+    /// Trade the two player-following tables with another island; the books stay
+    /// (`Region::swap_hat`).
+    pub(crate) fn swap_players(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.views, &mut other.views);
+        std::mem::swap(&mut self.pending, &mut other.pending);
+    }
+
     /// 测试专用：直接给一名玩家排上一份待发格子。
     #[cfg(test)]
     pub(crate) fn insert_pending_for_test(

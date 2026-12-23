@@ -515,7 +515,7 @@ pub(crate) fn ban(
 }
 
 fn optional_reason(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Option<String>, CommandFail> {

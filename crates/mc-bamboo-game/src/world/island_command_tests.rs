@@ -207,6 +207,57 @@ fn script(scene: &mut Scene) -> Vec<(u64, Step)> {
             Step::Console("kill @e[type=item,x=2000000,y=0,z=2000000,distance=..1]".to_owned()),
         ),
     ];
+    // 三个岛上各放几只实体，之后的命令按选择器选中它们：选择、条件、标签、分数、数据、搬动、
+    // 死亡，一刻一条。都不出声：叫声的音效种子由它所在的岛自己取，几个岛各有各的。
+    // A few entities on each of the three islands, then commands selecting them: selection,
+    // conditions, tags, scores, data, moves and deaths, one per tick. All are silent: a mob's
+    // sounds take their seed from its own island, and several islands each have their own.
+    let mut later = vec![Step::Player(
+        0,
+        "data merge entity @e[type=cow,limit=1] {Silent:1b}".to_owned(),
+    )];
+    for (index, group) in [2, 0, 1, 2, 1, 0].into_iter().enumerate() {
+        let x = 2 + index as i32;
+        for (kind, z) in [("cow", 9), ("armor_stand", 11)] {
+            later.push(Step::Player(
+                0,
+                format!(
+                    "summon minecraft:{kind} {} {{Tags:[\"herd\"],NoAI:1b,Silent:1b}}",
+                    c(group, x, 1, z)
+                ),
+            ));
+        }
+    }
+    later.extend(
+        [
+            "scoreboard objectives add hits dummy",
+            "scoreboard objectives setdisplay sidebar hits",
+            "execute if entity @e[tag=herd]",
+            "execute as @e[tag=herd] at @s run setblock ~ ~4 ~ minecraft:stone",
+            "execute as @a at @s if entity @e[tag=herd,distance=..24] run tag @s add near",
+            "tag @e[tag=herd,limit=3] add first",
+            "scoreboard players add @e[tag=herd] hits 2",
+            "execute as @e[tag=first] store result score @s hits run data get entity @s Pos[1]",
+            "execute store result score #all hits if entity @e[tag=herd]",
+            "tellraw @a {\"selector\":\"@e[tag=first]\"}",
+            "effect give @e[type=cow,tag=herd] minecraft:glowing 30",
+            "data merge entity @e[type=armor_stand,tag=herd,sort=furthest,limit=1] {CustomNameVisible:1b}",
+            "item replace entity @e[type=armor_stand,tag=herd] armor.head with minecraft:stone",
+        ]
+        .map(|line| Step::Console(line.to_owned())),
+    );
+    later.extend([
+        Step::Console(format!("tp @e[tag=first] {}", c(1, 8, 1, 13))),
+        Step::Player(
+            1,
+            "execute at @e[tag=first] run setblock ~ ~5 ~ minecraft:glass".to_owned(),
+        ),
+        Step::Console(format!("tp @e[type=cow,tag=herd] {g2}")),
+        Step::Player(0, "kill @e[tag=first]".to_owned()),
+        Step::Player(0, "kill @e[tag=herd]".to_owned()),
+        Step::Console("scoreboard objectives remove hits".to_owned()),
+    ]);
+    out.extend((21..).zip(later));
     out.sort_by_key(|(tick, _)| *tick);
     out
 }
@@ -228,12 +279,12 @@ fn perform(scene: &mut Scene, step: &Step) {
 }
 
 /// 多岛对单岛的一次对照。`issuer_only` 为真时多岛那份把「整个世界」退回只借玩家（只看得见
-/// 发起人的岛的方块，改坏确认）。返回多岛那份拼了几次。
+/// 发起人的岛的方块，改坏确认）。返回多岛那份有几条命令动过发起人以外的岛。
 ///
 /// One multi-island against single-island comparison. With `issuer_only` the
 /// multi-island world falls back to borrowing players only (it sees just the
-/// sender island's blocks; the break-it check). Returns how many times the
-/// multi-island world joined its islands.
+/// sender island's blocks; the break-it check). Returns how many commands of the
+/// multi-island world acted on an island other than the sender's.
 fn run(seed: u64, issuer_only: bool) -> usize {
     let mut multi = set_up(seed, Harness::new_islands(2, 0));
     let mut control = set_up(
@@ -369,7 +420,7 @@ fn run(seed: u64, issuer_only: bool) -> usize {
             "seed {seed}：搬到第 0 组的箱子带着东西"
         );
     }
-    multi.server.world.islands.unified
+    multi.server.world.islands.reached
 }
 
 /// 计划 4.5：碰方块、容器、实体和读方块的命令作用到别的岛，齐步驱动下多岛和整个世界
@@ -384,10 +435,10 @@ fn commands_reaching_other_islands_match_one_island() {
         let mut seed = 40;
         for _ in 0..2 {
             seed = seed_with_aligned_groups(seed);
-            let unified = run(seed, false);
+            let reached = run(seed, false);
             assert!(
-                unified >= 10,
-                "seed {seed}：要整个世界的命令都拼过（{unified} 次）"
+                reached >= 10,
+                "seed {seed}：命令真的动过别的岛（{reached} 条）"
             );
             seed += 1;
         }
@@ -426,14 +477,14 @@ fn seeing_only_the_senders_island_is_caught() {
     });
 }
 
-/// 只碰玩家的命令不拼（计划 4.5「为什么不是每条命令都拼」）；要整个世界的命令每条拼一次，
-/// 做完每个岛还是原来那个：编号、区块、玩家、欠刻、信箱和存盘名单都没动，别的岛的四个
-/// 随机源状态原样。
+/// 只碰玩家的命令、只动一个别的岛的命令都不拼岛（计划 4.5.1）；一件事同时要几个岛的地，或者
+/// 说不清要碰哪些岛的命令每条拼一次。做完每个岛还是原来那个：编号、区块、玩家、欠刻、信箱和
+/// 存盘名单都没动，别的岛的四个随机源状态原样。
 ///
-/// Player-only commands do not join the islands; whole-world commands join
-/// once each, and afterwards every island is what it was: id, chunks,
-/// players, mailbox and save lists untouched, and the other islands' four
-/// random sources unchanged.
+/// Player-only commands, and commands acting on one other island, join nothing (plan 4.5.1);
+/// a command needing the ground of several islands at once, or whose reach is unknown, joins
+/// once. Afterwards every island is what it was: id, chunks, players, mailbox and save lists
+/// untouched, and the other islands' four random sources unchanged.
 #[test]
 fn joining_for_a_command_leaves_every_island_as_it_was() {
     with_stack(|| {
@@ -518,14 +569,36 @@ fn joining_for_a_command_leaves_every_island_as_it_was() {
             PlayRequest::unsigned_command(format!("setblock {target} minecraft:dirt")),
         );
         scene.server.tick();
-        assert_eq!(
-            scene.server.world.islands.unified, 2,
-            "每条要整个世界的命令拼一次"
-        );
-        assert_eq!(shape(&scene), before, "拼完拆回去，每个岛还是原来那个");
+        let islands = &scene.server.world.islands;
+        assert_eq!(islands.unified, 0, "只动一个别的岛的命令不拼");
+        assert_eq!(islands.reached, 2, "两条都动了那个岛");
+        assert_eq!(shape(&scene), before, "帽子还回来，每个岛还是原来那个");
         let pos = at(scene.centers[2], 4, Y + 1, 4);
-        let region = super::island_split_tests::region_at(&mut scene.server.world, pos.chunk());
-        assert_eq!(region.chunks.block(pos), Some(blocks::DIRT));
+        let block = |scene: &mut Scene, pos: mc_bamboo_core::BlockPos| {
+            super::island_split_tests::region_at(&mut scene.server.world, pos.chunk())
+                .chunks
+                .block(pos)
+        };
+        assert_eq!(block(&mut scene, pos), Some(blocks::DIRT));
+        // 从一个岛搬到另一个岛的 `/clone`、说不清要碰哪些岛的 `/waypoint list`。
+        // A `/clone` from one island to another, and `/waypoint list`, whose reach is unknown.
+        let copy = spot(&scene.centers, 0, 4, 1, 4);
+        for (joined, line) in [
+            (1, format!("clone {target} {target} {copy}")),
+            (2, "waypoint list".to_owned()),
+        ] {
+            scene
+                .server
+                .request(&sender, PlayRequest::unsigned_command(line.clone()));
+            scene.server.tick();
+            assert_eq!(
+                scene.server.world.islands.unified, joined,
+                "`{line}` 拼一次"
+            );
+            assert_eq!(shape(&scene), before, "拼完拆回去，每个岛还是原来那个");
+        }
+        let pos = at(scene.centers[0], 4, Y + 1, 4);
+        assert_eq!(block(&mut scene, pos), Some(blocks::DIRT));
         scene.server.world.assert_island_invariants();
     });
 }

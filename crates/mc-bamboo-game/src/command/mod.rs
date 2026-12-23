@@ -99,6 +99,7 @@ mod rotate;
 mod save;
 mod scoreboard;
 pub(crate) mod select;
+mod settle;
 pub(crate) mod slots;
 pub(crate) mod source;
 mod spectate;
@@ -585,6 +586,23 @@ fn dispatch_ready(
     command: &str,
     parsed: ParsedCommand,
 ) {
+    if region.is_seated() {
+        let action = region_commands(region).actions.get(parsed.action);
+        settle::settle(region, source, &parsed, action.copied().flatten());
+        if class::pools(&parsed.input) {
+            return region.pooled(|region| dispatch_here(port, region, source, command, parsed));
+        }
+    }
+    dispatch_here(port, region, source, command, parsed);
+}
+
+fn dispatch_here(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
     match region_commands(region)
         .actions
         .get(parsed.action)
@@ -651,6 +669,7 @@ pub(crate) fn run_compiled(
     parsed: &ParsedCommand,
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
+    settle::settle(region, source, parsed, action);
     // 只碰玩家的命令在主控上借了几个维度时合池：别的维度的玩家临时并进当前维度那一份。
     // Player-only commands run pooled when the master lent several dimensions: the other
     // dimensions' players join the current share for the duration.
