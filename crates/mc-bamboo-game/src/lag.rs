@@ -16,6 +16,7 @@
 //! the world thread never waits.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
@@ -475,6 +476,8 @@ pub(crate) struct LagWatch {
     server_cpu: Option<Duration>,
     disks: Vec<mc_bamboo_storage::chunk_io::DiskLoad>,
     disk_strikes: u32,
+    /// 上次取走以来，岛跑得最久的一刻。 / The longest island tick since it was last taken.
+    peak: Cell<Duration>,
 }
 
 impl LagWatch {
@@ -497,7 +500,16 @@ impl LagWatch {
             server_cpu: None,
             disks: Vec::new(),
             disk_strikes: 0,
+            peak: Cell::default(),
         }
+    }
+
+    /// 上次取走以来，最忙的岛一刻跑了多久（毫秒），不算等线程；没有岛跑过就是空的。
+    /// The longest tick of any island since this was last taken, in milliseconds and without the
+    /// wait for a thread; empty when none ran.
+    pub(crate) fn take_peak(&self) -> Option<f32> {
+        let peak = self.peak.take();
+        (!peak.is_zero()).then_some((peak.as_secs_f64() * 1e3) as f32)
     }
 
     /// 放弃了一个停止响应的岛，`chunks` 是它拿着的区块。
@@ -550,6 +562,8 @@ impl LagWatch {
         errand: Option<Box<Errand>>,
         region: &Region,
     ) {
+        let peak = self.peak.get_mut();
+        *peak = busy.max(*peak);
         let mut cpu = None;
         // 平时也可能有便签，那是界面要的。 / While all is well a note is the admin UI's.
         if let Some(errand) = errand.filter(|_| self.began) {

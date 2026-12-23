@@ -215,6 +215,7 @@ mod tests {
             in_flight: 2,
             behind: 1,
             max_debt: 4,
+            peak_ms: Some(31.5),
         };
         let islands = || {
             calls.set(calls.get() + 1);

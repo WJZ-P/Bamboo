@@ -125,7 +125,18 @@ export const onLag = (handler: (report: LagReport | null) => void) => listen<Lag
 
 export type HistoryRange = "10m" | "1h" | "24h" | "7d";
 
-/** 各列一样长，第 i 格是 `fromMs + i * stepMs` 起的那一段。null 是那会儿没开服，或者没采到。 */
+/**
+ * 各列一样长，第 i 格是 `fromMs + i * stepMs` 起的那一段。null 是那会儿没开服，或者没采到
+ * （没人时暂停了，刻率是空的，CPU 和内存照有）。单位和 `MetricsSample` 一样。
+ *
+ * 最多给 `points` 格，最细到：10 分钟按秒，1 小时和 24 小时按 10 秒，7 天按分钟。一格里 `tps`、
+ * `mspt` 是平均，其余取最值；两项 CPU 是最细那几格各自的平均里最高的。
+ *
+ * Columns of one length, in the units of `MetricsSample`. Null while no server ran or the number
+ * was not measured. At most `points` cells, no finer than a second, ten seconds or a minute.
+ * Within a cell `tps` and `mspt` are means and the others keep their extreme; for the CPU that is
+ * the highest mean of the finest cells.
+ */
 export interface History {
   fromMs: number;
   stepMs: number;

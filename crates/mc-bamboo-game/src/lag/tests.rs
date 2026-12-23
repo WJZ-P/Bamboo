@@ -252,6 +252,24 @@ fn an_area_that_never_returns_is_behind_while_the_master_keeps_up() {
     assert!(!clock.watch.errand(4).unwrap().survey);
 }
 
+/// 历史曲线要的「最忙的岛」：取走之前一直留着最长的，不算等线程，取过就重新开始。
+/// The busiest island for the history: the longest tick stays until it is taken, without the wait
+/// for a thread, and then starts over.
+#[test]
+fn the_longest_island_tick_is_kept_until_it_is_taken() {
+    let mut server = Harness::new(2);
+    let region = server.region();
+    let mut watch = Clock::fresh().watch;
+    let ms = Duration::from_millis;
+    assert_eq!(watch.take_peak(), None);
+    watch.island_ran(1, ms(30), ms(12), None, region);
+    watch.island_ran(2, ms(0), ms(7), None, region);
+    assert_eq!(watch.take_peak(), Some(12.0));
+    assert_eq!(watch.take_peak(), None);
+    watch.island_ran(2, ms(0), ms(7), None, region);
+    assert_eq!(watch.take_peak(), Some(7.0));
+}
+
 #[test]
 fn a_dead_island_is_reported_at_the_middle_of_its_area() {
     let mut clock = Clock::fresh();

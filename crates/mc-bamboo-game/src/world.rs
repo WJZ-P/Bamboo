@@ -1970,7 +1970,10 @@ impl World {
                 frozen: !self.master.global.tick_rate.snapshot.runs_normally,
                 sprinting: self.master.sprinting_this_tick,
             };
-            observe(completed, &|| self.islands.activity(hybrid));
+            observe(completed, &|| crate::IslandActivity {
+                peak_ms: self.master.lag.as_ref().and_then(|lag| lag.take_peak()),
+                ..self.islands.activity(hybrid)
+            });
             if self.master.lag.is_some() {
                 self.watch_tick(expected, actual, now);
             }

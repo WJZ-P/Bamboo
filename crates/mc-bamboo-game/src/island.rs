@@ -752,7 +752,7 @@ pub(crate) struct Islands {
 
 /// A point-in-time view of the scheduler, not a count of worker threads or
 /// a time average. Includes empty home slots. No entity or chunk traversal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IslandActivity {
     pub hybrid: bool,
@@ -761,6 +761,14 @@ pub struct IslandActivity {
     pub in_flight: usize,
     pub behind: usize,
     pub max_debt: u32,
+    /// 上次看过以来最忙的岛一刻跑了多久（毫秒），不算等线程；岛没有单独计时时是空的。只给历史
+    /// 曲线用，每个岛的数走实况。
+    ///
+    /// The longest tick of any island since the last look, in milliseconds and without the wait
+    /// for a thread; empty when islands are not timed apart. For the history only: live data has
+    /// the numbers of every island.
+    #[serde(skip)]
+    pub peak_ms: Option<f32>,
 }
 
 impl Islands {

@@ -10,13 +10,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mc_bamboo_server::LagReport;
+use mc_bamboo_server::{LagReport, TickPhase};
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::{
     backend::Backend,
-    host::{AppHandle, emit},
+    history::{Recorder, Second},
+    host::{self, AppHandle, emit},
 };
 
 const METRICS_EVENT: &str = "bamboo://metrics";
@@ -50,6 +51,8 @@ pub struct MetricsHub {
     /// 现在卡不卡、为什么。没开服或者刚开服时是空的。
     /// Whether the server lags and why; empty while stopped or just started.
     lag: Mutex<Option<Arc<LagReport>>>,
+    /// 几小时、几天的曲线。 / The charts over hours and days.
+    pub history: Recorder,
 }
 
 impl MetricsHub {
@@ -154,6 +157,33 @@ impl Sampler {
     }
 }
 
+impl MetricsSample {
+    /// 记进历史的那几个数。冲刺时的刻率没有上限，不画。
+    /// The numbers kept in the history. The tick rate of a sprint has no limit and is left out.
+    fn second(&self, players: usize) -> Second {
+        let tick = self.tick.as_ref();
+        let window = tick.and_then(|tick| tick.window);
+        let steady = tick.is_some_and(|tick| tick.phase == TickPhase::Running);
+        Second {
+            tps: window.filter(|_| steady).map(|window| window.tps),
+            mspt: window.map(|window| window.mean_mspt),
+            mspt_peak: window.map(|window| window.peak_mspt),
+            // 岛没有单独计时的时候，全在主线程上跑，最忙的一刻就是整刻。
+            // Without islands timed apart everything runs in the main thread's own tick.
+            island_peak: window.and_then(|window| {
+                let whole = (!window.islands.hybrid).then_some(window.peak_mspt as f32);
+                window.islands.peak_ms.or(whole)
+            }),
+            players,
+            islands: window.map(|window| window.islands.occupied),
+            cpu: self.process_cpu,
+            system_cpu: self.system_cpu,
+            memory: self.process_memory,
+            system_memory: self.system_memory_used,
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn cpu_share(cpu_ms: u64, wall: Duration, cpus: usize) -> f32 {
     if wall.is_zero() {
@@ -172,6 +202,10 @@ pub fn spawn_sampler(app: AppHandle, backend: &Arc<Backend>) {
             return;
         }
     };
+    match host::server_directory(&app) {
+        Ok(directory) => backend.metrics.history.keep_in(&directory),
+        Err(error) => tracing::warn!("性能历史没有地方存，只留最近 10 分钟：{error}"),
+    }
     // 读系统信息是阻塞调用，放在自己的线程里，不占异步运行时。
     let spawned = thread::Builder::new()
         .name("metrics".to_owned())
@@ -179,11 +213,20 @@ pub fn spawn_sampler(app: AppHandle, backend: &Arc<Backend>) {
             loop {
                 thread::sleep(INTERVAL);
                 let mut sample = sampler.sample();
-                let server = backend
-                    .server
-                    .observe(|server| (server.tick_metrics(), server.lag_report()));
-                let (tick, lag) = server.unwrap_or_default();
+                let server = backend.server.observe(|server| {
+                    let players = server.player_count();
+                    (server.tick_metrics(), server.lag_report(), players)
+                });
+                let players = server.as_ref().map(|(_, _, players)| *players);
+                let (tick, lag, _) = server.unwrap_or_default();
                 sample.tick = tick;
+                match players {
+                    Some(players) => {
+                        let second = sample.second(players);
+                        backend.metrics.history.push(sample.timestamp_ms, &second);
+                    }
+                    None => backend.metrics.history.rest(),
+                }
                 backend.metrics.push(sample.clone());
                 // 这里出错也不写日志：每秒一次，界面关着时会刷满日志。
                 let _ = emit(&app, METRICS_EVENT, sample);

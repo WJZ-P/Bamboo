@@ -4,6 +4,7 @@ mod backend;
 mod controller;
 #[path = "panel/download.rs"]
 mod download;
+mod history;
 mod jobs;
 mod live;
 mod log_bridge;

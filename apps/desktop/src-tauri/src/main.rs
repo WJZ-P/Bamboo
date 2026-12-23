@@ -10,6 +10,7 @@ mod api;
 mod backend;
 mod commands;
 mod controller;
+mod history;
 mod host;
 mod jobs;
 mod live;
