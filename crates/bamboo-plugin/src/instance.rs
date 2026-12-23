@@ -22,7 +22,7 @@ struct Live<P> {
 /// Island threads enter one plugin at the same time. In-flight counts sit on separate cache
 /// lines so entering never contends; disabling clears the pointer and frees the instance only
 /// once every count reads zero.
-const SHARDS: usize = 16;
+pub(crate) const SHARDS: usize = 16;
 
 #[derive(Debug)]
 #[repr(align(128))]
@@ -42,7 +42,7 @@ impl Drop for Entered<'_> {
     }
 }
 
-fn shard() -> usize {
+pub(crate) fn shard() -> usize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     thread_local! { static MINE: Cell<usize> = const { Cell::new(usize::MAX) }; }
     MINE.with(|mine| {
@@ -381,6 +381,12 @@ mod tests {
                 .map(|round| {
                     let dropped = install(&INSTANCE);
                     std::thread::yield_now();
+                    // 机器太忙时三百轮跑完别的线程可能还没开工，先等到有人进来过。
+                    // On a busy machine all rounds could end before any thread starts, so wait for
+                    // the first one to get in.
+                    while MET.load(Ordering::Relaxed) == 0 {
+                        std::thread::yield_now();
+                    }
                     let start = std::time::Instant::now();
                     assert_eq!(INSTANCE.disable(), Status::OK);
                     let waited = start.elapsed();
@@ -398,7 +404,6 @@ mod tests {
         for (dropped, times) in drops {
             assert_eq!(dropped.load(Ordering::SeqCst), times);
         }
-        assert!(MET.load(Ordering::Relaxed) > 0);
         // 人都走了，在途数归零，这时一定析构。 / With everyone gone the counts are zero and it must be dropped.
         let dropped = install(&INSTANCE);
         assert_eq!(INSTANCE.disable(), Status::OK);

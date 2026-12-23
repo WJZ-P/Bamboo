@@ -39,7 +39,7 @@ export function pluginFiles(api, catalog, template, guest) {
 ## 开始前
 
 - 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
-- 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 使用 bamboo_plugin，在 on_load 注册，保存 registrar.api()。
+- 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 从 bamboo_plugin::prelude 开始：在 load 里登记 fn(&self, e: On<事件名>)，用 plugin! 导出，其余接口用 server.api() 调。照编号登记的底层写法（registrar.event、on_event、export_plugin!）也可用，两种不混在一个插件里。
 - WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的暂时不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。
 - 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。更换契约后重新编译组件与宿主。
 - 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
@@ -55,6 +55,7 @@ export function pluginFiles(api, catalog, template, guest) {
 ## 深入查阅 / Source references
 
 - [插件指南](${raw}docs/plugin-guide.md)
+- [高层写法：事件、任务、流程、命令、菜单、存储](${raw}docs/plugin-kit.md)
 - [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
 - [普通僵尸改换目标和独立插件否决](${raw}crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)
 - [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
@@ -86,7 +87,7 @@ export function pluginFiles(api, catalog, template, guest) {
 ${template.trim()}
 \`\`\`
 
-## Native Rust — 菜单与单个生物
+## Native Rust — 菜单与单个生物（底层写法）
 
 只读箱子：在 on_load 注册 registrar.event(abi::INVENTORY_CLICK, abi::HIGHEST, true, 0)?。
 在玩家命令中创建独立物品副本，不能把 ItemCopy 留到下次回调：

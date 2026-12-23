@@ -4,7 +4,7 @@ use crate::{
     Api, ItemCopy, Status, Tag,
     abi::{self, DataTarget, Handle},
     context::{bytes, read, result, rows},
-    persistent::{pack_entity, unpack_entity},
+    persistent::{pack, unpack},
 };
 
 impl Api {
@@ -19,20 +19,20 @@ impl Api {
         data: &Tag,
     ) -> Result<Handle, Status> {
         let f = self.0.spawn_entity_data.ok_or(Status::TOO_OLD)?;
-        let data = pack_entity(self, data)?;
+        let data = pack(self, "the entity data", data)?;
         read(|out| unsafe { f(kind, at, yaw, pitch, abi::Bytes::borrowed(&data), out) })
     }
     /// 实体的完整 NBT，和 `/data get entity` 一样；玩家是 `INVALID`。
     /// An entity's full NBT as in `/data get entity`; `INVALID` for players.
     pub fn entity_data(self, entity: Handle) -> Result<Tag, Status> {
         let f = self.0.entity_data.ok_or(Status::TOO_OLD)?;
-        unpack_entity(&bytes(|out| unsafe { f(entity, out) })?)
+        unpack(&bytes(|out| unsafe { f(entity, out) })?)
     }
     /// 把这几个字段合并进去，和 `/data merge entity` 一样；UUID、位置和乘客改不了。
     /// Merge fields as `/data merge entity` does; UUID, position and passengers stay.
     pub fn merge_entity_data(self, entity: Handle, data: &Tag) -> Result<(), Status> {
         let f = self.0.merge_entity_data.ok_or(Status::TOO_OLD)?;
-        let data = pack_entity(self, data)?;
+        let data = pack(self, "the entity data", data)?;
         result(unsafe { f(entity, abi::Bytes::borrowed(&data)) })
     }
     /// 非玩家实体的朝向，`None` 不改。 / Rotation of a non-player entity; `None` keeps a value.

@@ -126,6 +126,11 @@ impl<'a> Arguments<'a> {
         Ok(Self(unsafe { view(args.ptr, args.len) }?))
     }
 
+    pub(crate) fn has(self, name: &str) -> bool {
+        self.0
+            .iter()
+            .any(|value| unsafe { value.name.as_str() } == Some(name))
+    }
     fn find(self, name: &str, kinds: &[u8]) -> Result<&'a abi::CommandArgument, Status> {
         let value = self
             .0
