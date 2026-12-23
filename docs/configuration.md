@@ -100,6 +100,14 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 连接后发送 `{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}` 可查询方法和通知。
 密钥能管理整个服务器，请限制配置文件的读取权限。明文连接会暴露密钥，只适合受信的本地链路。
 
+### 开着服也能改的键
+
+桌面版、网页面板和管理接口改下面这些键时，运行中的服务器马上用上，再写回 `server.properties`，不用重启：
+`motd`、`max-players`、`view-distance`、`simulation-distance`、`gamemode`、`force-gamemode`、`difficulty`、
+`white-list`、`spawn-protection`、`allow-flight`、`player-idle-timeout`。界面在进程里直接递给世界，没启用管理接口
+也一样，不多开端口。其余的键和 `bamboo.toml` 里的设置（`public_address` 除外）要重启才生效；直接编辑文件的，
+哪一项都要重启。
+
 ### 玩法相关的键
 
 解析在 `mc-bamboo-game/src/server_properties.rs`，照官方 `DedicatedServerProperties`；
@@ -109,8 +117,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 | 键 | 类型 | 官方 26.3 默认值 | 作用 |
 |---|---|---|---|
-| `difficulty` | 名字或编号 | `easy` | `peaceful` / `easy` / `normal` / `hard`，或编号 0–3（越界按 4 取模，官方 `ByIdMap` 的 WRAP）；名字区分大小写，认不出用 `easy`。**每次启动都盖过存档里的难度**（官方 `forceDifficulty`，无视难度锁）；`/difficulty` 只改运行值和 `level.dat`，不写回这个文件 |
-| `gamemode` | 名字或编号 | `survival` | `survival` / `creative` / `adventure` / `spectator`，或编号 0–3；越界的编号和认不出的名字都是 `survival`（官方 `GameType.byId` 的 ZERO 和 `byName`）。**每次启动都盖过存档里的默认游戏模式**；`/defaultgamemode` 不写回这个文件 |
+| `difficulty` | 名字或编号 | `easy` | `peaceful` / `easy` / `normal` / `hard`，或编号 0–3（越界按 4 取模，官方 `ByIdMap` 的 WRAP）；名字区分大小写，认不出用 `easy`。**每次启动都盖过存档里的难度**（官方 `forceDifficulty`，无视难度锁）；`/difficulty` 只改运行值和 `level.dat`，不写回这个文件。界面和管理接口改难度时一并写回 |
+| `gamemode` | 名字或编号 | `survival` | `survival` / `creative` / `adventure` / `spectator`，或编号 0–3；越界的编号和认不出的名字都是 `survival`（官方 `GameType.byId` 的 ZERO 和 `byName`）。**每次启动都盖过存档里的默认游戏模式**；`/defaultgamemode` 不写回这个文件，界面和管理接口改时写回 |
 | `force-gamemode` | bool | `false` | 进服的玩家一律用默认游戏模式，不看自己存档里的；`/defaultgamemode` 同时切换所有在线玩家 |
 | `hardcore` | bool | `false` | **只对全新世界生效**，之后以 `level.dat` 的 `hardcore` 为准。极限模式下难度固定 HARD，`login` 包带极限标志，死亡后重生成旁观模式 |
 | `spawn-protection` | 整数 | `16` | 世界出生点周围的保护半径（X、Z 上的方形，不看 Y）。OP 名单为空、玩家是 OP、半径不大于 0 时不保护。挡开始挖方块、对着方块右键（发 `build.spawn_protection` 提示）、玩家踩农田和海龟蛋 |
@@ -237,6 +245,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `mob_sleep_distance` | 整数（格） | `64` | 生物休眠距离：超过它每刻只推进计时器，每 20 刻做一次完整 tick 但不主动走动；休眠太久的按类别令牌桶轮流唤醒（Paper `wake-up-inactive` 的数）。`0` = 不休眠。合法范围 0..=4096 |
 | `chunk_worker_threads` | 整数 | `0`（自动） | 区块计算池的线程数：区块的解析、生成和存盘序列化放到多少条常驻后台线程上做。`0` = 自动：真实地形（多阶段生成）的世界起「逻辑核数减一」条线程，至少 2 条（和官方 `Util.getMaxThreads` 一样，留一个核给每刻都要等的线程）；超平坦世界在世界线程上内联做 |
 | `spawn_per_player_cap` | 布尔 | `true` | 自然刷怪按玩家算上限：每名玩家附近的同类生物不超过官方 `maxInstancesPerChunk`。`false` 只剩官方的全局上限 `maxInstancesPerChunk * 刷怪区块数 / 289` |
+| `public_address` | 字符串 | 空 | 朋友连接用的地址：域名或公网 IP，可以带端口。只给桌面版和网页面板显示、复制，不影响监听，改了不用重启；空着时界面显示局域网地址 |
 | `pre_play_timeout_seconds` | 整数（秒） | `30` | 一个连接从握手到进入游戏的总时限，超时断开 |
 | `max_pre_play_connections` | 整数 | `1024` | 同时处于握手、登录、配置阶段的连接上限，超出的连接直接丢弃 |
 | `keep_alive_seconds` | 整数（秒） | `15` | 心跳间隔；必须小于客户端的 30 秒读取时限 |
