@@ -5,7 +5,9 @@
 use mc_bamboo_data::{items, registries::entity_type};
 use mc_bamboo_protocol::text::Component;
 
+use super::{Holder, Scoreboard};
 use crate::{
+    alloc_count::allocations,
     player_death::KillCredit,
     world::tests::{Client, Harness},
 };
@@ -448,4 +450,36 @@ fn verify_split_slime(threads: usize) {
     for child in children {
         assert_eq!(server.global().scoreboard().team_of(&child), Some("colony"));
     }
+}
+
+/// 快照和权威副本共用分数页。函数每刻给同一批实体写同一个数，不该每刻把页复制一遍。
+///
+/// Snapshots and the authoritative copy share score pages. A function setting the same number on
+/// the same entities every tick should not copy them every tick.
+#[test]
+fn setting_a_score_to_its_own_value_copies_nothing() {
+    let mut server = Harness::new(2);
+    let region = server.region();
+    let mut board = Scoreboard::default();
+    board.add_objective("x", "dummy", false, false, Component::text("x"));
+    let holders: Vec<Holder> = (0..200)
+        .map(|n| Holder {
+            name: format!("p{n}"),
+            display: None,
+        })
+        .collect();
+    for holder in &holders {
+        board.set_score(holder, "x", 1, region);
+    }
+    let snapshot = board.clone();
+    let ((), count) = allocations(|| {
+        for holder in &holders {
+            board.set_score(holder, "x", 1, region);
+            board.add_score(holder, "x", 0, region);
+        }
+    });
+    assert_eq!(count, 0, "{count} allocations for unchanged scores");
+    assert_eq!(board.add_score(&holders[3], "x", 4, region), 5);
+    assert_eq!(board.score_value("p3", "x"), Some(5));
+    assert_eq!(snapshot.score_value("p3", "x"), Some(1));
 }

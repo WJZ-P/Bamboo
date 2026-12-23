@@ -135,6 +135,17 @@ impl Score {
     }
 }
 
+/// [`Scoreboard::open_score`] 取到的分数。 / What [`Scoreboard::open_score`] found.
+#[derive(Clone, Copy)]
+struct Opened {
+    value: i32,
+    /// 这次才造出来的：写回原值也要发包（官方 `requiresSync`）。
+    ///
+    /// Created just now, so it is sent even when the write keeps its value (official
+    /// `requiresSync`).
+    fresh: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Team {
     name: String,
@@ -787,10 +798,9 @@ impl Scoreboard {
         amount: i32,
         region: &mut Region,
     ) -> i32 {
-        let fresh = self.ensure_score(&holder.name, objective);
-        let current = self.score_value(&holder.name, objective).unwrap_or(0);
-        let value = current.wrapping_add(amount);
-        let _ = self.write_with_fresh(holder, objective, value, fresh, false, region);
+        let opened = self.open_score(&holder.name, objective);
+        let value = opened.value.wrapping_add(amount);
+        let _ = self.write_opened(holder, objective, opened, value, false, region);
         value
     }
 
@@ -805,7 +815,7 @@ impl Scoreboard {
     }
 
     pub(crate) fn unlock(&mut self, holder: &Holder, objective: &str, region: &mut Region) -> bool {
-        let fresh = self.ensure_score(&holder.name, objective);
+        let fresh = self.open_score(&holder.name, objective).fresh;
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return false;
         };
@@ -862,7 +872,7 @@ impl Scoreboard {
         display: Option<Component>,
         region: &mut Region,
     ) {
-        let fresh = self.ensure_score(&holder.name, objective);
+        let fresh = self.open_score(&holder.name, objective).fresh;
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return;
         };
@@ -880,7 +890,7 @@ impl Scoreboard {
         format: Option<NumberFormat>,
         region: &mut Region,
     ) {
-        self.ensure_score(&holder.name, objective);
+        self.open_score(&holder.name, objective);
         if let Some(score) = self.score_mut(&holder.name, objective) {
             score.format = format;
         }
@@ -923,13 +933,10 @@ impl Scoreboard {
                 .score_value(&target.name, target_objective)
                 .unwrap_or(0));
         }
-        let fresh = self.ensure_score(&target.name, target_objective);
-        let right = self.opening_value(&source.name, source_objective);
-        let left = self
-            .score_value(&target.name, target_objective)
-            .unwrap_or(0);
-        let value = apply_operation(operation, left, right)?;
-        self.write_with_fresh(target, target_objective, value, fresh, false, region)?;
+        let left = self.open_score(&target.name, target_objective);
+        let right = self.open_score(&source.name, source_objective);
+        let value = apply_operation(operation, left.value, right.value)?;
+        self.write_opened(target, target_objective, left, value, false, region)?;
         Ok(value)
     }
 
@@ -945,16 +952,10 @@ impl Scoreboard {
         source_objective: &str,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let left_fresh = self.ensure_score(&target.name, target_objective);
-        let right_fresh = self.ensure_score(&source.name, source_objective);
-        let left = self
-            .score_value(&target.name, target_objective)
-            .unwrap_or(0);
-        let right = self
-            .score_value(&source.name, source_objective)
-            .unwrap_or(0);
-        self.write_with_fresh(target, target_objective, right, left_fresh, false, region)?;
-        self.write_with_fresh(source, source_objective, left, right_fresh, false, region)?;
+        let left = self.open_score(&target.name, target_objective);
+        let right = self.open_score(&source.name, source_objective);
+        self.write_opened(target, target_objective, left, right.value, false, region)?;
+        self.write_opened(source, source_objective, right, left.value, false, region)?;
         Ok(())
     }
 
@@ -1336,19 +1337,24 @@ impl Scoreboard {
             .count()
     }
 
-    fn ensure_score(&mut self, player: &str, objective: &str) -> bool {
-        let scores = self.scores.get_or_insert(player);
-        if scores.contains_key(objective) {
-            false
-        } else {
-            scores.insert(objective.to_owned(), Score::new());
-            true
+    /// 官方 `Scoreboard.getOrCreatePlayerScore`：没有就造一个 0 分。已经有的只读不碰。
+    ///
+    /// Official `Scoreboard.getOrCreatePlayerScore`: a missing score is created as 0. One that
+    /// exists is only read, not touched.
+    fn open_score(&mut self, player: &str, objective: &str) -> Opened {
+        if let Some(value) = self.score_value(player, objective) {
+            return Opened {
+                value,
+                fresh: false,
+            };
         }
-    }
-
-    fn opening_value(&mut self, player: &str, objective: &str) -> i32 {
-        self.ensure_score(player, objective);
-        self.score_value(player, objective).unwrap_or(0)
+        self.scores
+            .get_or_insert(player)
+            .insert(objective.to_owned(), Score::new());
+        Opened {
+            value: 0,
+            fresh: true,
+        }
     }
 
     fn score_mut(&mut self, player: &str, objective: &str) -> Option<&mut Score> {
@@ -1365,32 +1371,39 @@ impl Scoreboard {
         force: bool,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let fresh = self.ensure_score(&holder.name, objective);
-        self.write_with_fresh(holder, objective, value, fresh, force, region)
+        let opened = self.open_score(&holder.name, objective);
+        self.write_opened(holder, objective, opened, value, force, region)
     }
 
-    fn write_with_fresh(
+    /// 写一个刚用 [`Self::open_score`] 取过的分数。原样写回去的不碰它：页和行跟快照共用，碰一下
+    /// 就各复制一份，而函数每刻给同一批实体 `set` 同一个数很常见。
+    ///
+    /// Write a score just read with [`Self::open_score`]. Writing back the same number leaves it
+    /// alone: pages and rows are shared with snapshots and each is copied when touched, and a
+    /// function setting the same number on the same entities every tick is common.
+    fn write_opened(
         &mut self,
         holder: &Holder,
         objective: &str,
+        opened: Opened,
         value: i32,
-        fresh: bool,
         force: bool,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let read_only = self.is_read_only(objective);
-        if read_only && !force {
+        let goal = self.objective(objective);
+        if !force && goal.is_some_and(|goal| goal.read_only) {
             return Err(ScoreFailure::ReadOnly);
         }
-        let auto = self
-            .objective(objective)
-            .is_some_and(|objective| objective.auto_update);
+        let auto = goal.is_some_and(|goal| goal.auto_update);
+        let display = holder.display.as_ref().filter(|_| auto);
+        if !opened.fresh && opened.value == value && display.is_none() {
+            return Ok(());
+        }
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return Ok(());
         };
-        let mut changed = fresh;
-        if auto
-            && let Some(display) = &holder.display
+        let mut changed = opened.fresh;
+        if let Some(display) = display
             && score.display.as_ref() != Some(display)
         {
             score.display = Some(display.clone());
