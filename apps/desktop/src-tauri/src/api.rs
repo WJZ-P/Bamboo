@@ -336,7 +336,7 @@ pub async fn run(cx: Context<'_>, request: Request) -> Answer<Value> {
         DevRestart => json!(server.dev_restart().await?),
         Watch { client, topics } => json!(cx.backend.watchers.renew(client, topics)),
 
-        Players => json!(players::list(cx).await?),
+        Players => json!(players::list(cx)),
         KnownPlayers {
             query,
             cursor,

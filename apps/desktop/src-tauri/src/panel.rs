@@ -227,6 +227,10 @@ impl Panel {
         frames.push(b'\n');
         serde_json::to_writer(&mut frames, &("bamboo://lag", self.backend.metrics.lag()))?;
         frames.push(b'\n');
+        for event in self.backend.watchers.catch_up() {
+            serde_json::to_writer(&mut frames, &event)?;
+            frames.push(b'\n');
+        }
         serde_json::to_writer(
             &mut frames,
             &("bamboo://catchup", self.backend.metrics.recent()),
@@ -242,6 +246,8 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
     if *closing.borrow() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    // Island shapes only go out when they change; a stream opened again has missed some.
+    panel.backend.watchers.send_whole();
     // Pull from the broadcast ring only when the HTTP body is being read.
     // On overrun, skip the stale tail *before* reading the latest snapshot
     // so concurrent changes are still queued after it. No task per tab.
@@ -495,6 +501,7 @@ mod tests {
             [
                 json!(["bamboo://log", []]),
                 json!(["bamboo://lag", null]),
+                json!(["bamboo://players", panel.backend.watchers.players()]),
                 json!(["bamboo://catchup", []]),
             ]
         );

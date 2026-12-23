@@ -13,6 +13,12 @@ export interface Place {
 
 /** 谁在线。有人进出、改模式、改权限时推，顺序固定。 / Who is online, pushed on change. */
 export interface PlayersFrame {
+  /**
+   * 新的一份总比旧的大，停服、重启、连面板一起重启都是：取来的和推来的，哪份大用哪份。
+   *
+   * A newer list always has a larger one, even once the server or the whole panel has restarted:
+   * of a fetched and a pushed list, take the larger.
+   */
   rev: number;
   players: PlayerInfo[];
 }
@@ -30,11 +36,21 @@ export interface PlayerInfo {
 
 /** 约每秒一次，只在有人看 `players` 时有。 / About once a second while `players` is watched. */
 export interface LivePlayersFrame {
+  /**
+   * 又有窗口来看时，最近的一帧会原样再推一次，`atMs` 不变。
+   * When another window starts watching, the latest frame is pushed again with the same `atMs`.
+   */
   atMs: number;
   /** 对应哪一份名单。名单一定先到，对不上的帧不用。 / The list these rows go with. */
   rev: number;
   /** 行里的维度下标对应的维度名。 */
   dims: string[];
+  /**
+   * 名单上的人不一定都有：刚进来的等下一帧，正在看末地片尾的人哪儿都不在。
+   *
+   * Not everyone on the list has a row: whoever has just come in waits for the next frame, and
+   * a player watching the end credits is nowhere.
+   */
   rows: LivePlayerRow[];
   /** 正在外面跑的岛，数据停在多久以前。 / Islands still running, and how old their rows are. */
   stale: [island: number, ageMs: number][];
