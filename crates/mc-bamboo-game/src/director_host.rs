@@ -2550,6 +2550,9 @@ impl DirectorHost {
         // `save-all` is an explicit forced retry: clear the backoff and submit
         // everything still in memory. Later failures back off again, never pause forever.
         self.save_retry_after = 0;
+        for island in islands.iter_mut() {
+            island.region.block_entities.mark_timers_unsaved();
+        }
         let changes = drain_all_save_changes(islands);
         let judged = self.judge_dirty(changes, true);
         let mut dirty = judged.dirty;

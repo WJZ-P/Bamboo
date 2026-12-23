@@ -324,6 +324,11 @@ impl BlockEntity for BrushableBlockEntity {
 
     fn tick(&mut self, _world: &mut World) {}
 
+    /// `tick` 是空的。 / The tick is empty.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn sleep_from(&mut self, _now: i64) -> Option<i64> {
         Some(i64::MAX)
     }

@@ -507,6 +507,12 @@ impl BlockEntity for SculkCatalystEntity {
         }
     }
 
+    /// 要存的只有电荷游标：一个都没有时每刻的推进是空转。
+    /// Only the charge cursors are saved; without any, the tick does nothing.
+    fn saved_stamp(&self) -> Option<u64> {
+        self.spreader.cursors.is_empty().then_some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

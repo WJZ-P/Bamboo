@@ -2317,6 +2317,11 @@ impl Island {
         let region = &mut self.region;
         region.profiler.start_sub(SubPhase::StorageDirty);
         let mut changes = SaveChanges::default();
+        // 方块实体改过的区块由方块实体表自己记着，一并取走。
+        // The block entity table keeps its own set of changed chunks.
+        for pos in region.block_entities.take_unsaved() {
+            region.dirty.mark(pos);
+        }
         for pos in region.chunks.take_changed_chunks() {
             if !region.chunks.is_loaded(pos) {
                 continue;

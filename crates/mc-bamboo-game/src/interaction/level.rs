@@ -2402,6 +2402,9 @@ impl Level for RegionLevel<'_> {
         if kind == ContainerKind::Chest
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
+            // 另一半可能在隔壁区块。 / The other half may be in the next chunk.
+            self.dirty.mark(chest.first.chunk());
+            self.dirty.mark(chest.second.chunk());
             crate::container::entry_in(self.containers, chest.first, ContainerKind::Chest);
             crate::container::entry_in(self.containers, chest.second, ContainerKind::Chest);
             // 两半要同时可变借用，标准库没有稳定的一次借两格，先拿出来再放回去。
@@ -2444,6 +2447,7 @@ impl Level for RegionLevel<'_> {
         if kind.slots() != len {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         let entry = crate::container::entry_in(self.containers, pos, kind);
         f(&mut entry.slots);
         true
@@ -2584,10 +2588,10 @@ impl Level for RegionLevel<'_> {
     }
 
     fn unpack_loot_table(&mut self, pos: BlockPos) -> bool {
-        self.dirty.mark(pos.chunk());
         if !self.loot_table_pending(pos) {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
