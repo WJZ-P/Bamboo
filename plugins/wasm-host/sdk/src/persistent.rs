@@ -35,9 +35,9 @@ impl DataTarget {
 /// 能存进持久数据的值，编码成一个无名的网络格式 NBT 标签。
 /// A value stored in persistent data, encoded as one nameless network NBT tag.
 ///
-/// 列表（9）和复合（10）没有现成的类型：给自己的结构实现这个 trait，把内容写成 NBT 就行。
-/// Lists (9) and compounds (10) have no ready-made type. Implement this trait for a type of
-/// your own and write its contents as NBT.
+/// 列表是 `Vec<Tag>`，复合是 [`Compound`](crate::Compound)；自己的结构也可以实现这个 trait。
+/// Lists are `Vec<Tag>` and compounds are [`Compound`](crate::Compound); types of your own can
+/// implement this trait too.
 pub trait PersistentValue: Sized {
     /// NBT 类型编号。 / NBT type id.
     const KIND: u8;
