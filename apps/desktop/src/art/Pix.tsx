@@ -3,19 +3,25 @@ import { memo } from "react";
 import { grassBlockIcon } from "./blockIcon";
 import { GLYPHS, type GlyphName, HEAD, ITEMS, type ItemName, PALETTE } from "./pixels";
 
-/** 一段横着连在一起的同色像素：[x, y, 宽, 颜色]。 */
-type Run = readonly [x: number, y: number, width: number, color: string];
+/** 一种颜色的全部像素，合成一条路径。 / Every pixel of one colour as a single path. */
+type Layer = readonly [color: string, path: string];
 
-interface Sprite {
+interface Art {
   width: number;
   height: number;
-  runs: readonly Run[];
+  layers: readonly Layer[];
 }
 
-/** 把字符画变成一组矩形，同一行相邻的同色像素并成一条。 */
-function toSprite(rows: readonly string[], name: string): Sprite {
+/**
+ * 把字符画变成几条路径，每种颜色一条，同一行连着的像素并成一个横条。每个横条各画一个 `<rect>` 的话，
+ * 一个图标平均 34 个，能占到整页节点的七八成；合起来平均不到 3 条。
+ *
+ * Turns rows of characters into one path per colour. One `<rect>` per run averaged 34 per icon and
+ * made icons most of the page's nodes; paths average fewer than three.
+ */
+function toArt(rows: readonly string[], name: string): Art {
   const width = rows[0].length;
-  const runs: Run[] = [];
+  const paths = new Map<string, string>();
   rows.forEach((row, y) => {
     if (import.meta.env.DEV && row.length !== width) {
       throw new Error(`像素图 ${name} 第 ${y} 行宽 ${row.length}，应该是 ${width}`);
@@ -32,38 +38,45 @@ function toSprite(rows: readonly string[], name: string): Sprite {
         if (import.meta.env.DEV && !color) {
           throw new Error(`像素图 ${name} 用了调色板里没有的字符 ${char}`);
         }
-        runs.push([x, y, end - x, color]);
+        paths.set(color, `${paths.get(color) ?? ""}M${x} ${y}h${end - x}v1H${x}z`);
       }
       x = end;
     }
   });
-  return { width, height: rows.length, runs };
+  return { width, height: rows.length, layers: [...paths] };
 }
 
-const cache = new Map<string, Sprite>();
+const cache = new Map<string, Art>();
 
-function spriteOf(key: string, rows: readonly string[]) {
-  let sprite = cache.get(key);
-  if (!sprite) {
-    sprite = toSprite(rows, key);
-    cache.set(key, sprite);
+function artOf(name: ItemName | GlyphName | "head") {
+  let art = cache.get(name);
+  if (!art) {
+    const rows = name === "head" ? HEAD : name in ITEMS ? ITEMS[name as ItemName] : GLYPHS[name as GlyphName];
+    art = toArt(rows, name);
+    cache.set(name, art);
   }
-  return sprite;
+  return art;
 }
 
-function Svg({ sprite, scale, className }: { sprite: Sprite; scale: number; className?: string }) {
+interface SpriteProps {
+  name: ItemName | GlyphName | "head";
+  /** 一格多大，可以是算式。 / The size of one art pixel, any CSS length. */
+  size: string;
+  className?: string;
+}
+
+export function Sprite({ name, size, className }: SpriteProps) {
+  const { width, height, layers } = artOf(name);
   return (
     <svg
       className={className}
-      width={sprite.width * scale}
-      height={sprite.height * scale}
-      viewBox={`0 0 ${sprite.width} ${sprite.height}`}
+      viewBox={`0 0 ${width} ${height}`}
       shapeRendering="crispEdges"
       aria-hidden="true"
-      style={{ flex: "none", display: "block" }}
+      style={{ flex: "none", display: "block", width: `calc(${size} * ${width})`, height: `calc(${size} * ${height})` }}
     >
-      {sprite.runs.map(([x, y, width, color]) => (
-        <rect key={`${x},${y}`} x={x} y={y} width={width} height={1} fill={color} />
+      {layers.map(([color, path]) => (
+        <path key={color} fill={color} d={path} />
       ))}
     </svg>
   );
@@ -79,7 +92,7 @@ interface ItemProps {
 /** 一个彩色的物品图标。 */
 export const Item = memo(function Item({ name, scale = 2, className }: ItemProps) {
   if (name === "head") {
-    return <Svg sprite={spriteOf("head", HEAD)} scale={scale * 2} className={className} />;
+    return <Sprite name="head" size={`${scale * 2}px`} className={className} />;
   }
   if (name === "grass") {
     const size = 16 * scale;
@@ -95,7 +108,7 @@ export const Item = memo(function Item({ name, scale = 2, className }: ItemProps
       />
     );
   }
-  return <Svg sprite={spriteOf(`item:${name}`, ITEMS[name])} scale={scale} className={className} />;
+  return <Sprite name={name} size={`${scale}px`} className={className} />;
 });
 
 interface GlyphProps {
@@ -106,7 +119,7 @@ interface GlyphProps {
 
 /** 一个单色小符号，颜色跟着文字走。 */
 export const Glyph = memo(function Glyph({ name, scale = 2, className }: GlyphProps) {
-  return <Svg sprite={spriteOf(`glyph:${name}`, GLYPHS[name])} scale={scale} className={className} />;
+  return <Sprite name={name} size={`${scale}px`} className={className} />;
 });
 
 export type { GlyphName, ItemName };

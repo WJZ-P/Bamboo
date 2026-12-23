@@ -1,0 +1,205 @@
+/*
+ * 整个界面的颜色、尺寸和底子。颜色只有这里写具体的值，别处一律用变量；切明暗只换 <html data-theme>，
+ * 不重画页面。
+ *
+ * Every colour and measure of the UI. Components only use the variables, so switching between dark and
+ * light changes one attribute and repaints nothing else.
+ */
+@font-face {
+  font-family: Pixel;
+  src: url("../assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2") format("woff2");
+  font-display: block;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* 一个美术像素。浏览器缩放和高分屏时由 mode.ts 改成正好整数个屏幕像素。 */
+  --dot: 2px;
+  --ui: "PingFang SC", "Microsoft YaHei UI", "HarmonyOS Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
+  --pixel: Pixel, var(--ui);
+
+  /* 右栏、导航、顶栏的宽高，和每块面板左边那条线。间距只用 4 / 8 / 12 / 20 / 32。 */
+  --side: 360px;
+  --nav: 76px;
+  --top: 56px;
+  --edge: 20px;
+
+  /* 深水：顶栏、导航、面板之间的缝。图纸：右栏、表格、弹窗。 */
+  --deep: #0c212c;
+  --panel: #14303d;
+  /* 面板上能按的、选中的，和它悬停时。 */
+  --raise: #1f4352;
+  --lift: #2a5364;
+  /* 往里填东西的地方。 */
+  --field: #0a1a23;
+  --cell: #0a1a23;
+
+  --line: #34596a;
+  --rim: #5c8496;
+  --tick: #5c8496;
+
+  --text: #eaf3f2;
+  --dim: #a9c2c8;
+  /* 直接写在地图上的字，外面那一圈。 */
+  --halo: #0b1e28;
+
+  /* 浪：曲线、进度、血量格，只画不写字。沙：焦点、选中、文字链接。珊瑚：唯一的警示色。竹：唯一的主按钮。 */
+  --wave: #6fb6c6;
+  --sand: #f0d37a;
+  --coral: #f79485;
+  --on-coral: #2b0c07;
+  --leaf: #427c2e;
+  --on-leaf: #ffffff;
+  --red: #a8362a;
+  --on-red: #ffffff;
+
+  /* 按钮底下压着的那一道，和弹窗后面的遮罩。 */
+  --shade: rgb(0 0 0 / 0.22);
+  --veil: rgb(4 12 17 / 0.55);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --deep: #cbdde2;
+  --panel: #f6fafa;
+  --raise: #dce9ed;
+  --lift: #cadde3;
+  --field: #e4eef1;
+  --cell: #afc8cf;
+  --line: #a9c3ca;
+  --rim: #648791;
+  --tick: #4e7886;
+  --text: #13303b;
+  --dim: #3a5560;
+  --halo: #f6fafa;
+  --wave: #1b6e86;
+  --sand: #6e5309;
+  --coral: #a32d21;
+  --on-coral: #ffffff;
+  --leaf: #3f7a2a;
+  --red: #a32d21;
+  --shade: rgb(19 48 59 / 0.16);
+  --veil: rgb(19 48 59 / 0.38);
+}
+
+@media (min-width: 1600px) {
+  :root {
+    --side: 420px;
+  }
+}
+
+@media (max-width: 1099px) {
+  :root {
+    --side: 288px;
+    --nav: 72px;
+    --edge: 16px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  background: var(--deep);
+  color: var(--text);
+  font: 400 14px/22px var(--ui);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+}
+
+button,
+input,
+textarea,
+select {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+img,
+canvas,
+svg {
+  display: block;
+}
+
+h1,
+h2,
+h3 {
+  font: 600 15px/24px var(--ui);
+}
+
+p {
+  text-wrap: pretty;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--sand);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--wave);
+  color: var(--deep);
+}
+
+::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
