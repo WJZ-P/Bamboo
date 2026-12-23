@@ -115,22 +115,10 @@ pub(crate) fn run(
                 _ => SHOW_ACTIONBAR,
             };
             for target in &targets {
-                let uuid = region
-                    .players
-                    .get(target)
-                    .map(|player| player.uuid)
-                    .unwrap_or_default();
                 // 计分板读岛上的全局快照。
                 // The scoreboard comes from the island's global snapshot.
-                let resolved = text::resolve(
-                    &region.global.scoreboard,
-                    region,
-                    id,
-                    *target,
-                    uuid,
-                    raw.tag(),
-                    0,
-                );
+                let resolved =
+                    text::resolve(&region.global.scoreboard, region, id, *target, raw.tag(), 0);
                 match action {
                     Action::Title => region
                         .links

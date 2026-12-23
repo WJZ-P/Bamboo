@@ -52,7 +52,8 @@ pub(crate) use boss::{BossBars, BossColor, BossStyle};
 pub(crate) use death_message::broadcast_death_message;
 #[allow(unused_imports)]
 pub(crate) use format::{
-    boss_name, format_green_names, format_list, format_player_names, objective_name, team_name,
+    boss_name, format_green_names, format_list, format_list_with, format_player_names,
+    objective_name, team_name,
 };
 pub(crate) use holders::{entity_display, entity_holder, holder_names};
 

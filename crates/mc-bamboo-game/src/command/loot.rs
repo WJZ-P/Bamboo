@@ -457,7 +457,7 @@ fn evaluate(
                 let holder = region.holder(target);
                 let name = match target {
                     select::Target::World(uid) => holder.entities.public_at(uid).map(|public| {
-                        crate::vehicle_display_name::summoned(&region.global.scoreboard, public)
+                        crate::vehicle_display_name::entity(&region.global.scoreboard, public)
                     }),
                     select::Target::Player(_) => None,
                 }

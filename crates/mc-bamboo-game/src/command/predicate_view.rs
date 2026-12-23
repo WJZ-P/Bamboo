@@ -717,11 +717,10 @@ impl LevelView for CommandLevel<'_> {
             lines
                 .iter()
                 .map(|line| {
-                    let component = self.sight.grounds.resolve_text(
-                        player.id,
-                        player.uuid,
-                        &mc_bamboo_loot::json_to_tag(line),
-                    );
+                    let component = self
+                        .sight
+                        .grounds
+                        .resolve_text(player.id, &mc_bamboo_loot::json_to_tag(line));
                     tag_to_json(component.tag(), None)
                 })
                 .collect(),

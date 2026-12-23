@@ -173,7 +173,7 @@ impl ChunkLevel<'_> {
                 )
             }
             Target::World(uid) => {
-                crate::vehicle_display_name::summoned(board, self.table_of(uid)?.public_at(uid)?)
+                crate::vehicle_display_name::entity(board, self.table_of(uid)?.public_at(uid)?)
             }
         })
     }

@@ -288,6 +288,29 @@ pub(crate) fn display_name(
     }
 }
 
+/// 官方 `Entity.getDisplayName()` 全套：队伍颜色和前后缀、悬停信息、点击和插入文本。消息、文本里的
+/// 选择器和发言人用它；实体在哪个岛上都找得到，哪里都没有时是 `None`。
+///
+/// The whole of official `Entity.getDisplayName()`: team colour, prefix and suffix, hover data,
+/// click and insertion. Used for selectors in messages and text and for speakers; finds the
+/// entity on any island and is `None` when it is nowhere.
+pub(crate) fn full_name(
+    world: &impl Dims,
+    board: &crate::scoreboard::Scoreboard,
+    entity: Entity,
+) -> Option<mc_bamboo_protocol::text::Component> {
+    let region = world.holder(entity);
+    Some(match entity {
+        Entity::Player(id) => {
+            let player = region.players.get(&id)?;
+            crate::player_death::player_display_name(board, &player.name, *player.uuid.as_bytes())
+        }
+        Entity::World(uid) => {
+            crate::vehicle_display_name::entity(board, region.entities.public_at(uid)?)
+        }
+    })
+}
+
 /// 装饰实体和坐垫的自定义名。
 ///
 /// The custom name of a decor entity or cushion.

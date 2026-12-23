@@ -1088,7 +1088,7 @@ pub(crate) trait Grounds {
 
     /// 以一名玩家为来源和接收者解析一段文本（`text::resolve`）。
     /// Resolve a text with one player as source and receiver (`text::resolve`).
-    fn resolve_text(&self, id: PlayerId, uuid: uuid::Uuid, text: &mc_bamboo_nbt::Tag) -> Component;
+    fn resolve_text(&self, id: PlayerId, text: &mc_bamboo_nbt::Tag) -> Component;
 }
 
 impl<W: Dims> Grounds for W {
@@ -1116,8 +1116,13 @@ impl<W: Dims> Grounds for W {
             .collect()
     }
 
-    fn resolve_text(&self, id: PlayerId, uuid: uuid::Uuid, text: &mc_bamboo_nbt::Tag) -> Component {
-        super::text::resolve(&self.here().global.scoreboard, self, id, id, uuid, text, 0)
+    fn resolve_text(&self, id: PlayerId, text: &mc_bamboo_nbt::Tag) -> Component {
+        // 来源就是这名玩家自己，和正在执行的命令把来源换成了谁无关。
+        // The source is the player themself, whoever the running command put in charge.
+        let source = super::source::original(self, id);
+        super::source::with_override(id, source, || {
+            super::text::resolve(&self.here().global.scoreboard, self, id, id, text, 0)
+        })
     }
 }
 

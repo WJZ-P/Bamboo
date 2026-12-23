@@ -1,0 +1,208 @@
+//! 命令里显示出来的实体名字和 Tab 补全：实体在发起人自己的岛上、在别的岛上（齐步和混合驱动）、
+//! 整个世界只有一个岛，看到的都一样。
+//!
+//! Entity names shown by commands, and tab completion: the same whether the entity is on the
+//! sender's island, on another one (lockstep and hybrid drive), or the world is one island.
+
+use mc_bamboo_blocks::entity::Entity;
+use mc_bamboo_core::Vec3;
+use mc_bamboo_data::packets::play::clientbound;
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::packet::play::PlayRequest;
+
+use super::{
+    island_split_tests::with_stack,
+    tests::{Client, Frame, Harness, frames_with_id},
+};
+use crate::command::test_support::describe;
+
+/// `None` 是整个世界一个岛，`Some(n)` 是多岛、`n` 条岛线程（0 是齐步）。
+/// `None` is one island for the whole world, `Some(n)` several with `n` island threads (0 is
+/// lockstep).
+const DRIVES: [Option<usize>; 3] = [None, Some(0), Some(2)];
+
+struct Scene {
+    h: Harness,
+    keeper: Client,
+    away: Client,
+}
+
+impl Scene {
+    /// Keeper 是 OP，AwayKeeper 远在另一个岛上，身边有一头叫 Bessie 的牛和一只没有名字的猪。
+    /// Keeper is an op; AwayKeeper is far off on another island beside a cow named Bessie and an
+    /// unnamed pig.
+    fn new(drive: Option<usize>) -> Self {
+        let mut h = match drive {
+            None => Harness::new_one_island(2),
+            Some(threads) => Harness::new_islands(2, threads),
+        };
+        let keeper = h.join_and_settle("Keeper");
+        let away = h.join_and_settle("AwayKeeper");
+        h.move_to(&away, 408.5, 8.5);
+        h.receive_all_chunks(&away);
+        assert_eq!(
+            drive.is_some(),
+            h.world.islands.island_of_player(keeper.id)
+                != h.world.islands.island_of_player(away.id)
+        );
+        let region = h.player_region(&keeper);
+        region
+            .players
+            .get_mut(&keeper.id)
+            .expect("在世界里")
+            .permission_level = 4;
+        let at = h.player(&away).position();
+        for (index, mut mob) in [
+            Entity::cow(at.add(Vec3::new(2.0, 0.0, 0.0))),
+            Entity::by_mob_type(
+                mc_bamboo_blocks::entity::mob::MobType::Pig,
+                at.add(Vec3::new(0.0, 0.0, 2.0)),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            mob.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            mob.tags_mut()
+                .extend(["herd".to_owned(), format!("kept{index}")]);
+            if index == 0 {
+                mob.set_custom_name(Some(Tag::String("Bessie".to_owned())));
+            }
+            h.player_region(&away).entities.spawn(mob);
+        }
+        Self { h, keeper, away }
+    }
+
+    fn ask(&mut self, request: PlayRequest) {
+        self.h.request(&self.keeper, request);
+        for _ in 0..4 {
+            self.h.tick();
+        }
+    }
+
+    /// Keeper 发一条命令，返回他收到的帧。 / Keeper runs a command; returns the frames they get.
+    fn run(&mut self, line: &str) -> Vec<Frame> {
+        self.keeper.take_frames();
+        self.away.take_frames();
+        self.ask(PlayRequest::unsigned_command(line.to_owned()));
+        self.keeper.take_frames()
+    }
+
+    /// Keeper 发一条命令后收到的唯一一条系统消息。
+    /// The one system message Keeper gets after running a command.
+    fn message(&mut self, line: &str) -> Tag {
+        let frames = self.run(line);
+        let found = frames_with_id(&frames, clientbound::SYSTEM_CHAT);
+        assert_eq!(found.len(), 1, "`{line}`");
+        text(&found[0].body).0
+    }
+
+    /// `disguised_chat` 的正文和名字。 / The content and the name of the `disguised_chat`.
+    fn said(&mut self, line: &str) -> (Tag, Tag) {
+        let frames = self.run(line);
+        let found = frames_with_id(&frames, clientbound::DISGUISED_CHAT);
+        assert_eq!(found.len(), 1, "`{line}`");
+        let (content, rest) = text(&found[0].body);
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+        reader.varint().expect("聊天类型");
+        (content, text(reader.remaining()).0)
+    }
+}
+
+fn text(body: &[u8]) -> (Tag, &[u8]) {
+    let mut nbt = mc_bamboo_nbt::Reader::new(body, mc_bamboo_nbt::Accounter::unlimited());
+    let tag = nbt.tag().expect("文本");
+    (tag, &body[nbt.read()..])
+}
+
+fn on_every_drive(test: impl Fn(&mut Scene) + Send + 'static) {
+    with_stack(move || {
+        for drive in DRIVES {
+            test(&mut Scene::new(drive));
+        }
+    });
+}
+
+fn field<'a>(tag: &'a Tag, name: &str) -> &'a Tag {
+    let Tag::Compound(fields) = tag else {
+        panic!("{tag:?}");
+    };
+    let found = fields.iter().find(|(key, _)| key == name);
+    &found.unwrap_or_else(|| panic!("{name}: {tag:?}")).1
+}
+
+/// `SelectorContents.resolve`：每个选中的实体是它的 `getDisplayName()`（队伍样式、悬停、插入
+/// 文本），一个时就是它自己，多个用分隔符连起来。`@s` 是命令的来源，不是收到的人。
+///
+/// `SelectorContents.resolve`: each selected entity is its `getDisplayName()` (team style, hover,
+/// insertion); one stands alone, several are joined by the separator. `@s` is the command source,
+/// not the receiver.
+#[test]
+fn text_selectors_show_entities_wherever_they_are() {
+    on_every_drive(|scene| {
+        scene.run("team add red");
+        scene.run("team modify red color red");
+        scene.run("team join red @e[type=cow]");
+        let one = scene.message(r#"tellraw @s {"selector":"@e[type=cow]"}"#);
+        assert_eq!(describe(&one), "Bessie");
+        assert_eq!(*field(&one, "color"), Tag::String("red".into()));
+        let hover = field(&one, "hover_event");
+        assert_eq!(*field(hover, "id"), Tag::String("minecraft:cow".into()));
+        assert_eq!(*field(hover, "name"), Tag::String("Bessie".into()));
+        assert!(matches!(field(&one, "insertion"), Tag::String(_)));
+
+        let two = r#"{"selector":"@e[tag=herd]"}"#;
+        assert_eq!(
+            describe(&scene.message(&format!("tellraw @s {two}"))),
+            "Bessie, entity.minecraft.pig"
+        );
+        assert_eq!(
+            describe(&scene.message(
+                r#"tellraw @s {"selector":"@e[tag=herd]","separator":{"text":" + "},"extra":["!"]}"#
+            )),
+            "Bessie + entity.minecraft.pig!"
+        );
+        let frames = scene.run(&format!("title @s title {two}"));
+        let title = frames_with_id(&frames, clientbound::SET_TITLE_TEXT);
+        assert_eq!(
+            describe(&text(&title[0].body).0),
+            "Bessie, entity.minecraft.pig"
+        );
+        assert_eq!(
+            describe(
+                &scene.message(r#"execute as @e[type=cow] run tellraw Keeper {"selector":"@s"}"#)
+            ),
+            "Bessie"
+        );
+        let player = scene.message(r#"tellraw @s {"selector":"AwayKeeper"}"#);
+        assert_eq!(describe(&player), "AwayKeeper");
+        field(&player, "click_event");
+    });
+}
+
+/// `MessageArgument.Message.toComponent`：消息里的选择器换成实体的显示名，样式也带着。
+/// `ScoreContents.findTargetName`：分数的名字可以是选中的实体。
+///
+/// `MessageArgument.Message.toComponent`: a selector in a message becomes the entities' display
+/// names, styles included. `ScoreContents.findTargetName`: a score's name may be a selected entity.
+#[test]
+fn messages_and_scores_name_entities_wherever_they_are() {
+    on_every_drive(|scene| {
+        let (content, name) = scene.said("say moo @e[tag=herd] end");
+        assert_eq!(describe(&content), "moo Bessie, entity.minecraft.pig end");
+        assert!(format!("{content:?}").contains("hover_event"));
+        assert_eq!(describe(&name), "Keeper");
+        scene.run("scoreboard objectives add hits dummy");
+        scene.run("scoreboard players set @e[type=cow] hits 5");
+        assert_eq!(
+            describe(
+                &scene
+                    .message(r#"tellraw @s {"score":{"name":"@e[type=cow]","objective":"hits"}}"#)
+            ),
+            "5"
+        );
+    });
+}

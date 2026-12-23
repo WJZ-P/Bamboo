@@ -96,7 +96,7 @@ fn summon(
     let display = region
         .entities
         .public_at(uid)
-        .map(|p| crate::vehicle_display_name::summoned(&region.global.scoreboard, p))
+        .map(|p| crate::vehicle_display_name::entity(&region.global.scoreboard, p))
         .unwrap_or_else(|| {
             crate::vehicle_display_name::styled_with_uuid(
                 &region.global.scoreboard,

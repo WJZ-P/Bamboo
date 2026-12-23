@@ -114,27 +114,17 @@ pub(crate) fn one_target(
     }
 }
 
-/// 消息里的选择器。空结果不报错，官方 `findEntities` 也是这样。
+/// 消息和文本里的选择器：玩家和非玩家实体都要，空结果不报错（官方 `findEntities`）。
 ///
-/// A selector inside a message. An empty result is not an error, matching official `findEntities`.
+/// A selector inside a message or a text: players and non-player entities alike, and an empty
+/// result is not an error (official `findEntities`).
 pub(crate) fn mention(
     region: &impl Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
-) -> Result<Vec<PlayerId>, CommandFail> {
-    Ok(find(region, None, source, level, selector)?
-        .into_iter()
-        .filter_map(|target| match target {
-            Target::Player(id) => Some(id),
-            // `ComponentUtils.formatList` 会列出实体的显示名；文本消息的参数只认玩家，
-            // 这里按玩家 ID 的接口返回，非玩家实体不参与。
-            //
-            // `ComponentUtils.formatList` lists entity display names; message
-            // arguments here have a player-id interface, so others are skipped.
-            Target::World(_) => None,
-        })
-        .collect())
+) -> Result<Vec<Target>, CommandFail> {
+    find(region, None, source, level, selector)
 }
 
 /// 官方 `ScoreHolderArgument` 的选择器：玩家和非玩家实体都选，`scores=`、`team=` 照常
