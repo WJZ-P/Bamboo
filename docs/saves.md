@@ -156,7 +156,7 @@ Bamboo 只打开 Minecraft Java **26.3** 的存档。更旧的存档（世界文
   插件用 `open_player` 改离线的人走同一条路：读的时候先看内存里没写完的，关掉、插件停用、关服时照常交给写盘线程；
   人进服时当场把改过的那份换给他，也写盘（`plugin/player_files.rs`）。
 - 插件的 `regenerate_chunk` 在 IO 线程上把一块从 `region/`、`entities/`、`poi/` 三份文件里删掉，区块要先卸载干净、没有写在路上。
-  三份里有一份删不掉就把前面删的放回去（`storage/chunk_io/plugin.rs`）。
+  三份里有一份删不掉就把前面删的放回去（`storage/chunk_io/plugin.rs`）。在它之前要的 `read_chunk` 抄到的一定是丢之前的。
 - 玩家数据按官方 `PlayerData` 的键恢复：首次定位使用存档中的双精度坐标（非有限值退回方块中心）、
   朝向、游戏模式、物品栏、末影箱、选中槽，以及血量、受伤 / 死亡计时、经验三项、
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。

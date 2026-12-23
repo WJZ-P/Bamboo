@@ -1687,6 +1687,7 @@ impl Worker {
             let same_chunk = match &self.ops[index] {
                 Request::Write { pos: at, .. }
                 | Request::ClaimStructure { pos: at, .. }
+                | Request::CopyChunk { pos: at, .. }
                 | Request::Discard { pos: at, .. }
                 | Request::KeepAside { pos: at, .. } => *at == pos,
                 _ => false,
