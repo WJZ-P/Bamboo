@@ -83,7 +83,7 @@ fn world(players: usize, together: usize, threads: usize) -> Harness {
 fn live_cost() {
     with_stack(|| {
         println!(
-            "人 | 岛 | 区块 | 没人看：ns/刻 | 派+收 ns/岛刻 | 有人看：ns/刻 | 派+收 ns/岛刻 | 拼一帧 us | 岛抄一份 us（最大）| 世界线程合计 us/秒"
+            "人 | 岛 | 区块 | 没人看：ns/刻 | 派+收 ns/岛刻 | 有人看：ns/刻 | 派+收 ns/岛刻 | 拼一帧 us | 岛抄一份 us（最大）| 世界线程合计 us/秒 | 替卡住的岛查区块 us"
         );
         for (players, together) in [(60, 5), (200, 5), (200, 50), (1000, 25)] {
             let mut server = world(players, together, 7);
@@ -143,9 +143,18 @@ fn live_cost() {
                 copies.push(Duration::from_secs_f64(median(times.collect()) * 1e-6));
             }
             let frame = median(frames);
+            // 有岛在来看之前就卡住了：头一帧多过一遍全部区块。
+            // Islands stuck since before anyone looked: the first frame goes through every chunk.
+            let asked = &ids[..1];
+            let lookups = (0..20).map(|_| {
+                let began = Instant::now();
+                black_box(server.world.chunks_away(asked));
+                began.elapsed()
+            });
+            let lookup = median(lookups.collect());
             let second = 20.0 * (watched + handed * ids.len() as f64) * 1e-3 + frame;
             println!(
-                "{players} | {islands} | {chunks} | {unwatched:.1} | {idle:.1} | {watched:.1} | {handed:.1} | {frame:.1} | {:.1} | {second:.1}",
+                "{players} | {islands} | {chunks} | {unwatched:.1} | {idle:.1} | {watched:.1} | {handed:.1} | {frame:.1} | {:.1} | {second:.1} | {lookup:.1}",
                 copies.iter().max().unwrap().as_secs_f64() * 1e6
             );
         }

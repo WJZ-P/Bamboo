@@ -700,20 +700,21 @@ impl<C: ChunkBundle> Director<C> {
         self.chunks.get(&pos).map(|record| record.owner)
     }
 
+    /// 所有记录及其归属，不排序。 / Every chunk record and its owner, in no order.
+    pub fn owners(&self) -> impl Iterator<Item = OwnerRecord> {
+        self.chunks.iter().map(|(&pos, record)| OwnerRecord {
+            pos,
+            owner: record.owner,
+        })
+    }
+
     /// 所有记录及其归属，按 (x, z) 升序。对照模式拿它做全量对账，
     /// 正式路径走增量的 owner 事件。
     ///
     /// Every chunk record and its owner, sorted by (x, z). Used by the
     /// reference-check mode; the live path is incremental.
     pub fn owner_records(&self) -> Vec<OwnerRecord> {
-        let mut records: Vec<OwnerRecord> = self
-            .chunks
-            .iter()
-            .map(|(&pos, record)| OwnerRecord {
-                pos,
-                owner: record.owner,
-            })
-            .collect();
+        let mut records: Vec<OwnerRecord> = self.owners().collect();
         records.sort_unstable_by_key(|record| record.pos);
         records
     }

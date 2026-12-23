@@ -218,12 +218,12 @@ type Row = (
     i32,
     usize,
     Tenths,
+    Option<Tenths>,
     Tenths,
-    Tenths,
-    Tenths,
-    Tenths,
-    i32,
-    i32,
+    Option<Tenths>,
+    Option<Tenths>,
+    Option<i32>,
+    Option<i32>,
     i32,
     u32,
     u8,
@@ -254,17 +254,18 @@ impl LivePlayersFrame {
             dims: DIMENSIONS,
             rows: rows
                 .map(|row| {
+                    let known = !row.only_chunk;
                     let flags = u8::from(row.asleep) * ASLEEP + u8::from(row.dead) * DEAD;
                     (
                         row.id.0,
                         row.dim.index(),
                         Short(row.position.x),
-                        Short(row.position.y),
+                        known.then_some(Short(row.position.y)),
                         Short(row.position.z),
-                        Short(row.health.into()),
-                        Short(row.max_health.into()),
-                        row.food,
-                        row.level,
+                        known.then(|| Short(row.health.into())),
+                        known.then(|| Short(row.max_health.into())),
+                        known.then_some(row.food),
+                        known.then_some(row.level),
                         row.latency,
                         row.island,
                         flags,
@@ -301,7 +302,7 @@ struct Island {
     peak_ms: Hundredths,
     queue_ms: Hundredths,
     debt: u32,
-    entities: usize,
+    entities: Option<usize>,
     chunks: usize,
     state: IslandState,
     age_ms: u64,
@@ -556,6 +557,7 @@ mod tests {
             island: 0x1000_0002,
             dim: DimId::Nether,
             position: Vec3::new(-1234.56, 64.0, 0.04),
+            only_chunk: false,
             health: 13.333,
             max_health: 20.0,
             food: 18,
@@ -577,7 +579,7 @@ mod tests {
             peak: Duration::from_millis(12),
             queued: Duration::from_micros(3),
             debt: 0,
-            entities: 57,
+            entities: Some(57),
             chunks: chunks.len(),
             state: IslandState::Ok,
             age: Duration::ZERO,
@@ -616,6 +618,42 @@ mod tests {
                 "rows": [[3, 1, -1234.6, 64, 0, 13.3, 20, 18, 30, 42, 0x1000_0002, 2]],
                 "stale": [[0x1000_0002, 1234]],
             })
+        );
+        // 岛早就卡住了，只知道人在哪个区块、岛占着哪些区块。
+        // The island has been stuck for long: only chunks are known.
+        let live = LivePlayers {
+            rows: vec![PlayerRow {
+                only_chunk: true,
+                dead: false,
+                ..standing(3)
+            }],
+            stale: Vec::new(),
+        };
+        let frame = json!(LivePlayersFrame::new(1000, &live, &online(&[3])));
+        assert_eq!(
+            frame["rows"],
+            json!([[
+                3,
+                1,
+                -1234.6,
+                null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                42,
+                0x1000_0002,
+                0
+            ]])
+        );
+        let unknown = IslandRow {
+            entities: None,
+            ..island(5, &[(0, 0)])
+        };
+        assert_eq!(
+            json!(islands(vec![unknown]))["islands"][0]["entities"],
+            Value::Null
         );
         assert_eq!(
             json!(islands(vec![island(5, &[(0, 0), (1, 0)])])),

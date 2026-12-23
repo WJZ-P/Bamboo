@@ -5,19 +5,22 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::PlayRequest;
-use mc_bamboo_world::director::RegionId;
+use mc_bamboo_world::director::{HOME_REGION, RegionId};
 
 use crate::{
     inbound::{Inbound, PlayerId},
     island::IslandTestHook,
     lag::{LagEvent, LagPlace, STUCK},
-    live::{Frame, IslandState, IslandSurvey, LiveFeed},
+    live::{Frame, IslandRow, IslandState, IslandSurvey, LiveFeed, PlayerRow},
     world::{
         World,
         island_crossing_tests::{first_of, name_of},
@@ -94,7 +97,7 @@ fn assert_shows_the_world(world: &World, frame: &Frame, what: &str) {
         let chunks = region.chunks.loaded_positions();
         let members: Vec<PlayerId> = region.players.keys().copied().collect();
         if !(chunks.is_empty() && members.is_empty() && region.entities.is_empty()) {
-            islands.push((island.id, members, region.entities.len(), chunks));
+            islands.push((island.id, members, Some(region.entities.len()), chunks));
         }
     }
     let rows = players.rows.iter();
@@ -340,6 +343,206 @@ fn an_island_that_stays_out_is_shown_as_it_last_was() {
     });
 }
 
+fn row_of(frame: &Frame, id: PlayerId) -> PlayerRow {
+    let rows = &frame.players.as_ref().unwrap().rows;
+    *rows.iter().find(|row| row.id == id).expect("有一行")
+}
+
+/// 主控替卡住的岛填的：人在他那个区块中间，形状就是岛拿着的区块，数不了的说不知道。
+/// What the master fills in for a stuck island: players in the middle of their chunk, the chunks
+/// the island holds as its shape, and the unknown as unknown.
+fn assert_filled_in(frame: &Frame, island: RegionId, player: PlayerId, at: Vec3) -> IslandRow {
+    let row = row_of(frame, player);
+    assert!(row.only_chunk && row.island == island, "{row:?}");
+    let middle = |along: f64| (along / 16.0).floor() * 16.0 + 8.0;
+    assert_eq!(
+        (row.position.x, row.position.z),
+        (middle(at.x), middle(at.z))
+    );
+    let stale = &frame.players.as_ref().unwrap().stale;
+    let (_, age) = stale.iter().find(|(late, _)| *late == island).unwrap();
+    let rows = &frame.islands.as_ref().unwrap().rows;
+    let row = rows.iter().find(|row| row.id == island).unwrap();
+    assert_eq!((row.entities, row.age), (None, *age));
+    assert!(row.players.contains(&player));
+    row.clone()
+}
+
+/// 岛先卡住、之后才有人来看，这才是最要看的时候：它在哪、上面有谁都看得到。
+/// An island gets stuck and only then does someone look, which is when it matters most: where it
+/// is and who is on it still show.
+#[test]
+fn an_island_stuck_before_anyone_looked_is_still_shown() {
+    bounded(|| {
+        // 之前只看过玩家的，手里也没有形状。 / Having watched only players leaves no shape either.
+        for watched_players in [false, true] {
+            let mut scene = scene(54, 4);
+            let feed = look(&mut scene.server, watched_players, false);
+            if watched_players {
+                next_frame(&mut scene.server, &feed);
+            }
+            let victim = island_of_group(&mut scene, 1);
+            let stuck = first_of(&scene, 1);
+            let region = &scene.server.world.islands.get(victim).unwrap().region;
+            let place = region.players[&stuck.id].position();
+            let mut chunks = region.chunks.loaded_positions();
+            chunks.sort_unstable();
+            scene.server.world.stall_island(victim, 1, 12);
+            for _ in 0..3 {
+                tick(&mut scene.server);
+            }
+            feed.watch(true, true);
+            tick(&mut scene.server);
+            for _ in 0..3 {
+                let frame = next_frame(&mut scene.server, &feed);
+                let row = if watched_players {
+                    let row = row_of(&frame, stuck.id);
+                    assert_eq!((row.position, row.only_chunk), (place, false));
+                    let rows = &frame.islands.as_ref().unwrap().rows;
+                    let row = rows.iter().find(|row| row.id == victim).unwrap();
+                    assert!(row.entities.is_some());
+                    row.clone()
+                } else {
+                    assert_filled_in(&frame, victim, stuck.id, place)
+                };
+                let mut shape = row.shape.as_deref().unwrap().clone();
+                shape.sort_unstable();
+                assert_eq!((row.chunks, shape), (chunks.len(), chunks.clone()));
+            }
+            while scene.server.world.islands.away(victim).is_some() {
+                tick(&mut scene.server);
+            }
+            for _ in 0..12 {
+                tick(&mut scene.server);
+            }
+            let frame = next_frame(&mut scene.server, &feed);
+            assert_shows_the_world(&scene.server.world, &frame, "回来了");
+        }
+    });
+}
+
+/// 不分岛的世界卡住时世界线程一直等着，没有下一刻：等的时候照样有帧，来看的人看得到卡住，
+/// 别的维度已经跑完，不跟着说卡。
+///
+/// While a world in one piece is stuck, the world thread waits and there is no next tick. Frames
+/// come all the same, for those who start looking only then too, and other dimensions, done with
+/// their tick, are not called stuck.
+#[test]
+fn a_stuck_world_in_one_piece_is_shown_while_it_is_waited_for() {
+    bounded(|| {
+        let mut server = Harness::new_with_island_threads(2, true, 2);
+        let [stays, goes] = ["Stays", "Goes"].map(|name| server.join_and_settle(name).id);
+        let line = "execute in minecraft:the_nether run tp Goes 8.5 100 8.5".to_owned();
+        let sent = server.inbox_sender().send(Inbound::ConsoleCommand(line));
+        assert!(sent.is_ok());
+        let nether = crate::island::home_of(DimId::Nether);
+        let there = |server: &Harness| {
+            let island = server.world.islands.get(nether);
+            island.is_some_and(|island| island.region.players.contains_key(&goes))
+        };
+        while !there(&server) {
+            tick(&mut server);
+        }
+        // 下界头几刻慢，等它平稳。 / The nether's first ticks are slow; let it settle.
+        for _ in 0..20 {
+            tick(&mut server);
+        }
+        let feed = look(&mut server, false, false);
+        let island = server.world.islands.get_mut(HOME_REGION).unwrap();
+        let place = island.region.players[&stays].position();
+        let (enter, entered) = std::sync::mpsc::channel();
+        let release = Arc::new(AtomicBool::new(false));
+        island.test_hook = Some(IslandTestHook::StallNotifying {
+            entered: enter,
+            release: Arc::clone(&release),
+        });
+        let watcher = {
+            let feed = Arc::clone(&feed);
+            std::thread::spawn(move || {
+                entered.recv().unwrap();
+                feed.watch(true, true);
+                let mut frames = Vec::<Arc<Frame>>::new();
+                let began = Instant::now();
+                let state = |frame: &Frame| {
+                    let rows = &frame.islands.as_ref().unwrap().rows;
+                    rows.iter().find(|row| row.id == HOME_REGION).unwrap().state
+                };
+                while began.elapsed() < STUCK * 4
+                    && frames
+                        .last()
+                        .is_none_or(|last| state(last) != IslandState::Stuck)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let frame = feed.latest().frame;
+                    let known = frames.last();
+                    frames.extend(
+                        frame.filter(|frame| known.is_none_or(|known| !Arc::ptr_eq(known, frame))),
+                    );
+                }
+                release.store(true, Ordering::Release);
+                frames
+            })
+        };
+        tick(&mut server);
+        let frames = watcher.join().unwrap();
+        assert!(frames.len() >= 3, "约每秒一帧：{}", frames.len());
+        for frame in &frames {
+            let row = assert_filled_in(frame, HOME_REGION, stays, place);
+            assert!(row.chunks > 0 && row.busy >= Duration::from_secs(1));
+            // 下界早就跑完了，在旁边等着。 / The nether is long done and stands by.
+            let other = row_of(frame, goes);
+            assert!(!other.only_chunk && other.dim == DimId::Nether);
+            assert_eq!(frame.players.as_ref().unwrap().stale.len(), 1);
+            let rows = &frame.islands.as_ref().unwrap().rows;
+            let other = rows.iter().find(|row| row.id == nether).unwrap();
+            assert_eq!((other.state, other.age), (IslandState::Ok, Duration::ZERO));
+        }
+        let ages = frames
+            .iter()
+            .map(|frame| frame.players.as_ref().unwrap().stale[0].1);
+        assert!(ages.is_sorted(), "一直在涨");
+        let last = frames.last().unwrap().islands.as_ref().unwrap();
+        let home = last.rows.iter().find(|row| row.id == HOME_REGION).unwrap();
+        assert_eq!(home.state, IslandState::Stuck);
+
+        let frame = next_frame(&mut server, &feed);
+        assert_shows_the_world(&server.world, &frame, "缓过来了");
+    });
+}
+
+/// 切到不看玩家的页面再切回来，岛正好卡住：不能拿切走之前的坐标当现在的。
+/// Going to a page without players and back while the island is stuck must not show where players
+/// were before leaving.
+#[test]
+fn places_from_before_looking_away_are_not_shown_again() {
+    bounded(|| {
+        let mut scene = scene(54, 4);
+        let feed = look(&mut scene.server, true, true);
+        let victim = island_of_group(&mut scene, 1);
+        let walker = first_of(&scene, 1);
+        let start = row_of(&next_frame(&mut scene.server, &feed), walker.id).position;
+        feed.watch(false, true);
+        tick(&mut scene.server);
+        let away = Vec3::new(start.x + 32.0, start.y, start.z);
+        scene.server.move_to_position(&walker, away);
+        for _ in 0..3 {
+            next_frame(&mut scene.server, &feed);
+        }
+        let region = &scene.server.world.islands.get(victim).unwrap().region;
+        let place = region.players[&walker.id].position();
+        assert_eq!(place.x, away.x);
+        scene.server.world.stall_island(victim, 1, 8);
+        tick(&mut scene.server);
+        feed.watch(true, true);
+        tick(&mut scene.server);
+        for _ in 0..2 {
+            let row = row_of(&next_frame(&mut scene.server, &feed), walker.id);
+            assert!(row.only_chunk, "{row:?}");
+            assert!((row.position.x - place.x).abs() <= 8.0, "{row:?}");
+        }
+    });
+}
+
 /// 每刻都迟到的岛到拼的时候从来不在主控手里，它上面的人照样是最近的样子。
 /// An island that is late every tick is never at hand when a frame is made, yet its players show
 /// as they were a moment ago.
@@ -400,8 +603,10 @@ fn an_island_that_is_always_late_is_still_up_to_date() {
 }
 
 /// 地图和「有点卡」说的是同一回事，一起开始、一起结束：报一个岛就是那一个，报整台就是全部。
+/// 报着的岛并进了别的岛，两边都跟过去。
 /// The map and the lag report agree from the same moment to the same moment: one island when it
-/// names one, all of them when it is the whole server.
+/// names one, all of them when it is the whole server. When the reported island merges into another
+/// both follow.
 #[test]
 fn islands_are_slow_exactly_while_they_are_reported() {
     bounded(|| {
@@ -412,6 +617,15 @@ fn islands_are_slow_exactly_while_they_are_reported() {
         });
         let feed = look(&mut scene.server, false, true);
         let victim = island_of_group(&mut scene, 1);
+        let per_island = scene
+            .server
+            .world
+            .islands
+            .get(victim)
+            .unwrap()
+            .region
+            .players
+            .len();
         // 假的刻钟，跳过开服那一段。 / A made-up clock, past the settling time.
         let step = Duration::from_millis(50);
         let mut now = Instant::now() + Duration::from_secs(60);
@@ -428,6 +642,14 @@ fn islands_are_slow_exactly_while_they_are_reported() {
                         assert_eq!(evidence.island.is_some(), area, "{evidence:?}");
                         reported = Some(evidence.island);
                     }
+                    LagEvent::Merged { from, into, place } => {
+                        assert_eq!(reported, Some(Some(from)));
+                        let LagPlace::Area { player_count, .. } = place else {
+                            panic!("{place:?}")
+                        };
+                        assert_eq!(player_count, 2 * per_island, "两边的人都算上");
+                        reported = Some(Some(into));
+                    }
                     LagEvent::Calm(_) => reported = None,
                     _ => {}
                 }
@@ -439,7 +661,17 @@ fn islands_are_slow_exactly_while_they_are_reported() {
         }
         scene.server.world.stall_island(victim, 1, 130);
         let mut story = Vec::new();
+        let mut merged = None;
         for round in 0..900 {
+            let islands = &scene.server.world.islands;
+            if merged.is_none()
+                && story.last() == Some(&Some(Some(victim)))
+                && islands.away(victim).is_none()
+            {
+                regroup(&mut scene.server.world, true, None);
+                assert!(!scene.server.world.islands.contains(victim), "并进了前一个");
+                merged = Some(HOME_REGION);
+            }
             // 岛回来以后，再让主控自己每刻都超时。
             // Once the island is back, the master itself overruns every tick.
             let master_is_slow = (500..600).contains(&round);
@@ -451,6 +683,12 @@ fn islands_are_slow_exactly_while_they_are_reported() {
             // 取样用真的钟：岛才出去没多久，还不算卡住。
             // Samples go by the real clock, by which the island is not out for long enough to be
             // stuck.
+            if let Some(Some(id)) = reported {
+                assert!(
+                    scene.server.world.islands.contains(id),
+                    "第 {round} 刻报 {id}"
+                );
+            }
             let real = Instant::now();
             scene.server.world.master.live.as_mut().unwrap().hurry();
             scene.server.world.tick_live(real);
@@ -470,7 +708,8 @@ fn islands_are_slow_exactly_while_they_are_reported() {
                 assert_eq!(row.state, expected, "第 {round} 刻，在报 {reported:?}");
             }
         }
-        assert_eq!(story, [None, Some(Some(victim)), None, Some(None), None]);
+        let (before, after) = (Some(Some(victim)), Some(merged));
+        assert_eq!(story, [None, before, after, None, Some(None), None]);
     });
 }
 

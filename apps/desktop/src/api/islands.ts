@@ -8,6 +8,14 @@ export interface IslandsFrame {
    *
    * When another window starts watching, the latest frame is pushed again with the same `atMs` and
    * every shape.
+   *
+   * 帧由世界线程给，每秒都该有：三秒多没有新的，就是整台都没有响应（公用的那部分卡住了，或者
+   * `island_threads = 0` 时岛卡住了）。这时手里的 `state` 和 `ageMs` 不会再变，要说「没有新数据」。
+   *
+   * The world thread makes a frame every second. More than three seconds without a new one means
+   * the whole server is not responding: the part everyone shares is stuck, or an island is with
+   * `island_threads = 0`. What is at hand then no longer changes, `state` and `ageMs` included, so
+   * say that there is no news.
    */
   atMs: number;
   /** 一刻的上限毫秒，按当前目标刻率算出来的。 */
@@ -39,7 +47,13 @@ export interface Island {
   queueMs: number;
   /** 落后几刻。 */
   debt: number;
-  entities: number;
+  /**
+   * 有窗口来看之前岛就卡住了时是 null，它回来才数得到；区块数和形状照样有。
+   *
+   * Null when the island got stuck before any window looked, until it is back. Chunks and shape
+   * are known even then.
+   */
+  entities: number | null;
   chunks: number;
   /**
    * 和 `LagReport` 用同一套判断，不会一边说卡一边说没事：报的是整台都卡时，每个岛都是 `slow`。
@@ -47,6 +61,17 @@ export interface Island {
    *
    * Decided the way `LagReport` is, so the two never disagree: every island is `slow` while the
    * whole server is reported. `stuck` is one tick running for more than five seconds.
+   *
+   * `islands = false` 时报告要等这一刻跑完才写得出来，所以会先看到 `stuck`，报告后到。
+   *
+   * With `islands = false` a report is only made once that tick is over, so `stuck` shows first.
+   *
+   * `LagDetail.island` 可能不在这里：报着的岛并进了别的岛，报告会改指那一个，但两份东西不是一起
+   * 到的；卡死被放弃的岛则是真的没了。找不到就先不圈，用 `LagDetail.place` 说在哪。
+   *
+   * `LagDetail.island` may be missing here. When the reported island merges into another the
+   * report follows, yet the two do not arrive together, and one given up for dead is gone for
+   * good. Then mark nothing and tell where by `LagDetail.place`.
    */
   state: "ok" | "slow" | "stuck";
   /** 这些数字是多久前的：岛还没跑完回来时会涨。 */

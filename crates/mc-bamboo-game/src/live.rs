@@ -38,6 +38,7 @@ use crate::{
     global::Global,
     inbound::PlayerId,
     island::{Islands, dim_of},
+    island_pool::HandBack,
     lag::{Counted, Errand, LagSpot, LagWatch, STUCK},
     player::Player,
     region::Region,
@@ -77,6 +78,11 @@ pub struct PlayerRow {
     pub island: RegionId,
     pub dim: DimId,
     pub position: Vec3,
+    /// 只知道在哪个区块：岛还没给这个人抄过就卡住了。x、z 是区块中间，别的都没填。
+    ///
+    /// Only the chunk is known, as the island got stuck before it ever copied this player. x and z
+    /// are the middle of it and everything else is unset.
+    pub only_chunk: bool,
     pub health: f32,
     pub max_health: f32,
     pub food: i32,
@@ -96,6 +102,7 @@ impl PlayerRow {
             island: 0,
             dim: player.dim,
             position: player.position(),
+            only_chunk: false,
             health: player.health.health,
             max_health: player.attributes.value(attribute::MAX_HEALTH) as f32,
             food: player.health.food.food_level,
@@ -103,6 +110,27 @@ impl PlayerRow {
             latency: 0,
             asleep: player.sleep.is_some(),
             dead: player.dead,
+        }
+    }
+
+    /// 岛不在手里，又没抄过：主控只知道这个人的票挂在哪个区块。
+    /// The island is away and never copied this player: the master only knows the chunk that their
+    /// ticket is on.
+    fn in_chunk(id: PlayerId, dim: DimId, chunk: ChunkPos) -> Self {
+        let middle = |chunk: i32| f64::from(chunk) * 16.0 + 8.0;
+        Self {
+            id,
+            island: 0,
+            dim,
+            position: Vec3::new(middle(chunk.x), 0.0, middle(chunk.z)),
+            only_chunk: true,
+            health: 0.0,
+            max_health: 0.0,
+            food: 0,
+            level: 0,
+            latency: 0,
+            asleep: false,
+            dead: false,
         }
     }
 }
@@ -131,12 +159,13 @@ pub struct IslandRow {
     pub queued: Duration,
     /// 落后几刻。 / Ticks behind.
     pub debt: u32,
-    pub entities: usize,
+    /// 岛还没数过就卡住了时是空的。 / `None` when it got stuck before it ever counted them.
+    pub entities: Option<usize>,
     pub chunks: usize,
     pub state: IslandState,
     /// 实体、区块和形状是多久以前数的。 / How long ago entities, chunks and shape were taken.
     pub age: Duration,
-    /// 加载着的区块，不排序；还没数过是空的。 / The loaded chunks, unsorted; `None` if never taken.
+    /// 加载着的区块，不排序；都不知道时是空的。 / The loaded chunks, unsorted; `None` if unknown.
     pub shape: Option<Arc<Vec<ChunkPos>>>,
 }
 
@@ -277,7 +306,9 @@ impl LiveFeed {
 /// 岛抄下来的样子。 / What an island looked like.
 struct Seen {
     at: Instant,
-    entities: usize,
+    /// 不是岛自己抄的、是主控替它填的，就不知道。
+    /// Unknown when the master filled this in instead of the island.
+    entities: Option<usize>,
     chunks: usize,
     /// 没人看岛的时候没抄。 / Not taken while nobody watches islands.
     shape: Option<Arc<Vec<ChunkPos>>>,
@@ -308,7 +339,7 @@ impl Sample {
         let chunks = region.chunks.loaded_count().unwrap_or(0);
         self.seen = Some(Seen {
             at: Instant::now(),
-            entities: region.entities.len(),
+            entities: Some(region.entities.len()),
             chunks,
             shape: (self.asked & ISLANDS != 0).then(|| {
                 let mut shape = Vec::with_capacity(chunks);
@@ -357,6 +388,39 @@ impl Runs {
     /// `total` 平均到每刻。 / `total` per tick.
     fn mean(&self, total: Duration) -> Duration {
         total / self.ticks.max(1)
+    }
+}
+
+/// 拼一帧时主控手里有的。 / What the master has at hand when a frame is made.
+pub(crate) struct View<'a> {
+    pub(crate) threads: usize,
+    pub(crate) islands: &'a Islands,
+    /// 已经跑完、还没放回表里的岛：主控还在等别的（[`crate::world::World`] 不分岛的时候）。
+    /// Islands that are done but not back in the table, because the master still waits for others.
+    pub(crate) returned: &'a [Box<HandBack>],
+    pub(crate) global: &'a Global,
+    pub(crate) lag: Option<&'a LagWatch>,
+    /// 每个人的票挂在哪个区块。 / The chunk everyone's ticket is on.
+    pub(crate) centers: &'a BTreeMap<PlayerId, (DimId, ChunkPos)>,
+}
+
+impl View<'_> {
+    fn place(&self, id: RegionId, now: Instant) -> Place<'_> {
+        let mut returned = self.returned.iter();
+        let region = match self.islands.away(id) {
+            Some(_) => returned
+                .find(|back| back.island.id == id)
+                .map(|back| &back.island.region),
+            None => self.islands.get(id).map(|island| &island.region),
+        };
+        let away = self.islands.away(id).filter(|_| region.is_none());
+        Place {
+            id,
+            region,
+            running: away.map_or(Duration::ZERO, |away| {
+                now.saturating_duration_since(away.dispatched)
+            }),
+        }
     }
 }
 
@@ -449,6 +513,11 @@ impl Sampler {
             }
         }
         let before = std::mem::replace(&mut self.asked, asked & (PLAYERS | ISLANDS));
+        if before & !self.asked & PLAYERS != 0 {
+            // 从这时起岛不再抄人，留着的位置只会越来越旧。
+            // Islands copy no players from here on, and the places at hand only grow old.
+            self.rows.clear();
+        }
         if self.asked & !before != 0 {
             // 开始看了，或者多看一样，手里的都没抄过它：重新来一轮。
             // Someone started to look, or at one more thing that nothing at hand has: begin a new
@@ -574,32 +643,58 @@ impl Sampler {
         }
     }
 
+    /// 还在外面跑、手里又没有形状的岛：来看之前就卡住了。平时一个都没有。
+    /// Islands that are out and whose shape is not at hand, stuck since before anyone looked.
+    /// Normally there are none.
+    pub(crate) fn shapeless(&self, islands: &Islands, returned: &[Box<HandBack>]) -> Vec<RegionId> {
+        if self.asked & ISLANDS == 0 {
+            return Vec::new();
+        }
+        let mut away = islands.away_ids();
+        away.retain(|&id| {
+            // 替它填过、它又回来过一趟的，照现在的重填。
+            // Filled in before, but it has been back since: fill it in anew.
+            let old = |seen: &Seen| {
+                let away = islands.away(id);
+                seen.entities.is_none() && away.is_some_and(|away| away.dispatched > seen.at)
+            };
+            let seen = self.seen.get(&id);
+            seen.is_none_or(|seen| seen.shape.is_none() || old(seen))
+                && returned.iter().all(|back| back.island.id != id)
+        });
+        away
+    }
+
+    /// 替岛 `id` 填上形状，`dispatched` 是它派出去的时刻。它回来就换成自己抄的。
+    /// Fill in the shape of island `id`, which went out at `dispatched`, until it is back with its
+    /// own copy.
+    pub(crate) fn fill_in(&mut self, id: RegionId, dispatched: Instant, chunks: Vec<ChunkPos>) {
+        let seen = self.seen.entry(id).or_insert(Seen {
+            at: dispatched,
+            entities: None,
+            chunks: 0,
+            shape: None,
+        });
+        if seen.entities.is_none() {
+            seen.at = dispatched;
+        }
+        seen.chunks = chunks.len();
+        seen.shape = Some(Arc::new(chunks));
+    }
+
     /// 拼一帧放出去，重新开始数。 / Put a frame together, send it and start counting anew.
-    pub(crate) fn publish(
-        &mut self,
-        now: Instant,
-        threads: usize,
-        islands: &Islands,
-        global: &Global,
-        lag: Option<&LagWatch>,
-    ) {
+    pub(crate) fn publish(&mut self, now: Instant, view: &View<'_>) {
+        let &View {
+            islands, global, ..
+        } = view;
         let round = self.round.take().max(self.regrouped);
         let mut players = (self.asked & PLAYERS != 0).then(LivePlayers::default);
         let mut rows = (self.asked & ISLANDS != 0).then(Vec::new);
         for id in islands.ids() {
-            let away = islands.away(id);
-            let place = Place {
-                id,
-                region: match away {
-                    Some(_) => None,
-                    None => islands.get(id).map(|island| &island.region),
-                },
-                running: away.map_or(Duration::ZERO, |away| {
-                    now.saturating_duration_since(away.dispatched)
-                }),
-            };
+            let place = view.place(id, now);
             let fresh = self.seen.get(&id).is_some_and(|seen| {
-                round.is_some_and(|round| seen.at >= round)
+                seen.entities.is_some()
+                    && round.is_some_and(|round| seen.at >= round)
                     && (seen.shape.is_some() || rows.is_none())
             });
             if let Some(region) = place.region
@@ -633,14 +728,14 @@ impl Sampler {
             };
             if let Some(live) = &mut players {
                 let shown = members.iter();
-                let shown = shown.filter_map(|&player| self.player_row(player, &place, global));
+                let shown = shown.filter_map(|&player| self.player_row(player, &place, view));
                 live.rows.extend(shown);
                 if place.region.is_none() && !fresh && !members.is_empty() {
                     live.stale.push((id, age));
                 }
             }
             if let Some(rows) = &mut rows {
-                let reported = lag.is_some_and(|lag| lag.reports(id));
+                let reported = view.lag.is_some_and(|lag| lag.reports(id));
                 let row = IslandRow {
                     players: members,
                     debt: islands.debt(id),
@@ -653,7 +748,10 @@ impl Sampler {
                     ..self.island_row(&place, now, global.tick_rate.interval)
                 };
                 // 家岛一直在，常常是空的。 / The home island always exists and is often empty.
-                if !row.players.is_empty() || row.entities > 0 || row.chunks > 0 {
+                if !row.players.is_empty()
+                    || row.entities.is_some_and(|count| count > 0)
+                    || row.chunks > 0
+                {
                     rows.push(row);
                 }
             }
@@ -669,7 +767,7 @@ impl Sampler {
             players,
             islands: rows.map(|rows| LiveIslands {
                 budget: global.tick_rate.interval,
-                threads,
+                threads: view.threads,
                 rows,
             }),
         });
@@ -678,19 +776,22 @@ impl Sampler {
         self.feed.put(|latest| latest.frame = Some(frame));
     }
 
-    fn player_row(&self, id: PlayerId, place: &Place<'_>, global: &Global) -> Option<PlayerRow> {
+    fn player_row(&self, id: PlayerId, place: &Place<'_>, view: &View<'_>) -> Option<PlayerRow> {
         let dim = dim_of(place.id);
         // 刚换了维度的，抄下的坐标还是那一边的。
         // One who just changed dimension was copied with the other side's coordinates.
         let copied = self.rows.get(&id).filter(|row| row.dim == dim).copied();
         let row = copied.or_else(|| {
-            // 抄完以后才来的。 / Came after the copy was taken.
-            let player = place.region?.players.get(&id)?;
-            Some(PlayerRow::of(player))
+            if let Some(region) = place.region {
+                // 抄完以后才来的。 / Came after the copy was taken.
+                return region.players.get(&id).map(|player| PlayerRow::of(player));
+            }
+            let &(there, chunk) = view.centers.get(&id)?;
+            (there == dim).then(|| PlayerRow::in_chunk(id, dim, chunk))
         })?;
         Some(PlayerRow {
             island: place.id,
-            latency: global.latency(id)?,
+            latency: view.global.latency(id)?,
             ..row
         })
     }
@@ -713,7 +814,7 @@ impl Sampler {
             peak: runs.map_or(running, |runs| runs.peak.max(running)),
             queued: runs.map_or(Duration::ZERO, |runs| runs.mean(runs.queued)),
             debt: 0,
-            entities: seen.map_or(0, |seen| seen.entities),
+            entities: seen.and_then(|seen| seen.entities),
             chunks: seen.map_or(0, |seen| seen.chunks),
             state: IslandState::Ok,
             age: Duration::ZERO,

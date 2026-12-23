@@ -3616,7 +3616,7 @@ impl World {
         self.lend_director();
         let mut backs = Vec::with_capacity(away);
         while backs.len() < away {
-            match self.wait_for_island(dispatched) {
+            match self.wait_for_island(dispatched, &backs) {
                 Some(back) => backs.push(back),
                 None => {
                     for back in backs {
@@ -3719,6 +3719,7 @@ impl World {
     fn wait_for_island(
         &mut self,
         dispatched: Instant,
+        returned: &[Box<crate::island_pool::HandBack>],
     ) -> Option<Box<crate::island_pool::HandBack>> {
         let mut next_report = ISLAND_SLOW_REPORT;
         let mut stop_requested: Option<Instant> = None;
@@ -3748,6 +3749,7 @@ impl World {
                 );
                 next_report += ISLAND_SLOW_REPORT;
             }
+            self.wait_live(dispatched, returned);
             if stop_requested.is_none() && self.master.shutdown_requested() {
                 stop_requested = Some(Instant::now());
             }

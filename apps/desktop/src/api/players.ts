@@ -39,6 +39,10 @@ export interface LivePlayersFrame {
   /**
    * 又有窗口来看时，最近的一帧会原样再推一次，`atMs` 不变。
    * When another window starts watching, the latest frame is pushed again with the same `atMs`.
+   *
+   * 三秒多没有新的就是整台都没有响应，见 `IslandsFrame.atMs`。
+   * More than three seconds without a new one: the whole server is not responding, see
+   * `IslandsFrame.atMs`.
    */
   atMs: number;
   /** 对应哪一份名单。名单一定先到，对不上的帧不用。 / The list these rows go with. */
@@ -56,16 +60,24 @@ export interface LivePlayersFrame {
   stale: [island: number, ageMs: number][];
 }
 
+/**
+ * 有窗口来看之前岛就卡住了时，上面的人只知道在哪个区块：`x`、`z` 是区块中间，`y` 和后面四个是
+ * null，`flags` 是 0。五个 null 一起来，看 `y` 就够了。
+ *
+ * When an island got stuck before any window looked, only the chunk of whoever is on it is known:
+ * `x` and `z` are its middle, `y` and the four after `z` are null and `flags` is 0. The five are
+ * null together, so looking at `y` is enough.
+ */
 export type LivePlayerRow = [
   n: number,
   dim: number,
   x: number,
-  y: number,
+  y: number | null,
   z: number,
-  health: number,
-  maxHealth: number,
-  food: number,
-  level: number,
+  health: number | null,
+  maxHealth: number | null,
+  food: number | null,
+  level: number | null,
   pingMs: number,
   island: number,
   /** 1 在睡觉，2 死了等重生。 / 1 asleep, 2 dead. */
