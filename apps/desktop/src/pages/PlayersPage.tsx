@@ -8,11 +8,12 @@ import { ManagePlayerDialog } from "../components/players/ManagePlayerDialog";
 import { PlayerActionDialog } from "../components/players/PlayerActionDialog";
 import { RosterList, type RosterTab } from "../components/players/RosterList";
 import { Button, Panel, PanelHeader, SearchBox, Segmented, Slot, StateMessage } from "../components/ui";
-import { copyText, localAddress } from "../lib/format";
+import { isPanel } from "../api/panel";
+import { connectGuide } from "../lib/address";
+import { copyValue } from "../lib/copy";
 import type { PlayerAction } from "../lib/playerActions";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
-import { toastStore } from "../state/toastStore";
 import { useRosters } from "../state/useRosters";
 import { appear, enter, textShadow, truncate, wellSurface } from "../theme/mixins";
 import { theme } from "../theme/theme";
@@ -181,14 +182,8 @@ const samePlayer = ({ player: a, ...before }: PlayerCardProps, { player: b, ...a
 const PlayerCard = memo(function PlayerCard({ player, leaving, joining, running, startedAtMs, open, manage }: PlayerCardProps) {
   const disabled = leaving || !running;
   const choose = (kind: PlayerAction["kind"]) => open({ kind, player, startedAtMs });
-  const copy = async (field: "name" | "uuid") => {
-    const copied = await copyText(player[field]);
-    toastStore.push(
-      copied
-        ? { kind: "success", title: field === "name" ? "玩家名已复制" : "UUID 已复制", body: player.name, avatar: player.uuid }
-        : { kind: "error", title: "复制失败", body: "系统没有让应用写剪贴板", icon: "warning" },
-    );
-  };
+  const copy = (field: "name" | "uuid") =>
+    copyValue(field === "name" ? "玩家名" : "UUID ", player[field], { body: player.name, avatar: player.uuid });
 
   return (
     <Card $leaving={!!leaving} $joining={!!joining}>
@@ -243,12 +238,19 @@ export function PlayersPage() {
       )
     : shown;
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
-  const address = localAddress(snapshot?.address ?? "");
   const empty = {
     stopped: "启动后，玩家加入时会自动显示在这里。",
     starting: "正在启动，完成后将自动更新玩家列表。",
     stopping: "正在停止服务器，可在控制台查看存盘进度。",
-    running: `在本机的「多人游戏」中添加服务器 ${address}。`,
+    running: snapshot?.address
+      ? connectGuide({
+        listener: snapshot.address,
+        lan: snapshot.lanAddress,
+        running: true,
+        remote: isPanel,
+        proxied: !!settings && settings.forwarding !== "off",
+      }).first
+      : "",
   };
 
   return (

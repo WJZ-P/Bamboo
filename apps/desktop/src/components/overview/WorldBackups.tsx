@@ -5,7 +5,7 @@ import {
   createBackup, listBackups, restoreBackup, verifyBackup, type BackupInfo, type RestoreInfo,
 } from "../../api/bamboo";
 import { Glyph, Item } from "../../art/Pix";
-import { copyText } from "../../lib/format";
+import { copyText } from "../../lib/copy";
 import { useServer } from "../../state/ServerContext";
 import { errorText } from "../../state/toastStore";
 import { wellSurface } from "../../theme/mixins";

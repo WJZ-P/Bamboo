@@ -179,7 +179,7 @@ export const FIELDS: readonly SettingField[] = [
     fileKey: "server-ip",
     label: "监听地址",
     control: "text",
-    hint: "0.0.0.0 监听所有网卡，127.0.0.1 仅限本机。",
+    hint: "0.0.0.0 让别的电脑也能连进来，127.0.0.1 只有这台电脑能连。",
     validate: (draft) => (draft.host.trim().length > 0 ? null : "监听地址不能为空"),
   },
   {

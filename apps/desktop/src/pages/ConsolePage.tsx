@@ -9,7 +9,8 @@ import { CommandBar } from "../components/console/CommandBar";
 import { LogView } from "../components/console/LogView";
 import { logReader, logText } from "../components/console/logSelection";
 import { Button, Panel, SearchBox, Split, Switch } from "../components/ui";
-import { copyText, formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
+import { copyText } from "../lib/copy";
+import { formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
@@ -425,7 +426,7 @@ function LogConsole() {
       toastStore.push({
         kind: "error",
         title: save ? "保存日志失败" : "复制日志失败",
-        body: save ? "请检查浏览器下载设置。" : "请检查剪贴板权限，或缩小筛选范围重试。",
+        body: save ? "请检查浏览器下载设置。" : "系统不让写剪贴板，请缩小筛选范围重试，或在日志里选中后手动复制。",
         icon: "warning",
       });
     }

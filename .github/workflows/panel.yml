@@ -31,7 +31,8 @@ jobs:
           npm run build
           node --test scripts/test-console.mjs scripts/test-command-suggestions.mjs scripts/test-tick-health.mjs scripts/test-lag.mjs \
             scripts/test-plugins.mjs scripts/test-plugin-activity.mjs scripts/test-plugin-relations.mjs \
-            scripts/test-player-actions.mjs scripts/test-settings-merge.mjs scripts/test-settings-search.mjs scripts/test-links.mjs
+            scripts/test-player-actions.mjs scripts/test-settings-merge.mjs scripts/test-settings-search.mjs scripts/test-links.mjs \
+            scripts/test-address.mjs
       - name: Build and exercise the panel without a display
         run: |
           cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel

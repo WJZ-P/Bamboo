@@ -22,7 +22,7 @@ import {
 } from "../components/ui";
 import { useRestart } from "../components/server/PowerControls";
 import { isPanel } from "../api/panel";
-import { copyText } from "../lib/format";
+import { copyValue } from "../lib/copy";
 import { openServerDirectory } from "../lib/openDirectory";
 import {
   describeDefault,
@@ -648,13 +648,7 @@ export function SettingsPage() {
     }
   };
 
-  const copyDirectory = async () => {
-    if (await copyText(draft.serverDirectory)) {
-      toastStore.push({ kind: "success", title: "目录已复制", body: draft.serverDirectory, icon: "folder" });
-    } else {
-      toastStore.push({ kind: "error", title: "复制失败", body: "请允许应用写入剪贴板后重试。", icon: "warning" });
-    }
-  };
+  const copyDirectory = () => copyValue("目录", draft.serverDirectory, { icon: "folder" });
 
   const control = (field: SettingField): ReactNode => {
     const invalid = errors.has(field.key);

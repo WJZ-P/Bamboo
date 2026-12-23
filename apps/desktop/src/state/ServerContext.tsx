@@ -25,6 +25,7 @@ import {
   restartServer,
   stopServer,
 } from "../api/bamboo";
+import { shownAddress } from "../lib/address";
 import { errorText, toastStore } from "./toastStore";
 
 /** 服务器现在处在哪一步。`starting` / `stopping` 期间启动、停止的请求还没返回。 */
@@ -145,7 +146,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
         ? {
             kind: "success",
             title: "服务器已启动",
-            body: value.address ? `正在监听 ${value.address}` : undefined,
+            body: value.address ? `${value.lanAddress ? "局域网" : "连接"}地址 ${shownAddress(value)}` : undefined,
             icon: "grass",
           }
         : { kind: "info", title: "服务器已停止", icon: "grass" },

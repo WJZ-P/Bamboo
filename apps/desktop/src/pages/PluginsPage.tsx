@@ -6,7 +6,7 @@ import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginV
 import { Glyph } from "../art/Pix";
 import { PluginRelations } from "../components/plugins/PluginRelations";
 import { Button, ConfirmDialog, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
-import { copyText } from "../lib/format";
+import { copyValue } from "../lib/copy";
 import {
   MAX_POLL_GAP_MS, PLUGIN_POLL_MS, pluginActivity, type ActivityDelta, type PluginActivity, type PluginPoll,
 } from "../lib/pluginActivity";
@@ -322,12 +322,7 @@ const Path = styled.code`
 `;
 
 function CopyTag({ label, value }: { label: string; value: string }) {
-  const copy = async () => {
-    const ok = await copyText(value);
-    toastStore.push(ok
-      ? { kind: "success", title: `${label}已复制`, body: value, icon: "plugin" }
-      : { kind: "error", title: "复制失败", body: "请检查剪贴板权限。", icon: "warning" });
-  };
+  const copy = () => copyValue(label, value, { icon: "plugin" });
   return (
     <CopyValue type="button" title={`复制${label}：${value}`} aria-label={`复制${label}：${value}`} onClick={() => void copy()}>
       <span>{value}</span><Glyph name="copy" />

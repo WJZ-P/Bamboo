@@ -11,7 +11,9 @@ import { PowerControls } from "../components/server/PowerControls";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
 import { openConnectHelp } from "../api/bamboo";
 import { CONNECT_HELP_URL } from "../lib/links";
-import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
+import { connectGuide, joinAddress } from "../lib/address";
+import { copyValue } from "../lib/copy";
+import { formatBytes, formatDuration, formatPercent, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { useNav } from "../state/nav";
@@ -93,6 +95,10 @@ const StatusRow = styled.h1`
 `;
 
 const ConnectionHint = styled.p`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
   margin-top: 4px;
   padding-left: 4px;
   line-height: var(--row);
@@ -108,6 +114,19 @@ const HelpLink = styled(LinkButton)`
   text-decoration: underline;
   text-underline-offset: 4px;
   ${textShadow()}
+`;
+
+/** 要给朋友的地址：看得出能点，点一下就复制。 */
+const Share = styled(LinkButton)`
+  padding: 0 8px;
+  border: 2px solid ${({ theme }) => theme.color.rule};
+  background: ${({ theme }) => theme.light ? theme.color.screen : "rgba(8, 9, 14, 0.72)"};
+  color: ${({ theme }) => theme.color.gold};
+  line-height: 24px;
+  cursor: copy;
+
+  &:hover { border-color: currentColor; }
+  @media (pointer: coarse) { min-height: 40px; }
 `;
 
 /** 连不上时的排查步骤在网站上。面板用普通链接，桌面窗口交给系统浏览器。 */
@@ -436,20 +455,17 @@ export function OverviewPage() {
   const { snapshot, settings, phase } = useServer();
   const { go } = useNav();
   const mark = useMemo(() => wordmark(), []);
-  const listener = snapshot?.address ?? (settings ? `${settings.host.trim()}:${settings.port}` : "");
-  const lan = snapshot?.lanAddress;
-  const address = isPanel ? lan ?? listener : localAddress(listener);
+  const guide = connectGuide({
+    listener: snapshot?.address ?? (settings ? joinAddress(settings.host.trim(), settings.port) : ""),
+    lan: snapshot?.lanAddress ?? null,
+    running: !!snapshot?.running,
+    remote: isPanel,
+    proxied: !!settings && settings.forwarding !== "off",
+  });
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;
 
-  const copyAddress = async () => {
-    const copied = await copyText(address);
-    toastStore.push(
-      copied
-        ? { kind: "success", title: "地址已复制", body: address, icon: "link" }
-        : { kind: "error", title: "复制失败", body: "系统没有让应用写剪贴板", icon: "warning" },
-    );
-  };
+  const copyAddress = (address: string) => void copyValue("地址", address, { icon: "link" });
 
   const showStop = phase === "running" || phase === "stopping";
   const auth = settings?.forwarding === "modern"
@@ -481,21 +497,27 @@ export function OverviewPage() {
           </ConnectionHint>
         )}
         <ConnectionHint>
-          {isPanel ? "局域网外的玩家请使用服务器的公网 IP 或域名。" : address !== listener
-            ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家填 ${lan ?? "这台电脑的局域网 IP"}`
-            : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
+          {guide.hint}
+          {guide.share && (
+            <Share type="button" title="复制局域网地址" aria-label={`复制局域网地址 ${guide.share}`}
+              onClick={() => copyAddress(guide.share!)}>
+              {guide.share}<Glyph name="copy" scale={1} />
+            </Share>
+          )}
           <ConnectHelp />
         </ConnectionHint>
         <Actions>
           <PowerControls />
           <AddressChip>
             <div style={{ minWidth: 0 }}>
-              <AddressLabel>{isPanel ? (lan ? "局域网连接地址" : "服务端监听地址") : snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
-              <AddressText title={address}>{address}</AddressText>
+              <AddressLabel>{guide.label}</AddressLabel>
+              <AddressText title={guide.value}>{guide.value}</AddressText>
             </div>
-            <Button type="button" $square aria-label="复制地址" title="复制地址" onClick={() => void copyAddress()}>
-              <Glyph name="copy" />
-            </Button>
+            {guide.copy && (
+              <Button type="button" $square aria-label={`复制地址 ${guide.value}`} title="复制地址" onClick={() => copyAddress(guide.value)}>
+                <Glyph name="copy" />
+              </Button>
+            )}
           </AddressChip>
         </Actions>
       </Hero>

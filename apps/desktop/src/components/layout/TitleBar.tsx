@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import styled from "styled-components";
 
 import { Glyph, type GlyphName, Item } from "../../art/Pix";
+import { shownAddress } from "../../lib/address";
 import { useNav } from "../../state/nav";
 import { useColorMode, usePref } from "../../state/prefs";
 import { type ServerPhase, useServer } from "../../state/ServerContext";
@@ -252,7 +253,9 @@ export function TitleBar({ staticSky }: { staticSky: boolean }) {
           <StatusLamp key={phase} $state={lampOf(phase)} />
           <Strong>{PHASE_TEXT[phase]}</Strong>
           {phase === "running" && snapshot.address && (
-            <Address title={`监听地址 ${snapshot.address}`}>{snapshot.address}</Address>
+            <Address title={`${snapshot.lanAddress ? "局域网连接地址" : "连接地址"} · 监听 ${snapshot.address}`}>
+              {shownAddress(snapshot)}
+            </Address>
           )}
         </Status>
       )}

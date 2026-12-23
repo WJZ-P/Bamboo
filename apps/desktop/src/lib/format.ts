@@ -43,18 +43,3 @@ const timeFormat = new Intl.DateTimeFormat("zh-CN", {
 });
 
 export const formatClock = (timestampMs: number) => timeFormat.format(timestampMs);
-
-/** 把文字写进剪贴板，成功与否都告诉调用方。 */
-export async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 通配监听地址对应本机的环回入口。 / Resolve wildcard listeners for a local connection. */
-export function localAddress(address: string) {
-  return address.replace(/^0\.0\.0\.0:/, "127.0.0.1:").replace(/^\[::\]:/, "[::1]:");
-}
