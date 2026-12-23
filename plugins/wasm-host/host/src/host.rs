@@ -110,6 +110,23 @@ fn answered(what: &str, body: impl FnOnce() -> Status) -> Status {
 /// tells that the event had been cancelled before the error.
 const FAILED_CANCELLED: u32 = 0x100;
 
+/// 事件导出的返回值换成事件的新标志和状态。出错时只能加上取消，不能撤掉前面的监听器设好的：
+/// 早先的 SDK 出错只返回取负的状态码，不带 [`FAILED_CANCELLED`]，看不出它有没有改过取消位。
+/// Turn an event export's result into the event's new flags and a status. A failure may add a
+/// veto but never lift one set by an earlier listener: older SDKs return just the negated
+/// status without [`FAILED_CANCELLED`], which says nothing about the flag.
+fn event_result(flags: u16, code: i32) -> (u16, Status) {
+    if code == 0 || code == i32::from(abi::CANCELLED) {
+        return ((flags & !abi::CANCELLED) | code as u16, Status::OK);
+    }
+    if code > 0 {
+        return (flags, Status::INVALID);
+    }
+    let code = code.unsigned_abs();
+    let vetoed = u16::from(code & FAILED_CANCELLED != 0) * abi::CANCELLED;
+    (flags | vetoed, Status((code & 0xFF).max(1) as i32))
+}
+
 fn engine() -> Result<&'static Engine, String> {
     if let Some(engine) = ENGINE.get() {
         return Ok(engine);
@@ -654,17 +671,11 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         instance.store.data_mut().reply = None;
         let edits = std::mem::take(&mut instance.store.data_mut().edits);
         let status = match result {
-            Ok(code) if code == i32::from(abi::CANCELLED) || code == 0 => {
-                unsafe { (*event).flags = (flags & !abi::CANCELLED) | code as u16 };
-                Status::OK
+            Ok(code) => {
+                let (flags, status) = event_result(flags, code);
+                unsafe { (*event).flags = flags };
+                status
             }
-            Ok(code) if code < 0 => {
-                let code = code.unsigned_abs();
-                let cancelled = u16::from(code & FAILED_CANCELLED != 0) * abi::CANCELLED;
-                unsafe { (*event).flags = (flags & !abi::CANCELLED) | cancelled };
-                Status((code & 0xFF).max(1) as i32)
-            }
-            Ok(_) => Status::INVALID,
             Err(reason) => {
                 fail(guest, &format!("the listener of event {kind} {reason}"));
                 Status::REFUSED
@@ -950,4 +961,22 @@ pub(crate) fn permission_node(shared: &Shared, node: &str, level: u8) -> Result<
     registering(shared, 1, |_| {
         status(unsafe { register(abi::Str::borrowed(node), level) })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_listener_adds_a_veto_but_never_lifts_one() {
+        const VETOED: u16 = abi::CANCELLED;
+        assert_eq!(event_result(VETOED, 0), (0, Status::OK));
+        assert_eq!(event_result(0, 1), (VETOED, Status::OK));
+        assert_eq!(event_result(VETOED, 0x8001), (VETOED, Status::INVALID));
+        // 已发布的 SDK 出错只返回取负的状态码。 / Released SDKs return just the negated status.
+        for flags in [0, VETOED] {
+            assert_eq!(event_result(flags, -5), (flags, Status(5)));
+            assert_eq!(event_result(flags, -(5 | 0x100)), (VETOED, Status(5)));
+        }
+    }
 }

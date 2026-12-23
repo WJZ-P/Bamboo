@@ -58,9 +58,11 @@ static bool contains(const plugin_string_t *text, const char *word) {
   return false;
 }
 
-// 返回值是事件的新标志：0 放行，1 取消。负数是取反的状态码，会让宿主停用这个插件。
-// The result is the event's new flags: 0 lets it through, 1 cancels. A negative value is
-// a negated status and makes the host disable this plugin.
+// 返回值是事件的新标志：0 放行，1 取消。出错时返回取负的状态码，只算这一次没做成；
+// 出错还想取消，就返回 -(状态码 | 0x100)。-1（PANICKED）会停用这个插件。
+// The result is the event's new flags: 0 lets it through, 1 cancels. On error return the
+// negated status, which fails this call only; return -(status | 0x100) to cancel as well.
+// -1 (PANICKED) disables this plugin.
 int32_t exports_plugin_on_player_chat(plugin_player_chat_t *event, uint16_t flags, uint64_t user) {
   (void)user;
   int32_t result = flags & CANCELLED;
