@@ -415,6 +415,33 @@ mod tests {
         ChunkPos::new(x, 0)
     }
 
+    /// 岛拆合时，上次那一份内容的编号和「实体文件里还有东西」都跟着区块走。后一样丢了，实体走光的
+    /// 区块卸载时不会去清空文件，重新加载又冒出来。
+    /// Splits and merges carry each chunk's last content id and whether its entity file holds
+    /// anything. Losing the latter, a chunk whose entities all left would unload without clearing
+    /// the file and bring them back on the next load.
+    #[test]
+    fn what_the_disk_holds_follows_the_chunk_through_splits_and_merges() {
+        let mut dirty = Dirty::default();
+        let revision = ChunkRevision::default();
+        let ids = [0, 1].map(|x| {
+            let id = ContentId::fresh();
+            dirty.set_content(chunk(x), revision, id);
+            dirty.note_entity_file(chunk(x), true);
+            id
+        });
+        let holds = |dirty: &Dirty, x: i32| {
+            let (id, entities) = (ids[x as usize], dirty.entity_file_holds_any(chunk(x)));
+            assert_eq!(dirty.content(chunk(x), revision) == Some(id), entities);
+            entities
+        };
+        let moved = dirty.split_off(&[chunk(1)].into());
+        assert!(holds(&dirty, 0) && !holds(&dirty, 1));
+        assert!(!holds(&moved, 0) && holds(&moved, 1));
+        dirty.absorb(moved);
+        assert!(holds(&dirty, 0) && holds(&dirty, 1));
+    }
+
     /// 实体改动和区块改动分开记：实体标记不进整柱存盘的集合；只有自动保存那一刻开轮，
     /// 轮里按升序匀速取，`All` 一次取完。
     ///

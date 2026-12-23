@@ -3883,6 +3883,26 @@ impl DirectorHost {
         self.trusts_unfinished_writes = trusting;
     }
 
+    /// 卸载完、没有写在排队或在途的盒子：这时强杀进程，它们都该在盘上。
+    /// Boxes whose unload has settled, with no write queued or in flight: a process killed now
+    /// must leave every one of them on disk.
+    #[cfg(test)]
+    pub(crate) fn settled_reclaimed(&self) -> BTreeMap<ChunkPos, PackedChunk> {
+        self.assert_real_host();
+        let settled = |pos: ChunkPos| {
+            self.director.owner_at(pos).is_none()
+                && !self.pending_writes.contains_key(&pos)
+                && !self.entity_writes.contains_key(&pos)
+                && !self.retry_dirty.contains(&pos)
+                && !self.parking.contains(pos)
+        };
+        let reclaimed = self.reclaimed.iter().flatten();
+        reclaimed
+            .filter(|&(&pos, _)| settled(pos))
+            .map(|(&pos, packed)| (pos, packed.clone()))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn take_reclaimed(&mut self) -> (BTreeMap<ChunkPos, PackedChunk>, UnloadCounters) {
         self.assert_real_host();

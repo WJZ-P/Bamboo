@@ -33,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle, Thread},
@@ -385,8 +385,9 @@ pub struct ChunkIo {
     /// Queued-but-unprocessed requests, used by the world thread's backpressure.
     in_flight: Arc<AtomicUsize>,
     clock: Arc<DiskClock>,
-    /// 测试用：区块写一律失败。 / Test only: every chunk write fails.
-    failing: Arc<AtomicBool>,
+    /// 测试用：区块写里失败的几份，见 [`ChunkIo::fail_writes_for_test`]。
+    /// Test only: the failing parts of chunk writes, see [`ChunkIo::fail_writes_for_test`].
+    failing: Arc<AtomicU8>,
 }
 
 /// 读写区域文件花的时间，IO 线程记、别的线程读。
@@ -547,7 +548,7 @@ impl ChunkIo {
         let clock = Arc::new(DiskClock::new());
         let wake = Arc::new(OnceLock::new());
         let protected = Arc::default();
-        let failing = Arc::<AtomicBool>::default();
+        let failing = Arc::<AtomicU8>::default();
         let state = Worker {
             protected: Arc::clone(&protected),
             dir: layout,
@@ -724,11 +725,13 @@ impl ChunkIo {
         });
     }
 
-    /// 测试用：让以后的区块写都失败，或者恢复。
-    /// Test only: fail every chunk write from now on, or stop failing them.
+    /// 测试用：以后的区块写里 `parts` 的那几份失败，别的照写。第 0、1、2 位是 `region/`、
+    /// `entities/`、`poi/`，0 是恢复。
+    /// Test only: from now on the chosen `parts` of chunk writes fail while the others land. Bits
+    /// 0, 1 and 2 are `region/`, `entities/` and `poi/`; 0 stops failing.
     #[doc(hidden)]
-    pub fn fail_writes_for_test(&self, fail: bool) {
-        self.failing.store(fail, Ordering::Relaxed);
+    pub fn fail_writes_for_test(&self, parts: u8) {
+        self.failing.store(parts, Ordering::Relaxed);
     }
 
     /// 当场读出盘上这个区块的三份（`region/`、`entities/`、`poi/`），只给核对用：另开只读的文件，
@@ -1426,7 +1429,7 @@ struct Worker {
     tx: Sender<Reply>,
     in_flight: Arc<AtomicUsize>,
     clock: Arc<DiskClock>,
-    failing: Arc<AtomicBool>,
+    failing: Arc<AtomicU8>,
     wake: Arc<OnceLock<Thread>>,
     cache: Cache,
     /// 每个区块每份文件最新快照的 seq，用于丢掉还没落盘的旧快照（只写实体的较新快照
@@ -1729,12 +1732,16 @@ impl Worker {
         else {
             return;
         };
+        let failing = self.failing.load(Ordering::Relaxed);
         let mut kind = 0;
         let cells = cells.map(|cell| {
             let newest = self.latest.get(&(pos, kind)) == Some(&seq);
             kind += 1;
             match cell {
                 _ if !newest => Prepared::Skip,
+                ZippingCell::Data(_) | ZippingCell::Delete if failing & 1 << (kind - 1) != 0 => {
+                    Prepared::Failed("injected failure".to_owned())
+                }
                 ZippingCell::Skip => Prepared::Skip,
                 ZippingCell::Delete => Prepared::Delete,
                 ZippingCell::Data(result) => match result.and_then(Pending::finish) {
@@ -1752,8 +1759,6 @@ impl Worker {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 if skipped {
                     Vec::new()
-                } else if self.failing.load(Ordering::Relaxed) {
-                    vec![("<test>".to_owned(), "injected failure".to_owned())]
                 } else {
                     self.clock
                         .time(|| write_one(&mut self.cache, &self.dir, pos, &cells, timestamp))

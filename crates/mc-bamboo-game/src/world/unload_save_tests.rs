@@ -1,22 +1,28 @@
 //! 卸载、停服时没改过的区块不写盘，改过的一个都不能漏。
 //!
 //! 主要靠随机操作：放方块、改容器、长植物、排计划刻、实体进出、邻居的光、红石、岛拆合、写盘失败
-//! 再恢复、`/save-off`，中间随机穿插卸载、重新加载、停服重开。每次收回的盒子都另外完整编一份，也就是
-//! 「每次都写」的老做法会写下的内容，停服以后逐个和盘上比。改坏确认见 [`every_kind_of_mark_matters`]。
+//! 再恢复、`/save-off`、会自己走的方块实体、插件数据，中间随机穿插卸载、重新加载、停服重开，主世界、
+//! 下界、末地都跑。每次收回的盒子都另外完整编一份，也就是
+//! 「每次都写」的老做法会写下的内容，停服以后逐个和盘上比；中途也随时抽查卸载完了的，那就是进程被强杀
+//! 时留下的样子。改坏确认见 [`every_kind_of_mark_matters`]。
 //!
 //! Unloads and shutdown skip unchanged chunks and must never miss a changed one. Random edits of
-//! every kind run between random unloads, reloads and restarts; each reclaimed box is also
-//! encoded whole, which is what always writing would have left on disk, and compared with the
-//! disk after the shutdown.
+//! every kind run between random unloads, reloads and restarts, in all three dimensions; each
+//! reclaimed box is also encoded whole, which is what always writing would have left on disk, and
+//! compared with the disk after the shutdown. Settled unloads are also compared along the way:
+//! that is what a killed process would leave behind.
 
 use mc_bamboo_blocks::ticks::TickPriority;
-use mc_bamboo_core::{BlockPos, ChunkPos};
-use mc_bamboo_data::blocks;
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
+use mc_bamboo_data::{blocks, dimension::DimensionFacts};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::director::TicketOp;
 
 use super::tests::{D6TempDir, Harness};
 use crate::{
-    director_host::UnloadCounters,
+    chunk_codec::PackedChunk,
+    container::ContainerKind,
+    director_host::{DirectorHost, UnloadCounters},
     inbound::{Inbound, PlayerId},
     region::{Region, content_id::miss, disk_check},
     save_session::SaveCommand,
@@ -54,29 +60,65 @@ const CHUNKS: [(i32, i32); 9] = [
 /// 停服以后：收回过的盒子（记录从 `record_reclaimed` 开始）和盘上逐字段比，返回比了几个。
 /// After a shutdown: compare the boxes reclaimed since `record_reclaimed` with the disk field by
 /// field. Returns how many there were.
-pub(super) fn compare_with_disk(server: &mut Harness) -> (usize, UnloadCounters) {
-    let host = &mut server.world.master.host;
+pub(super) fn compare_with_disk(server: &mut Harness, dim: DimId) -> (usize, UnloadCounters) {
+    let host = server.world.master.host.get_mut(dim).expect("开过");
     assert!(!host.unsaved());
-    let facts = mc_bamboo_data::dimension::DimensionFacts::of(mc_bamboo_core::DimId::Overworld);
     let (reclaimed, seen) = host.take_reclaimed();
     let compared = reclaimed.len();
-    for (pos, always) in reclaimed {
+    assert_on_disk(host, dim, reclaimed);
+    (compared, seen)
+}
+
+fn assert_on_disk(
+    host: &DirectorHost,
+    dim: DimId,
+    boxes: impl IntoIterator<Item = (ChunkPos, PackedChunk)>,
+) {
+    let facts = DimensionFacts::of(dim);
+    for (pos, always) in boxes {
         let [chunk, entities, poi] = host.io().expect("接了存档").read_for_check(pos);
-        let saved = crate::chunk_codec::PackedChunk {
+        let saved = PackedChunk {
             chunk,
             entities,
             poi,
         };
-        assert!(saved.chunk.is_some(), "{pos:?} 不在盘上");
+        assert!(saved.chunk.is_some(), "{pos:?} 没写盘，不在盘上");
         if let Err(difference) = disk_check::same_content(pos, &saved, &always, facts, true) {
             panic!("{pos:?} 和每次都写的不一样：{difference}");
         }
     }
-    (compared, seen)
 }
+
+/// 自己有状态的方块实体，放下时就带着内容。
+/// Block entities with a state of their own, placed with something in them.
+const MACHINES: [&str; 22] = [
+    "brewing_stand{Fuel:20b,BrewTime:300s,Items:[{Slot:0b,id:\"potion\",count:1,components:{potion_contents:{potion:\"water\"}}},{Slot:3b,id:\"nether_wart\",count:2}]}",
+    "campfire{Items:[{Slot:0b,id:\"beef\",count:1}],CookingTimes:[I;5,0,0,0],CookingTotalTimes:[I;600,0,0,0]}",
+    "bee_nest{bees:[{entity_data:{id:\"bee\"},ticks_in_hive:0,min_ticks_in_hive:60}]}",
+    "jukebox[has_record=true]{RecordItem:{id:\"music_disc_cat\",count:1},ticks_since_song_started:5L}",
+    "crafter{crafting_ticks_remaining:3,disabled_slots:[I;1,4]}",
+    "chiseled_bookshelf[slot_0_occupied=true]{Items:[{Slot:0b,id:\"book\",count:1}],last_interacted_slot:0}",
+    "lectern[has_book=true]{Book:{id:\"written_book\",count:1,components:{\"written_book_content\":{title:\"a\",author:\"b\",pages:[\"1\",\"2\",\"3\"]}}},Page:1}",
+    "oak_sign{front_text:{messages:[\"a\",\"b\",\"c\",\"d\"]}}",
+    "decorated_pot{item:{id:\"stick\",count:3}}",
+    "spawner{Delay:9s,SpawnData:{entity:{id:\"pig\"}},SpawnPotentials:[{weight:1,data:{entity:{id:\"pig\"}}},{weight:1,data:{entity:{id:\"cow\"}}}]}",
+    "trial_spawner",
+    "vault",
+    "beacon{primary_effect:\"haste\"}",
+    "conduit",
+    "sculk_sensor",
+    "sculk_shrieker[can_summon=true]",
+    "sculk_catalyst",
+    "end_gateway{Age:180L}",
+    "suspicious_sand{LootTable:\"archaeology/desert_well\",LootTableSeed:3L}",
+    "chest{LootTable:\"chests/simple_dungeon\",LootTableSeed:7L}",
+    "creaking_heart",
+    "daylight_detector",
+];
 
 struct World {
     server: Harness,
+    dim: DimId,
     root: std::path::PathBuf,
     drive: (usize, usize),
     /// 故意漏掉的标记。 / Marks dropped on purpose.
@@ -88,8 +130,15 @@ struct World {
 impl World {
     /// `drive` 是岛线程数（0 = 齐步）和计算线程数。
     /// `drive` is the island threads (0 = lockstep) and the compute threads.
-    fn new(root: &std::path::Path, drive: (usize, usize), missed: u16, trusting: bool) -> Self {
+    fn new(
+        root: &std::path::Path,
+        dim: DimId,
+        drive: (usize, usize),
+        missed: u16,
+        trusting: bool,
+    ) -> Self {
         let mut world = Self {
+            dim,
             server: Self::open(root, drive),
             root: root.to_owned(),
             drive,
@@ -106,15 +155,24 @@ impl World {
     }
 
     fn set_up(&mut self) {
-        self.server.set_reclaim_delay(2);
-        self.server
-            .world
-            .master
-            .host
-            .record_reclaimed(self.trusting);
+        assert!(self.server.world.ensure_host(self.dim));
+        let trusting = self.trusting;
+        self.host().set_reclaim_delay(2);
+        self.host().record_reclaimed(trusting);
         self.command("gamerule random_tick_speed 400");
         self.command("gamerule spawn_mobs false");
         self.each_region(|region, missed| region.dirty.missed = missed);
+    }
+
+    fn host(&mut self) -> &mut DirectorHost {
+        let host = self.server.world.master.host.get_mut(self.dim);
+        host.expect("建好了")
+    }
+
+    /// 高度按主世界超平坦写，别的维度的地面高 64 格。
+    /// Heights are written for the overworld superflat; the other floors sit 64 blocks higher.
+    fn lift(&self) -> i32 {
+        if self.dim == DimId::Overworld { 0 } else { 64 }
     }
 
     fn each_region(&mut self, mut f: impl FnMut(&mut Region, u16)) {
@@ -126,9 +184,10 @@ impl World {
     }
 
     fn command(&mut self, line: &str) {
+        let line = format!("execute in {} run {line}", self.dim.key());
         self.server
             .world
-            .accept_message(Inbound::ConsoleCommand(line.to_owned()));
+            .accept_message(Inbound::ConsoleCommand(line));
     }
 
     fn save(&mut self, command: SaveCommand) {
@@ -138,21 +197,27 @@ impl World {
     fn force(&mut self, pos: ChunkPos, forced: bool) {
         self.server
             .world
-            .apply_ticket_ops([TicketOp::Forced { pos, forced }]);
+            .apply_ticket_ops_in(self.dim, [TicketOp::Forced { pos, forced }]);
     }
 
-    fn fail_writes(&mut self, fail: bool) {
-        let io = self.server.world.master.host.io().expect("接了存档");
-        io.fail_writes_for_test(fail);
+    /// 写盘失败的几份（见 `ChunkIo::fail_writes_for_test`），0 是都写得成。
+    /// The parts of writes that fail (see `ChunkIo::fail_writes_for_test`); 0 lets all land.
+    fn fail_writes(&mut self, parts: u8) {
+        let io = self.host().io().expect("接了存档");
+        io.fail_writes_for_test(parts);
     }
 
     /// 写盘失败，或者一直积压着不交出去。 / Writes fail, or pile up without being handed over.
-    fn disturb_writes(&mut self, on: bool, fail: bool) {
-        if fail {
-            self.fail_writes(on);
-        } else {
-            self.server.world.master.host.hold_paced_writes(on);
-        }
+    fn disturb_writes(&mut self, failing: u8, held: bool) {
+        self.fail_writes(failing);
+        self.host().hold_paced_writes(held);
+    }
+
+    /// 这时强杀进程的话：卸载完了的都在盘上。
+    /// Were the process killed now, every settled unload is on disk.
+    fn check_settled(&mut self) {
+        let (dim, host) = (self.dim, self.host());
+        assert_on_disk(host, dim, host.settled_reclaimed());
     }
 
     fn ticks(&mut self, ticks: u64) {
@@ -166,16 +231,20 @@ impl World {
     }
 
     fn region_of(&mut self, chunk: ChunkPos) -> Option<&mut Region> {
-        let id = self.server.world.islands.island_of_chunk(chunk)?;
+        let id = self
+            .server
+            .world
+            .islands
+            .island_of_chunk_in(self.dim, chunk)?;
         Some(&mut self.server.world.islands.get_mut(id)?.region)
     }
 
     /// 停服，把每个收回过的盒子和盘上比，再重开。
     /// Shut down, compare every reclaimed box with the disk, and reopen.
     fn restart(&mut self) {
-        self.fail_writes(false);
+        self.fail_writes(0);
         self.server.shut_down();
-        let (_, seen) = compare_with_disk(&mut self.server);
+        let (_, seen) = compare_with_disk(&mut self.server, self.dim);
         self.unloads.whole += seen.whole;
         self.unloads.entities += seen.entities;
         self.unloads.nothing += seen.nothing;
@@ -184,23 +253,67 @@ impl World {
     }
 
     fn step(&mut self, rng: &mut Rng) {
-        let (cx, cz) = rng.pick(&CHUNKS);
-        let chunk = ChunkPos::new(cx, cz);
+        let (x, z) = rng.pick(&CHUNKS);
+        let operation = rng.below(46);
+        self.edit(rng, ChunkPos::new(x, z), operation);
+        let wait = rng.pick(&[0, 0, 1, 1, 3, 12]);
+        self.ticks(wait);
+    }
+
+    /// 加载一个存好的区块，最多改一样，马上卸载：漏一处标记没有别的改动替它遮着。改完存一次的，
+    /// 那次写失败或者还没交出去。
+    /// Load one saved chunk, make at most a single edit, and unload: nothing else hides a missed
+    /// mark. Where the edit is saved first, that write fails or is still held back.
+    fn single_edit(&mut self, rng: &mut Rng) {
+        // 最后三个什么都不改，只让区块里的机器自己走。
+        // The last three edit nothing and leave the machines there to run by themselves.
+        const EDITS: [u64; 17] = [
+            10, 11, 13, 15, 16, 19, 21, 21, 23, 25, 27, 33, 40, 42, 44, 44, 44,
+        ];
+        let (x, z) = rng.pick(&CHUNKS);
+        let chunk = ChunkPos::new(x, z);
+        self.force(chunk, true);
+        self.ticks(8);
+        let edit = rng.pick(&EDITS);
+        self.edit(rng, chunk, edit);
+        let saved = rng.below(3);
+        if saved > 0 {
+            let failing = if saved == 1 {
+                1 + rng.below(7) as u8
+            } else {
+                0
+            };
+            self.disturb_writes(failing, saved == 2);
+            self.save(SaveCommand::SaveAll {
+                flush: false,
+                source: PlayerId(1),
+            });
+            self.ticks(2);
+        }
+        self.force(chunk, false);
+        self.ticks(5);
+        self.disturb_writes(0, false);
+        self.ticks(3);
+        self.check_settled();
+    }
+
+    fn edit(&mut self, rng: &mut Rng, chunk: ChunkPos, operation: u64) {
+        let (cx, cz) = (chunk.x, chunk.z);
         let column = [0, 15, 5, 9].map(|edge| edge + i32::from(edge == 5) * rng.below(3) as i32);
         let at = BlockPos::new(
             cx * 16 + rng.pick(&column),
-            -60 + rng.below(3) as i32,
+            -60 + self.lift() + rng.below(3) as i32,
             cz * 16 + rng.pick(&column),
         );
         let (x, y, z) = (at.x, at.y, at.z);
         let count = 1 + rng.below(60);
-        match rng.below(34) {
+        match operation {
             0..=4 => self.force(chunk, true),
             5..=9 => self.force(chunk, false),
             10 => {
                 // 只写方块，不标上层，放在没有方块实体的那一层。
                 // Blocks alone, no upper-layer mark, on a layer without block entities.
-                let at = BlockPos::new(x, -56, z);
+                let at = BlockPos::new(x, -56 + self.lift(), z);
                 let block = rng.pick(&[blocks::STONE, blocks::GLOWSTONE, blocks::GOLD_BLOCK, 0]);
                 if let Some(region) = self.region_of(chunk) {
                     region.chunks.set_block(at, block);
@@ -237,24 +350,31 @@ impl World {
                 // 只改容器、只有上层的标记；一半记成随机刻里的自然生长。
                 // A container alone, marked only in the upper layer; half of them as growth.
                 let growing = rng.below(2) == 0;
+                let bare = BlockPos::new(x, -55 + self.lift(), z);
                 if let Some(region) = self.region_of(chunk) {
                     region.dirty.set_growing(growing);
-                    let filled = region.containers.in_chunk(chunk).map(|(at, _)| at).next();
+                    // 唱片机不能这样直接换：在放的歌要跟着唱片停，游戏里都走 `setTheItem`。
+                    // Not a jukebox: its song must stop with the disc, which `setTheItem` does.
+                    let filled = region
+                        .containers
+                        .in_chunk(chunk)
+                        .find(|(_, entry)| entry.kind != ContainerKind::Jukebox)
+                        .map(|(at, _)| at);
                     if let Some(at) = filled {
                         let entry = region.containers.get_mut(&at).expect("刚找到");
                         entry.slots[0] = mc_bamboo_protocol::item::ItemStack::new(1, count as i32);
                         region.touch(at);
                     } else {
-                        let at = BlockPos::new(x, -55, z);
-                        region.chunks.set_block(at, blocks::MELON);
+                        region.chunks.set_block(bare, blocks::MELON);
                     }
                     region.dirty.set_growing(false);
                 }
             }
             20 => {
                 let plant = rng.pick(&["wheat[age=1]", "oak_sapling", "sugar_cane", "kelp"]);
-                self.command(&format!("setblock {x} -61 {z} farmland[moisture=7]"));
-                self.command(&format!("setblock {x} -60 {z} {plant}"));
+                let ground = -61 + self.lift();
+                self.command(&format!("setblock {x} {ground} {z} farmland[moisture=7]"));
+                self.command(&format!("setblock {x} {} {z} {plant}", ground + 1));
             }
             21 => {
                 let delay = 1 + rng.below(4000) as i32;
@@ -271,8 +391,9 @@ impl World {
                 self.command(&format!("summon {kind} {x} {y} {z}"));
             }
             25 => self.command(&format!(
-                "kill @e[x={},y=-64,z={},dx=15,dy=60,dz=15]",
+                "kill @e[x={},y={},z={},dx=15,dy=60,dz=15]",
                 cx * 16,
+                -64 + self.lift(),
                 cz * 16
             )),
             26 => {
@@ -281,11 +402,12 @@ impl World {
             }
             27 => {
                 // 村民占住工作方块只改兴趣点的票。 / Claiming a job site changes only its POI ticket.
+                let center = BlockPos::new(cx * 16 + 8, -60 + self.lift(), cz * 16 + 8);
                 if let Some(region) = self.region_of(chunk) {
                     let _ = region.poi.take(
                         |_| true,
                         |_, _| true,
-                        BlockPos::new(cx * 16 + 8, -60, cz * 16 + 8),
+                        center,
                         24,
                     );
                 }
@@ -296,32 +418,125 @@ impl World {
                 flush: rng.below(2) == 0,
                 source: PlayerId(1),
             }),
-            31 => self.disturb_writes(true, rng.below(2) == 0),
-            32 => self.disturb_writes(false, rng.below(2) == 0),
+            // 三份里随便哪几份写不成，别的写下了。
+            // Any of the three parts fail while the others land.
+            31 => self.disturb_writes(1 + rng.below(7) as u8, false),
+            32 => self.disturb_writes(0, rng.below(2) == 0),
+            33..=38 => {
+                let machine = rng.pick(&MACHINES);
+                if machine.starts_with("beacon") {
+                    let (x0, x1, z0, z1, y) = (x - 1, x + 1, z - 1, z + 1, y - 1);
+                    self.command(&format!("fill {x0} {y} {z0} {x1} {y} {z1} iron_block"));
+                }
+                self.command(&format!("setblock {x} {y} {z} {machine}"));
+            }
+            39 => self.command(&format!(
+                "clone {} {y} {} {} {} {} {x} {} {z}",
+                cx * 16,
+                cz * 16,
+                cx * 16 + 6,
+                y + 1,
+                cz * 16 + 6,
+                y + 3
+            )),
+            40 => {
+                let biome = rng.pick(&["desert", "plains", "swamp"]);
+                self.command(&format!("fillbiome {x} {y} {z} {x} {y} {z} {biome}"));
+            }
+            41 => {
+                // 实体去别的区块、别的维度，载具带着乘客。
+                // Entities leave for another chunk or dimension; a vehicle carries a passenger.
+                let (tx, tz) = rng.pick(&CHUNKS);
+                let (tx, tz) = (tx * 16 + 8, tz * 16 + 8);
+                let here = format!("@e[x={},y={y},z={},dx=15,dy=9,dz=15,limit=1", cx * 16, cz * 16);
+                self.command(&match rng.below(3) {
+                    0 => format!("tp {here}] {tx} {y} {tz}"),
+                    1 => format!("execute as {here}] in the_end run tp @s {tx} 70 {tz}"),
+                    _ => format!("summon minecart {x} {y} {z} {{Passengers:[{{id:\"pig\"}}]}}"),
+                });
+            }
+            42 => {
+                // 插件写区块、方块实体和实体上的数据，走的是同几个入口；不另外标脏。
+                // Plugin data on a chunk, a block entity and an entity, through the same entry
+                // points, without the extra mark.
+                let value = Tag::Compound(vec![("n".to_owned(), Tag::Int(count as i32))]);
+                let what = rng.below(3);
+                if let Some(region) = self.region_of(chunk) {
+                    if what == 0 {
+                        let root = region.chunks.preserved_fields_mut(chunk).expect("加载着");
+                        root.retain(|(key, _)| key != "ChunkBukkitValues");
+                        root.push(("ChunkBukkitValues".to_owned(), value));
+                    } else if what == 1 {
+                        let filled = region.containers.in_chunk(chunk).map(|(at, _)| at).next();
+                        let name = filled.and_then(|at| {
+                            crate::region::block_entity_cell::type_name(region, at)
+                        });
+                        if let (Some(at), Some(name)) = (filled, name) {
+                            let mut tag =
+                                crate::region::block_entity_cell::with_metadata(&[], name, at);
+                            if let Tag::Compound(root) = &mut tag {
+                                root.push(("PublicBukkitValues".to_owned(), value));
+                            }
+                            region.chunks.set_preserved_block_entity(at, tag);
+                        }
+                    } else if let Some(uid) = region.entities.snapshot_chunk(chunk).and_then(|e| {
+                        e.rows().first().map(|row| row.public.uid)
+                    }) && let Tag::Compound(fields) = value
+                    {
+                        region.entities.persistent_data_mut().insert(uid, fields);
+                    }
+                }
+            }
+            43 => {
+                // 边界缩过来又放开，区块里的机器停住再走。
+                // The border closes in and opens again, pausing the machines in these chunks.
+                let size = rng.pick(&[20, 90, 59_999_968]);
+                self.command(&format!("worldborder set {size}"));
+            }
+            44 => self.check_settled(),
             _ => self.command(&format!(
                 "setblock {x} {y} {z} command_block{{Command:\"say {count}\",auto:1b}}"
             )),
         }
-        let wait = rng.pick(&[0, 0, 1, 1, 3, 12]);
-        self.ticks(wait);
     }
 }
 
 /// 一个种子跑几轮「随机操作、停服、比对、重开」。
-fn run(seed: u64, drive: (usize, usize), missed: u16, trusting: bool) -> UnloadCounters {
-    let tmp = D6TempDir::new(&format!("unload-{seed}-{missed}-{trusting}"));
+fn run(
+    seed: u64,
+    dim: DimId,
+    drive: (usize, usize),
+    missed: u16,
+    trusting: bool,
+) -> UnloadCounters {
+    let tmp = D6TempDir::new(&format!("unload-{dim}-{seed}-{missed}-{trusting}"));
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut world = World::new(&tmp.0, drive, missed, trusting);
-    for _ in 0..4 {
+    let mut world = World::new(&tmp.0, dim, drive, missed, trusting);
+    // 平常两轮，专门跑一段种子时四轮。 / Two rounds usually, four when running a range of seeds.
+    let rounds = if std::env::var_os("UNLOAD_SEEDS").is_some() {
+        4
+    } else {
+        2
+    };
+    for _ in 0..rounds {
         for _ in 0..90 {
             world.step(&mut rng);
         }
         // 静一阵：该存的都存下，再卸载、停服时大多不用写。
         // A quiet spell: what is due gets saved, so most of what follows needs no write.
-        world.disturb_writes(false, true);
-        world.disturb_writes(false, false);
+        world.disturb_writes(0, false);
         world.save(SaveCommand::SaveOn);
+        world.command("worldborder set 59999968");
         world.ticks(230);
+        world.check_settled();
+        world.command("gamerule random_tick_speed 0");
+        for (x, z) in CHUNKS {
+            world.force(ChunkPos::new(x, z), false);
+        }
+        world.ticks(12);
+        for _ in 0..20 {
+            world.single_edit(&mut rng);
+        }
         world.restart();
     }
     world.unloads
@@ -334,7 +549,7 @@ fn run(seed: u64, drive: (usize, usize), missed: u16, trusting: bool) -> UnloadC
 fn unchanged_chunks_are_not_written_again() {
     for drive in [(0, 0), (2, 2)] {
         let tmp = D6TempDir::new(&format!("unchanged-{}", drive.0));
-        let mut world = World::new(&tmp.0, drive, 0, false);
+        let mut world = World::new(&tmp.0, DimId::Overworld, drive, 0, false);
         world.command("gamerule random_tick_speed 0");
         let chunks = [(0, 0), (8, 0), (5, 0)].map(|(x, z)| ChunkPos::new(x, z));
         for pos in chunks {
@@ -386,8 +601,9 @@ fn unchanged_chunks_are_not_written_again() {
     }
 }
 
-/// 三种驱动各跑一个种子；`UNLOAD_SEEDS=起-止` 跑一段种子，改这里的代码时用。
-/// One seed per drive; `UNLOAD_SEEDS=from-to` runs a range, for work on this code.
+/// 三种驱动各跑一个种子，一个维度一种；`UNLOAD_SEEDS=起-止` 跑一段种子，改这里的代码时用。
+/// One seed per drive, each in another dimension; `UNLOAD_SEEDS=from-to` runs a range of seeds
+/// in every dimension, for work on this code.
 #[test]
 fn random_edits_survive_unloads_and_restarts() {
     let range = std::env::var("UNLOAD_SEEDS").ok().and_then(|range| {
@@ -398,7 +614,9 @@ fn random_edits_survive_unloads_and_restarts() {
     for (index, drive) in [(0, 0), (2, 0), (2, 2)].into_iter().enumerate() {
         let (from, to) = range.unwrap_or((index as u64 + 1, index as u64 + 1));
         for seed in from..=to {
-            let unloads = run(seed, drive, 0, false);
+            let dim = DimId::ALL[(seed as usize + index * usize::from(range.is_some()) + 2) % 3];
+            println!("种子 {seed}，{dim}，{drive:?}");
+            let unloads = run(seed, dim, drive, 0, false);
             assert!(unloads.whole > 0, "{unloads:?}");
             skipped += unloads.nothing + unloads.entities;
         }
@@ -417,7 +635,8 @@ fn every_kind_of_mark_matters() {
     let caught = |missed: u16, trusting: bool, known: u64| {
         let known = (!search).then_some(known);
         known.into_iter().chain(1..=40).find(|&seed| {
-            let result = std::panic::catch_unwind(|| run(seed, (0, 0), missed, trusting));
+            let result =
+                std::panic::catch_unwind(|| run(seed, DimId::Overworld, (0, 0), missed, trusting));
             result.is_err_and(|panic| {
                 let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
                 assert!(
@@ -430,14 +649,14 @@ fn every_kind_of_mark_matters() {
     };
     std::thread::scope(|scope| {
         for (name, missed, trusting, known) in [
-            ("方块和光照", miss::BLOCKS, false, 6),
-            ("上层内容", miss::CONTENT | miss::TOUCHED, false, 2),
-            ("自然生长", miss::GROWTH | miss::TOUCHED, false, 22),
-            ("计划刻", miss::BLOCK_TICKS, false, 16),
+            ("方块和光照", miss::BLOCKS, false, 1),
+            ("上层内容", miss::CONTENT | miss::TOUCHED, false, 1),
+            ("自然生长", miss::GROWTH | miss::TOUCHED, false, 3),
+            ("计划刻", miss::BLOCK_TICKS, false, 1),
             ("方块实体", miss::BLOCK_ENTITIES, false, 1),
             ("兴趣点", miss::POI, false, 1),
-            ("实体", miss::ENTITIES, false, 1),
-            ("写失败和在途的写", 0, true, 4),
+            ("实体", miss::ENTITIES, false, 2),
+            ("写失败和在途的写", 0, true, 1),
         ] {
             let caught = &caught;
             scope.spawn(move || {

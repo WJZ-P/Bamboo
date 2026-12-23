@@ -350,7 +350,8 @@ fn typical_day() {
     // with what memory held.
     server.world.master.host.record_reclaimed(false);
     server.shut_down();
-    let (compared, unloads) = super::unload_save_tests::compare_with_disk(&mut server);
+    let (compared, unloads) =
+        super::unload_save_tests::compare_with_disk(&mut server, mc_bamboo_core::DimId::Overworld);
     eprintln!("shutdown {unloads:?}, {compared} chunks match the disk");
     let _ = std::fs::remove_dir_all(&copy);
 }
