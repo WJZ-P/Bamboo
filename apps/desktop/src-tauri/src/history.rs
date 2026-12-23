@@ -107,6 +107,24 @@ impl Cell {
         counts: [0; COLUMNS],
     };
 
+    /// 接着写一格写过的，它大约是这么多秒并成的。平均数按秒数算，最值原样留着。
+    /// Carry on with a slot written before, made of about this many seconds: means weigh that
+    /// much, extremes stay as they are.
+    fn resumed(row: &Row, seconds: u32) -> Self {
+        let mut cell = Self::NEW;
+        for (column, (&value, rule)) in row.iter().zip(&OF_SECONDS).enumerate() {
+            if value.is_nan() {
+                continue;
+            }
+            cell.counts[column] = seconds;
+            cell.values[column] = match rule {
+                Mean => f64::from(value) * f64::from(seconds),
+                Least | Most => f64::from(value),
+            };
+        }
+        cell
+    }
+
     fn add(&mut self, row: &Row, rules: &[Merge; COLUMNS]) {
         for (column, (&value, rule)) in row.iter().zip(rules).enumerate() {
             if value.is_nan() {
@@ -250,7 +268,14 @@ impl Recorder {
             let key = at / ring.step;
             if book.open[index].is_none_or(|(open, _)| open != key) {
                 book.close(index);
-                book.open[index] = Some((key, Cell::NEW));
+                // 停下马上又开、钟往回调了一点：这一格写过了，接着攒，之前的尖峰才还在。
+                // Started again within the slot, or the clock was set back a little: go on with
+                // what is written, or the peak before the restart would be lost.
+                let before = book.slots(index, key..key + 1).pop();
+                let cell = before.map_or(Cell::NEW, |(_, row)| {
+                    Cell::resumed(&row, (at % ring.step).max(1))
+                });
+                book.open[index] = Some((key, cell));
             }
             if let Some((_, cell)) = &mut book.open[index] {
                 cell.add(&row, &OF_SECONDS);

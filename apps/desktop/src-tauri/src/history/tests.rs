@@ -163,6 +163,52 @@ fn gaps_stay_empty_and_restarts_carry_on() {
     assert_eq!(last, Some(&19.0));
 }
 
+/// 卡得厉害马上重启，新一次开服落在同一格里：重启前的尖峰还在，平均数两段都算，再停一次、钟往回
+/// 调也一样。
+///
+/// Restarted at once because of heavy lag, within the same slot: the peak before it stays, the
+/// means cover both parts, and another stop or a clock set back changes nothing.
+#[test]
+fn a_restart_within_a_slot_keeps_what_came_before() {
+    let directory = tempfile();
+    let first = recorder(directory.path());
+    let laggy = |at| match at {
+        44 => second(2.0, 900.0),
+        _ => second(10.0, 10.0),
+    };
+    run(&first, 0..45, laggy);
+    first.rest();
+    let check = |recorder: &Recorder| {
+        for range in [HistoryRange::Day, HistoryRange::Week] {
+            let history = recorder.read(range, 2_000, at(119));
+            let peaks = history.mspt_peak.iter().flatten();
+            assert_eq!(peaks.fold(0.0, |a, b| f64::max(a, *b)), 900.0, "{range:?}");
+            let slowest = history.tps_min.iter().flatten();
+            assert_eq!(slowest.fold(99.0, |a, b| f64::min(a, *b)), 2.0, "{range:?}");
+        }
+        // 45 秒约 9.8、13 秒 20，按长短并。 / 45 seconds at about 9.8 and 13 at 20, by length.
+        let row = recorder.lock().slots(1, minute(0)..minute(0) + 1)[0].1;
+        assert!((11.8..12.4).contains(&row[0]), "{row:?}");
+        assert_eq!(row[5], 3.0);
+    };
+    run(&first, 47..60, |_| second(20.0, 10.0));
+    check(&first);
+    first.rest();
+    check(&first);
+    drop(first);
+
+    // 整个面板也重开了，钟又往回调了半分钟。 / The panel restarted too and the clock went back.
+    let again = recorder(directory.path());
+    again.push(at(59), &second(12.0, 10.0));
+    again.rest();
+    run(&again, 60..120, |_| second(20.0, 10.0));
+    check(&again);
+}
+
+fn minute(seconds: u64) -> u32 {
+    (at(seconds) / 1_000) as u32 / MINUTES.step
+}
+
 /// 最近 10 分钟按秒看；刚重启、每秒的数据没有了，用文件里 10 秒一格的顶上。
 /// The last ten minutes by the second; after a restart the file's ten-second slots stand in.
 #[test]
