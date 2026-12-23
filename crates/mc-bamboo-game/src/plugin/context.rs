@@ -2121,7 +2121,7 @@ impl Context for Call<'_, '_> {
     fn find_block(&self, name: &str) -> Result<Handle, Status> {
         mc_bamboo_data::block_by_name(name)
             .map(|b| u64::from(b.default_state))
-            .ok_or(Status::NOT_FOUND)
+            .ok_or_else(|| fail!(NOT_FOUND, "there is no block {name}"))
     }
     fn block_name(&self, state: Handle) -> Result<&str, Status> {
         let id = u32::try_from(state)

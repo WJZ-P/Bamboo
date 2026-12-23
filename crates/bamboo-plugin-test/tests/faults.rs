@@ -28,7 +28,7 @@ impl Plugin for Clumsy {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for name in [
             "json", "part", "state", "lookup", "field", "own", "handled", "kind", "text", "deep",
-            "console",
+            "console", "earlier",
         ] {
             reg.command(name, 0, name.len() as u64)?;
         }
@@ -77,14 +77,14 @@ impl Plugin for Clumsy {
                 let long = PersistentKey::<String>::new("long");
                 let target = DataTarget::player(player);
                 long.set(api, target, &"x".repeat(4000))?;
-                let failed = api.find_block("minecraft:nothing");
+                let failed = api.parse_state("minecraft:nothing");
                 long.get(api, target)?;
                 failed.map(drop)
             }
             "console" => api.player(0).map(drop),
             "own" => Err(Status::REFUSED),
             _ => {
-                let _ = api.find_block("minecraft:nothing");
+                let _ = api.parse_state("minecraft:nothing");
                 Ok(())
             }
         }
@@ -136,7 +136,10 @@ fn a_failed_callback_names_the_call_and_the_reason() {
                 "deep",
                 Some("persistent_set returned INVALID: saved.in.in.in"),
             ),
-            ("earlier", Some("find_block returned ")),
+            (
+                "earlier",
+                Some("parse_state returned NOT_FOUND: there is no block"),
+            ),
             (
                 "console",
                 Some("player_info returned NOT_OWNED: handle 0 is no player; commands from the"),
