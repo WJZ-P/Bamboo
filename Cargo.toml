@@ -78,6 +78,13 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"] }
 
+# 世界生成几乎全是浮点计算，不优化要慢一个数量级，测试的时间大半花在等地形上。
+# 断言和溢出检查照旧开着。
+# World generation is almost all floating point and an order of magnitude slower unoptimized;
+# tests spent most of their time waiting for terrain. Assertions and overflow checks stay on.
+[profile.dev.package.mc-bamboo-worldgen]
+opt-level = 2
+
 [profile.dist]
 inherits = "release"
 lto = "thin"
