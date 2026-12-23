@@ -26,6 +26,7 @@ use mc_bamboo_server::{
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+use uuid::Uuid;
 
 use crate::{
     backend::Backend,
@@ -144,6 +145,16 @@ impl Watchers {
 pub struct PlayersFrame {
     rev: u64,
     players: Vec<PlayerInfo>,
+}
+
+impl PlayersFrame {
+    /// 在世界里的人的 UUID 和名字。 / UUID and name of everyone in the world.
+    pub fn names(&self) -> Vec<(Uuid, String)> {
+        let players = self.players.iter();
+        players
+            .filter_map(|player| Some((player.uuid.parse().ok()?, player.name.clone())))
+            .collect()
+    }
 }
 
 impl Default for PlayersFrame {

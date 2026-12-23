@@ -16,6 +16,7 @@ mod console;
 pub mod dev_restart;
 mod event;
 mod journal;
+pub mod known_players;
 mod lag;
 mod lists;
 #[cfg(feature = "oracle-samples")]

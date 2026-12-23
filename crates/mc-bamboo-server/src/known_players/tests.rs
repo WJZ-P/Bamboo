@@ -1,0 +1,291 @@
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
+
+use serde_json::json;
+
+use super::*;
+use crate::timeline::{Event, LeaveReason};
+
+struct Server {
+    temp: tempfile::TempDir,
+    rosters: Value,
+    online: Vec<(Uuid, String)>,
+    timeline: Option<Timeline>,
+}
+
+impl Server {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["data", "stats", "advancements"] {
+            fs::create_dir_all(temp.path().join("world/players").join(name)).unwrap();
+        }
+        Self {
+            temp,
+            rosters: json!({}),
+            online: Vec::new(),
+            timeline: None,
+        }
+    }
+
+    fn sources<T>(&self, look: impl FnOnce(Sources<'_>) -> T) -> T {
+        look(Sources {
+            server_dir: self.temp.path(),
+            world_dir: &self.temp.path().join("world"),
+            rosters: &self.rosters,
+            online: &self.online,
+            timeline: self.timeline.as_ref(),
+        })
+    }
+
+    fn page(&self, query: &str, cursor: Option<&str>, limit: usize) -> KnownPage {
+        self.sources(|sources| sources.page(query, cursor, limit).unwrap())
+    }
+
+    fn detail(&self, uuid: Uuid) -> PlayerDetail {
+        self.sources(|sources| sources.detail(uuid).unwrap().unwrap())
+    }
+
+    fn file(&self, kind: &str, name: &str, bytes: &[u8], age: u64) -> PathBuf {
+        let path = self.temp.path().join("world/players").join(kind).join(name);
+        fs::write(&path, bytes).unwrap();
+        let time = SystemTime::now() - Duration::from_secs(age);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        path
+    }
+
+    /// 目录里每个文件的内容和时间。 / Every file with its content and time.
+    fn everything(&self) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.temp.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let time = fs::metadata(&path).unwrap().modified().unwrap();
+                    files.insert(path.clone(), (fs::read(&path).unwrap(), time));
+                }
+            }
+        }
+        files
+    }
+}
+
+fn id(number: u128) -> Uuid {
+    Uuid::from_u128(number)
+}
+
+fn names(page: &KnownPage) -> Vec<&str> {
+    page.players.iter().map(|player| &*player.name).collect()
+}
+
+fn save() -> Vec<u8> {
+    let data = PlayerData {
+        position: [1.5, 64.0, -2.5],
+        dimension: "minecraft:the_nether".to_owned(),
+        respawn: Some(mc_bamboo_storage::player_data::RespawnConfig {
+            dimension: "minecraft:overworld".to_owned(),
+            pos: [7, 70, 8],
+            yaw: 0.0,
+            pitch: 0.0,
+            forced: false,
+        }),
+        ..PlayerData::default()
+    };
+    data.to_gzip().unwrap()
+}
+
+#[test]
+fn everyone_with_a_save_is_listed_latest_first_and_pages_fit_together() {
+    let mut server = Server::new();
+    assert_eq!(server.page("", None, 50).total, 0);
+    let mut cache = Vec::new();
+    for number in 1..=9 {
+        // 9 走得最早。 / 9 left first.
+        server.file(
+            "data",
+            &format!("{}.dat", id(number)),
+            b"x",
+            number as u64 * 100,
+        );
+        cache.push(json!({ "uuid": id(number).to_string(), "name": format!("Player{number}") }));
+    }
+    // 不算人的、只剩旧份的、重名的两个文件。
+    // Not a player, only an old copy left, and two files of one player.
+    server.file(
+        "data",
+        &format!("{}_corrupted_2026-01-01.dat", id(1)),
+        b"x",
+        0,
+    );
+    server.file("data", "ABCDEF00-0000-0000-0000-000000000001.dat", b"x", 0);
+    server.file("data", "notes.dat", b"x", 0);
+    server.file("data", &format!("{}.dat_old", id(1)), b"x", 5000);
+    server.file("data", &format!("{}.dat_old", id(10)), b"x", 5000);
+    fs::write(
+        server.temp.path().join(USER_CACHE_FILE),
+        serde_json::to_vec(&cache).unwrap(),
+    )
+    .unwrap();
+    server.online = vec![
+        (id(5), "Player5".to_owned()),
+        (id(42), "Newcomer".to_owned()),
+    ];
+    server.rosters = json!({
+        "operators": [{ "id": id(2).to_string(), "name": "Player2", "level": 3 }],
+        "whitelist": [{ "id": id(3).to_string(), "name": "Player3" }, { "id": id(77).to_string(), "name": "Never" }],
+        "bans": [{ "id": id(10).to_string(), "name": "Bad", "reason": "x", "expiresAtMs": null, "source": "Server" }],
+    });
+
+    let all = server.page("", None, 50);
+    assert_eq!((all.total, &all.next), (11, &None));
+    assert_eq!(
+        names(&all),
+        [
+            "Player5", "Newcomer", "Player1", "Player2", "Player3", "Player4", "Player6",
+            "Player7", "Player8", "Player9", "Bad"
+        ]
+    );
+    let [five, _, one, two, three, .., bad] = &all.players[..] else {
+        panic!()
+    };
+    assert!(five.online && !one.online && five.last_seen_ms > one.last_seen_ms);
+    assert_eq!((one.op_level, two.op_level), (0, 3));
+    assert!(three.whitelisted && !two.whitelisted && bad.banned && !three.banned);
+
+    let mut cursor = None;
+    let mut paged = Vec::new();
+    loop {
+        let page = server.page("", cursor.as_deref(), 3);
+        assert_eq!(page.total, 11);
+        paged.extend(page.players.iter().map(|player| player.uuid));
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(
+        paged
+            .iter()
+            .eq(all.players.iter().map(|player| &player.uuid))
+    );
+    let found = server.page(" pLAYER1 ", None, 50);
+    assert_eq!((names(&found), found.total), (vec!["Player1"], 1));
+    assert_eq!(server.page(&id(4).to_string(), None, 50).total, 1);
+    assert_eq!(server.page("", Some("乱写的"), 0).players.len(), 1);
+}
+
+#[test]
+fn a_detail_reads_the_files_and_damaged_ones_are_left_alone() {
+    let mut server = Server::new();
+    let (good, bad) = (id(1), id(2));
+    server.file("data", &format!("{good}.dat"), &save(), 60);
+    server.file(
+        "stats",
+        &format!("{good}.json"),
+        br#"{"stats":{"minecraft:custom":{"minecraft:play_time":1200,"minecraft:deaths":3,"minecraft:mob_kills":4}},"DataVersion":1}"#,
+        60,
+    );
+    server.file(
+        "advancements",
+        &format!("{good}.json"),
+        br#"{"minecraft:story/root":{"criteria":{},"done":true},
+            "minecraft:story/mine_stone":{"criteria":{},"done":false},
+            "minecraft:recipes/misc/coal":{"criteria":{},"done":true},
+            "pack:own":{"criteria":{},"done":true},"DataVersion":1}"#,
+        60,
+    );
+    server.file("data", &format!("{bad}.dat"), b"not gzip", 30);
+    server.file("stats", &format!("{bad}.json"), b"{\"stats\":", 30);
+    server.file("advancements", &format!("{bad}.json"), b"\xff\xfe", 30);
+    server.rosters = json!({ "bans": [
+        { "id": bad.to_string(), "name": "Bad", "reason": "grief", "expiresAtMs": 5, "source": "Server" },
+    ] });
+    let before = server.everything();
+
+    let detail = server.detail(good);
+    assert_eq!((detail.played_ms, detail.deaths), (60_000, 3));
+    assert_eq!((detail.mob_kills, detail.player_kills), (4, 0));
+    let advancements = detail.advancements.unwrap();
+    assert_eq!(advancements.done, 1);
+    assert!((100..300).contains(&advancements.total), "{advancements:?}");
+    let last = detail.last_place.unwrap();
+    assert_eq!(
+        (&*last.dim, last.x, last.z),
+        ("minecraft:the_nether", 1.5, -2.5)
+    );
+    assert_eq!(detail.respawn.unwrap().x, 7.0);
+    assert_eq!(detail.ban, None);
+
+    let empty = server.detail(bad);
+    assert_eq!((empty.played_ms, empty.advancements), (0, None));
+    assert_eq!((empty.last_place, empty.respawn), (None, None));
+    assert_eq!(
+        empty.ban,
+        Some(json!({ "reason": "grief", "expiresAtMs": 5, "source": "Server" }))
+    );
+    // 主文件坏了还有上一份。 / The previous copy stands in for a damaged file.
+    let old = server.file("data", &format!("{bad}.dat_old"), &save(), 90);
+    assert!(server.detail(bad).last_place.is_some());
+    fs::remove_file(old).unwrap();
+    assert!(
+        server
+            .sources(|sources| sources.detail(id(9)).unwrap())
+            .is_none()
+    );
+    assert_eq!(server.everything(), before, "什么都没写、没改名");
+}
+
+#[test]
+fn the_timeline_tells_first_visits_names_and_what_happened() {
+    let mut server = Server::new();
+    let (uuid, other) = (id(1), id(2));
+    let timeline = Timeline::open(server.temp.path());
+    let joined = |uuid: Uuid, name: &str, first| Event::Joined {
+        uuid: uuid.to_string(),
+        name: name.to_owned(),
+        first,
+    };
+    timeline.record(&joined(uuid, "Old", true));
+    for _ in 0..12 {
+        timeline.record(&joined(other, "Other", false));
+    }
+    timeline.record(&joined(uuid, "Renamed", false));
+    timeline.record(&Event::Left {
+        uuid: uuid.to_string(),
+        name: "Renamed".to_owned(),
+        stayed_ms: 1,
+        reason: LeaveReason::Quit,
+        detail: None,
+    });
+    server.file("data", &format!("{uuid}.dat"), b"x", 0);
+    let written = 5000;
+    server.file("data", &format!("{other}.dat"), b"x", written);
+    server.timeline = Some(timeline);
+
+    let detail = server.detail(uuid);
+    let kinds: Vec<_> = detail.recent.iter().map(|event| &event["kind"]).collect();
+    assert_eq!(kinds, ["left", "joined", "joined"]);
+    assert_eq!(detail.player.name, "Renamed");
+    assert_eq!(
+        detail.player.first_seen_ms,
+        detail.recent[2]["atMs"].as_i64()
+    );
+    assert_eq!(
+        detail.player.last_seen_ms,
+        detail.recent[0]["atMs"].as_i64()
+    );
+    let detail = server.detail(other);
+    assert_eq!(
+        (detail.recent.len(), detail.player.first_seen_ms),
+        (RECENT, None)
+    );
+    // 没有好好离开过，用存档的时刻。 / No clean exit, so the time of the save counts.
+    let age = crate::timeline::now_ms() as i64 - detail.player.last_seen_ms.unwrap();
+    assert!((4_990_000..5_060_000).contains(&age), "{age}");
+}
