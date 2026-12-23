@@ -34,7 +34,7 @@ pub(crate) struct Profile {
 struct Seat {
     id: PlayerId,
     uuid: Uuid,
-    /// `HIDE_*`，改它用 [`Roster::update`]。 / `HIDE_*`; change it with [`Roster::update`].
+    /// `HIDE_*`，隐身接上之前总是 0。 / `HIDE_*`, always 0 until hiding is wired up.
     hidden: u32,
     profile: Arc<Profile>,
 }
