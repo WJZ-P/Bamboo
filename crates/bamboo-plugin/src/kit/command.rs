@@ -354,7 +354,10 @@ impl<A: 'static> Cmd<A> {
 impl Cmd<()> {
     /// 变成命令组，只写组名时显示自动生成的帮助。
     /// Makes this a group; on its own it shows a help page made from its parts.
-    #[allow(clippy::should_implement_trait, reason = "a subcommand, not a subtraction")]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "a subcommand, not a subtraction"
+    )]
     pub fn sub<P: 'static>(self, command: impl IntoCommand<P>) -> Command<P> {
         Command {
             head: self.head,
@@ -374,7 +377,10 @@ struct Entry {
 impl<P: 'static> Command<P> {
     /// 再挂一个子命令。命令本身也可以有处理函数。
     /// Adds a subcommand. The command itself may have a handler too.
-    #[allow(clippy::should_implement_trait, reason = "a subcommand, not a subtraction")]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "a subcommand, not a subtraction"
+    )]
     pub fn sub(mut self, command: impl IntoCommand<P>) -> Self {
         self.subs.push(command.into_command());
         self
