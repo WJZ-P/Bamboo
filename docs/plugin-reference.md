@@ -550,7 +550,8 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `item_from_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：这一格没有容器。`NOT_OWNED`：对象不在本岛 |
 | `item_to_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | 同上。`REFUSED`：这一格放不下这种物品 |
 | `commit_slots` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：那里没有容器。`REFUSED`：不支持的容器、战利品还没生成，或放不下。被别人改过不是错误，返回那一格的编号 |
-| `persistent_get` `persistent_remove` `persistent_has` `persistent_keys` `persistent_set` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没有这个键，或对象没有数据。`NOT_OWNED`：对象不在本岛 |
+| `persistent_get` `persistent_remove` `persistent_has` `persistent_keys` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没有这个键，或对象没有数据。`NOT_OWNED`：对象不在本岛 |
+| `persistent_set` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | 同上。`REFUSED`：这个对象上插件存的数据满了 |
 
 #### 事件里能改的内容
 

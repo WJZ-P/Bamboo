@@ -1,6 +1,8 @@
 //! 回调出错时，日志写明是哪个宿主函数、为什么。
 //! When a callback fails, the log names the host function and the reason.
-use bamboo_plugin::{Api, Plugin, Registrar, Status, abi};
+use bamboo_plugin::{
+    Api, Compound, DataTarget, PersistentKey, Plugin, Registrar, Status, Tag, abi,
+};
 use bamboo_plugin_test::{Mode, World};
 use std::{io, sync::Mutex};
 
@@ -18,10 +20,15 @@ impl io::Write for Capture {
     }
 }
 
+const LIST: PersistentKey<Vec<Tag>> = PersistentKey::new("saved");
+const SAVED: PersistentKey<Compound> = PersistentKey::new("saved");
+
 struct Clumsy(Api);
 impl Plugin for Clumsy {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for name in ["json", "part", "state", "lookup", "field", "own", "handled"] {
+        for name in [
+            "json", "part", "state", "lookup", "field", "own", "handled", "kind", "text", "deep",
+        ] {
             reg.command(name, 0, name.len() as u64)?;
         }
         Ok(Self(reg.api()))
@@ -44,6 +51,25 @@ impl Plugin for Clumsy {
                     saturation: 0.,
                 },
             ),
+            "kind" => {
+                let target = DataTarget::player(player);
+                LIST.set(api, target, &vec![Tag::Int(1)])?;
+                PersistentKey::<i32>::new("saved")
+                    .get(api, target)
+                    .map(drop)
+            }
+            "text" => {
+                let effect = |id: String| Tag::Compound(vec![("id".into(), Tag::String(id))]);
+                let effects = ["a".into(), "b".into(), "x".repeat(70_000)].map(effect);
+                let saved = vec![("effects".into(), Tag::List(effects.into()))];
+                SAVED.set(api, DataTarget::player(player), &saved)
+            }
+            "deep" => {
+                let deep = (0..450).fold(Vec::new(), |inner, _| {
+                    vec![("in".to_owned(), Tag::Compound(inner))]
+                });
+                SAVED.set(api, DataTarget::player(player), &deep)
+            }
             "own" => Err(Status::REFUSED),
             _ => {
                 let _ = api.find_block("minecraft:nothing");
@@ -85,6 +111,18 @@ fn a_failed_callback_names_the_call_and_the_reason() {
             (
                 "own",
                 Some("last_failed_call=\"none, the plugin returned this error itself\""),
+            ),
+            (
+                "kind",
+                Some("persistent_get returned INVALID: saved is of the kind list, not int"),
+            ),
+            (
+                "text",
+                Some("saved.effects[2].id cannot be stored: a string or a key takes at most"),
+            ),
+            (
+                "deep",
+                Some("persistent_set returned INVALID: saved.in.in.in"),
             ),
             ("handled", None),
         ] {

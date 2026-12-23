@@ -1060,7 +1060,15 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 ### 持久数据
 
-`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i32`、`i64`、`f64`、`String`、`Vec<u8>` 和 `Compound`；复合可以嵌套，子值同样检查类型。读现有键要求 NBT 类型完全一致，类型错误返回 `INVALID`，缺键返回 `Ok(None)`。`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
+`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i16`、`i32`、`i64`、`f32`、`f64`、`String`、`Vec<u8>`、`Vec<i32>`、`Vec<i64>`、`Vec<Tag>`（列表）和 `Compound`。列表和复合里面可以放官方的任何一种标签，包括空列表和元素种类混着的列表，嵌套最多 448 层。读写要求最外面一层的 NBT 种类和声明的完全一致，不一致返回 `INVALID`，缺键返回 `Ok(None)`。存不成时日志说出是哪一项：
+
+```text
+ERROR plugin::demo: saved.effects[2].id cannot be stored: a string or a key takes at most 65535 bytes
+WARN  … last_failed_call="persistent_set returned INVALID: saved.effects[2].id is bad NBT, after 97 bytes: …"
+WARN  … last_failed_call="persistent_get returned INVALID: kills is of the kind list, not int"
+```
+
+`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
 
 | 目标 | 存档位置 |
 | --- | --- |

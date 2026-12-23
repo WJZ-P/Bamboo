@@ -92,21 +92,123 @@ unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     }
     Ok(unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len) })
 }
-fn decode(bytes: &[u8]) -> Result<Tag> {
+/// 解一个值，出错时说出是 `what` 里的哪一项。 / Decodes a value, naming the part of `what` that is wrong.
+fn decode(what: &str, bytes: &[u8]) -> Result<Tag> {
     let mut reader = Reader::new(
         bytes,
         Accounter::with_depth(DEFAULT_QUOTA, fields::VALUE_DEPTH),
     );
-    let tag = (reader.tag())
-        .map_err(|e| crate::fail!(INVALID, "bad NBT after {} bytes: {e}", reader.read()))?;
+    let tag = reader.tag().map_err(|e| {
+        let at = trouble(bytes, fields::VALUE_DEPTH).unwrap_or_default();
+        crate::fail!(
+            INVALID,
+            "{what}{at:.200} is bad NBT, after {} bytes: {e}",
+            reader.read()
+        )
+    })?;
     if reader.read() != bytes.len() {
         return Err(crate::fail!(
             INVALID,
-            "{} bytes left over after the NBT value",
+            "{} bytes left over after the NBT value of {what}",
             bytes.len() - reader.read()
         ));
     }
     Ok(tag)
+}
+/// 读不成的 NBT 坏在哪一项，例如 `.effects[2].id`；坏的是整个值时是空的，没找着时是 `None`。只在
+/// 已经读失败之后走一遍，正常的值不花这份工夫。
+///
+/// Where unreadable NBT breaks, such as `.effects[2].id`: empty for the value itself and `None`
+/// when nothing is found. Runs only after a read failed, so good values never pay for it.
+fn trouble(mut bytes: &[u8], depth: u32) -> Option<String> {
+    enum Level {
+        List { kind: u8, next: i32, len: i32 },
+        Compound,
+    }
+    fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+        let (now, rest) = bytes.split_at_checked(len)?;
+        *bytes = rest;
+        Some(now)
+    }
+    fn length(bytes: &mut &[u8]) -> Option<i32> {
+        Some(i32::from_be_bytes(take(bytes, 4)?.try_into().ok()?)).filter(|len| *len >= 0)
+    }
+    fn text(bytes: &mut &[u8]) -> Option<String> {
+        let len = u16::from_be_bytes(take(bytes, 2)?.try_into().ok()?);
+        let text = take(bytes, len.into())?;
+        // 只拿来给人看，不合规矩的字节换个样子就行。
+        // Only shown to people, so odd bytes may be replaced.
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+    /// 读一个值；列表和复合只读开头，返回要接着读的那一层。
+    /// Reads one value, or only the start of a list or compound, which it returns.
+    fn value(bytes: &mut &[u8], kind: u8) -> Option<Option<Level>> {
+        let size = match kind {
+            1 => 1,
+            2 => 2,
+            3 | 5 => 4,
+            4 | 6 => 8,
+            7 => length(bytes)? as usize,
+            8 => return text(bytes).map(|_| None),
+            9 => {
+                let kind = take(bytes, 1)?[0];
+                let len = length(bytes)?;
+                let level = Level::List { kind, next: 0, len };
+                return (kind <= 12 && (kind != 0 || len == 0)).then_some(Some(level));
+            }
+            10 => return Some(Some(Level::Compound)),
+            11 => length(bytes)? as usize * 4,
+            12 => length(bytes)? as usize * 8,
+            _ => return None,
+        };
+        take(bytes, size).map(|_| None)
+    }
+    let mut levels: Vec<(Level, usize)> = Vec::new();
+    let mut path = String::new();
+    let mut kind = take(&mut bytes, 1).map_or(0, |kind| kind[0]);
+    loop {
+        match value(&mut bytes, kind) {
+            Some(Some(level)) => levels.push((level, path.len())),
+            Some(None) => {}
+            None => return Some(path),
+        }
+        if levels.len() > depth as usize {
+            return Some(path);
+        }
+        // 往下一项走，这一层完了就退回上一层。 / On to the next item, leaving finished levels.
+        loop {
+            let (level, start) = levels.last_mut()?;
+            path.truncate(*start);
+            match level {
+                Level::List { next, len, .. } if next == len => {}
+                Level::List { kind: of, next, .. } => {
+                    path.push_str(&format!("[{next}]"));
+                    *next += 1;
+                    kind = *of;
+                    break;
+                }
+                Level::Compound => {
+                    let Some(of) = take(&mut bytes, 1) else {
+                        return Some(path);
+                    };
+                    if of[0] != 0 {
+                        let Some(name) = text(&mut bytes) else {
+                            return Some(path);
+                        };
+                        // 类型混着的列表每个元素外面包一层空名字。
+                        // Lists of mixed types wrap every element under an empty name.
+                        if !name.is_empty() {
+                            path.push('.');
+                            path.push_str(&name);
+                        }
+                        kind = of[0];
+                        break;
+                    }
+                }
+            }
+            levels.pop();
+        }
+    }
 }
 fn encode(tag: &Tag) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -230,7 +332,7 @@ pub(crate) unsafe extern "C" fn item_encode(item: Handle, out: *mut abi::TextBuf
 pub(crate) unsafe extern "C" fn item_decode(bytes: abi::Bytes, out: *mut Handle) -> Status {
     traced!(unsafe {
         fill(out, |_, _, items| {
-            let tag = decode(input(bytes)?)?;
+            let tag = decode("the item", input(bytes)?)?;
             let (kind, count, patch) = stack::decode_stack(&tag)
                 .map_err(|e| crate::fail!(INVALID, "the item cannot be read: {e}"))?;
             let mut item = ItemStack::new(kind, count);
@@ -273,7 +375,7 @@ fn set_component(item: &mut ItemStack, kind: i32, bytes: &[u8]) -> Result<()> {
                 .map_err(|e| crate::fail!(INVALID, "bad JSON: {e}"))?;
             mc_bamboo_nbt::json::json_to_tag(&json)
         } else {
-            decode(bytes)?
+            decode("the component", bytes)?
         };
         let mut value = components::decode_value(kind, &tag, 0)
             .map_err(|e| crate::fail!(INVALID, "the component value is not valid: {e}"))?;
@@ -396,32 +498,51 @@ fn edit(
     }
     Ok(())
 }
-fn typed(value: &Tag, kind: u8) -> Result<()> {
-    let mut todo = vec![value];
-    let mut first = true;
-    while let Some(tag) = todo.pop() {
-        let id = kind_of(tag);
-        if id == 0 || first && id != kind {
-            return Err(Status::INVALID);
-        }
-        if let Tag::Compound(fields) = tag {
-            todo.extend(fields.iter().map(|p| &p.1));
-        }
-        first = false;
+/// 最外面一层必须正好是要的种类，里面放什么都行。
+/// The value itself must be exactly the kind asked for; anything may be inside.
+fn typed(name: &str, value: &Tag, kind: u8) -> Result<()> {
+    let called = |kind: u8| KINDS.get(usize::from(kind).wrapping_sub(1)).copied();
+    let id = kind_of(value);
+    if id == kind {
+        return Ok(());
     }
-    Ok(())
+    Err(crate::fail!(
+        INVALID,
+        "{name} is of the kind {}, not {}",
+        called(id).unwrap_or("end"),
+        called(kind).unwrap_or("any there is")
+    ))
 }
-/// 插件能存的种类的 NBT 编号，别的是 0。 / The NBT id of a kind plugins may store, 0 for others.
+/// NBT 的种类，从 1 号起。 / NBT kinds from number 1 on.
+const KINDS: [&str; 12] = [
+    "byte",
+    "short",
+    "int",
+    "long",
+    "float",
+    "double",
+    "byte array",
+    "string",
+    "list",
+    "compound",
+    "int array",
+    "long array",
+];
+/// 种类的 NBT 编号。 / The NBT id of a kind.
 fn kind_of(tag: &Tag) -> u8 {
     match tag {
         Tag::Byte(_) => 1,
+        Tag::Short(_) => 2,
         Tag::Int(_) => 3,
         Tag::Long(_) => 4,
+        Tag::Float(_) => 5,
         Tag::Double(_) => 6,
         Tag::ByteArray(_) => 7,
         Tag::String(_) => 8,
+        Tag::List(_) => 9,
         Tag::Compound(_) => 10,
-        _ => 0,
+        Tag::IntArray(_) => 11,
+        Tag::LongArray(_) => 12,
     }
 }
 pub(crate) unsafe extern "C" fn persistent_get(
@@ -431,10 +552,11 @@ pub(crate) unsafe extern "C" fn persistent_get(
     out: *mut abi::TextBuffer,
 ) -> Status {
     traced!(status(access(|frame, ctx, items| {
-        let key = Key::new(frame.plugin.id(), text(name)?)?;
+        let name = text(name)?;
+        let key = Key::new(frame.plugin.id(), name)?;
         look(ctx, items, target, &mut |fields| {
             let value = key.find(fields).ok_or(Status::NOT_FOUND)?;
-            typed(value, kind)?;
+            typed(name, value, kind)?;
             match unsafe { value_out(out, value) } {
                 Status::OK => Ok(()),
                 failed => Err(failed),
@@ -475,9 +597,10 @@ pub(crate) unsafe extern "C" fn persistent_set(
     bytes: abi::Bytes,
 ) -> Status {
     traced!(status(access(|frame, ctx, items| {
-        let key = Key::new(frame.plugin.id(), text(name)?)?;
-        let value = decode(unsafe { input(bytes) }?)?;
-        typed(&value, kind)?;
+        let name = text(name)?;
+        let key = Key::new(frame.plugin.id(), name)?;
+        let value = decode(name, unsafe { input(bytes) }?)?;
+        typed(name, &value, kind)?;
         let room = if target.kind == abi::DATA_CHUNK {
             fields::CHUNK_ROOM
         } else {
@@ -636,5 +759,78 @@ mod slot_tests {
         );
         items.item(handle).unwrap().count = 65;
         assert_eq!(items.edits(&[edit]).err(), Some(Status::INVALID));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 坏在哪一项就说哪一项，好的值一项也不说。
+    /// Names exactly the item that is broken, and nothing for a good value.
+    #[test]
+    fn broken_nbt_is_located() {
+        let id = |tag| Tag::Compound(vec![("ok".into(), Tag::Short(1)), ("id".into(), tag)]);
+        let good = Tag::Compound(vec![
+            ("gold".into(), Tag::Int(7)),
+            (
+                "effects".into(),
+                Tag::List(vec![
+                    id(Tag::String("a".into())),
+                    id(Tag::LongArray(vec![1, 2])),
+                    id(Tag::String("poison".into())),
+                ]),
+            ),
+            ("empty".into(), Tag::List(Vec::new())),
+            (
+                "mixed".into(),
+                Tag::List(vec![Tag::Byte(1), Tag::Float(2.)]),
+            ),
+        ]);
+        let bytes = encode(&good);
+        assert_eq!(decode("saved", &bytes), Ok(good));
+        assert_eq!(trouble(&bytes, 448), None);
+
+        // 把 "poison" 前面的长度改得比剩下的还长。 / Make the length of "poison" run past the end.
+        let mut wrong = bytes.clone();
+        let at = bytes.windows(6).position(|part| part == b"poison").unwrap();
+        wrong[at - 2..at].copy_from_slice(&[0xff, 0xff]);
+        assert_eq!(trouble(&wrong, 448).as_deref(), Some(".effects[2].id"));
+        // 没有这种种类。 / There is no such kind.
+        let mut wrong = bytes.clone();
+        // 种类、名字长度（2 字节）、名字、字符串长度（2 字节）。
+        // The kind, two bytes of name length, the name and two bytes of text length.
+        assert_eq!(wrong[at - 7..at - 2], [8, 0, 2, b'i', b'd']);
+        wrong[at - 7] = 99;
+        assert_eq!(trouble(&wrong, 448).as_deref(), Some(".effects[2].id"));
+    }
+
+    #[test]
+    fn a_value_nested_too_deep_and_every_cut_are_refused() {
+        let mut deep = Tag::Int(1);
+        for _ in 0..fields::VALUE_DEPTH + 1 {
+            deep = Tag::Compound(vec![("d".into(), deep)]);
+        }
+        let bytes = encode(&deep);
+        assert!(decode("saved", &bytes).is_err());
+        assert!(
+            trouble(&bytes, fields::VALUE_DEPTH)
+                .unwrap()
+                .starts_with(".d.d.d")
+        );
+        deep.release();
+
+        let value = Tag::Compound(vec![
+            (
+                "list".into(),
+                Tag::List(vec![Tag::Double(1.), Tag::Double(2.)]),
+            ),
+            ("ints".into(), Tag::IntArray(vec![1, 2, 3])),
+        ]);
+        let bytes = encode(&value);
+        for cut in 0..bytes.len() {
+            assert!(decode("saved", &bytes[..cut]).is_err(), "{cut}");
+            assert!(trouble(&bytes[..cut], 448).is_some(), "{cut}");
+        }
     }
 }
