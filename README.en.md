@@ -56,7 +56,7 @@ Bamboo sizes worker pools for your CPU. Use <code>bamboo.toml</code> to tune ent
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>Native + WASM plugins</b><br />
-The C ABI 1.4 preview has local snapshots, cancellable tasks and atomic inventory edits, with a Rust SDK and template. WASM component plugins run in a sandbox with no access to process memory, files or network; a timeout or error disables only that plugin.
+The C ABI 1.4 preview has local snapshots, cancellable tasks and atomic inventory edits, with a Rust SDK and template. WASM component plugins run in a sandbox with no access to process memory, files or network; a timeout or error only replaces that instance.
 <a href="docs/plugin-guide.md">Plugin guide</a>
 </td>
 <td width="33%" valign="top">
@@ -196,7 +196,7 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 [Browse the catalog](https://wjz-p.github.io/Bamboo/catalog.html) · [Submit a community plugin](plugins/README.md)
 
-Four native Rust plugins are available separately:
+Five native Rust plugins are available separately:
 
 | Plugin | Features | Try |
 |---|---|---|
@@ -204,8 +204,9 @@ Four native Rust plugins are available separately:
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | Save named homes, return to your last location or ask to visit a player | `/sethome mine`, `/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | Send private first-visit tips and show paginated server rules | `/welcome first`, `/rules` |
 | [Bamboo Menus](plugins/bamboo-menus/README.md) | Read-only chest menus, vanilla dialogs, right-click actions, submenus and permissions | `/menu`, `/menu shortcuts` |
+| [Wasm Host](docs/plugin-guide.md#装上宿主) | Lets the server load `.wasm` component plugins | Put `.wasm` files in `plugins/wasm_host/plugins/` |
 
-Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml). Unpack the outer artifact, copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
+They are in `optional-plugins/` of the [release packages](https://github.com/WJZ-P/Bamboo/releases). Copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
 
 [Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
 
@@ -213,16 +214,16 @@ Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/
 
 [Patrol and return](docs/plugin-api-1.3.md#导航与行为) · [World controls and visibility](docs/plugin-api-1.3.md#世界与观察者) · [Plugin services](docs/plugin-api-1.3.md#跨插件服务协议) · [Economy ledger](docs/plugin-api-1.3.md#经济账本)
 
-Native and WASM plugins can run together. The native SDK has 349 host functions and 217 events; components share 224 and 205 of them, and do not carry the 1.4 additions yet. Native plugins load directly and suit frequent callbacks. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
+Native and WASM plugins can run together. The native SDK has 349 host functions and 217 events; components share 325 and 213 of them. Native plugins load directly and suit frequent callbacks. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
 
 | | Native plugins | WASM component plugins |
 |---|---|---|
-| Interface | [C ABI 1.4 (preview)](docs/plugin-reference.md), [header](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT package `bamboo:plugin@1.3.0`, generated from the C ABI |
-| Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.3.0/plugin.wit) |
+| Interface | [C ABI 1.4 (preview)](docs/plugin-reference.md), [header](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT package `bamboo:plugin@1.4.0`, generated from the C ABI |
+| Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
-| Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |
-| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; the 125 added in 1.4 are being connected in stages | 224 plus suggestion and network reply helpers |
-| Events | 217; the 12 added in 1.4 are being connected in stages | 205, including login, server list queries, plugin messages and state changes |
+| Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap gets a new instance and only repeated ones disable that guest |
+| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; the 125 added in 1.4 are being connected in stages | 325, plus eight helpers for suggestions, network replies and the component's own data |
+| Events | 217; the 12 added in 1.4 are being connected in stages | 213, including login, server list queries, plugin messages, windows, regions and state changes |
 
 With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 

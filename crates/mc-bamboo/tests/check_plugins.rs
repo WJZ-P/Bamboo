@@ -121,6 +121,7 @@ fn skipped_plugins_fail_the_check_but_report_all_packages() {
         TARGET,
         "[dependencies]\nmissing='>=2'",
     );
+    fs::write(plugins.join("EssentialsX.jar"), "PK").unwrap();
     let output = check(&server, false);
     for expected in [
         "[ready] valid 1.0.0",
@@ -130,6 +131,10 @@ fn skipped_plugins_fail_the_check_but_report_all_packages() {
         "[skipped: Dependency] needs",
         "requires missing >=2",
         "1 ready, 4 skipped. No libraries loaded.",
+        // 给服主看的说法，和放错的文件。 / The owner's wording, and a misplaced file.
+        "[not a plugin] EssentialsX.jar",
+        "missing",
+        "插件",
     ] {
         assert!(output.contains(expected), "missing {expected:?}: {output}");
     }

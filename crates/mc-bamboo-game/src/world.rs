@@ -922,6 +922,7 @@ impl World {
         admin: crate::admin::AdminInit,
         plugins: Option<mc_bamboo_plugin::HookTable>,
     ) -> Self {
+        crate::diagnostics::native::log_last_crash();
         Self::build(config, inbox, keys, Some(admin), false, plugins)
     }
 
@@ -4616,6 +4617,11 @@ impl World {
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);
+        }
+        if let Some(session) = &self.plugins
+            && let Some(island) = self.islands.get_mut(target)
+        {
+            crate::plugin::status::remind(&mut island.region, id, &session.hooks);
         }
         self.restore_saved_pearls();
         Ok(())

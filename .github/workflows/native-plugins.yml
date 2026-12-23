@@ -14,6 +14,8 @@ on:
       - "crates/mc-bamboo-plugin-abi/**"
       - "crates/mc-bamboo-server/tests/plugin_welcome.rs"
       - "plugins/bamboo-*/**"
+      - "plugins/wasm-host/Cargo.*"
+      - "plugins/wasm-host/host/**"
       - "plugins/catalog.json"
       - "tools/package-plugins.py"
       - "tools/plugin-template/package.py"

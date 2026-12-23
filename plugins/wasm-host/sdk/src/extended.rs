@@ -656,3 +656,240 @@ pub fn currency_accounts(name: &str) -> Result<u32, Status> {
 pub fn currency_supply(name: &str) -> Result<i64, Status> {
     ok(bindings::currency_supply(name))
 }
+/// 读取语言、地址、域名或品牌，任何线程 / Read the language, address, host or brand on any thread.
+pub fn player_text(player: u64, what: u8) -> Result<String, Status> {
+    ok(bindings::player_text(player, what))
+}
+/// 列出在线玩家，任何线程 / List online players on any thread.
+pub fn online_players() -> Result<Vec<bindings::PlayerRef>, Status> {
+    ok(bindings::online_players())
+}
+/// 按名字找人，先在线再查来过的，任何线程 / Find a player by name, online first, then known ones, on any thread.
+pub fn find_player(name: &str) -> Result<bindings::PlayerRef, Status> {
+    ok(bindings::find_player(name))
+}
+/// 按 UUID 找人，任何线程 / Find a player by UUID on any thread.
+pub fn player_by_uuid(uuid: bindings::Uuid) -> Result<bindings::PlayerRef, Status> {
+    ok(bindings::player_by_uuid(uuid))
+}
+/// 查来过的人最近的名字，任何线程 / Read the last known name on any thread.
+pub fn known_name(uuid: bindings::Uuid) -> Result<String, Status> {
+    ok(bindings::known_name(uuid))
+}
+/// 切换快捷栏 / Change the selected hotbar slot.
+pub fn set_held_slot(player: u64, slot: i32) -> Result<(), Status> {
+    ok(bindings::set_held_slot(player, slot))
+}
+/// 让正死着的人重生，at 为空按官方规则找地方 / Respawn a dead player; null at uses the vanilla rules.
+pub fn respawn(player: u64, at: Option<bindings::Location>) -> Result<(), Status> {
+    ok(bindings::respawn(player, at))
+}
+/// 列出全部状态效果 / List every active effect.
+pub fn effects(target: bindings::DataTarget) -> Result<Vec<bindings::MobEffect>, Status> {
+    ok(bindings::effects(target))
+}
+/// 把玩家的几部分存成带数据版本的 NBT / Save parts of a player as versioned NBT.
+pub fn capture_player(player: u64, parts: u32) -> Result<Vec<u8>, Status> {
+    ok(bindings::capture_player(player, parts))
+}
+/// 读取床或重生锚记的点 / Read the bed or anchor spawn.
+pub fn player_spawn(player: u64) -> Result<bindings::SpawnPoint, Status> {
+    ok(bindings::player_spawn(player))
+}
+/// 设置或清除个人重生点 / Set or clear the personal spawn.
+pub fn set_player_spawn(
+    player: u64,
+    at: Option<bindings::SpawnPoint>,
+    forced: bool,
+) -> Result<(), Status> {
+    ok(bindings::set_player_spawn(player, at, forced))
+}
+/// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
+pub fn clear_title(player: u64, reset: bool) -> Result<(), Status> {
+    ok(bindings::clear_title(player, reset))
+}
+/// 发送动作栏组件 / Send an action bar component.
+pub fn action_bar_json(player: u64, text: &str) -> Result<(), Status> {
+    ok(bindings::action_bar_json(player, text))
+}
+/// 用组件写原因踢人 / Disconnect with a component reason.
+pub fn kick_json(player: u64, reason: &str) -> Result<(), Status> {
+    ok(bindings::kick_json(player, reason))
+}
+/// 给一个人看假方块 / Show blocks only one player sees.
+pub fn show_blocks(player: u64, dim: u64, cells: &[bindings::BlockWrite]) -> Result<(), Status> {
+    ok(bindings::show_blocks(player, dim, cells))
+}
+/// 造成伤害，和 /damage 同一条路 / Deal damage the way /damage does.
+pub fn damage(
+    target: bindings::DataTarget,
+    amount: f32,
+    spec: bindings::DamageSpec,
+) -> Result<f32, Status> {
+    ok(bindings::damage(target, amount, spec))
+}
+/// 在现有速度上加 / Add to the current motion.
+pub fn push(target: bindings::DataTarget, by: bindings::Velocity) -> Result<(), Status> {
+    ok(bindings::push(target, by))
+}
+/// 这个身位在那里站不站得下 / Whether this body fits at a location.
+pub fn is_free(body: bindings::DataTarget, at: bindings::Location) -> Result<bool, Status> {
+    ok(bindings::is_free(body, at))
+}
+/// 骑着什么 / What it is riding.
+pub fn vehicle_of(rider: bindings::DataTarget) -> Result<u64, Status> {
+    ok(bindings::vehicle_of(rider))
+}
+/// 列出乘客 / List passengers.
+pub fn passengers_of(vehicle: u64) -> Result<Vec<bindings::DataTarget>, Status> {
+    ok(bindings::passengers_of(vehicle))
+}
+/// 列出牵着的生物 / List leashed mobs.
+pub fn leashed_by(holder: bindings::DataTarget) -> Result<Vec<u64>, Status> {
+    ok(bindings::leashed_by(holder))
+}
+/// 设置冷却，0 清掉 / Set a cooldown, zero clears it.
+pub fn set_cooldown(player: u64, group: &str, ticks: i32) -> Result<(), Status> {
+    ok(bindings::set_cooldown(player, group, ticks))
+}
+/// 读取剩余冷却 / Read the remaining cooldown.
+pub fn cooldown(player: u64, group: &str) -> Result<i32, Status> {
+    ok(bindings::cooldown(player, group))
+}
+/// 按官方公式给经验点 / Give experience points by the vanilla rules.
+pub fn give_experience(player: u64, points: i32) -> Result<(), Status> {
+    ok(bindings::give_experience(player, points))
+}
+/// 磨损一格里的物品 / Wear the item in a slot.
+pub fn damage_item(player: u64, slot: i32, amount: i32) -> Result<(), Status> {
+    ok(bindings::damage_item(player, slot, amount))
+}
+/// 决定死亡以后怎么办 / Choose what happens after death.
+pub fn set_death_outcome(flags: u32) -> Result<(), Status> {
+    ok(bindings::set_death_outcome(flags))
+}
+/// 读铁砧窗口改名框的字 / Read the text typed in an anvil window.
+pub fn window_text(player: u64, window: i32) -> Result<String, Status> {
+    ok(bindings::window_text(player, window))
+}
+/// 读取维度名，任何线程 / Read a dimension key on any thread.
+pub fn dimension_key(dim: u64) -> Result<String, Status> {
+    ok(bindings::dimension_key(dim))
+}
+/// 按名字找维度，任何线程 / Find a dimension by key on any thread.
+pub fn find_dimension(key: &str) -> Result<u64, Status> {
+    ok(bindings::find_dimension(key))
+}
+/// 列出维度，任何线程 / List dimensions on any thread.
+pub fn dimensions() -> Result<Vec<u64>, Status> {
+    ok(bindings::dimensions())
+}
+/// 读取维度资料，任何线程 / Read dimension facts on any thread.
+pub fn dimension_info(dim: u64) -> Result<bindings::DimensionDetails, Status> {
+    ok(bindings::dimension_info(dim))
+}
+/// 读取游戏规则 / Read a game rule.
+pub fn game_rule(dim: u64, name: &str) -> Result<String, Status> {
+    ok(bindings::game_rule(dim, name))
+}
+/// 修改游戏规则 / Change a game rule.
+pub fn set_game_rule(dim: u64, name: &str, value: &str) -> Result<(), Status> {
+    ok(bindings::set_game_rule(dim, name, value))
+}
+/// 读取世界出生点 / Read the world spawn.
+pub fn world_spawn() -> Result<bindings::SpawnPoint, Status> {
+    ok(bindings::world_spawn())
+}
+/// 设置世界出生点 / Set the world spawn.
+pub fn set_world_spawn(at: bindings::SpawnPoint) -> Result<(), Status> {
+    ok(bindings::set_world_spawn(at))
+}
+/// 读取方块状态的固定资料，任何线程 / Read block state facts on any thread.
+pub fn block_info(state: u64) -> Result<bindings::BlockFacts, Status> {
+    ok(bindings::block_info(state))
+}
+/// 旋转或镜像方块状态，任何线程 / Rotate or mirror a block state on any thread.
+pub fn turn_state(state: u64, rotation: u8, mirror: u8) -> Result<u64, Status> {
+    ok(bindings::turn_state(state, rotation, mirror))
+}
+/// 列出一片里的方块实体 / List block entities in a box.
+pub fn block_entities_in(area: bindings::Area) -> Result<Vec<bindings::BlockPos>, Status> {
+    ok(bindings::block_entities_in(area))
+}
+/// 用一种状态填满 / Fill a box with one state.
+pub fn fill_blocks(
+    area: bindings::Area,
+    state: u64,
+    only: &[u64],
+    edit: u32,
+) -> Result<u32, Status> {
+    ok(bindings::fill_blocks(area, state, only, edit))
+}
+/// 解码官方结构文件，任何线程 / Decode a vanilla structure file on any thread.
+pub fn decode_structure(nbt: &[u8]) -> Result<u64, Status> {
+    ok(bindings::decode_structure(nbt))
+}
+/// 编码成官方结构文件，任何线程 / Encode a vanilla structure file on any thread.
+pub fn encode_structure(structure: u64) -> Result<Vec<u8>, Status> {
+    ok(bindings::encode_structure(structure))
+}
+/// 读取模板概要，任何线程 / Read a template summary on any thread.
+pub fn structure_info(structure: u64) -> Result<bindings::StructureDetails, Status> {
+    ok(bindings::structure_info(structure))
+}
+/// 释放模板，任何线程 / Free a template on any thread.
+pub fn free_structure(structure: u64) -> Result<(), Status> {
+    ok(bindings::free_structure(structure))
+}
+/// 设置群系，按 4×4×4 对齐 / Set biomes on the 4-block grid.
+pub fn set_biome(area: bindings::Area, biome: u32) -> Result<u32, Status> {
+    ok(bindings::set_biome(area, biome))
+}
+/// 列出自己的区块票 / List your chunk tickets.
+pub fn chunk_tickets() -> Result<Vec<bindings::ChunkTicket>, Status> {
+    ok(bindings::chunk_tickets())
+}
+/// 登记一片区域 / Watch a region.
+pub fn watch_region(area: bindings::Area, flags: u32, user: u64) -> Result<u64, Status> {
+    ok(bindings::watch_region(area, flags, user))
+}
+/// 撤掉区域 / Stop watching a region.
+pub fn unwatch_region(region: u64) -> Result<(), Status> {
+    ok(bindings::unwatch_region(region))
+}
+/// 新建一张地图 / Create a map.
+pub fn create_map() -> Result<i32, Status> {
+    ok(bindings::create_map())
+}
+/// 这一刻还剩多少微秒 / Microseconds left in this island's tick.
+pub fn island_time_left() -> Result<u32, Status> {
+    ok(bindings::island_time_left())
+}
+/// 读取运行状况，任何线程 / Read server health on any thread.
+pub fn server_metrics() -> Result<bindings::ServerHealth, Status> {
+    ok(bindings::server_metrics())
+}
+/// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
+pub fn share_currency(name: &str, plugin: &str) -> Result<(), Status> {
+    ok(bindings::share_currency(name, plugin))
+}
+/// 等账本落盘，只在后台任务里 / Wait for the ledger to reach disk, in background tasks only.
+pub fn sync_currency(name: &str) -> Result<(), Status> {
+    ok(bindings::sync_currency(name))
+}
+/// 同步调用别的插件 / Call another plugin synchronously.
+pub fn call_service(name: &str, version: u32, request: &str) -> Result<String, Status> {
+    ok(bindings::call_service(name, version, request))
+}
+/// 把几名玩家的岛合在一起借一次 / Borrow the islands of several players together.
+pub fn run_together(players: &[bindings::Uuid], delay: u32, user: u64) -> Result<(), Status> {
+    ok(bindings::run_together(players, delay, user))
+}
+/// 为什么没办成，只在 retired 里 / Why it did not happen, inside retired only.
+pub fn retire_reason() -> Result<u8, Status> {
+    ok(bindings::retire_reason())
+}
+/// 跟着世界走的数据目录，on_load 里只能读 / Your data directory inside the world, read-only during on_load.
+pub fn world_directory() -> Result<String, Status> {
+    ok(bindings::world_directory())
+}

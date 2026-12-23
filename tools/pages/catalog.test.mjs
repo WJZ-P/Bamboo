@@ -15,7 +15,8 @@ const example = {
 test("repository entries are valid and link to real sources", () => {
   const page = catalog(entries);
   for (const entry of entries.filter(p => p.source.startsWith("plugins/"))) {
-    const manifest = readFileSync(new URL(`../../${entry.source}/plugin.toml`, import.meta.url), "utf8");
+    const folder = entry.id === "wasm_host" ? entry.source + "/host" : entry.source;
+    const manifest = readFileSync(new URL(`../../${folder}/plugin.toml`, import.meta.url), "utf8");
     for (const key of ["id", "name", "version"]) assert.ok(manifest.includes(`${key} = "${entry[key]}"`));
     assert.ok(page.includes(`id="${entry.id}"`));
     assert.ok(page.includes(`target/plugin-packages/${entry.id}.zip`));

@@ -12,9 +12,13 @@ cd "$(dirname "$0")"
 
 out=../../target/c-example
 mkdir -p "$out"
-wit-bindgen c ../../wit/1.3.0 --world plugin --out-dir "$out"
-python3 stubs.py "$out/plugin.h" "$out/stubs.c"
+# 自己的世界放在外面，契约放进 deps。 / Your own world on top, the contract below it in deps.
+rm -rf "$out/wit"
+mkdir -p "$out/wit/deps/bamboo-plugin"
+cp chat_filter.wit "$out/wit/"
+cp ../../wit/1.4.0/plugin.wit "$out/wit/deps/bamboo-plugin/"
+wit-bindgen c "$out/wit" --world chat-filter --out-dir "$out"
 "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip2 -mexec-model=reactor -O2 -Wall \
     -I "$out" -o "$out/chat_filter.wasm" \
-    chat_filter.c "$out/stubs.c" "$out/plugin.c" "$out/plugin_component_type.o"
+    chat_filter.c "$out/chat_filter.c" "$out/chat_filter_component_type.o"
 echo "$out/chat_filter.wasm"

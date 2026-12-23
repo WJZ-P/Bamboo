@@ -22,6 +22,8 @@ on:
       - "plugins/README.md"
       - "plugins/*/plugin.toml"
       - "plugins/bamboo-*/Cargo.toml"
+      - "plugins/wasm-host/Cargo.toml"
+      - "plugins/wasm-host/host/*.toml"
       - "crates/bamboo-plugin/Cargo.toml"
       - "tools/package-plugins.py"
       - "plugins/bamboo-*/README.md"

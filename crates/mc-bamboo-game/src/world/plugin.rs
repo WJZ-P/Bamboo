@@ -106,6 +106,7 @@ impl World {
         }
         self.publish_plugin_board(&session);
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
+        crate::plugin::status::log_summary(&session.hooks);
         self.plugin_suggestions = (public_commands
             && session
                 .hooks
@@ -229,8 +230,27 @@ impl World {
         self.post_fan_out(&self.islands.away_ids(), deliveries);
     }
 
+    /// 刚停用的插件告诉在线的管理员。没有新的时只读一个原子数。
+    /// Tell administrators about plugins that just stopped; one atomic read when there are none.
+    fn tell_stopped_plugins(&mut self) {
+        let Some(session) = &self.plugins else { return };
+        let stopped = session.hooks.newly_stopped();
+        if stopped.is_empty() {
+            return;
+        }
+        for (plugin, trouble) in &stopped {
+            let words = crate::plugin::status::notice(plugin, trouble);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.zh);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.en);
+        }
+        self.route_plugin_delivery(Arc::new(move |region| {
+            crate::plugin::status::announce(region, &stopped)
+        }));
+    }
+
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
         self.serve_plugin_desk();
+        self.tell_stopped_plugins();
         let now = self.master.global.time().0.saturating_add(i64::from(
             self.master.global.tick_rate.snapshot.runs_normally,
         ));
@@ -748,6 +768,10 @@ mod hiding_tests;
 #[cfg(test)]
 #[path = "plugin/command_tests.rs"]
 mod command_tests;
+
+#[cfg(test)]
+#[path = "plugin/status_tests.rs"]
+mod status_tests;
 
 #[cfg(test)]
 #[path = "plugin/permission_tests.rs"]

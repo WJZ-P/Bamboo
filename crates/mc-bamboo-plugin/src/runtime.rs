@@ -1186,6 +1186,11 @@ impl Drop for Restore {
     }
 }
 
+/// 给致命信号的处理函数用：只读指针，不分配。 / For fatal signal handlers: reads pointers only.
+pub(super) fn name_current(tell: &mut dyn FnMut(&str, &'static str)) -> bool {
+    frame(|s| s.map(|s| tell(&s.plugin.id, s.callback))).is_some()
+}
+
 pub(super) fn current() -> Option<(String, &'static str)> {
     frame(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
 }

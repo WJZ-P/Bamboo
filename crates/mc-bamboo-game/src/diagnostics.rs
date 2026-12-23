@@ -33,6 +33,8 @@ use std::{
 use chrono::NaiveDate;
 use mc_bamboo_core::Vec3;
 
+pub(crate) mod native;
+
 /// 崩溃报告目录和版本信息，启动时由 `mc-bamboo-server::logging` 配置一次。
 ///
 /// The crash-report directory and build info, configured once at startup by
@@ -70,6 +72,7 @@ pub fn set_background(background: Background) {
 /// Only the first call takes effect.
 pub fn configure(dir: &Path, build_info: &str) {
     let _ = fs::create_dir_all(dir);
+    native::install(dir, build_info);
     let _ = STATE.set(CrashState {
         dir: dir.to_path_buf(),
         build_info: build_info.to_owned(),

@@ -364,7 +364,8 @@ fn every_skipped_package_is_reported_with_its_reason() {
     p.add("empty", "");
 
     let discovery = crate::discover_all(p.0.path());
-    assert!(discovery.hooks.is_none());
+    // 一个都没装上，表还在：`/plugins` 才说得出原因。 / The empty table lets `/plugins` say why.
+    assert!(discovery.hooks.unwrap().plugins().is_empty());
     let report = discovery.report.unwrap();
     assert!(!report.any_loaded());
     let infos = report.snapshot();

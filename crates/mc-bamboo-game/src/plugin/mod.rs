@@ -918,28 +918,8 @@ pub(crate) fn command(
             scoped(r, |s, c, _| s.hooks.command(index, sender, args, c))
         });
         command_result(status.unwrap_or(Status::OK))?;
-    } else if let Some(local) = &r.plugins {
-        let ids = local
-            .session
-            .hooks
-            .plugins()
-            .iter()
-            .enumerate()
-            .map(|(index, plugin)| {
-                // 占了哪些原版命令的短名，服主在这里看得到。
-                // Which vanilla names a plugin took over is visible to the server owner here.
-                let hooks = &local.session.hooks;
-                let taken = hooks.overridden().filter(|&(_, owner)| owner == index);
-                let taken: Vec<_> = taken.map(|(name, _)| format!("/{name}")).collect();
-                if taken.is_empty() {
-                    plugin.id().to_owned()
-                } else {
-                    format!("{} ({})", plugin.id(), taken.join(" "))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        crate::command::feedback::success(r, source, Component::text(ids), false);
+    } else {
+        status::list(r, source);
     }
     Ok(())
 }
@@ -966,6 +946,8 @@ mod dispatch_bench;
 
 mod player_events;
 pub(crate) use player_events::*;
+
+pub(crate) mod status;
 
 mod inventory_events;
 pub(crate) use inventory_events::*;

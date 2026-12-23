@@ -537,7 +537,7 @@ fn a_taken_over_name_leaves_the_vanilla_command_under_its_full_one() {
     assert!(says(&alice, "/seed [<arguments>]"));
     run(&mut h, &alice, "plugins");
     assert!(says(&alice, "desk (/seed)"));
-    assert!(rcon(&mut h, "plugins").contains("desk (/seed)"));
+    assert!(rcon(&mut h, "plugins").contains("/minecraft:seed"));
     h.world.plugins.as_ref().unwrap().hooks.disable();
 }
 
