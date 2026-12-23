@@ -40,9 +40,10 @@ test("the map follows the saved world, running or not", { timeout: 240000 }, asy
   /** Wait until the map shows what is wanted, asking like an open page does. */
   const shows = async (what, check) => {
     for (let i = 0; i < 150; ++i) {
-      const now = await index();
+      await index();
       const picture = await tile(0, 0, 0);
-      if (picture && check(picture)) return now;
+      // Asked again: the picture may have been redrawn since the index before it.
+      if (picture && check(picture)) return index();
       await delay(200);
     }
     assert.fail("the map never showed " + what);
