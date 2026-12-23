@@ -840,6 +840,18 @@ impl BlockEntities {
         }
     }
 
+    /// 睡着的条目被提前叫醒或者停住：正在走的计时器走到了哪里从此记在实体里，不再能从
+    /// 日程里看出来，算作改过。
+    ///
+    /// A sleeper is woken or paused early. From here on the entity itself holds how far its
+    /// timer got and the schedule no longer shows it, so it counts as changed.
+    fn end_sleep(&mut self, ticker: Ticker) {
+        self.unschedule(ticker.ordinal, ticker.wake_at);
+        if ticker.wake_at.is_some_and(|at| at != i64::MAX) {
+            self.unsaved.insert(ticker.pos.chunk());
+        }
+    }
+
     /// 外部变化叫醒这一格。实体正在被拿着时（它自己的 tick 里写方块）跳过，
     /// 免得 tick 自己的写入把自己叫醒；别的实体这一刻写它时会叫醒。
     ///
@@ -860,7 +872,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -1020,7 +1032,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -1042,7 +1054,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
