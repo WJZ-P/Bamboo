@@ -154,13 +154,18 @@ pub enum Request {
     ListPlugins,
     InstallPlugin {
         token: String,
+        /// 网页面板的管理令牌，再输一次才让装；桌面端弹系统的确认框，不用它。
+        /// The web panel's token, entered once more. The desktop asks with a system dialog instead.
+        #[serde(default)]
+        #[cfg_attr(not(feature = "panel"), allow(dead_code))]
+        key: Option<String>,
     },
     SetPlugin {
         id: String,
         on: bool,
     },
     RemovePlugin {
-        id: String,
+        file: String,
         keep_data: bool,
     },
     PluginFiles {
@@ -175,6 +180,9 @@ pub enum Request {
         name: String,
         text: String,
         hash: String,
+    },
+    ReloadPlugin {
+        id: String,
     },
 
     // settings.ts
@@ -271,6 +279,7 @@ impl Request {
             | Self::ListPlugins
             | Self::PluginFiles { .. }
             | Self::ReadPluginFile { .. }
+            | Self::ReloadPlugin { .. }
             | Self::CurrentSettings
             | Self::DefaultSettings
             | Self::DamagedSettings
@@ -375,9 +384,9 @@ pub async fn run(cx: Context<'_>, request: Request) -> Answer<Value> {
         RevealBackup { name } => json!(backups::reveal(cx, name).await?),
 
         ListPlugins => json!(plugins::list(cx).await?),
-        InstallPlugin { token } => json!(plugins::install(cx, token).await?),
+        InstallPlugin { token, .. } => json!(plugins::install(cx, token).await?),
         SetPlugin { id, on } => json!(plugins::set(cx, id, on).await?),
-        RemovePlugin { id, keep_data } => json!(plugins::remove(cx, id, keep_data).await?),
+        RemovePlugin { file, keep_data } => json!(plugins::remove(cx, file, keep_data).await?),
         PluginFiles { id } => json!(plugins::files(cx, id).await?),
         ReadPluginFile { id, name } => json!(plugins::read_file(cx, id, name).await?),
         WritePluginFile {
@@ -386,6 +395,7 @@ pub async fn run(cx: Context<'_>, request: Request) -> Answer<Value> {
             text,
             hash,
         } => json!(plugins::write_file(cx, id, name, text, hash).await?),
+        ReloadPlugin { id } => json!(plugins::reload(cx, id).await?),
 
         LoadSettings => json!(settings::load(cx)?),
         CurrentSettings => json!(settings::current(cx)?),

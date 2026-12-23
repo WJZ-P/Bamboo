@@ -77,11 +77,6 @@ macro_rules! text {
 }
 pub(crate) use text;
 
-/// 接口定好了、还没接上的请求。 / A request that is agreed on but not wired up yet.
-pub fn not_yet<T>() -> Answer<T> {
-    Err(Text::new("这个功能还没做好", "This is not implemented yet"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

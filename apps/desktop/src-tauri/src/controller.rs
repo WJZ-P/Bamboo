@@ -63,6 +63,13 @@ struct RunningServer {
     server_task: JoinHandle<Option<ProblemKind>>,
 }
 
+/// 见 [`ServerController::hold_plugins`]。 / See [`ServerController::hold_plugins`].
+pub struct HeldPlugins<'a> {
+    pub directory: PathBuf,
+    pub running: bool,
+    _slot: tokio::sync::MutexGuard<'a, Option<RunningServer>>,
+}
+
 /// 真正还在运行的服务端。世界线程崩溃时服务端会自己结束，这时还没有人调用 `stop`，
 /// 那一项还留在 `running` 里，但已经不算运行了。
 ///
@@ -312,6 +319,25 @@ impl ServerController {
     pub async fn with_plugins(&self) -> Option<(ServerHandle, PathBuf)> {
         let running = self.running.lock().await;
         alive(&running).map(|server| (server.handle.clone(), server.plugins_directory.clone()))
+    }
+
+    /// 要动插件目录时拿着：这期间开不了服，也不会正好停下。
+    /// Held while the plugin folder is changed: the server neither starts nor stops meanwhile.
+    pub async fn hold_plugins(&self, host: &AppHandle) -> Answer<HeldPlugins<'_>> {
+        let running = self.running.lock().await;
+        let server = alive(&running);
+        // 正在停的也算在跑：插件关服时还要往自己的目录里写。
+        // One that is stopping counts as running, since plugins still write as they stop.
+        let busy = server.is_some() || self.force_handle.lock().await.is_some();
+        let directory = match server {
+            Some(server) => server.plugins_directory.clone(),
+            None => crate::plugins::directory(&host::server_directory(host)?)?,
+        };
+        Ok(HeldPlugins {
+            directory,
+            running: busy,
+            _slot: running,
+        })
     }
 
     pub async fn start(
@@ -701,7 +727,6 @@ impl ServerController {
         }
     }
 
-    #[cfg(feature = "desktop")]
     pub async fn plugins_directory(&self, app: &AppHandle) -> Answer<PathBuf> {
         if let Some((_, directory)) = self.with_plugins().await {
             return Ok(directory);

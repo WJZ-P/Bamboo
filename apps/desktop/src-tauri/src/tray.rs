@@ -287,25 +287,31 @@ async fn players_can_go(app: &AppHandle) -> bool {
     if online == 0 || !backend.server.is_running() {
         return true;
     }
+    let question = text!(
+        "还有 {online} 个人在玩。停服会先存好世界，再让他们断开。",
+        "Players online: {online}. The world is saved first, then they are disconnected."
+    );
+    confirm(app, question, Text::new("停服", "Stop the server")).await
+}
+
+/// 弹系统的确认框，按了 `yes` 才是真。 / Ask with a system dialog; true once `yes` is pressed.
+pub async fn confirm(app: &AppHandle, question: Text, yes: Text) -> bool {
     let english = app.state::<Desk>().english();
     let say = |text: Text| if english { text.en } else { text.zh }.into_owned();
-    let stop = say(Text::new("停服", "Stop the server"));
+    let yes = say(yes);
     let answer = AsyncMessageDialog::new()
         .set_level(MessageLevel::Warning)
         .set_title("Bamboo")
-        .set_description(say(text!(
-            "还有 {online} 个人在玩。停服会先存好世界，再让他们断开。",
-            "Players online: {online}. The world is saved first, then they are disconnected."
-        )))
+        .set_description(say(question))
         .set_buttons(MessageButtons::OkCancelCustom(
-            stop.clone(),
+            yes.clone(),
             say(Text::new("取消", "Cancel")),
         ))
         .show()
         .await;
     match answer {
         MessageDialogResult::Ok | MessageDialogResult::Yes => true,
-        MessageDialogResult::Custom(pressed) => pressed == stop,
+        MessageDialogResult::Custom(pressed) => pressed == yes,
         _ => false,
     }
 }

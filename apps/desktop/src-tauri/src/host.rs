@@ -7,7 +7,7 @@ use crate::{
     text::{Answer, text},
     tray, window,
 };
-use mc_bamboo_server::timeline::Who;
+use mc_bamboo_server::{shelf::Draft, timeline::Who};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -105,6 +105,39 @@ pub fn hand_over(server: &Path, name: &str) -> Answer<Option<String>> {
     plugins::select_file(&path)
         .map_err(|error| text!("打不开文件夹：{error}", "Cannot open the folder: {error}"))?;
     Ok(None)
+}
+
+/// 装插件之前弹系统的确认框，网页里的代码点不了它。
+/// Ask with a system dialog before a plugin is installed; code in the page cannot press it.
+pub async fn confirm_install(app: &AppHandle, draft: &Draft) -> bool {
+    // 名字和作者是包里写的，换行、太长都不许，免得把后面的警告挤没了。
+    // The package chose these words; no line breaks and no great length, or they could push the
+    // warning out of sight.
+    let short = |text: &str| {
+        let line = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+        line.take(80).collect::<String>()
+    };
+    let (id, version) = (short(&draft.id), short(&draft.version));
+    let authors = short(&draft.authors.join(", "));
+    let sha256 = &draft.sha256;
+    let trust = plugins::TRUST;
+    let (zh, en) = (trust.zh, trust.en);
+    let mut question = text!(
+        "{zh}\n\n插件：{id} {version}\n作者（自己写的，没有核实）：{authors}\nSHA-256：{sha256}",
+        "{en}\n\nPlugin: {id} {version}\nAuthors (as they say, not verified): {authors}\nSHA-256: {sha256}"
+    );
+    if let Some(old) = draft.replaces.as_deref().filter(|_| draft.downgrade) {
+        question
+            .zh
+            .to_mut()
+            .push_str(&format!("\n\n这是降级：现在装着的是 {old}。"));
+        question
+            .en
+            .to_mut()
+            .push_str(&format!("\n\nThis is a downgrade from {old}."));
+    }
+    let yes = text!("我信得过，安装", "I trust it, install");
+    tray::confirm(app, question, yes).await
 }
 
 /// 桌面端随程序放插件，不放在用户配置目录。

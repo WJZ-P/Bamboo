@@ -4,14 +4,36 @@
 //! scan of the `plugins/` directory.
 
 use std::{
+    borrow::Cow,
     fs, io,
     path::{Path, PathBuf},
 };
 
-use mc_bamboo_server::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
+use mc_bamboo_server::{
+    PluginDependency, PluginFacts, PluginInfo, PluginSource, PluginState, SkipReason,
+    shelf::{Compared, Draft, Pending, Stray},
+};
 use serde::Serialize;
 
 use mc_bamboo_server::portable::{self, PLUGIN_LOCATION as LOCATION};
+
+#[path = "plugins/desk.rs"]
+mod desk;
+
+pub use desk::{Desk, MAX_BYTES, Package, explain as said, interrupted};
+
+use crate::text::Text;
+
+/// 装插件之前要让人看到的话，界面和系统弹窗用同一段。
+/// What everyone must read before installing a plugin; the UI and the system dialog share it.
+pub const TRUST: Text = Text {
+    zh: Cow::Borrowed(
+        "原生插件等于让别人的程序在这台机器上运行：它和服务端权限一样，能读写服务端账号碰得到的所有文件，能联网。只装你信得过的作者的。",
+    ),
+    en: Cow::Borrowed(
+        "A native plugin is someone else's program running on this machine. It has the same access as the server itself: every file its account can reach, and the network. Only install plugins from authors you trust.",
+    ),
+};
 
 pub fn directory(server: &Path) -> Result<PathBuf, String> {
     if portable::marked(server).map_err(|e| e.to_string())? {
@@ -72,6 +94,8 @@ pub struct SourceView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginView {
+    /// 相对 `plugins/` 的名字，删除用它。 / The name under `plugins/`, used to remove it.
+    file: String,
     id: String,
     name: String,
     version: String,
@@ -87,6 +111,8 @@ pub struct PluginView {
     reason: Option<&'static str>,
     /// 被跳过或被禁用的具体说明。 / Details of a skip or a disable.
     detail: Option<String>,
+    facts: Option<PluginFacts>,
+    targets: Vec<String>,
     commands: Vec<String>,
     permissions: Vec<String>,
     /// 登记的插件消息通道。 / Registered plugin message channels.
@@ -102,6 +128,11 @@ pub struct PluginView {
     async_nanos: u64,
     /// `run_async` 任务的次数。 / Number of `run_async` tasks.
     async_calls: u64,
+    ms_per_tick: f64,
+    /// 登记了 `reload` 命令，改完配置不用重启。 / It has a `reload` command for its config.
+    can_reload: bool,
+    pending: Option<Pending>,
+    pending_version: Option<String>,
 }
 
 /// 插件页一次拿到的全部内容。 / Everything the plugin page reads at once.
@@ -115,6 +146,11 @@ pub struct PluginsView {
     dev_restart: bool,
     directory: String,
     plugins: Vec<PluginView>,
+    restart_needed: bool,
+    /// 没装上的（自己关掉的不算）加上出错停用的。
+    /// Those that did not load, not counting turned off ones, and those that stopped working.
+    trouble: usize,
+    strays: Vec<Stray>,
 }
 
 impl PluginsView {
@@ -122,13 +158,86 @@ impl PluginsView {
         running: bool,
         dev_restart: bool,
         directory: &Path,
-        plugins: Vec<PluginInfo>,
+        plugins: Vec<Compared>,
+        strays: Vec<Stray>,
+        ms_per_tick: impl Fn(&str) -> f64,
     ) -> Self {
         Self {
             running,
             dev_restart,
             directory: directory.display().to_string(),
-            plugins: plugins.into_iter().map(PluginView::from).collect(),
+            restart_needed: plugins.iter().any(|plugin| plugin.pending.is_some()),
+            trouble: plugins.iter().filter(|plugin| in_trouble(plugin)).count(),
+            plugins: plugins
+                .into_iter()
+                .map(|plugin| {
+                    let mut view = PluginView::from(plugin.info);
+                    view.ms_per_tick = ms_per_tick(&view.id);
+                    view.file = plugin.file;
+                    view.pending = plugin.pending;
+                    view.pending_version = plugin.next;
+                    view
+                })
+                .collect(),
+            strays,
+        }
+    }
+}
+
+fn in_trouble(plugin: &Compared) -> bool {
+    let wrong = match plugin.info.state {
+        PluginState::Disabled { .. } => true,
+        PluginState::Skipped { reason, .. } => reason != SkipReason::TurnedOff,
+        PluginState::Enabled | PluginState::Ready => false,
+    };
+    // 马上要没了的不用再催。 / One about to go needs no attention.
+    wrong && plugin.pending != Some(Pending::Remove)
+}
+
+/// 选好了、还没装的包，界面上的 `PluginDraft`。
+/// A chosen package that is not installed yet; `PluginDraft` in the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftView {
+    token: String,
+    id: String,
+    name: String,
+    version: String,
+    authors: Vec<String>,
+    description: String,
+    targets: Vec<String>,
+    bytes: u64,
+    sha256: String,
+    problem: Option<&'static str>,
+    detail: Option<String>,
+    facts: Option<PluginFacts>,
+    installable: bool,
+    replaces: Option<String>,
+    downgrade: bool,
+    missing: Vec<String>,
+    trust: Text,
+}
+
+impl DraftView {
+    pub fn new(token: String, draft: Draft) -> Self {
+        Self {
+            token,
+            installable: draft.installable(),
+            id: draft.id,
+            name: draft.name,
+            version: draft.version,
+            authors: draft.authors,
+            description: draft.description,
+            targets: draft.targets,
+            bytes: draft.bytes,
+            sha256: draft.sha256,
+            problem: draft.problem.map(reason_code),
+            detail: draft.detail,
+            facts: draft.facts,
+            replaces: draft.replaces,
+            downgrade: draft.downgrade,
+            missing: draft.missing,
+            trust: TRUST,
         }
     }
 }
@@ -148,6 +257,7 @@ fn reason_code(reason: SkipReason) -> &'static str {
 
 impl From<PluginInfo> for PluginView {
     fn from(info: PluginInfo) -> Self {
+        let file = info.file();
         let source = match &info.source {
             PluginSource::Directory { path } => SourceView {
                 kind: "directory",
@@ -169,6 +279,8 @@ impl From<PluginInfo> for PluginView {
             }
         };
         Self {
+            file,
+            can_reload: info.commands.iter().any(|name| name == "reload"),
             id: info.id,
             name: info.name,
             version: info.version,
@@ -180,6 +292,8 @@ impl From<PluginInfo> for PluginView {
             state,
             reason,
             detail,
+            facts: info.facts,
+            targets: info.targets,
             commands: info.commands,
             permissions: info.permissions,
             channels: info.channels,
@@ -188,6 +302,9 @@ impl From<PluginInfo> for PluginView {
             callback_calls: info.callback_calls,
             async_nanos: info.async_nanos,
             async_calls: info.async_calls,
+            ms_per_tick: 0.0,
+            pending: None,
+            pending_version: None,
         }
     }
 }
@@ -410,10 +527,58 @@ mod tests {
             false,
             Path::new("/srv/plugins"),
             Vec::new(),
+            Vec::new(),
+            |_| 0.0,
         ))
         .unwrap();
         assert_eq!(all["running"], false);
         assert_eq!(all["devRestart"], false);
         assert_eq!(all["plugins"], serde_json::json!([]));
+        assert_eq!(all["restartNeeded"], false);
+        assert_eq!(all["trouble"], 0);
+    }
+
+    #[test]
+    fn the_page_counts_trouble_and_knows_when_to_restart() {
+        let skipped = |reason| PluginState::Skipped {
+            reason,
+            detail: String::new(),
+        };
+        let compared = |state, pending| Compared {
+            info: info(
+                state,
+                PluginSource::Archive {
+                    path: "/srv/plugins/demo-1.zip".into(),
+                    target: "x86_64-unknown-linux-gnu",
+                },
+            ),
+            pending,
+            file: "demo.zip".into(),
+            next: Some("1.3.0".into()),
+        };
+        let failed = PluginState::Disabled {
+            reason: "on_command panicked".into(),
+        };
+        let view = |plugins| {
+            let path = Path::new("/srv/plugins");
+            let view = PluginsView::new(true, true, path, plugins, Vec::new(), |_| 1.5);
+            serde_json::to_value(view).unwrap()
+        };
+        let all = view(vec![
+            compared(PluginState::Enabled, Some(Pending::Update)),
+            compared(skipped(SkipReason::TurnedOff), None),
+            compared(skipped(SkipReason::Abi), None),
+            compared(skipped(SkipReason::Abi), Some(Pending::Remove)),
+            compared(failed.clone(), None),
+        ]);
+        assert_eq!(all["trouble"], 2);
+        assert_eq!(all["restartNeeded"], true);
+        let first = &all["plugins"][0];
+        assert_eq!(first["file"], "demo.zip");
+        assert_eq!(first["pending"], "update");
+        assert_eq!(first["pendingVersion"], "1.3.0");
+        assert_eq!(first["msPerTick"], 1.5);
+        assert_eq!(first["canReload"], false);
+        assert_eq!(view(vec![compared(failed, None)])["restartNeeded"], false);
     }
 }

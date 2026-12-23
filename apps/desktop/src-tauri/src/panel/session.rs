@@ -506,10 +506,37 @@ impl Panel {
                 ),
             );
         }
+        self.wrong_token(StatusCode::UNAUTHORIZED).await
+    }
+
+    /// 登录过的浏览器做这件事要再输一次令牌。输错和登录时一样限速，登录还在。脚本每次都带着令牌，
+    /// 不用再给。可以的话返回空的，不可以就是回答。
+    ///
+    /// A signed-in browser has to enter the token once more for this. Wrong ones count towards the
+    /// same limit as at sign-in, and the session stays. Scripts bring the token every time and need
+    /// not repeat it. Returns nothing when all is well, or else the answer.
+    pub async fn ask_again(&self, caller: &Caller, key: Option<&str>) -> Option<Response> {
+        match (caller, key.filter(|key| !key.is_empty())) {
+            (Caller::Token, None) => None,
+            (_, Some(key)) if self.sessions.is_token(key.as_bytes()) => None,
+            (_, Some(_)) => Some(self.wrong_token(StatusCode::FORBIDDEN).await),
+            (Caller::Device(_), None) => {
+                let text = text!(
+                    "装插件要再输一次面板的管理令牌。",
+                    "Enter the panel's token once more to install a plugin."
+                );
+                Some((StatusCode::FORBIDDEN, Json(text)).into_response())
+            }
+        }
+    }
+
+    /// 令牌输错了，错得太多就慢下来。 / The token was wrong; slow down when that happens a lot.
+    async fn wrong_token(&self, status: StatusCode) -> Response {
+        let refuse = |status, text: Text| (status, Json(text)).into_response();
         let sessions = &self.sessions;
         if !sessions.mistake(Instant::now()) {
             return refuse(
-                StatusCode::UNAUTHORIZED,
+                status,
                 text!(
                     "令牌不对，请检查后重试。",
                     "The token is not right. Check it and try again."

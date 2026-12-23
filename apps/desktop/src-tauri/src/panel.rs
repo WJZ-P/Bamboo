@@ -86,6 +86,11 @@ mod host {
     pub fn hand_over(server: &std::path::Path, name: &str) -> Answer<Option<String>> {
         Ok(Some(download::issue(server, name)?))
     }
+    /// 网页面板装插件前要再输一次令牌，进来之前就核对过了。
+    /// The panel asks for the token once more, which was checked before the request got here.
+    pub async fn confirm_install(_: &AppHandle, _: &mc_bamboo_server::shelf::Draft) -> bool {
+        true
+    }
     /// 有没有网页开着。 / Whether any page is open.
     pub fn listened(app: &AppHandle) -> bool {
         app.events.receiver_count() > 0
@@ -324,9 +329,18 @@ async fn run(panel: Arc<Panel>, request: Request) -> Answer<Value> {
 
 async fn rpc(
     State(panel): State<Arc<Panel>>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     Json(request): Json<Request>,
 ) -> Response {
+    // 装原生插件等于在这台机器上跑别人的程序，光是有人忘了关的网页还不够。
+    // A native plugin is someone's program on this machine. A page that was left open is not
+    // enough to install one.
+    if let Request::InstallPlugin { key, .. } = &request
+        && let Some(refused) = panel.ask_again(&caller, key.as_deref()).await
+    {
+        return refused;
+    }
     // A tab closing in the middle of a stop must not interrupt world saving.
     let answer = match tokio::spawn(run(panel, request)).await {
         Ok(Ok(data)) => gzip::json(gzip::accepted(&headers), &data).ok(),
@@ -498,11 +512,10 @@ fn router(panel: Arc<Panel>) -> Router {
         .route("/logout", post(session::logout))
         .route("/devices", post(session::devices))
         .route("/devices/forget", post(session::forget))
-        .layer(DefaultBodyLimit::max(256 * 1024))
-        .route(
-            "/upload",
-            post(upload::plugin).layer(DefaultBodyLimit::max(upload::MAX_BYTES)),
-        )
+        // 256 KB 的配置文件写成 JSON 会长一些。 / A 256 KB config file grows as JSON.
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        // 多大自己边收边数。 / It counts the bytes itself as they arrive.
+        .route("/upload", post(upload::plugin))
         .route_layer(middleware::from_fn_with_state(panel.clone(), guard_api))
         .route(
             "/login",

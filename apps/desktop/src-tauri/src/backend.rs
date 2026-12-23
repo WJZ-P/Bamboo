@@ -20,6 +20,7 @@ use crate::{
     live::Watchers,
     log_bridge::LogHub,
     metrics::MetricsHub,
+    plugins::Desk,
     text::{Answer, text},
 };
 
@@ -34,6 +35,7 @@ pub struct Backend {
     pub watchers: Watchers,
     pub world: WorldHub,
     pub map: WorldMap,
+    pub plugins: Desk,
     timeline: OnceLock<Timeline>,
 }
 

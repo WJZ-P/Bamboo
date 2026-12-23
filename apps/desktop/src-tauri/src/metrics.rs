@@ -215,8 +215,15 @@ pub fn spawn_sampler(app: AppHandle, backend: &Arc<Backend>) {
                 let mut sample = sampler.sample();
                 let server = backend.server.observe(|server| {
                     let players = server.player_count();
-                    (server.tick_metrics(), server.lag_report(), players)
+                    let tick = server.tick_metrics();
+                    let tps = tick.and_then(|tick| tick.window).map_or(0.0, |now| now.tps);
+                    let nanos = || server.plugin_nanos();
+                    backend.plugins.second(Some((tps, nanos)));
+                    (tick, server.lag_report(), players)
                 });
+                if server.is_none() && !backend.server.is_running() {
+                    backend.plugins.second(None::<(f64, fn() -> Vec<_>)>);
+                }
                 let players = server.as_ref().map(|(_, _, players)| *players);
                 let (tick, lag, _) = server.unwrap_or_default();
                 sample.tick = tick;

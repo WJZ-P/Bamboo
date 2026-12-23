@@ -5,16 +5,23 @@
 //! panel; the rest exist only on the desktop, like opening folders and picking files, plus the
 //! map tiles that travel outside JSON.
 
-use std::sync::Arc;
+use std::{
+    fs::File,
+    io::{self, Read},
+    sync::Arc,
+};
 
 use serde_json::Value;
-use tauri::{AppHandle, State, ipc::Response};
+use tauri::{AppHandle, Manager, State, ipc::Response};
+use tokio::task;
 
 use crate::{
     api::{self, Context, map::Tile},
     backend::Backend,
-    host, plugins,
-    text::{Answer, not_yet},
+    host,
+    plugins::{self, DraftView, MAX_BYTES, Package, interrupted},
+    text::{Answer, text},
+    window::Desk,
 };
 
 type Shared<'a> = State<'a, Arc<Backend>>;
@@ -40,8 +47,44 @@ pub async fn map_tile(app: AppHandle, backend: Shared<'_>, tile: Tile) -> Answer
 /// Pick a plugin package and check it; the user decides whether to install it. Null when none
 /// was picked.
 #[tauri::command]
-pub async fn pick_plugin() -> Answer<Value> {
-    not_yet()
+pub async fn pick_plugin(app: AppHandle, backend: Shared<'_>) -> Answer<Option<DraftView>> {
+    let english = app.state::<Desk>().english();
+    let (title, kind) = if english {
+        ("Choose a plugin package", "Plugin package")
+    } else {
+        ("选择插件包", "插件包")
+    };
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(kind, &["zip"]);
+    let Some(chosen) = dialog.pick_file().await else {
+        return Ok(None);
+    };
+    let from = chosen.path().to_owned();
+    let package = Package::expect(backend.server.plugins_directory(&app).await?).await?;
+    let to = package.path.clone();
+    // 边抄边数，不信文件自己说的大小。 / Count while copying instead of trusting the stated size.
+    let copied = task::spawn_blocking(move || {
+        let mut from = File::open(from)?.take(MAX_BYTES + 1);
+        io::copy(&mut from, &mut File::create_new(to)?)
+    })
+    .await
+    .map_err(interrupted)?
+    .map_err(|error| {
+        text!(
+            "读不了这个文件：{error}",
+            "This file cannot be read: {error}"
+        )
+    })?;
+    if copied > MAX_BYTES {
+        let most = MAX_BYTES >> 20;
+        return Err(text!(
+            "这个文件太大了，插件包最大 {most} MB。",
+            "This file is too large; a plugin package is {most} MB at most."
+        ));
+    }
+    let (token, draft) = backend.plugins.look(package).await?;
+    Ok(Some(DraftView::new(token, draft)))
 }
 
 /// 取消选择保留原目录；恢复默认只移除路径设置。
