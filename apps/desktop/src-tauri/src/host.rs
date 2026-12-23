@@ -14,6 +14,8 @@ const SERVER_SUBDIRECTORY: &str = "server";
 
 /// 从这里做的事，大事记里记在桌面窗口名下。 / Who the timeline names for what is done here.
 pub const WHO: Who = Who::App;
+/// 程序退出时停的服记在谁名下。 / Who stops the server when the program exits.
+pub const EXIT: Who = Who::App;
 
 pub const INFO: HostInfo = HostInfo {
     kind: "app",

@@ -53,6 +53,9 @@ mod host {
 
     /// 从这里做的事，大事记里记在网页面板名下。 / Who the timeline names for what is done here.
     pub const WHO: Who = Who::Panel;
+    /// 面板进程只在收到信号时退出，那时停的服是系统要的。
+    /// The panel only exits on a signal, so the system stops the server then.
+    pub const EXIT: Who = Who::System;
 
     pub const INFO: HostInfo = HostInfo {
         kind: "panel",

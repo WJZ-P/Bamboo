@@ -12,7 +12,10 @@ use std::{
 };
 
 use mc_bamboo_server::{
-    GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle, dev_restart::Stopped,
+    GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle,
+    dev_restart::Stopped,
+    run_marker::{self, BadEnd},
+    timeline::{CrashReason, Who},
 };
 use serde::Serialize;
 use tokio::{
@@ -75,7 +78,8 @@ pub enum State {
     Stopping,
 }
 
-/// 上一次停得不正常。下次启动时清掉。 / The last run ended badly; cleared by the next start.
+/// 上一次停得不正常。关掉界面再开还在，下次启动时清掉。
+/// The last run ended badly. It is still here after the app was closed, until the next start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
@@ -90,6 +94,21 @@ pub enum ProblemKind {
     Unsaved,
     /// 出错自己停了。 / Stopped because of a failure.
     Failed,
+    /// 进程被杀、断电。 / The process was killed or the power went out.
+    Killed,
+}
+
+impl From<BadEnd> for Problem {
+    fn from(end: BadEnd) -> Self {
+        Self {
+            kind: match end.reason {
+                CrashReason::Unsaved => ProblemKind::Unsaved,
+                CrashReason::Error | CrashReason::Watchdog => ProblemKind::Failed,
+                CrashReason::Killed => ProblemKind::Killed,
+            },
+            at_ms: end.at_ms,
+        }
+    }
 }
 
 /// 这个界面所在的宿主能做什么。 / What the host of this UI can do.
@@ -207,6 +226,24 @@ impl ServerController {
         self.status().snapshot()
     }
 
+    /// 刚打开界面：上一次没有好好停下的话，运行标记里还写着。大事记打开之后再调，被杀掉的
+    /// 那种是它认出来的。
+    ///
+    /// The app has just opened: a last run that ended badly is still written in the run marker.
+    /// Call this after opening the timeline, which is what recognises a killed one.
+    pub fn recall(&self, host: &AppHandle) {
+        let Ok(directory) = host::server_directory(host) else {
+            return;
+        };
+        if let Some(end) = run_marker::bad_end(&directory) {
+            self.update(host, |status| {
+                if status.state == State::Stopped {
+                    status.problem = Some(end.into());
+                }
+            });
+        }
+    }
+
     fn status(&self) -> MutexGuard<'_, Status> {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -250,7 +287,7 @@ impl ServerController {
         cx: Context<'_>,
         settings: &ServerSettings,
     ) -> Answer<ServerSnapshot> {
-        self.launch(cx, settings, None).await
+        self.launch(cx, settings, None, host::WHO).await
     }
 
     /// `before` 是重启时停服没停干净留下的问题，开起来之后照样要让人看见。
@@ -261,6 +298,7 @@ impl ServerController {
         cx: Context<'_>,
         settings: &ServerSettings,
         before: Option<Problem>,
+        who: Who,
     ) -> Answer<ServerSnapshot> {
         let mut running = self.running.lock().await;
         if self.exiting.load(Ordering::Acquire) {
@@ -291,7 +329,7 @@ impl ServerController {
                 ..Status::default()
             };
         });
-        match open(cx, launch).await {
+        match open(cx, launch, who).await {
             Ok((server, address)) => {
                 info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
                 let max_players = server.settings.max_players;
@@ -322,6 +360,10 @@ impl ServerController {
             }
             return self.snapshot();
         }
+        self.stop_for(cx, host::WHO).await
+    }
+
+    async fn stop_for(&self, cx: Context<'_>, who: Who) -> ServerSnapshot {
         // 先把运行项摘出来就放掉锁，别在 `.await` 等服务端时一直占着。
         // Take the running entry and drop the lock before waiting for the server.
         let mut slot = self.running.lock().await;
@@ -329,6 +371,7 @@ impl ServerController {
             return self.snapshot();
         };
         let _saving = self.saving.lock().await;
+        server.handle.stopped_by(who);
         *self.force_handle.lock().await = Some(server.handle);
         self.update(cx.host, |status| {
             status.state = State::Stopping;
@@ -356,21 +399,34 @@ impl ServerController {
         settings: &ServerSettings,
         when: RestartWhen,
     ) -> Answer<ServerSnapshot> {
+        if when == RestartWhen::Now {
+            return self.restart_for(cx, settings, host::WHO).await;
+        }
         launch_files(cx.host, settings)?;
         let Some(server) = self.handle().await else {
             return Err(not_running());
         };
-        if when == RestartWhen::Empty {
-            let planned = self.update(cx.host, |status| status.restart_planned = true);
-            // 记下之后再看一眼人数，刚好在这之前走掉的最后一个人才不会漏掉。
-            // Count after planning, or a last player leaving in between would be missed.
-            if server.online_players().is_empty() {
-                restart_if_planned(cx.host, cx.backend);
-            }
-            return Ok(planned);
+        let planned = self.update(cx.host, |status| status.restart_planned = true);
+        // 记下之后再看一眼人数，刚好在这之前走掉的最后一个人才不会漏掉。
+        // Count after planning, or a last player leaving in between would be missed.
+        if server.online_players().is_empty() {
+            restart_if_planned(cx.host, cx.backend);
         }
-        let before = self.stop(cx, false).await.problem;
-        self.launch(cx, settings, before).await
+        Ok(planned)
+    }
+
+    async fn restart_for(
+        &self,
+        cx: Context<'_>,
+        settings: &ServerSettings,
+        who: Who,
+    ) -> Answer<ServerSnapshot> {
+        launch_files(cx.host, settings)?;
+        if self.handle().await.is_none() {
+            return Err(not_running());
+        }
+        let before = self.stop_for(cx, who.clone()).await.problem;
+        self.launch(cx, settings, before, who).await
     }
 
     pub fn cancel_restart(&self, cx: Context<'_>) -> ServerSnapshot {
@@ -381,18 +437,28 @@ impl ServerController {
     /// The last player left: do the restart that was planned. Nobody is watching, so a failed one
     /// shows as a server that stopped because of a failure.
     async fn planned_restart(&self, cx: Context<'_>) {
+        // 有人抢先停了服，没有什么要重启的。 / Someone stopped it first: nothing to restart.
+        if self.handle().await.is_none() {
+            return;
+        }
         let result = match settings::current(cx.host) {
-            Ok(settings) => self.restart(cx, &settings, RestartWhen::Now).await,
+            Ok(settings) => self.restart_for(cx, &settings, Who::Auto).await,
             Err(error) => Err(error.into()),
         };
-        if let Err(error) = result {
-            warn!("没人时重启没有做成：{error}");
-            self.update(cx.host, |status| {
-                status.restart_planned = false;
-                if status.state == State::Stopped {
-                    status.problem = Some(Problem::now(ProblemKind::Failed));
-                }
-            });
+        let Err(error) = result else {
+            return;
+        };
+        warn!("没人时重启没有做成：{error}");
+        let mut down = false;
+        self.update(cx.host, |status| {
+            status.restart_planned = false;
+            down = status.state == State::Stopped;
+            if down {
+                status.problem = Some(Problem::now(ProblemKind::Failed));
+            }
+        });
+        if down {
+            stayed_down(cx).await;
         }
     }
 
@@ -417,6 +483,7 @@ impl ServerController {
         let running = self.running.lock().await.take();
         let _saving = self.saving.lock().await;
         if let Some(server) = running {
+            server.handle.stopped_by(host::EXIT);
             finish_server(server.stop, server.server_task).await;
             info!("Bamboo stopped before host exit");
         }
@@ -522,6 +589,7 @@ impl ServerController {
             ));
         }
         info!("> {}", mc_bamboo_server::dev_restart::COMMAND);
+        server.stopped_by(host::WHO);
         if server.request_dev_restart() {
             Ok(())
         } else {
@@ -551,7 +619,7 @@ fn not_running() -> Text {
 ///
 /// Start the server from checked settings and return once its world is open, or with the reason
 /// it could not. A very slow world is not waited for forever.
-async fn open(cx: Context<'_>, launch: Launch) -> Answer<(RunningServer, SocketAddr)> {
+async fn open(cx: Context<'_>, launch: Launch, who: Who) -> Answer<(RunningServer, SocketAddr)> {
     let Launch {
         directory,
         files,
@@ -577,6 +645,7 @@ async fn open(cx: Context<'_>, launch: Launch) -> Answer<(RunningServer, SocketA
         )
     })?;
     server.enable_tick_metrics();
+    server.started_by(who);
     let handle = server.handle();
 
     let (stop, stopped) = oneshot::channel::<()>();
@@ -698,6 +767,7 @@ async fn serve(
     backend: &Arc<Backend>,
     rebuild: Rebuild,
 ) -> Stopped {
+    let cx = Context { host: app, backend };
     loop {
         let outcome = run_generation(server, &mut stopped, app, backend).await;
         let Stopped::DevRestart(restart) = outcome else {
@@ -707,6 +777,7 @@ async fn serve(
             Ok(files) => files,
             Err(error) => {
                 warn!(%error, "plugin dev restart: cannot read the config files, stopping");
+                stayed_down(cx).await;
                 return Stopped::Failed;
             }
         };
@@ -718,6 +789,7 @@ async fn serve(
         match restart.into_server(config) {
             Ok(mut next) => {
                 next.enable_tick_metrics();
+                next.started_by(host::WHO);
                 let controller = &backend.server;
                 let mut running = controller.running.lock().await;
                 let Some(current) = running
@@ -737,9 +809,20 @@ async fn serve(
             }
             Err(error) => {
                 warn!(%error, "plugin dev restart: the new configuration is invalid, stopping");
+                stayed_down(cx).await;
                 return Stopped::Failed;
             }
         }
+    }
+}
+
+/// 为了重启停下，却没能再开起来：记进大事记，提醒留到下次开服。
+/// Stopped in order to restart, but did not come back: recorded in the timeline, and shown until
+/// the next start.
+async fn stayed_down(cx: Context<'_>) {
+    if let Ok(timeline) = cx.backend.timeline(cx.host) {
+        let timeline = timeline.clone();
+        let _ = task::spawn_blocking(move || timeline.stayed_down()).await;
     }
 }
 

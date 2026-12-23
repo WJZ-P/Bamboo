@@ -54,6 +54,7 @@ pub fn spawn_background(host: &AppHandle, backend: &Arc<Backend>) {
     crate::metrics::spawn_sampler(host.clone(), backend);
     match backend.timeline(host) {
         Ok(timeline) => {
+            backend.server.recall(host);
             let mut changes = timeline.subscribe();
             let host = host.clone();
             host::spawn(async move {

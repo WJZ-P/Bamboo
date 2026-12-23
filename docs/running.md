@@ -462,7 +462,8 @@ WARN mc_bamboo_server::lag: Lagging: the area of Steve in minecraft:overworld ru
 
 **上次没有好好停下**：开服时在服务器目录里写一个 `bamboo-running.json`，大约每 30 秒更新一次，正常停下就删掉。
 进程被杀、断电、被看门狗强制退出时来不及删，下次打开这个目录时就补记一条：最后活着是几点（误差半分钟）、当时谁
-在线、有没有崩溃报告；日志里也有一行 `the server did not stop properly last time`。
+在线、有没有崩溃报告；日志里也有一行 `the server did not stop properly last time`。界面上的提醒关掉再开还在，下次
+开起来才清掉。自己出错停下、有东西没存下的也一样留着。
 
 服务器目录里的 `bamboo.lock` 是空文件，占住目录用，保证上面这几个文件同一时刻只有一个进程写。同一个目录开着两个
 Bamboo 时，后开的那个记的事不进文件，日志里会说一声；关掉先开的，再把它重开一次就好。
