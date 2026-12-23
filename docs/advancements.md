@@ -102,10 +102,10 @@
 | --- | --- | --- |
 | `tick` | 已接 | `advancements::tick`，26.3 每刻 |
 | `location` | 已接 | `advancements::tick`，每 20 刻；条件全在 `player` 谓词里（群系、结构、坐标、脚下方块、装备） |
-| `inventory_changed` | 已接 | `inventory::give_or_drop` 等物品栏变化 |
+| `inventory_changed` | 已接 | `inventory_triggers::broadcast`：物品栏哪几格和上次不一样就拿那几格触发，不管东西怎么来的，见下文「物品栏变化」 |
 | `recipe_unlocked` | 已接 | `recipe_book::add_recipes`：`/recipe`、进度奖励、取出熔炉产物 |
 | `recipe_crafted` | 已接 | `menu/station/crafted.rs::trigger_recipe_crafted`：工作台、锻造台取结果，熔炉的 `awardUsedRecipesAndPopExperience` |
-| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功（`BlockItem.place`，放下的那一格）；打火石点火、桶倒液体的 `PLACED_BLOCK` 没接 |
+| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功（`BlockItem.place`，放下的那一格）；打火石点火、桶倒液体的 `PLACED_BLOCK` 没接（官方进度的判据都要特定方块物品，只有数据包碰得到） |
 | `item_used_on_block` | 已接 | `interaction::record_block_use_triggers`：方块 `useItemOn` 或物品 `useOn` 成功，点中的那一格、用前的物品副本、用后的状态；蜜脾、方块变换组件（斧、锹、锄）和剪刀另在改方块前按改前的状态触发一次 |
 | `any_block_use` | 已接 | `interaction::record_block_use_triggers`：右键方块结果 consumesAction |
 | `default_block_use` | 已接 | `interaction::record_block_use_triggers`：`used_without_item` 且主手、结果 consumesAction |
@@ -118,9 +118,9 @@
 | `started_riding` | 已接 | `riding::mount` |
 | `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow`，判 `item` 物品谓词 |
 | `using_item` | 已接 | 使用中的每一刻（`ServerPlayer.updateUsingItem`）：`player_consume::tick`（望远镜、食物、山羊角等）和 `player_weapon::tick`（弓、弩、三叉戟、盾），没有判据在听时不拼事件 |
-| `enchanted_item` | 已接 | `command::enchant` 成功改完主手物品，传物品与等级 |
-| `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
-| `bred_animals` | 已接 | `Effect::BredAnimals`：幼崽落地时按求爱者 UUID 触发 |
+| `enchanted_item` | 已接 | `menu/station.rs::record_enchanted_item`：在附魔台上附魔成功，传附好的物品（书已经变成附魔书）和花掉的等级，判 `item` 和 `levels`；`/enchant` 和铁砧官方不触发 |
+| `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫、鹦鹉，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
+| `bred_animals` | 已接 | `Effect::BredAnimals`：繁殖落地时按喂食者 UUID 触发（自己没有喂食者时算伴侣的）；海龟、青蛙、嗅探兽不当场产幼崽，`child` 为空 |
 | `entity_killed_player` | 已接 | `player_death::die_in`：击杀者实体类型经 `HurtParts` 回传 |
 | `entity_hurt_player` | 已接 | `player_hurt::hurt_player_damage`：实际扣血时报，`damage` 和 `player_hurt_entity` 同一套 `DamagePredicate` |
 | `used_totem` | 已接 | `player_totem`：不死图腾救命时 |
@@ -156,7 +156,7 @@
 | `avoid_vibration` | 已接 | `game_event/dispatch.rs`：潜行的玩家发出可忽略的振动、传到手上空闲的幽匿感测体或监守者（在挡振动判定之前） |
 | `allay_drop_item_on_block` | 已接 | `allay_ai::throw_item`：悦灵扔出物品后给喜欢的玩家，带落点下面那格和物品（`Effect::Advancement`） |
 | `player_sheared_equipment` | 已接 | `MobInteraction::sheared_equipment`：剪刀剪下狼铠 / 马铠 / 鞍 / 挽具、硫磺方块吐出方块 |
-| `voluntary_exile` | 不做 | 官方 26.3 没有代码触发它（「自愿流放」改用 `player_killed_entity`）；判据只有 `player` 谓词 |
+| `voluntary_exile` | 已接 | `raid.rs`：第一波刷出来之前吸收袭击之兆（官方 `Raid.absorbRaidOmen` 的 `CriteriaTriggers.RAID_OMEN`）；核心进度不用它（「自愿流放」用 `player_killed_entity`），判据只有 `player` 谓词 |
 | `impossible` | 不做 | 永不触发 |
 
 **对拍覆盖**：`advancement-trigger-oracle` 用官方 `Criterion.CODEC` 解析出的真实实例判定，
@@ -182,6 +182,17 @@
 末尾派发；`tick`、`location`、`levitation`、`fall_after_explosion` 在玩家 tick 里当场派发，
 顺序照官方 `ServerPlayer.tick`。
 
+**物品栏变化**：官方 `AbstractContainerMenu.broadcastChanges` 拿菜单每一格和 `lastSlots` 比，不一样就
+通知 `ServerPlayer` 的 `containerListener`；那一格属于玩家自己的物品栏（不算合成格和结果格）时触发一次
+`INVENTORY_CHANGED(物品栏, 变化的那一堆)`。`inventory_triggers` 照做：每名玩家记着上次触发时的物品栏
+（`TriggerTracking::inventory`，不存档，进服和重生时是空的，所以身上每一堆都触发一次；新开菜单时背包
+36 格里的每一堆也再触发一次），在 `advancements::tick` 里 `tick` 触发器之前比一次，菜单点击、`/give`、
+`/clear` 之后当场再比一次。捡起、合成、熔炼取出、开箱、交易、钓鱼、穿装备、死亡清空都从这里走，
+入口不用各自去报。物品栏的可变借用会记一个标记，没有标记的刻只看一个布尔就返回。
+判定照 `InventoryChangeTrigger$TriggerInstance.matches`：先比 `slots`（43 格里满的、空的、有东西的
+格子数）；没有物品谓词就算过；只有一条时只看变化的那一堆，数量也算；有几条时物品栏里每条都要有
+东西满足。一千九百多条判据每棵进度树编译一次，按物品编号分好，一次变化只看写着那样物品的几条。
+
 **`player` 谓词**：官方每个触发器实例都先判 `player` 谓词
 （`EntityPredicate.createContext(player, player)`）。游戏里 `advancement_triggers::fire`
 先按事件判触发器自己的条件，过了的再用 `mc-bamboo-loot` 的 `LootItemCondition` 在
@@ -193,8 +204,9 @@
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
 `LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 58 种触发器共
-9402 条判定（内置判据加 31 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
-`advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
+20934 条判定（内置判据加 36 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
+`advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；`inventory_changed` 的
+题里物品栏有好几堆、指明哪一堆刚变，格子数照官方 `trigger` 的数法数；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
 `kill_mob_near_sculk_catalyst`，没有能判假的输入）每种至少一条判假。对拍里的 `player`
@@ -205,14 +217,15 @@
 游戏内端到端测试走真实事件来源、跑一次进度 tick，检查官方进度完成并且
 `update_advancements` 里带着它：`advancement_trigger_tests.rs`（取药水、开堡垒箱子、
 漂浮 50 格、风弹炸起后下落、潜行过幽匿感测体、悦灵送蛋糕、蜂蜜块滑落、平原群系、
-穿皮革靴站细雪）、`interaction/advancement_tests.rs`（精准采集蜂巢、闪电与村民、
+穿皮革靴站细雪）、`world/inventory_trigger_tests.rs`（捡原木学会木板、捡圆石得石器时代、合成、
+熔炉取出、箱子 Shift 拿出、交易、`/give`、带着东西进服、附魔台，齐步和分离两种驱动各跑一遍）、`interaction/advancement_tests.rs`（精准采集蜂巢、闪电与村民、
 引雷劈村民、催发体旁杀僵尸、剪狼铠、挖带堡垒表的潜影盒（创造模式不给）、打死戴灾厄旗帜的
-掠夺者（白旗帜不给）、满弓射中僵尸、扔三叉戟打中僵尸，以及原有的驯服 / 繁殖 / 装桶）、
+掠夺者（白旗帜不给）、满弓射中僵尸、扔三叉戟打中僵尸，驯服鹦鹉，海龟、青蛙、嗅探兽繁殖，以及原有的驯服 / 繁殖 / 装桶）、
 `raid.rs`（袭击胜利）。
 
 ## 已知差异
 
-- **触发器覆盖**：58 种全部能解析并建监听；56 种在 `CONNECTED_TRIGGERS` 里，其中
+- **触发器覆盖**：58 种全部能解析并建监听；57 种（除 `impossible`）在 `CONNECTED_TRIGGERS` 里，其中
   生物捡东西都经 `pickup::take_ground` 落地，`thrown_item_picked_up_by_entity` 覆盖官方调 `onItemPickup` 的各条捡法（通用、狐狸、熊猫、袭击者、海豚、硫磺方块怪、村民 / 悦灵 / 猪灵）。条件字段没建模时一律判为不匹配，不白送判据。
 - **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
@@ -230,10 +243,12 @@
 - **蜂蜜块滑落**：Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），
   `isSlidingDown` 的 `getOldDeltaY(dy) < -0.08` 改用这一刻客户端报的竖直位移判断，
   滑落时两者都是上一段真正用来移动的竖直速度。
+- **只有数据包碰得到、没接的触发点**：打火石点火和桶倒液体的 `placed_block`；玻璃瓶装龙息时对龙息云的
+  `player_interacted_with_entity`。核心进度的判据都不看这几处。
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9402 条判定覆盖全部 58 种触发器；
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 20934 条判定覆盖全部 58 种触发器；
   方块交互类的 `location` 只在事件那一格上出题（假世界别的格子也答这个方块，带偏移的
   `location_check` 没有题）；`effects_changed` 的
   `source` 在游戏里的来源由单元测试覆盖（`advancement_trigger_tests`）。
