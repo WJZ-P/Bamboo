@@ -78,6 +78,9 @@ mod block_events;
 mod blocks;
 mod changes;
 pub(crate) use changes::observe;
+pub(crate) use stacks::{
+    container_change, craft_result, prepare_result, window_click, window_close,
+};
 pub(crate) mod combat;
 pub(crate) mod entities;
 mod entity_events;
@@ -105,6 +108,8 @@ pub(crate) struct IslandPlugins {
     pub convoys: Vec<crate::world::convoy::Convoy>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
+    /// 正在问 `WindowClose` 的窗口，最里层的在末尾。 / Windows inside `WindowClose`, innermost last.
+    pub closing: Vec<crate::menu::window::Closing>,
     changes: Option<Box<changes::Changes>>,
     cleaned: Vec<usize>,
     searches: (i64, u32),
@@ -126,6 +131,7 @@ impl IslandPlugins {
             loaded: Vec::new(),
             convoys: Vec::new(),
             opening_chest: false,
+            closing: Vec::new(),
             window: 0,
         })
     }
@@ -237,6 +243,7 @@ pub(crate) struct Call<'a, 'w> {
     now: i64,
     chat: Option<&'a mut chat_format::Changes>,
     damage: Option<combat::Fight<'a>>,
+    stacks: Option<stacks::EventStacks<'a>>,
     pub effects: Vec<GlobalEffect>,
 }
 impl<'a> Call<'a, '_> {
@@ -255,6 +262,7 @@ impl Call<'_, '_> {
             now,
             chat: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         }
     }
@@ -358,6 +366,7 @@ pub(crate) fn with_world(
         access: Access::World(world),
         chat: None,
         damage: None,
+        stacks: None,
         effects: Vec::new(),
     };
     work(&mut ctx);
@@ -403,6 +412,14 @@ fn scoped_with_chat<R>(
     chat: Option<&mut chat_format::Changes>,
     f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
 ) -> Option<R> {
+    scoped_with(region, chat, None, f)
+}
+fn scoped_with<R>(
+    region: &mut Region,
+    chat: Option<&mut chat_format::Changes>,
+    stacks: Option<stacks::EventStacks<'_>>,
+    f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
+) -> Option<R> {
     let local = region.plugins.as_ref()?;
     let session = local.session.clone();
     let lease = local.lease.clone();
@@ -413,6 +430,7 @@ fn scoped_with_chat<R>(
         access: Access::Island(region),
         chat,
         damage: None,
+        stacks,
         effects: Vec::new(),
     };
     let result = f(&session, &mut call, lease.as_deref());
@@ -607,6 +625,7 @@ impl BlockUseDispatch<'_> {
             now: self.now,
             chat: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         };
         unsafe {

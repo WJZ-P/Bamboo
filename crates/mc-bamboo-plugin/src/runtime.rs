@@ -1800,6 +1800,9 @@ impl HookTable {
                 ctx.finish_entity_edits(kind, accept);
             }
             if const { stacks::edits(E::KIND) } {
+                // 收走窗口里的东西不算修改，最后一级的监听器也能收。
+                // Collecting from a closing window is no edit, so a monitor may do it as well.
+                let accept = accept || kind == abi::WINDOW_CLOSE && status == Status::OK;
                 ctx.finish_item_edits(kind, accept);
             }
             if const { server::edits(E::KIND) } {

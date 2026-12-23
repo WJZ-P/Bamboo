@@ -145,6 +145,7 @@ pub(super) fn dispatch_player<E: Event>(
         now,
         chat: None,
         damage,
+        stacks: None,
         effects: Vec::new(),
     };
     unsafe {
@@ -193,7 +194,7 @@ pub(crate) fn mend(
 pub(crate) fn equipment_damage(
     local: &IslandPlugins,
     player: &Player,
-    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    slot: u8,
     item: i32,
     original: i32,
     loss: &mut i32,
@@ -206,7 +207,7 @@ pub(crate) fn equipment_damage(
             header: header::<abi::PlayerItemDamage>(),
             player: handle(player.id),
             item,
-            hand: slot as u8,
+            hand: slot,
             original,
         },
         Some(block_events::Amount::new(loss, 0..=i32::MAX)),
@@ -215,12 +216,7 @@ pub(crate) fn equipment_damage(
 
 #[cold]
 #[inline(never)]
-pub(crate) fn equipment_break(
-    local: &IslandPlugins,
-    player: &Player,
-    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
-    item: i32,
-) {
+pub(crate) fn equipment_break(local: &IslandPlugins, player: &Player, slot: u8, item: i32) {
     dispatch_subject(
         local,
         local.bridge.now(),
@@ -229,7 +225,7 @@ pub(crate) fn equipment_break(
             header: header::<abi::PlayerItemBreak>(),
             player: handle(player.id),
             item,
-            hand: slot as u8,
+            hand: slot,
         },
         None,
     );

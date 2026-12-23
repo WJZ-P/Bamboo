@@ -477,7 +477,12 @@ fn open_screen(
     kind: MobType,
 ) {
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, player, registries::menu::MERCHANT)
+        && crate::menu::ask_open(
+            region,
+            player,
+            registries::menu::MERCHANT,
+            crate::plugin::Place::Entity(villager_id),
+        )
     {
         return;
     }
@@ -573,12 +578,10 @@ pub(crate) fn on_select_trade(region: &mut Region, player: PlayerId, slot: i32) 
     let Some(mut menu) = region.menus.remove(&player) else {
         return;
     };
-    if let Some(trader) = valid_trader(region, player, &menu)
+    if let Some(offers) = valid_offers(region, player, &menu)
         && let Some(state) = menu.merchant.as_mut()
     {
-        let offer = usize::try_from(slot)
-            .ok()
-            .and_then(|i| trader.offers.as_ref()?.get(i));
+        let offer = usize::try_from(slot).ok().and_then(|i| offers.get(i));
         if let Some(offer) = offer
             && region.hook_mask & (1 << mc_bamboo_plugin::abi::TRADE_SELECT) != 0
             && crate::plugin::trade_select(region, player, state.villager, slot, &offer.result)
@@ -590,7 +593,7 @@ pub(crate) fn on_select_trade(region: &mut Region, player: PlayerId, slot: i32) 
             // `setSelectionHint` 先按旧付款更新一次，`tryMoveItems` 再逐格 `setItem`。
             // `setSelectionHint` updates once with the old payments, then `tryMoveItems` calls
             // `setItem` slot by slot.
-            let offers = trader.offers.as_deref().unwrap_or_default();
+            let offers = offers.as_slice();
             let mut reply = Answer::default();
             reply.update(
                 offers,
@@ -756,10 +759,7 @@ pub(crate) fn slots_changed(region: &Region, _player: PlayerId, menu: &mut Menu)
     };
     state.active = None;
     state.result = ItemStack::empty();
-    let Some(villager_id) = menu.target.villager() else {
-        return;
-    };
-    let Some(offers) = villager_offers(region, villager_id) else {
+    let Some(offers) = offers_of(region, &menu.target) else {
         return;
     };
     let a = state.payment[0].clone();
@@ -810,6 +810,18 @@ pub(crate) fn get_recipe_for(
         return satisfied_by(&offers[hint], a, b).then_some(hint);
     }
     offers.iter().position(|offer| satisfied_by(offer, a, b))
+}
+
+/// 菜单背后的交易表：村民的，或者插件给的。 / The offers behind a menu, a villager's or a plugin's.
+pub(crate) fn menu_offers(region: &Region, menu: &Menu) -> Option<Vec<MerchantOffer>> {
+    offers_of(region, &menu.target)
+}
+
+fn offers_of(region: &Region, target: &crate::menu::Target) -> Option<Vec<MerchantOffer>> {
+    match target {
+        crate::menu::Target::Merchant(merchant) => Some(merchant.offers.clone()),
+        _ => villager_offers(region, target.villager()?),
+    }
 }
 
 /// 只读地取出村民的交易表。
@@ -1156,7 +1168,24 @@ pub(crate) fn cost_matches(cost: &ItemCost, stack: &ItemStack) -> bool {
 
 /// `stillValid`：交易玩家相同、村民活着、4 格距离内。
 pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> bool {
-    valid_trader(region, player, menu).is_some()
+    match &menu.target {
+        crate::menu::Target::Merchant(merchant) => merchant.valid(region, player),
+        _ => valid_trader(region, player, menu).is_some(),
+    }
+}
+
+/// 菜单还有效时的交易表。 / The offers while the menu is still valid.
+fn valid_offers(region: &Region, player: PlayerId, menu: &Menu) -> Option<Vec<MerchantOffer>> {
+    match &menu.target {
+        crate::menu::Target::Merchant(merchant) => merchant
+            .valid(region, player)
+            .then(|| merchant.offers.clone()),
+        _ => Some(
+            valid_trader(region, player, menu)?
+                .offers
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 fn valid_trader(region: &Region, player: PlayerId, menu: &Menu) -> Option<Villager> {
@@ -1231,6 +1260,20 @@ pub(crate) fn refresh_trading_screen(region: &mut Region, player: PlayerId, vill
 
 /// `ClientboundMerchantOffersPacket` 在升级和补货后重发。
 pub(crate) fn send_offers(region: &mut Region, player: PlayerId, menu: &Menu) {
+    if let crate::menu::Target::Merchant(merchant) = &menu.target {
+        region.links.send(
+            player,
+            &MerchantOffersPacket {
+                container_id: menu.container_id,
+                offers: &merchant.offers,
+                villager_level: 1,
+                villager_xp: 0,
+                show_progress: false,
+                can_restock: false,
+            },
+        );
+        return;
+    }
     let Some(state) = menu.merchant.as_ref() else {
         return;
     };

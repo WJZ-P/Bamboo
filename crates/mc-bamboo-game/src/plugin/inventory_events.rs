@@ -1,22 +1,55 @@
 use super::player_events::subject_event;
 use super::*;
 
+/// 菜单开在哪。 / Where a menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// 插件窗口、插件商人和物品栏。 / Plugin windows, plugin merchants and the inventory.
+    Nowhere,
+    /// 双箱报菜单里靠前的那一半。 / A double chest names the half listed first.
+    Block(BlockPos),
+    Entity(i32),
+}
+impl Place {
+    pub(super) fn pos(self) -> abi::BlockPos {
+        match self {
+            Self::Block(pos) => position(pos),
+            _ => abi::BlockPos::default(),
+        }
+    }
+    pub(super) fn entity(self) -> Handle {
+        match self {
+            Self::Entity(id) => handle(PlayerId(id)),
+            _ => 0,
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
-pub(crate) fn container_open(r: &mut Region, id: PlayerId, menu_type: i32) -> bool {
+pub(crate) fn container_open(
+    r: &mut Region,
+    id: PlayerId,
+    menu_type: i32,
+    container: i32,
+    place: Place,
+) -> bool {
     dispatch(
         r,
         abi::ContainerOpen {
             header: header::<abi::ContainerOpen>(),
             player: handle(id),
             menu_type,
-            ..Default::default()
+            dimension: r.dim.index() as u64,
+            pos: place.pos(),
+            container,
+            entity: place.entity(),
         },
     )
 }
 #[cold]
 #[inline(never)]
-pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
+pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32, place: Place) {
     let Some(p) = r.players.get(&id) else {
         return;
     };
@@ -28,6 +61,9 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
             header: header::<abi::ContainerClose>(),
             player: handle(id),
             container,
+            dimension: r.dim.index() as u64,
+            pos: place.pos(),
+            entity: place.entity(),
             ..Default::default()
         },
     );
@@ -101,7 +137,11 @@ pub(crate) fn rejects_trades(
     merchant: i32,
     offers: &[mc_bamboo_protocol::merchant::MerchantOffer],
     previous: &[i32],
+    // 插件开的商人：开窗的插件和它给的值，别的插件看到 0。
+    // A plugin merchant: the opening plugin and its cookie; others see zero.
+    opener: Option<(usize, u64)>,
 ) -> bool {
+    let Some(local) = local else { return false };
     offers
         .iter()
         .zip(previous)
@@ -110,10 +150,11 @@ pub(crate) fn rejects_trades(
             (*before..offer.uses).any(|uses| {
                 let a = &offer.base_cost_a;
                 let (cost_b, count_b) = offer.cost_b.as_ref().map_or((0, 0), |b| (b.item, b.count));
-                subject_event(
+                trade(
                     local,
                     now,
                     p,
+                    opener.map(|(owner, _)| owner),
                     abi::PlayerTrade {
                         header: header::<abi::PlayerTrade>(),
                         player: handle(p.id),
@@ -126,11 +167,41 @@ pub(crate) fn rejects_trades(
                         cost_b,
                         count_b,
                         uses,
-                        ..Default::default()
+                        user: opener.map_or(0, |(_, user)| user),
                     },
                 )
             })
         })
+}
+
+fn trade(
+    local: &IslandPlugins,
+    now: i64,
+    player: &Player,
+    owner: Option<usize>,
+    mut event: abi::PlayerTrade,
+) -> bool {
+    let mut call = Call {
+        local: Some(&local.bridge),
+        access: Access::Subject(player, None),
+        now,
+        chat: None,
+        damage: None,
+        stacks: None,
+        effects: Vec::new(),
+    };
+    let to = |plugin, copy: &mut abi::PlayerTrade| {
+        if Some(plugin) != owner {
+            copy.user = 0;
+        }
+        true
+    };
+    unsafe {
+        let hooks = &local.session.hooks;
+        hooks.dispatch_to(to, &mut event, &mut call, local.lease.as_deref())
+    };
+    local.bridge.append(call.effects);
+    event.header.flags & abi::CANCELLED != 0
 }
 
 #[cold]
@@ -523,32 +594,6 @@ pub(crate) fn recipe_discover(
             recipe: abi::Str::borrowed(recipe),
         },
     )
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn prepare_result(
-    local: &mut Option<Box<IslandPlugins>>,
-    now: i64,
-    p: &Player,
-    mut event: abi::PrepareResult,
-) -> bool {
-    event.header = header::<abi::PrepareResult>();
-    event.player = handle(p.id);
-    subject_event(local, now, p, event)
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn craft_result(
-    local: &mut Option<Box<IslandPlugins>>,
-    now: i64,
-    p: &Player,
-    mut event: abi::CraftResult,
-) -> bool {
-    event.header = header::<abi::CraftResult>();
-    event.player = handle(p.id);
-    subject_event(local, now, p, event)
 }
 
 #[cold]

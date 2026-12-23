@@ -711,3 +711,19 @@ mod display_tests;
 #[cfg(test)]
 #[path = "plugin/lookup_tests.rs"]
 mod lookup_tests;
+
+#[cfg(test)]
+#[path = "plugin/stage.rs"]
+mod stage;
+
+#[cfg(test)]
+#[path = "plugin/window_tests.rs"]
+mod window_tests;
+
+#[cfg(test)]
+#[path = "plugin/stacks_tests.rs"]
+mod stacks_tests;
+
+#[cfg(test)]
+#[path = "plugin/item_fuzz_tests.rs"]
+mod item_fuzz_tests;

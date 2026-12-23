@@ -76,7 +76,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 |---|---|---|---|
 | `message` | 发送系统消息 | `api.message(player, "欢迎加入")?` | 玩家句柄为 0 时广播。人在别的岛上也送得到，不在线或编造的编号返回 `NOT_OWNED`。纯文本用 `message`，JSON 文本组件用 `message_json`。 |
 | `show_dialog` | 打开原版对话框 | `api.show_dialog(player, &dialog.to_string())?` | 仅本岛或世界上下文的单个玩家，禁止广播。传入原版内联对话框 JSON（最多 65535 字节），例如 type 为 minecraft:multi_action，带 title 和非空 actions。命令以玩家身份执行。 |
-| `open_chest` | 打开只读虚拟箱 | `api.open_chest(player, "菜单", &slots, page)?` | slots 为 9–54 格的整行 Option<ItemCopy>，None 留空，显示副本不会写入背包。标题是纯文本，page 是插件自定义 u64 标记。返回 i32 窗口号，不替换其他插件或真实容器。 |
+| `open_chest` | 打开只读虚拟箱 | `api.open_chest(player, "菜单", &slots, page)?` | slots 为 9–54 格的整行 Option<ItemCopy>，None 留空，显示副本不会写入背包。标题是纯文本，page 是插件自定义 u64 标记。返回 i32 窗口号，不替换其他插件或真实容器。要能放取东西、收 Shift 和数字键，用 1.4 的 `open_window`。 |
 | `chest_user` | 识别自己打开的窗口 | `api.chest_user(player, click.container)?` | 返回 open_chest 时的标记。非本插件窗口、旧窗口及其他容器返回 NOT_FOUND；监听 InventoryClick 时应跳过而不是传播该错误。 |
 | `finish_chest` | 完成一次虚拟箱点击 | `api.finish_chest(player, click.container, "/help")?` | 仅限自己窗口的有效 InventoryClick，每次最多接受一次。空串只关闭，否则须为带斜杠的玩家命令，最长 256 字节。事件未取消且插件仍启用才关窗并进入正常玩家命令流程。 |
 | `title` | 在屏幕中央显示标题 | `api.title(player, "准备", "倒计时 3 秒")?` | 依次传玩家、主标题和副标题。 |
@@ -438,35 +438,35 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 ## 物品往来（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
 
-物品参数是 `ItemCopy`，按种类和组件比较，数量另给。目标可以是玩家，也可以是方块容器，双箱算一个。目标不在手里是 `NOT_OWNED`。
+物品参数是 `ItemCopy`，按种类和组件比较，数量另给。目标可以是玩家，也可以是方块容器，双箱算一个。目标不在手里是 `NOT_OWNED`。玩家只收在快捷栏和背包里，副手有同样的一堆时往上叠，不碰护甲。容器照各自的规矩：熔炉的燃料格只收燃料，合成器关掉的格子不放，潜影盒装不下潜影盒。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `give_item` | 往里放东西 | `api.give_item(target, item, 16, abi::GIVE_DROP_REST)?` | 返回放不下的个数。`GIVE_ALL_OR_NOTHING` 放不全就一件不放，`GIVE_DROP_REST` 掉在脚边。 |
+| `give_item` | 往里放东西 | `api.give_item(target, item, 16, abi::GIVE_DROP_REST)?` | 返回放不下的个数。`GIVE_ALL_OR_NOTHING` 放不全就一件不放，`GIVE_DROP_REST` 掉在脚边，容器的掉在上方；两个一起用是放不全就全掉。人死着 `REFUSED`。 |
 | `take_items` | 按样品拿走 | `api.take_items(target, sample, 8, abi::TAKE_ALL_OR_NOTHING)?` | 返回拿到的个数。加上 `TAKE_ALL_OR_NOTHING` 不够就一件不拿。 |
 | `count_items` | 数有多少、还放得下多少 | `api.count_items(target, sample)?` | 返回 `(有, 还放得下)`。 |
-| `drop_item` | 掉一件物品 | `api.drop_item(at, item, None, Some(uuid))?` | 依次是位置、物品、速度、只许谁捡，返回掉落物句柄。 |
+| `drop_item` | 掉一件物品 | `api.drop_item(at, item, None, Some(uuid))?` | 依次是位置、物品、速度、只许谁捡，返回掉落物句柄。速度每轴不超过 10，超了 `INVALID`。 |
 | `set_cooldown` | 设置冷却 | `api.set_cooldown(player, "minecraft:ender_pearl", 100)?` | 冷却组和刻数，0 清掉。 |
 | `cooldown` | 读剩余冷却 | `api.cooldown(player, "minecraft:ender_pearl")?` | 返回刻数，没有冷却是 0。 |
 | `give_experience` | 给经验点 | `api.give_experience(player, 50)?` | 走官方公式，负数是扣。照发 `ExperienceChange`，被拦下 `REFUSED`。 |
-| `damage_item` | 磨损一格里的物品 | `api.damage_item(player, 0, 1)?` | 走耐久附魔，照发 `PlayerItemDamage`。 |
-| `roll_loot` | 抽一次战利品表 | `api.roll_loot("minecraft:chests/simple_dungeon", at, 0, None, 7)?` | 依次是表、位置、击杀者、工具、种子（0 随机），返回物品列表。没有这张表 `NOT_FOUND`。 |
+| `damage_item` | 磨损一格里的物品 | `api.damage_item(player, 0, 1)?` | 走耐久附魔，照发 `PlayerItemDamage`、`PlayerItemBreak`，进度和统计也算；不在手上也没穿着时事件的 `hand` 是 255。空格 `NOT_FOUND`，磨不坏的 `INVALID`。 |
+| `roll_loot` | 抽一次战利品表 | `api.roll_loot("minecraft:chests/simple_dungeon", at, 0, None, 7)?` | 依次是表、位置、击杀者、工具、种子（0 随机），返回物品列表。没有这张表 `NOT_FOUND`。箱子和钓鱼表的「本人」是击杀者那一格填的人，幸运也算他的。 |
 
 ## 事件里的物品、聊天和死亡（1.4）
 
-> `event_weapon`、`set_event_vector`、`set_death_outcome` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `event_weapon`、`event_item_copy`、`set_event_item_copies`、`event_grid`、`set_event_result`、`set_event_vector`、`set_death_outcome` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 只在对应的事件回调里能用，别的事件里是 `UNAVAILABLE`，不在回调里是 `NO_CONTEXT`。普通监听器能改，`on_monitor` 只能读。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `event_weapon` | 复制攻击用的物品 | `api.event_weapon()?` | `PlayerHurt`、`EntityHurt`、`EntityDeath`、`ProjectileHit`、`EntityDamaged`。弹射物给发射时那件，三叉戟给它自己；空手、环境伤害 `NOT_FOUND`。攻击者下线或不在本岛时也是。 |
-| `event_item_copy` | 复制事件里的一件物品 | `api.event_item_copy(0)?` | 下标和 `event_items` 一样，带完整组件。越界 `NOT_FOUND`。 |
+| `event_item_copy` | 复制事件里的一件物品 | `api.event_item_copy(0)?` | 下标和 `event_items` 一样，带完整组件。`PrepareResult`、`CraftResult` 的 0 是成品，`ContainerChange` 的 0、1 是变之前和之后。越界和空格 `NOT_FOUND`。 |
 | `set_event_item_copies` | 换掉事件的物品 | `api.set_event_item_copies(&items)?` | 可以比原来多，最多 64 件，空列表清空。 |
-| `event_grid` | 复制合成材料格 | `api.event_grid(0)?` | `PrepareResult`、`CraftResult`。空格 `NOT_FOUND`。 |
-| `set_event_result` | 换掉成品 | `api.set_event_result(None)?` | `PrepareResult`、`CraftResult`。`None` 是没有成品。 |
+| `event_grid` | 复制合成材料格 | `api.event_grid(0)?` | `PrepareResult`、`CraftResult`，从 0 起按格子排。空格 `NOT_FOUND`。 |
+| `set_event_result` | 换掉成品 | `api.set_event_result(None)?` | `PrepareResult`、`CraftResult`。材料照扣，Shift 连着做每一份都换。`None` 在预览里是没有成品，在 `CraftResult` 里等于取消。 |
 | `set_event_sign_lines` | 换掉告示牌的四行 | `api.set_event_sign_lines(["\"a\"", "\"\"", "\"\"", "\"\""])?` | `SignEdit`，四行都是 JSON。 |
 | `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。两者换掉的都是整个速度，和事件里的 `x`、`y`、`z` 同一个意思（击退那条里已经算进减半的原速度）。 |
 | `set_death_outcome` | 决定死亡以后怎么办 | `api.set_death_outcome(abi::DEATH_KEEP_ITEMS)?` | `PlayerDeath`。保留物品、保留经验、物品直接消失、立刻重生可以相加，前者和第三者不能一起用。只管这一次死亡，玩家没重生就下线也记得。 |
@@ -477,18 +477,34 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 ## 窗口与商人（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
 
-`Slot { item, rule }` 说明一格放什么、能不能动：`SLOT_LOCKED`、`SLOT_TAKE`、`SLOT_PLACE` 或 `SLOT_FREE`。点击来 `WindowClick`，关掉来 `WindowClose`，两者都带着打开时的 `user`。能放东西的格子，插件没收走时由宿主还给玩家。
+`Slot { item, rule }` 说明一格放什么、能不能动：`SLOT_LOCKED`、`SLOT_TAKE`、`SLOT_PLACE` 或 `SLOT_FREE`。点击来 `WindowClick`，关掉来 `WindowClose`，两者都带着打开时的 `user`。每件东西只有一个主人：`SLOT_LOCKED`、`SLOT_TAKE` 格里的归插件，关窗时丢掉；`SLOT_PLACE`、`SLOT_FREE` 格里的归玩家，关窗时宿主还给他，只有 `WindowClose` 回调用 `window_item` 读过、并且正常返回的才归插件。
+
+开着窗口时服务器崩了，玩家放进格子、付款格和光标上的东西按最近一次自动存盘还给他。插件自己放进格子的、开着时用 `window_item` 读过的那种不还：插件那边可能已经记下了，再还就成了两份。边放边记账的窗口照常读就行；只想在关窗时收的，平时别去读。
+
+```rust
+let mut slots = [Slot::EMPTY; 27];
+slots[13] = Slot { item: None, rule: abi::SLOT_FREE };
+let window = Window { title: r#""回收箱""#, kind: abi::WINDOW_CHEST, flags: 0, slots: &slots, user: 7 };
+api.open_window(player, window)?;
+
+// on_event：要登记 WINDOW_CLOSE
+EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.window, 13) {
+    Ok(item) => self.sell(e.player, item.info(api)?)?, // 读了就归插件，玩家拿不回去
+    Err(Status::NOT_FOUND) => {}                       // 这格是空的
+    Err(other) => return Err(other),
+}
+```
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `open_window` | 打开自定义窗口 | `api.open_window(player, window)?` | `Window` 填标题、种类、各格和 `user`，返回窗口编号。点击回调里也能开，回调返回后换。被拦下或人死着 `REFUSED`。 |
-| `window_item` | 复制窗口里的一格 | `api.window_item(player, window, 0)?` | `WindowClose` 回调里还能用。空格 `NOT_FOUND`。 |
-| `set_window_slots` | 改窗口里的几格 | `api.set_window_slots(player, window, &[(0, Slot::EMPTY)])?` | 只发变了的格。 |
+| `open_window` | 打开自定义窗口 | `api.open_window(player, window)?` | `Window` 填标题、种类、各格和 `user`，返回窗口编号。`WINDOW_LOCK_INVENTORY` 让玩家动不了自己的背包（拿到手里的还能放回去），`WINDOW_REPORT_INVENTORY` 连点自己背包也报。点击回调里也能开，那一下点完再换。被拦下、人死着、正在这个人的 `WindowClose` 里 `REFUSED`。 |
+| `window_item` | 复制窗口里的一格 | `api.window_item(player, window, 0)?` | 平时读只是看。`WindowClose` 回调里读了就是收走。空格、别的插件的窗口 `NOT_FOUND`。 |
+| `set_window_slots` | 改窗口里的几格 | `api.set_window_slots(player, window, &[(0, Slot::EMPTY)])?` | 只发变了的格，点击回调里也能用。直接覆盖原来的东西，能放东西的格子先读再改。一格写错整批不改。 |
 | `window_text` | 读铁砧窗口里改名框的字 | `api.window_text(player, window)?` | 只对 `WINDOW_ANVIL` 开的窗口有用。 |
-| `close_window` | 关窗口 | `api.close_window(player, None)?` | `None` 是不管开着什么。返回之前光标和合成格的东西已经退回背包。 |
-| `open_merchant` | 打开商人窗口 | `api.open_merchant(player, title, &trades, 1)?` | 成交照发 `PlayerTrade`，这时 `merchant` 为 0，`user` 是这里给的值；别的插件开的窗口 `user` 是 0，所以自己用非 0 的。返回窗口编号。 |
+| `close_window` | 关窗口 | `api.close_window(player, None)?` | `None` 是不管开着什么。返回之前光标和合成格的东西已经退回背包，满了就掉在脚边。别人开的窗口也关得掉。 |
+| `open_merchant` | 打开商人窗口 | `api.open_merchant(player, title, &trades, 1)?` | 成交照发 `PlayerTrade`，这时 `merchant` 为 0，`user` 是这里给的值；别的插件开的窗口 `user` 是 0，所以自己用非 0 的。第一种付款不能超过一组，`INVALID`。返回窗口编号。 |
 
 ## 方块、结构和地图（1.4）
 

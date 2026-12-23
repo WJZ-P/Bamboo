@@ -22,9 +22,27 @@ pub(super) struct Items<'a> {
     pending: Option<Vec<mc_bamboo_protocol::item::ItemStack>>,
 }
 
-impl Items<'_> {
-    fn current(&self) -> &[mc_bamboo_protocol::item::ItemStack] {
+impl<'a> Items<'a> {
+    pub(super) fn new(stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>) -> Self {
+        Self {
+            limit: stacks.len(),
+            stacks,
+            pending: None,
+        }
+    }
+    pub(super) fn current(&self) -> &[mc_bamboo_protocol::item::ItemStack] {
         self.pending.as_deref().unwrap_or(self.stacks)
+    }
+    /// 整串换掉，可以比原来长。 / Replace the whole list, which may grow.
+    pub(super) fn replace(&mut self, next: Vec<mc_bamboo_protocol::item::ItemStack>) {
+        self.pending = Some(next);
+    }
+    pub(super) fn finish(&mut self, accept: bool) {
+        if let Some(next) = self.pending.take()
+            && accept
+        {
+            *self.stacks = next;
+        }
     }
 }
 
@@ -148,6 +166,21 @@ impl BlockAccess<'_, '_> {
                 count: stack.count,
             })
     }
+    pub(super) fn event_stack(
+        &self,
+        index: usize,
+    ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        let items = self.items.as_ref().ok_or(Status::UNAVAILABLE)?;
+        items.current().get(index).cloned().ok_or(Status::NOT_FOUND)
+    }
+    pub(super) fn replace_items(
+        &mut self,
+        next: Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> Result<(), Status> {
+        let items = self.items.as_mut().ok_or(Status::UNAVAILABLE)?;
+        items.replace(next);
+        Ok(())
+    }
     /// 不超过原长度；编号有效、数量 1–99。和已提交列表同位同编号的项保留组件。
     /// No longer than the original; valid ids and counts 1–99. Entries matching the committed
     /// entry's id at the same index keep its components.
@@ -199,11 +232,8 @@ impl BlockAccess<'_, '_> {
         if let Some(amount) = &mut self.amount {
             amount.finish(accept);
         }
-        if let Some(items) = &mut self.items
-            && let Some(next) = items.pending.take()
-            && accept
-        {
-            *items.stacks = next;
+        if let Some(items) = &mut self.items {
+            items.finish(accept);
         }
     }
     pub(super) fn read_block(&self, dim: Handle, pos: BlockPos) -> Option<Handle> {
@@ -1253,11 +1283,7 @@ impl EntityBridge {
                 };
                 let extras = Extras {
                     amount: Some(Amount::new(experience, 0..=entities::DROP_EXPERIENCE)),
-                    items: Some(Items {
-                        limit: stacks.len(),
-                        stacks,
-                        pending: None,
-                    }),
+                    items: Some(Items::new(stacks)),
                     ..Extras::default()
                 };
                 self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
@@ -1489,14 +1515,8 @@ impl EntityBridge {
         stacks: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
         mut e: E,
     ) -> bool {
-        let limit = stacks.len();
-        let items = Items {
-            stacks,
-            limit,
-            pending: None,
-        };
         let extras = Extras {
-            items: Some(items),
+            items: Some(Items::new(stacks)),
             ..Extras::default()
         };
         self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
@@ -1526,6 +1546,7 @@ impl EntityBridge {
             now: owner.now(),
             chat: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         };
         let flags = dispatch(&self.session().hooks, &mut ctx, lease.as_deref());

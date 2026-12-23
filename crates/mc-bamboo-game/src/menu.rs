@@ -16,6 +16,7 @@ mod item_patch;
 mod loom;
 pub(crate) mod station;
 pub(crate) mod virtual_chest;
+pub(crate) mod window;
 
 use mc_bamboo_blocks::{BlockState, World, hopper::set_changed};
 use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3};
@@ -58,7 +59,7 @@ pub(crate) const INVENTORY_MENU_START: usize = 9;
 const RESULT_SLOT: usize = 2;
 
 /// 菜单指向的方块。双箱要记住两半，打开和关闭都要作用在两边。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Target {
     Single(BlockPos),
     Double {
@@ -74,6 +75,10 @@ pub(crate) enum Target {
     ContainerEntity(i32),
     /// Owned display copies only. No backing block, storage or loot table.
     Virtual(Box<virtual_chest::Chest>),
+    /// 插件的自定义窗口，格子里的东西就在这里。 / A plugin's custom window, holding its own items.
+    Window(Box<window::Window>),
+    /// 插件的商人窗口，交易表在这里。 / A plugin's merchant window with its offers.
+    Merchant(Box<window::Merchant>),
 }
 
 impl Target {
@@ -81,7 +86,11 @@ impl Target {
     pub(crate) fn positions(&self) -> Vec<BlockPos> {
         match *self {
             Self::Single(pos) | Self::EnderChest(pos) => vec![pos],
-            Self::Villager(_) | Self::ContainerEntity(_) | Self::Virtual(_) => Vec::new(),
+            Self::Villager(_)
+            | Self::ContainerEntity(_)
+            | Self::Virtual(_)
+            | Self::Window(_)
+            | Self::Merchant(_) => Vec::new(),
             Self::Double { first, second } => vec![first, second],
         }
     }
@@ -185,9 +194,28 @@ pub(crate) struct Menu {
     /// left, vanilla `stopOpen` still posts `CONTAINER_CLOSE` at its last `position()`, which
     /// this copy stands in for.
     vehicle_position: Option<Vec3>,
+    /// 正在问这次点击的 `WindowClick`。 / Its `WindowClick` is being asked.
+    clicking: bool,
+    /// 点击回调里开的窗口，这次点击做完再换上去。 / Opened inside a click, shown once the click is done.
+    next: Option<Box<window::Pending>>,
 }
 
 impl Menu {
+    /// 事件里报的位置：双箱是靠前的那一半。 / Where events place it; a double chest is its first half.
+    fn place(&self) -> crate::plugin::Place {
+        use crate::plugin::Place;
+        if let Some(entity) = self.station.as_ref().and_then(station::Station::mounted) {
+            return Place::Entity(entity);
+        }
+        match self.target {
+            Target::Single(pos) | Target::Double { first: pos, .. } | Target::EnderChest(pos) => {
+                Place::Block(pos)
+            }
+            Target::Villager(id) | Target::ContainerEntity(id) => Place::Entity(id),
+            Target::Virtual(_) | Target::Window(_) | Target::Merchant(_) => Place::Nowhere,
+        }
+    }
+
     /// 当前菜单的光标物品（`AbstractContainerMenu.getCarried`）。
     ///
     /// The active menu's cursor stack (`AbstractContainerMenu.getCarried`).
@@ -224,6 +252,8 @@ impl Menu {
             station: None,
             merchant: None,
             vehicle_position: None,
+            clicking: false,
+            next: None,
         }
     }
 
@@ -355,6 +385,8 @@ pub(crate) struct Ctx<'a> {
     thrown: &'a mut Vec<ItemStack>,
     /// 商人菜单。`None` 是普通容器。
     merchant: Option<MerchantCtx<'a>>,
+    /// 插件窗口的格子规则。`None` 是官方的菜单。 / Slot rules of a plugin window, `None` for vanilla menus.
+    rules: Option<window::Rules<'a>>,
     /// 这次点击要播的收纳袋音效，点击结束后按官方的位置和音高发出去。
     sounds: &'a mut Vec<bundle::Sound>,
 }
@@ -399,10 +431,21 @@ impl Ctx<'_> {
         if self.is_result(index) {
             return false;
         }
+        if let Some(rules) = &self.rules {
+            return rules.may_place(index);
+        }
         if self.kind != ContainerKind::ShulkerBox || index >= self.container_size {
             return true;
         }
         !is_shulker_box_item(stack)
+    }
+
+    /// 官方 `Slot.mayPickup`，这些菜单里恒为真；只有插件窗口的格子会不让拿。
+    /// Vanilla `Slot.mayPickup`, always true in these menus; only plugin windows refuse.
+    fn may_pickup(&self, index: usize) -> bool {
+        self.rules
+            .as_ref()
+            .is_none_or(|rules| rules.may_take(index))
     }
 
     /// 这一格是不是商人菜单的结果格（`MerchantResultSlot`）。
@@ -539,7 +582,7 @@ impl Ctx<'_> {
         }
         let amount = amount.min(max_amount);
         let current = self.get(index);
-        if current.is_empty() || amount <= 0 {
+        if current.is_empty() || amount <= 0 || !self.may_pickup(index) {
             return None;
         }
         let taken = copy_with_count(&current, amount.min(current.count));
@@ -561,7 +604,7 @@ impl Ctx<'_> {
     /// 官方 `Slot.safeClone`：克隆一份满堆。
     fn safe_clone(&mut self, index: usize) -> ItemStack {
         let current = self.get(index);
-        if current.is_empty() {
+        if current.is_empty() || !self.may_pickup(index) {
             return ItemStack::empty();
         }
         copy_with_count(&current, item_max(&current))
@@ -613,7 +656,13 @@ impl Ctx<'_> {
             };
             while !stack.is_empty() && in_range(dest, start, end, backwards) {
                 let target = self.get(dest as usize);
-                if !target.is_empty() && is_same_item_same_components(stack, &target) {
+                // 官方往现成的堆里叠时不问 `mayPlace`，插件窗口要问，别叠进只给看的图标。
+                // Vanilla merges without asking `mayPlace`; a plugin window must, or items would
+                // merge into a display icon.
+                if !target.is_empty()
+                    && is_same_item_same_components(stack, &target)
+                    && (self.rules.is_none() || self.may_place(dest as usize, stack))
+                {
                     let total = target.count + stack.count;
                     let max = stack_limit(&target);
                     if total <= max {
@@ -665,7 +714,7 @@ impl Ctx<'_> {
             return self.quick_move_merchant(index);
         }
         let clicked = self.get(index);
-        if clicked.is_empty() {
+        if clicked.is_empty() || !self.may_pickup(index) {
             return ItemStack::empty();
         }
         let mut stack = clicked.clone();
@@ -828,6 +877,12 @@ fn pickup(ctx: &mut Ctx, index: usize, primary: bool) {
             let amount = if primary { carried.count } else { 1 };
             *ctx.carried = ctx.safe_insert(index, carried, amount);
         }
+    } else if !ctx.may_pickup(index) {
+        // 只能放的格子还可以往同样的一堆上加。 / A place-only slot still takes more of the same.
+        if !carried.is_empty() && is_same_item_same_components(&clicked, &carried) {
+            let amount = if primary { carried.count } else { 1 };
+            *ctx.carried = ctx.safe_insert(index, carried, amount);
+        }
     } else if carried.is_empty() {
         let amount = if primary {
             clicked.count
@@ -866,6 +921,14 @@ fn swap_with_inventory(ctx: &mut Ctx, slot_index: i32, button: i32) {
     // 交换和「放不下时收进物品栏」都会把容器格里的物品搬进这名玩家的物品栏。
     let target = ctx.get(index);
     if source.is_empty() && target.is_empty() {
+        return;
+    }
+    if !target.is_empty() && !ctx.may_pickup(index)
+        || !source.is_empty()
+            && ctx
+                .rules
+                .is_some_and(|rules| !rules.may_take(ctx.container_size))
+    {
         return;
     }
     if source.is_empty() {
@@ -1223,7 +1286,15 @@ fn open_block_with_resolver(
     }
     if explorer.is_none()
         && region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, menu_type)
+        && ask_open(
+            region,
+            id,
+            menu_type,
+            crate::plugin::Place::Block(match target {
+                Target::Double { first, .. } => first,
+                _ => pos,
+            }),
+        )
     {
         return false;
     }
@@ -1365,7 +1436,12 @@ fn open_entity_menu(region: &mut Region, id: PlayerId, entity: i32, spectator: b
         return true;
     }
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, kind.menu_type())
+        && ask_open(
+            region,
+            id,
+            kind.menu_type(),
+            crate::plugin::Place::Entity(entity),
+        )
     {
         return false;
     }
@@ -1430,6 +1506,21 @@ fn open_entity_menu(region: &mut Region, id: PlayerId, entity: i32, spectator: b
         mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
     }
     true
+}
+
+/// 开官方菜单之前问 `ContainerOpen`，编号报接下来会用的那个。
+/// Ask `ContainerOpen` before a vanilla menu, naming the id it is about to get.
+pub(crate) fn ask_open(
+    region: &mut Region,
+    id: PlayerId,
+    menu_type: i32,
+    place: crate::plugin::Place,
+) -> bool {
+    let next = region
+        .players
+        .get(&id)
+        .map_or(0, |player| player.container_counter % 100 + 1);
+    crate::plugin::container_open(region, id, menu_type, next, place)
 }
 
 /// 官方 `ServerPlayer.openMenu` 里 `createMenu` 返回 null 的那一支：先关掉当前菜单、推进
@@ -1653,11 +1744,12 @@ pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0
             && !crate::lectern::menu_open(region, id)
         {
-            crate::plugin::container_close(region, id, 0);
+            crate::plugin::container_close(region, id, 0, crate::plugin::Place::Nowhere);
         }
         station::return_player_grid(region, id, GiveBack::Inventory);
         return;
     };
+    menu.close_because(mc_bamboo_plugin::abi::CLOSED_BY_PLAYER);
     finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
@@ -1668,7 +1760,8 @@ pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
 /// menu cannot be kept. As when the server closes an out-of-reach menu, the stacks go
 /// back into the inventory and only what does not fit is dropped.
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
-    if virtual_chest::active(region, id) {
+    if virtual_chest::plugin_menu(region, id) {
+        window::because(region, id, mc_bamboo_plugin::abi::CLOSED_GONE);
         close_menu(region, id);
     }
     if let Some(mut menu) = region.menus.remove(&id) {
@@ -1698,6 +1791,7 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
 pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
     station::return_player_grid(region, id, GiveBack::Ground);
     if let Some(mut menu) = region.menus.remove(&id) {
+        menu.close_because(mc_bamboo_plugin::abi::CLOSED_GONE);
         finish_menu(region, id, &mut menu, GiveBack::Ground);
     }
 }
@@ -1732,6 +1826,9 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
 
 /// 铁砧改名。官方 `handleRenameItem` 只认当前打开的 `AnvilMenu`。
 pub(crate) fn on_rename(region: &mut Region, id: PlayerId, name: &str) {
+    if window::rename(region, id, name) {
+        return;
+    }
     station::on_rename(region, id, name);
 }
 
@@ -1832,6 +1929,12 @@ pub(crate) fn on_select_bundle_item(region: &mut Region, id: PlayerId, slot: i32
     if slot >= menu.slots_len() {
         return;
     }
+    if slot < menu.container_size && matches!(menu.target, Target::Window(_)) {
+        if let Some(menu) = region.menus.get_mut(&id) {
+            window::select_bundle_item(menu, slot, index);
+        }
+        return;
+    }
     let mut slots = raw_container_slots(region, id, menu);
     slots.resize(menu.slots_len(), ItemStack::empty());
     let mut changed = false;
@@ -1897,7 +2000,11 @@ pub(crate) fn on_slot_state_changed(
 /// 官方 `AbstractContainerMenu.removed` 加子类的 `stopOpen`。
 fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack) {
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0 {
-        crate::plugin::container_close(region, id, menu.container_id);
+        crate::plugin::container_close(region, id, menu.container_id, menu.place());
+    }
+    if menu.target.opener().is_some() {
+        window::finish(region, id, menu, how);
+        return;
     }
 
     if let Some(state) = menu.merchant.take() {
@@ -2105,6 +2212,7 @@ pub(crate) fn tick(region: &mut Region) {
                 .get(&id)
                 .is_some_and(|menu| still_valid(region, id, menu));
             if !valid {
+                window::expire(region, id);
                 close_menu(region, id);
             }
             continue;
@@ -2121,7 +2229,7 @@ pub(crate) fn tick(region: &mut Region) {
             menu.vehicle_position = Some(public.position);
         }
         let valid = still_valid(region, id, &menu);
-        if !valid {
+        if !valid && menu.target.opener().is_none() {
             warn!(
                 player = id.0,
                 menu_target = ?menu.target,
@@ -2130,6 +2238,7 @@ pub(crate) fn tick(region: &mut Region) {
         }
         region.menus.insert(id, menu);
         if !valid {
+            window::expire(region, id);
             close_menu(region, id);
         }
     }
@@ -2159,7 +2268,8 @@ fn still_valid(region: &Region, id: PlayerId, menu: &Menu) -> bool {
     }
     match menu.target {
         Target::Virtual(ref chest) => chest.valid(region, id),
-        Target::Villager(_) => false,
+        Target::Window(ref window) => window::valid(region, id, &window.opener),
+        Target::Villager(_) | Target::Merchant(_) => false,
         Target::ContainerEntity(entity_id) => {
             let Some(public) = region.entities.public_at(entity_id) else {
                 return false;
@@ -2235,20 +2345,36 @@ pub(crate) fn on_click_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
-    // Virtual clicks run on the master so their optional command can enter
-    // the normal player command pipeline after the listener stack unwinds.
-    if virtual_chest::active(region, id) {
-        return;
-    }
+    let custom = match region.menus.get(&id).map(|menu| &menu.target) {
+        // Virtual clicks run on the master so their optional command can enter
+        // the normal player command pipeline after the listener stack unwinds.
+        Some(Target::Virtual(_)) => return,
+        Some(Target::Window(_)) => true,
+        _ => false,
+    };
     if region.hook_mask
         & ((1 << mc_bamboo_plugin::abi::INVENTORY_CLICK)
             | (1 << mc_bamboo_plugin::abi::INVENTORY_DRAG))
         != 0
-        && refuse_click(region, id, &packet)
     {
-        return;
+        let open = |region: &Region| region.menus.get(&id).map(|menu| menu.container_id);
+        let before = open(region);
+        if refuse_click(region, id, &packet) {
+            return;
+        }
+        // 回调里关掉或换掉了菜单，或者人死了，这一下就不做了：死人的背包已经掉过一次，再放进去的
+        // 重生时会清掉。客户端已经照预测动过，发一遍真的。
+        // The callback closed or replaced the menu, or killed the player, so the click is void: a
+        // dead player's inventory has dropped already and respawning wipes whatever goes in now.
+        // The client already moved items by prediction and needs the real contents.
+        if open(region) != before || window::dead(region, id) {
+            resend_current_menu(region, id);
+            return;
+        }
     }
-    if region
+    if custom {
+        window::click(region, id, &packet);
+    } else if region
         .menus
         .get(&id)
         .is_some_and(|menu| menu.merchant.is_some())
@@ -2327,9 +2453,6 @@ fn on_click_default_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
-    if virtual_chest::active(region, id) {
-        return;
-    }
     if packet.container_id == 0 {
         // 方块菜单开着时，容器 ID 0 不是当前菜单。
         // Container id 0 is not the open menu while a block menu is up.
@@ -2380,6 +2503,11 @@ fn on_click_default_with_maps(
     };
     let ender = matches!(menu.target, Target::EnderChest(_));
     let mut slots = raw_container_slots(region, id, &menu);
+    let before = (region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::CONTAINER_CHANGE)
+        && menu.merchant.is_none())
+    .then(|| slots.clone());
     let creative = region
         .players
         .get(&id)
@@ -2394,7 +2522,7 @@ fn on_click_default_with_maps(
     let mut offers = menu
         .merchant
         .as_ref()
-        .and_then(|state| crate::merchant::villager_offers(region, state.villager))
+        .and_then(|_| crate::merchant::menu_offers(region, &menu))
         .unwrap_or_default();
     let uses_before: Vec<i32> = offers.iter().map(|offer| offer.uses).collect();
     let mut answer = crate::merchant::Answer::default();
@@ -2417,6 +2545,7 @@ fn on_click_default_with_maps(
                 creative,
                 thrown: &mut thrown,
                 merchant,
+                rules: None,
                 sounds: &mut sounds,
             };
             // 结果格是按当前交易表算出来的预览；交易表可能在两次点击之间变过（补货、升级）。
@@ -2448,6 +2577,9 @@ fn on_click_default_with_maps(
                     villager,
                     &offers,
                     &uses_before,
+                    menu.target
+                        .opener()
+                        .map(|opener| (opener.owner, opener.user)),
                 )
             {
                 broadcast_full_state(region, id, &mut menu);
@@ -2488,10 +2620,14 @@ fn on_click_default_with_maps(
             (0..offer.uses - before).map(move |_| (index, offer.result.clone()))
         })
         .collect();
-    if let Some(state) = &menu.merchant {
-        crate::merchant::answer(region, state.villager, answer);
+    if matches!(menu.target, Target::Merchant(_)) {
+        window::traded(region, id, &mut menu, offers, &trades);
+    } else {
+        if let Some(state) = &menu.merchant {
+            crate::merchant::answer(region, state.villager, answer);
+        }
+        crate::merchant::complete_trades(region, id, &menu, &trades);
     }
-    crate::merchant::complete_trades(region, id, &menu, &trades);
     if ender {
         if let Some(player) = region.players.get_mut(&id) {
             player
@@ -2507,6 +2643,7 @@ fn on_click_default_with_maps(
     } else {
         write_back_containers(region, &menu, &slots);
     }
+    let changes = before.map(|before| Changes::between(&menu, &before, &slots));
     for (slot, hash) in packet.changed_slots {
         match usize::try_from(slot) {
             Ok(index) if index < menu.slots_len() => menu.remote_slots[index].receive(hash),
@@ -2536,6 +2673,50 @@ fn on_click_default_with_maps(
         };
         broadcast_changes(region, id, &mut menu);
         region.menus.insert(id, menu);
+    }
+    if let Some(changes) = changes {
+        changes.report(region, id);
+    }
+}
+
+/// 一次点击里容器真正变了的格子，窗口和内容都落定以后再报给 `ContainerChange`。
+/// Container slots a click really changed, reported to `ContainerChange` once all is settled.
+struct Changes {
+    container: i32,
+    place: crate::plugin::Place,
+    slots: Vec<(usize, [ItemStack; 2])>,
+}
+
+impl Changes {
+    fn between(menu: &Menu, before: &[ItemStack], after: &[ItemStack]) -> Self {
+        Self::new(menu.container_id, menu.place(), before, after)
+    }
+
+    fn new(
+        container: i32,
+        place: crate::plugin::Place,
+        before: &[ItemStack],
+        after: &[ItemStack],
+    ) -> Self {
+        Self {
+            container,
+            place,
+            slots: before
+                .iter()
+                .zip(after)
+                .enumerate()
+                .filter(|(_, (old, new))| !stack_matches(old, new))
+                .map(|(slot, (old, new))| (slot, [old.clone(), new.clone()]))
+                .collect(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report(self, region: &mut Region, id: PlayerId) {
+        for (slot, stacks) in self.slots {
+            crate::plugin::container_change(region, id, self.container, self.place, slot, stacks);
+        }
     }
 }
 
@@ -2571,9 +2752,10 @@ const RESULT_SLOT_FOR_MENU: usize = 2;
 
 /// 官方 `broadcastChanges`：只发和远程槽不一致的格，光标单独发。
 fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
-    if matches!(menu.target, Target::Virtual(_)) {
-        // The icons never mutate. Check only real inventory slots, without
-        // cloning a full menu (including potentially large lore) every tick.
+    if matches!(menu.target, Target::Virtual(_) | Target::Window(_)) {
+        // The icons never mutate and window slots are sent as they change. Check only
+        // real inventory slots, without cloning a full menu (including potentially large
+        // lore) every tick.
         if let Some(player) = region.players.get(&id) {
             for (i, stack) in player.inventory.slots[INVENTORY_MENU_START..OFF_HAND]
                 .iter()
@@ -2594,10 +2776,17 @@ fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
                 }
             }
         }
+        if let Some(carried) = menu.take_carried_change() {
+            region.links.send(id, &SetCursorItem { stack: &carried });
+        }
         return;
     }
     let current = network_slots(region, id, menu);
-    for (state_id, index, stack) in menu.take_slot_changes(&current) {
+    send_changes(region, id, menu, &current);
+}
+
+fn send_changes(region: &mut Region, id: PlayerId, menu: &mut Menu, current: &[ItemStack]) {
+    for (state_id, index, stack) in menu.take_slot_changes(current) {
         region.links.send(
             id,
             &ContainerSetSlot {
@@ -2656,6 +2845,9 @@ fn display(region: &Region, id: PlayerId, menu: &Menu) -> Vec<ItemStack> {
 fn raw_container_slots(region: &Region, id: PlayerId, menu: &Menu) -> Vec<ItemStack> {
     if let Target::Virtual(chest) = &menu.target {
         return chest.icons.clone();
+    }
+    if let Target::Window(window) = &menu.target {
+        return window.items.clone();
     }
     if let Some(state) = &menu.merchant {
         return vec![
@@ -2843,7 +3035,7 @@ fn split(stack: &mut ItemStack, amount: i32) -> ItemStack {
 }
 
 /// 物品对应的方块是不是潜影盒，`ShulkerBoxSlot.mayPlace` 要用。
-fn is_shulker_box_item(stack: &ItemStack) -> bool {
+pub(crate) fn is_shulker_box_item(stack: &ItemStack) -> bool {
     let Some(block) = rules::item(stack.item).and_then(|item| item.block) else {
         return false;
     };

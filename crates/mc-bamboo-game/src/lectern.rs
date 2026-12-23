@@ -417,7 +417,7 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool {
         return false;
     }
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, menu::LECTERN)
+        && crate::menu::ask_open(region, id, menu::LECTERN, crate::plugin::Place::Block(pos))
     {
         return false;
     }
@@ -436,6 +436,11 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool {
 /// 打开箱子之前先关掉讲台，官方 `openMenu` 会先 `closeContainer`。
 pub(crate) fn close_for_other_menu(region: &mut Region, id: PlayerId) {
     close_view(region, id, true);
+}
+
+/// 这名玩家看着的讲台菜单的编号。 / The container id of the lectern this player views.
+pub(crate) fn view_id(region: &Region, id: PlayerId) -> Option<i32> {
+    region.lecterns.views.get(&id).map(|view| view.container_id)
 }
 
 /// 客户端自己关了菜单，不再回 `container_close`。
@@ -855,7 +860,8 @@ fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
         return;
     };
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0 {
-        crate::plugin::container_close(region, id, view.container_id);
+        let place = crate::plugin::Place::Block(view.pos);
+        crate::plugin::container_close(region, id, view.container_id, place);
     }
     if notify {
         region.links.send(

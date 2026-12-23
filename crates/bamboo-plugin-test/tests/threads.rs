@@ -1,7 +1,8 @@
 //! 教程「你的代码会在哪条线程上跑」里的两张表和几条保证，跑一遍核对。
 //! Runs what the tutorial says about threads: both of its tables and its guarantees.
 use bamboo_plugin::{
-    Api, Event, EventData, IslandLocal, PermissionPlayer, Plugin, Registrar, Status, Tag, abi,
+    Api, Event, EventData, IslandLocal, PermissionPlayer, Plugin, Registrar, Slot, Status, Tag,
+    Trade, Window, abi,
 };
 use bamboo_plugin_test::{Click, Face, Mode, Player, World};
 use std::{
@@ -281,6 +282,7 @@ impl Watch {
         })?;
         during("set_game_mode", || api.set_game_mode(player, 1))?;
         during("set_game_mode", || api.set_game_mode(player, 0))?;
+        self.stacks(player, dim, at(0, 0, 5), spot(4.))?;
         let up = abi::Velocity {
             y: 0.1,
             ..Default::default()
@@ -291,6 +293,61 @@ impl Watch {
         during("set_health", || api.set_health(player, 0.))?;
         api.run_on_player(me.uuid, 1, 31)?;
         api.remove_entity(warden)
+    }
+    /// 物品、窗口和商人。 / Items, windows and merchants.
+    fn stacks(
+        &self,
+        player: u64,
+        dim: u64,
+        pos: abi::BlockPos,
+        spot: abi::Location,
+    ) -> Result<(), Status> {
+        let api = self.0;
+        let person = abi::DataTarget::player(player);
+        let item = |name: &str, count| {
+            let id = api.registry_id(abi::REGISTRY_ITEM, name)?;
+            api.new_item(id, count)
+        };
+        let gems = item("minecraft:diamond", 3)?;
+        api.write_block(dim, pos, api.parse_state("minecraft:chest")?)?;
+        let chest = abi::DataTarget::block_entity(dim, pos);
+        for target in [chest, person] {
+            during("give_item", || api.give_item(target, gems, 3, 0))?;
+            during("take_items", || api.take_items(target, gems, 3, 0))?;
+        }
+        during("drop_item", || api.drop_item(spot, gems, None, None))?;
+        during("give_experience", || api.give_experience(player, 5))?;
+        api.write_slot(person, 1, item("minecraft:diamond_pickaxe", 1)?)?;
+        during("damage_item", || api.damage_item(player, 1, 1))?;
+        api.write_slot(person, 1, item("minecraft:diamond_pickaxe", 1)?)?;
+        during("damage_item", || api.damage_item(player, 1, 9_999))?;
+        // 第二次开先关掉第一个。 / Opening the second closes the first.
+        let window = Window {
+            title: "\"w\"",
+            kind: abi::WINDOW_HOPPER,
+            flags: 0,
+            slots: &[Slot::EMPTY; 5],
+            user: 1,
+        };
+        for _ in 0..2 {
+            during("open_window", || api.open_window(player, window))?;
+        }
+        let trade = Trade {
+            first: gems,
+            second: None,
+            result: gems,
+            max_uses: 1,
+            experience: 0,
+        };
+        for _ in 0..2 {
+            during("open_merchant", || {
+                api.open_merchant(player, "\"m\"", &[trade], 1)
+            })?;
+        }
+        during("open_window", || api.open_window(player, window))?;
+        during("close_window", || api.close_window(player, None))?;
+        api.open_chest(player, "close", &[None; 9], 1)?;
+        during("close_window", || api.close_window(player, None))
     }
     fn tasks(&self, player: u64) -> Result<(), Status> {
         let api = self.0;

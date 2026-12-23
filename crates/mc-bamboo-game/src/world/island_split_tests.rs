@@ -684,7 +684,7 @@ pub(super) fn fingerprint(
     }
     for (id, player) in &region.players {
         let root_vehicle = crate::riding::root_vehicle_save(region, *id);
-        let [(_, save), ..] = player_files_of(player, root_vehicle);
+        let [(_, save), ..] = player_files_of(player, root_vehicle, Vec::new());
         let save = (player.uuid, hash_of(&save.get().unwrap()));
         let tracked: Vec<ChunkPos> = region
             .chunks

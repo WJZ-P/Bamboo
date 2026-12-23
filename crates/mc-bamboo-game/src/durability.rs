@@ -13,6 +13,7 @@ use mc_bamboo_blocks::{
     durability::{ActiveHands, with_player_hands},
 };
 use mc_bamboo_core::Hand;
+use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_protocol::packet::play::{EntityEvent, EquipmentSlot, GameMode};
 
 use crate::{
@@ -26,6 +27,38 @@ use crate::{
 const BREAK_MAIN_HAND: u8 = 47;
 const BREAK_OFF_HAND: u8 = 48;
 
+/// 磨损的那一件在哪。 / Where the worn item is.
+#[derive(Clone, Copy)]
+enum Worn {
+    Equipped(EquipmentSlot),
+    /// 不在手上也没穿着，菜单槽位。 / Neither held nor worn, as a menu slot.
+    Stored(usize),
+}
+
+/// 事件里「不在手上也没穿着」的槽。 / The event slot of an item neither held nor worn.
+pub(crate) const WEAR_STORED: u8 = u8::MAX;
+
+impl Worn {
+    fn event_slot(self) -> u8 {
+        match self {
+            Self::Equipped(slot) => slot as u8,
+            Self::Stored(_) => WEAR_STORED,
+        }
+    }
+    fn get(self, inventory: &Inventory) -> Option<&ItemStack> {
+        match self {
+            Self::Equipped(slot) => inventory.equipment(slot),
+            Self::Stored(index) => inventory.slots.get(index),
+        }
+    }
+    fn get_mut(self, inventory: &mut Inventory) -> Option<&mut ItemStack> {
+        match self {
+            Self::Equipped(slot) => inventory.equipment_mut(slot),
+            Self::Stored(index) => inventory.slots.get_mut(index),
+        }
+    }
+}
+
 /// 受伤、格挡、飞行和附魔共用。装备在玩家身上，不能再借一次方块世界。
 /// Shared by hits, blocking, flight and enchantments while the player's equipment is borrowed.
 pub(crate) fn hurt_equipped(
@@ -37,9 +70,30 @@ pub(crate) fn hurt_equipped(
     mask: mc_bamboo_plugin::HookMask,
     plugins: &Option<Box<crate::plugin::IslandPlugins>>,
 ) -> Option<mc_bamboo_blocks::durability::EquipmentDamage> {
+    hurt_worn(
+        player,
+        Worn::Equipped(slot),
+        amount,
+        hurt,
+        random,
+        mask,
+        plugins,
+    )
+}
+
+fn hurt_worn(
+    player: &mut crate::player::Player,
+    worn: Worn,
+    amount: i32,
+    hurt: Option<mc_bamboo_blocks::entity::mob::DamageKind>,
+    random: &mc_bamboo_blocks::LevelRandom,
+    mask: mc_bamboo_plugin::HookMask,
+    plugins: &Option<Box<crate::plugin::IslandPlugins>>,
+) -> Option<mc_bamboo_blocks::durability::EquipmentDamage> {
     use mc_bamboo_plugin::abi;
-    let stack = player.inventory.equipment(slot)?;
+    let stack = worn.get(&player.inventory)?;
     let item = stack.item;
+    let slot = worn.event_slot();
     let mut wear = mc_bamboo_blocks::durability::equipment_wear(
         stack,
         amount,
@@ -54,7 +108,7 @@ pub(crate) fn hurt_equipped(
     {
         return None;
     }
-    let result = wear.apply(player.inventory.equipment_mut(slot)?)?;
+    let result = wear.apply(worn.get_mut(&mut player.inventory)?)?;
     if result.broke
         && mask & (1 << abi::PLAYER_ITEM_BREAK) != 0
         && let Some(local) = plugins
@@ -62,6 +116,62 @@ pub(crate) fn hurt_equipped(
         crate::plugin::equipment_break(local, player, slot, item);
     }
     Some(result)
+}
+
+/// 磨损背包里任意一格（菜单槽位），连同进度、统计、破损动画和发包一起结算。
+/// Wear the item in any inventory slot (a menu slot), settling the criterion, the statistic, the
+/// break animation and the packet.
+pub(crate) fn hurt_slot(region: &mut Region, id: PlayerId, index: usize, amount: i32) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let equipped = [
+        EquipmentSlot::MainHand,
+        EquipmentSlot::OffHand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+    ]
+    .into_iter()
+    .find(|&slot| player.inventory.equipment_index(slot) == Some(index));
+    let item = player.inventory.slots[index].item;
+    let Some(spent) = hurt_worn(
+        player,
+        equipped.map_or(Worn::Stored(index), Worn::Equipped),
+        amount,
+        None,
+        &region.random,
+        region.hook_mask,
+        &region.plugins,
+    ) else {
+        return;
+    };
+    let stack = &mut player.inventory.slots[index];
+    if stack.is_empty() {
+        *stack = ItemStack::empty();
+    }
+    inventory::send_slot(player, &mut region.links, index);
+    let player = crate::advancement_triggers::player_descriptor(region, id);
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:item_durability_changed",
+        serde_json::json!({
+            "item": mc_bamboo_data::items::ITEMS
+                .get(item as usize)
+                .map_or("minecraft:air", |item| item.name),
+            "durability": spent.after,
+            "delta": spent.after - spent.before,
+            "player": player,
+        }),
+    );
+    if spent.broke {
+        if let Some(slot) = equipped {
+            broadcast_equipment_break(region, id, slot);
+        }
+        award_broken(region, id, item);
+    }
 }
 
 struct Prepared {

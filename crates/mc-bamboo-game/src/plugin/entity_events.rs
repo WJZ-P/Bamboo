@@ -211,6 +211,7 @@ impl EntityBridge {
             now: owner.now.load(Ordering::Relaxed),
             chat: None,
             damage,
+            stacks: None,
             effects: Vec::new(),
         };
         unsafe {

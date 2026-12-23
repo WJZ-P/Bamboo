@@ -1656,13 +1656,16 @@ impl crate::world::World<'_> {
         })
     }
 
-    /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`。返回真表示拒绝。
+    /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`，多给的放进 `extra`。
+    /// 返回真表示拒绝。
     ///
-    /// Ask before a crafter ejects its result; listeners may rewrite or clear it. True vetoes.
+    /// Ask before a crafter ejects its result; listeners may rewrite or clear it, and `extra`
+    /// takes whatever they add. True vetoes.
     pub(crate) fn vetoes_craft(
         &self,
         pos: BlockPos,
         result: &mut mc_bamboo_protocol::item::ItemStack,
+        extra: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
     ) -> bool {
         if !self.watches(CRAFT) {
             return false;
@@ -1672,9 +1675,11 @@ impl crate::world::World<'_> {
             pos,
             result: &mut list,
         });
+        let mut list = list.into_iter();
         *result = list
-            .pop()
+            .next()
             .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+        extra.extend(list);
         vetoed
     }
 
