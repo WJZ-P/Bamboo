@@ -654,8 +654,8 @@ fn every_kind_of_mark_matters() {
             ("自然生长", miss::GROWTH | miss::TOUCHED, false, 3),
             ("计划刻", miss::BLOCK_TICKS, false, 1),
             ("方块实体", miss::BLOCK_ENTITIES, false, 1),
-            ("兴趣点", miss::POI, false, 1),
-            ("实体", miss::ENTITIES, false, 2),
+            ("兴趣点", miss::POI, false, 2),
+            ("实体", miss::ENTITIES, false, 4),
             ("写失败和在途的写", 0, true, 1),
         ] {
             let caught = &caught;
