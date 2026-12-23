@@ -870,7 +870,7 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         // 别的事件跳过就是保持原样；登录检查没做却说成功，被封的人就进来了。
         // Skipping other events leaves them as they were. A login check reported as done
         // without having run would let banned players in.
-        let (wait, skipped) = if kind == abi::PRE_LOGIN {
+        let (wait, skipped) = if matches!(kind, abi::PRE_LOGIN | abi::LOGIN_VERDICT) {
             (Wait::Login, Status::REFUSED)
         } else {
             (Wait::Event, Status::OK)
@@ -888,6 +888,9 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         instance.store.data_mut().reply = match kind {
             abi::PRE_LOGIN if size >= size_of::<abi::PreLogin>() => unsafe {
                 (*event.cast::<abi::PreLogin>()).reply
+            },
+            abi::LOGIN_VERDICT if size >= size_of::<abi::LoginVerdict>() => unsafe {
+                (*event.cast::<abi::LoginVerdict>()).reply
             },
             abi::SERVER_LIST_PING if size >= size_of::<abi::ServerListPing>() => unsafe {
                 (*event.cast::<abi::ServerListPing>()).reply
@@ -1197,23 +1200,30 @@ unsafe extern "C" fn permission(
         let Some((guest, user)) = bound(user) else {
             return Status::OK;
         };
+        let node = text(node);
+        // 1.4 以前的提供者答不出「没有意见」，没见过的节点一律答否。拿原版命令去问，就把它们全关了。
+        // Providers older than 1.4 cannot abstain and deny nodes they never heard of, which would
+        // switch every vanilla command off.
+        if guest.minor < 4 && node.starts_with("minecraft.command.") {
+            return Status::OK;
+        }
         // 每个玩家的每个节点都可能问一次，和事件一样多。
         // It may be asked for every node of every player, as often as events.
         let Some(mut lease) = lease_within(guest, Wait::Event) else {
             return Status::OK;
         };
         let subject = unsafe { &*subject };
-        let query = wit::PermissionSubject {
+        let query = wit::PermissionSubjectV2 {
             player: subject.player,
             uuid: convert::uuid(subject.uuid),
             name: text(subject.name),
             level: subject.level,
+            dimension: subject.dimension,
         };
-        let node = text(node);
         match guest::call(
             lease.instance(),
             limits::CALL_BUDGET_MS,
-            |exports, store| exports.call_permission_check(store, &query, &node, user),
+            |exports, store| exports.call_permission_check(store, query, &node, user),
         ) {
             Ok(value @ 0..=2) => {
                 unsafe { out.write(value as u8) };

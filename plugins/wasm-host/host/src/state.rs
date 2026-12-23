@@ -4,6 +4,7 @@ use crate::{clock, exports::Index, kv, limits};
 use mc_bamboo_plugin_abi as abi;
 use parking_lot::Mutex;
 use std::{
+    cell::Cell,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Instant,
 };
@@ -332,6 +333,9 @@ fn over_limit(budget_ms: u64, used: u64, wall: u64) -> bool {
 pub(crate) struct State {
     pub shared: std::sync::Arc<Shared>,
     pub phase: Phase,
+    /// 组件宿主自己拒绝了最近一次失败的调用时，为什么。
+    /// Why, when it was the component host itself that turned down the last failed call.
+    pub said: Cell<Option<Box<str>>>,
     pub suggest: Option<SuggestOut>,
     pub edits: Edits,
     pub reply: Option<abi::NetworkReplyFn>,
@@ -348,6 +352,7 @@ impl State {
         Self {
             shared,
             phase,
+            said: Cell::new(None),
             suggest: None,
             edits: Edits::default(),
             reply: None,

@@ -62,7 +62,7 @@ fn remove_effect(&mut self, player: u64, effect: i32) -> Done<()> {
 }
 fn kick(&mut self, player: u64, reason: String) -> Done<()> {
     let f = entry!(self.run()?, kick);
-    let reason = self::text(&reason)?;
+    let reason = self.text(&reason)?;
     done(self.native(|| unsafe { f(player, reason) }))
 }
 fn sound(&mut self, player: u64, sound: i32, volume: f32, pitch: f32) -> Done<()> {
@@ -71,7 +71,7 @@ fn sound(&mut self, player: u64, sound: i32, volume: f32, pitch: f32) -> Done<()
 }
 fn particles(&mut self, player: u64, options: String, count: i32) -> Done<()> {
     let f = entry!(self.run()?, particles);
-    let options = self::text(&options)?;
+    let options = self.text(&options)?;
     done(self.native(|| unsafe { f(player, options, count) }))
 }
 fn entity_by_id(&mut self, id: i32) -> Done<u64> {
@@ -128,7 +128,7 @@ fn entity_name(&mut self, entity: u64) -> Done<String> {
 }
 fn set_entity_name(&mut self, entity: u64, value: String) -> Done<()> {
     let f = entry!(self.run()?, set_entity_name);
-    let value = self::text(&value)?;
+    let value = self.text(&value)?;
     done(self.native(|| unsafe { f(entity, value) }))
 }
 fn entity_tags(&mut self, entity: u64) -> Done<String> {
@@ -138,7 +138,7 @@ fn entity_tags(&mut self, entity: u64) -> Done<String> {
 }
 fn set_entity_tag(&mut self, entity: u64, name: String, present: u8) -> Done<()> {
     let f = entry!(self.run()?, set_entity_tag);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(entity, name, present) }))
 }
 fn spawn_entity(&mut self, kind: i32, location: wit::Location) -> Done<u64> {
@@ -168,7 +168,7 @@ fn item_encode(&mut self, item: u64) -> Done<Vec<u8>> {
 }
 fn item_decode(&mut self, bytes: Vec<u8>) -> Done<u64> {
     let f = entry!(self.run()?, item_decode);
-    short(bytes.len())?;
+    self.short(bytes.len())?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(abi::Bytes::borrowed(&bytes), &mut out) }))?;
     Ok(out)
@@ -182,7 +182,7 @@ fn read_block_entity(&mut self, dim: u64, pos: wit::BlockPos) -> Done<Vec<u8>> {
 fn write_block_entity(&mut self, dim: u64, pos: wit::BlockPos, value: Vec<u8>) -> Done<()> {
     let f = entry!(self.run()?, write_block_entity);
     self.charge_query()?;
-    short(value.len())?;
+    self.short(value.len())?;
     done(self.native(|| unsafe { f(dim, self::pos(pos), abi::Bytes::borrowed(&value)) }))
 }
 fn container_slot(&mut self, dim: u64, pos: wit::BlockPos, slot: i32) -> Done<wit::Item> {
@@ -213,7 +213,7 @@ fn set_container_slot(
 }
 fn chat_replace(&mut self, content: String, json: bool) -> Done<()> {
     let f = entry!(self.run()?, chat_replace);
-    let content = self::text(&content)?;
+    let content = self.text(&content)?;
     done(self.native(|| unsafe { f(content, u8::from(json)) }))
 }
 fn chat_decorate(
@@ -223,15 +223,15 @@ fn chat_decorate(
     target_json: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, chat_decorate);
-    let chat_type = self::text(&chat_type)?;
-    let sender_json = self::text(&sender_json)?;
-    let target_json = self::text(&target_json)?;
+    let chat_type = self.text(&chat_type)?;
+    let sender_json = self.text(&sender_json)?;
+    let target_json = self.text(&target_json)?;
     done(self.native(|| unsafe { f(chat_type, sender_json, target_json) }))
 }
 fn scoreboard_read(&mut self, query: u8, id: String, argument: String, slot: u8) -> Done<String> {
     let f = entry!(self.run()?, scoreboard_read);
-    let id = self::text(&id)?;
-    let argument = self::text(&argument)?;
+    let id = self.text(&id)?;
+    let argument = self.text(&argument)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(query, id, argument, slot, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
@@ -244,25 +244,25 @@ fn scoreboard_write(
     component: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, scoreboard_write);
-    let id = self::text(&id)?;
-    let argument = self::text(&argument)?;
-    let component = self::text(&component)?;
+    let id = self.text(&id)?;
+    let argument = self.text(&argument)?;
+    let component = self.text(&component)?;
     done(self.native(|| unsafe { f(operation, id, argument, number, component) }))
 }
 fn tab_header_footer(&mut self, player: u64, header: String, footer: String) -> Done<()> {
     let f = entry!(self.run()?, tab_header_footer);
-    let header = self::text(&header)?;
-    let footer = self::text(&footer)?;
+    let header = self.text(&header)?;
+    let footer = self.text(&footer)?;
     done(self.native(|| unsafe { f(player, header, footer) }))
 }
 fn tab_display_name(&mut self, player: u64, name: String) -> Done<()> {
     let f = entry!(self.run()?, tab_display_name);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(player, name) }))
 }
 fn boss_bar_read(&mut self, id: String) -> Done<String> {
     let f = entry!(self.run()?, boss_bar_read);
-    let id = self::text(&id)?;
+    let id = self.text(&id)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(id, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
@@ -275,33 +275,33 @@ fn boss_bar_write(
     title: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, boss_bar_write);
-    let id = self::text(&id)?;
-    let title = self::text(&title)?;
+    let id = self.text(&id)?;
+    let title = self.text(&title)?;
     done(self.native(|| unsafe { f(operation, id, value, player, title) }))
 }
 fn chat_decorate_inline(&mut self, definition: String, sender: String, target: String) -> Done<()> {
     let f = entry!(self.run()?, chat_decorate_inline);
-    let definition = self::text(&definition)?;
-    let sender = self::text(&sender)?;
-    let target = self::text(&target)?;
+    let definition = self.text(&definition)?;
+    let sender = self.text(&sender)?;
+    let target = self.text(&target)?;
     done(self.native(|| unsafe { f(definition, sender, target) }))
 }
 fn send_payload(&mut self, player: u64, channel: String, data: Vec<u8>) -> Done<()> {
     let f = entry!(self.run()?, send_payload);
-    let channel = self::text(&channel)?;
-    short(data.len())?;
+    let channel = self.text(&channel)?;
+    self.short(data.len())?;
     done(self.native(|| unsafe { f(player, channel, abi::Bytes::borrowed(&data)) }))
 }
 fn player_channel(&mut self, player: u64, channel: String) -> Done<bool> {
     let f = entry!(self.run()?, player_channel);
-    let channel = self::text(&channel)?;
+    let channel = self.text(&channel)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(player, channel, &mut out) }))?;
     Ok(out != 0)
 }
 fn show_dialog(&mut self, player: u64, json: String) -> Done<()> {
     let f = entry!(self.run()?, show_dialog);
-    let json = self::text(&json)?;
+    let json = self.text(&json)?;
     done(self.native(|| unsafe { f(player, json) }))
 }
 fn entity_ai(&mut self, entity: u64) -> Done<bool> {
@@ -322,7 +322,7 @@ fn chest_user(&mut self, player: u64, container: i32) -> Done<u64> {
 }
 fn finish_chest(&mut self, player: u64, container: i32, command: String) -> Done<()> {
     let f = entry!(self.run()?, finish_chest);
-    let command = self::text(&command)?;
+    let command = self.text(&command)?;
     done(self.native(|| unsafe { f(player, container, command) }))
 }
 fn entity_target(&mut self, entity: u64) -> Done<wit::AttackTarget> {
@@ -389,7 +389,7 @@ fn attribute_modifier(
     key: String,
 ) -> Done<wit::ModifierValue> {
     let f = entry!(self.run()?, attribute_modifier);
-    let key = self::text(&key)?;
+    let key = self.text(&key)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(self::target(target), attribute, key, &mut out) }))?;
     Ok(wit::ModifierValue {
@@ -405,7 +405,7 @@ fn set_attribute_modifier(
     modifier: wit::ModifierValue,
 ) -> Done<()> {
     let f = entry!(self.run()?, set_attribute_modifier);
-    let key = self::text(&key)?;
+    let key = self.text(&key)?;
     done(self.native(|| unsafe {
         f(
             self::target(target),
@@ -425,7 +425,7 @@ fn remove_attribute_modifier(
     key: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, remove_attribute_modifier);
-    let key = self::text(&key)?;
+    let key = self.text(&key)?;
     done(self.native(|| unsafe { f(self::target(target), attribute, key) }))
 }
 fn clear_attribute_modifiers(&mut self, target: wit::DataTarget, attribute: i32) -> Done<u32> {
@@ -841,45 +841,45 @@ fn plugin_id(&mut self, index: u32) -> Done<String> {
 }
 fn plugin_enabled(&mut self, plugin: String) -> Done<bool> {
     let f = entry!(self.run()?, plugin_enabled);
-    let plugin = self::text(&plugin)?;
+    let plugin = self.text(&plugin)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(plugin, &mut out) }))?;
     Ok(out != 0)
 }
 fn register_service(&mut self, name: String, version: u32) -> Done<()> {
     let f = entry!(self.run()?, register_service);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(name, version) }))
 }
 fn unregister_service(&mut self, name: String) -> Done<()> {
     let f = entry!(self.run()?, unregister_service);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(name) }))
 }
 fn service_provider(&mut self, name: String) -> Done<String> {
     let f = entry!(self.run()?, service_provider);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(name, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
 fn service_version(&mut self, name: String) -> Done<u32> {
     let f = entry!(self.run()?, service_version);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
 }
 fn service_request(&mut self, name: String, version: u32, data: String, ttl: u32) -> Done<u64> {
     let f = entry!(self.run()?, service_request);
-    let name = self::text(&name)?;
-    let data = self::text(&data)?;
+    let name = self.text(&name)?;
+    let data = self.text(&data)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, version, data, ttl, &mut out) }))?;
     Ok(out)
 }
 fn service_next(&mut self, name: String) -> Done<u64> {
     let f = entry!(self.run()?, service_next);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
@@ -896,7 +896,7 @@ fn service_payload(&mut self, request: u64) -> Done<String> {
 }
 fn service_reply(&mut self, request: u64, data: String) -> Done<()> {
     let f = entry!(self.run()?, service_reply);
-    let data = self::text(&data)?;
+    let data = self.text(&data)?;
     done(self.native(|| unsafe { f(request, data) }))
 }
 fn service_response(&mut self, request: u64) -> Done<String> {
@@ -910,7 +910,7 @@ fn service_cancel(&mut self, request: u64) -> Done<()> {
 }
 fn service_pending(&mut self, name: String) -> Done<u32> {
     let f = entry!(self.run()?, service_pending);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
@@ -918,25 +918,25 @@ fn service_pending(&mut self, name: String) -> Done<u32> {
 fn open_currency(&mut self, name: String, decimals: u8) -> Done<()> {
     let f = entry!(self.run()?, open_currency);
     self.charge_query()?;
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(name, decimals) }))
 }
 fn currency_provider(&mut self, name: String) -> Done<String> {
     let f = entry!(self.run()?, currency_provider);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(name, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
 fn currency_decimals(&mut self, name: String) -> Done<u8> {
     let f = entry!(self.run()?, currency_decimals);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
 }
 fn account(&mut self, name: String, player: wit::Uuid) -> Done<wit::AccountInfo> {
     let f = entry!(self.run()?, account);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, self::uuid(player), &mut out) }))?;
     Ok(wit::AccountInfo {
@@ -946,28 +946,28 @@ fn account(&mut self, name: String, player: wit::Uuid) -> Done<wit::AccountInfo>
 }
 fn balance(&mut self, name: String, player: wit::Uuid) -> Done<i64> {
     let f = entry!(self.run()?, balance);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, self::uuid(player), &mut out) }))?;
     Ok(out)
 }
 fn can_afford(&mut self, name: String, player: wit::Uuid, amount: i64) -> Done<bool> {
     let f = entry!(self.run()?, can_afford);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, self::uuid(player), amount, &mut out) }))?;
     Ok(out != 0)
 }
 fn deposit(&mut self, name: String, player: wit::Uuid, amount: i64, reference: u64) -> Done<u64> {
     let f = entry!(self.run()?, deposit);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, self::uuid(player), amount, reference, &mut out) }))?;
     Ok(out)
 }
 fn withdraw(&mut self, name: String, player: wit::Uuid, amount: i64, reference: u64) -> Done<u64> {
     let f = entry!(self.run()?, withdraw);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, self::uuid(player), amount, reference, &mut out) }))?;
     Ok(out)
@@ -981,7 +981,7 @@ fn transfer(
     reference: u64,
 ) -> Done<u64> {
     let f = entry!(self.run()?, transfer);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe {
         f(
@@ -997,21 +997,21 @@ fn transfer(
 }
 fn transaction_id(&mut self, name: String, reference: u64) -> Done<u64> {
     let f = entry!(self.run()?, transaction_id);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, reference, &mut out) }))?;
     Ok(out)
 }
 fn currency_accounts(&mut self, name: String) -> Done<u32> {
     let f = entry!(self.run()?, currency_accounts);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
 }
 fn currency_supply(&mut self, name: String) -> Done<i64> {
     let f = entry!(self.run()?, currency_supply);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(out)
@@ -1053,7 +1053,7 @@ fn online_players(&mut self) -> Done<Vec<wit::PlayerRef>> {
 }
 fn find_player(&mut self, name: String) -> Done<wit::PlayerRef> {
     let f = entry!(self.run()?, find_player);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(name, &mut out) }))?;
     Ok(wit::PlayerRef {
@@ -1111,7 +1111,7 @@ fn capture_player(&mut self, player: u64, parts: u32) -> Done<Vec<u8>> {
 fn restore_player(&mut self, player: u64, data: Vec<u8>, parts: u32, user: u64) -> Done<()> {
     let f = entry!(self.run()?, restore_player);
     self.charge_query()?;
-    large(data.len())?;
+    self.large(data.len())?;
     self.receipt(user, |user| unsafe {
         f(
             player,
@@ -1148,6 +1148,18 @@ fn set_player_spawn(&mut self, player: u64, at: Option<wit::SpawnPoint>, forced:
         )
     }))
 }
+fn set_hidden(&mut self, player: u64, what: u32) -> Done<()> {
+    let f = entry!(self.run()?, set_hidden);
+    done(self.native(|| unsafe { f(player, what) }))
+}
+fn set_sees_hidden(&mut self, viewer: u64, sees: bool) -> Done<()> {
+    let f = entry!(self.run()?, set_sees_hidden);
+    done(self.native(|| unsafe { f(viewer, u8::from(sees)) }))
+}
+fn set_tab_order(&mut self, player: u64, order: i32) -> Done<()> {
+    let f = entry!(self.run()?, set_tab_order);
+    done(self.native(|| unsafe { f(player, order) }))
+}
 fn title_json(
     &mut self,
     player: u64,
@@ -1158,8 +1170,8 @@ fn title_json(
     fade_out: i32,
 ) -> Done<()> {
     let f = entry!(self.run()?, title_json);
-    let title = self::text(&title)?;
-    let subtitle = self::text(&subtitle)?;
+    let title = self.text(&title)?;
+    let subtitle = self.text(&subtitle)?;
     done(self.native(|| unsafe { f(player, title, subtitle, fade_in, stay, fade_out) }))
 }
 fn clear_title(&mut self, player: u64, reset: bool) -> Done<()> {
@@ -1168,18 +1180,18 @@ fn clear_title(&mut self, player: u64, reset: bool) -> Done<()> {
 }
 fn action_bar_json(&mut self, player: u64, text: String) -> Done<()> {
     let f = entry!(self.run()?, action_bar_json);
-    let text = self::text(&text)?;
+    let text = self.text(&text)?;
     done(self.native(|| unsafe { f(player, text) }))
 }
 fn kick_json(&mut self, player: u64, reason: String) -> Done<()> {
     let f = entry!(self.run()?, kick_json);
-    let reason = self::text(&reason)?;
+    let reason = self.text(&reason)?;
     done(self.native(|| unsafe { f(player, reason) }))
 }
 fn set_sidebar(&mut self, player: u64, title: String, lines: Vec<String>) -> Done<()> {
     let f = entry!(self.run()?, set_sidebar);
-    let title = self::text(&title)?;
-    let lines = texts(&lines)?;
+    let title = self.text(&title)?;
+    let lines = self.texts(&lines)?;
     done(self.native(|| unsafe { f(player, title, list_ptr(&lines), lines.len() as u32) }))
 }
 fn show_experience(&mut self, player: u64, level: i32, progress: f32) -> Done<()> {
@@ -1188,7 +1200,7 @@ fn show_experience(&mut self, player: u64, level: i32, progress: f32) -> Done<()
 }
 fn show_blocks(&mut self, player: u64, dim: u64, cells: Vec<wit::BlockWrite>) -> Done<()> {
     let f = entry!(self.run()?, show_blocks);
-    let cells = rows(cells)?;
+    let cells = self.rows(cells)?;
     let cells: Vec<_> = cells
         .into_iter()
         .map(|v| abi::BlockWrite {
@@ -1208,8 +1220,8 @@ fn particles_at(
     flags: u32,
 ) -> Done<()> {
     let f = entry!(self.run()?, particles_at);
-    let options = self::text(&options)?;
-    let points = rows(points)?;
+    let options = self.text(&options)?;
+    let points = self.rows(points)?;
     let points: Vec<_> = points
         .into_iter()
         .map(|v| abi::ParticlePoint {
@@ -1224,7 +1236,7 @@ fn particles_at(
             ..Default::default()
         })
         .collect();
-    let viewers = rows(viewers)?;
+    let viewers = self.rows(viewers)?;
     done(self.native(|| unsafe {
         f(
             dim,
@@ -1247,8 +1259,8 @@ fn sound_at(
     viewers: Vec<u64>,
 ) -> Done<()> {
     let f = entry!(self.run()?, sound_at);
-    let sound = self::text(&sound)?;
-    let viewers = rows(viewers)?;
+    let sound = self.text(&sound)?;
+    let viewers = self.rows(viewers)?;
     done(self.native(|| unsafe {
         f(
             self::location(at),
@@ -1271,9 +1283,9 @@ fn send_resource_pack(
     prompt: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, send_resource_pack);
-    let url = self::text(&url)?;
-    let sha1 = self::text(&sha1)?;
-    let prompt = self::text(&prompt)?;
+    let url = self.text(&url)?;
+    let sha1 = self.text(&sha1)?;
+    let prompt = self.text(&prompt)?;
     done(self.native(|| unsafe {
         f(
             player,
@@ -1298,7 +1310,7 @@ fn spawn_entity_data(
     nbt: Vec<u8>,
 ) -> Done<u64> {
     let f = entry!(self.run()?, spawn_entity_data);
-    large(nbt.len())?;
+    self.large(nbt.len())?;
     let mut out = Default::default();
     done(self.native(|| unsafe {
         f(
@@ -1321,7 +1333,7 @@ fn entity_data(&mut self, entity: u64) -> Done<Vec<u8>> {
 fn merge_entity_data(&mut self, entity: u64, nbt: Vec<u8>) -> Done<()> {
     let f = entry!(self.run()?, merge_entity_data);
     self.charge_query()?;
-    large(nbt.len())?;
+    self.large(nbt.len())?;
     done(self.native(|| unsafe { f(entity, abi::Bytes::borrowed(&nbt)) }))
 }
 fn set_entity_rotation(&mut self, entity: u64, yaw: f32, pitch: f32, head_yaw: f32) -> Done<()> {
@@ -1473,12 +1485,12 @@ fn drop_item(
 }
 fn set_cooldown(&mut self, player: u64, group: String, ticks: i32) -> Done<()> {
     let f = entry!(self.run()?, set_cooldown);
-    let group = self::text(&group)?;
+    let group = self.text(&group)?;
     done(self.native(|| unsafe { f(player, group, ticks) }))
 }
 fn cooldown(&mut self, player: u64, group: String) -> Done<i32> {
     let f = entry!(self.run()?, cooldown);
-    let group = self::text(&group)?;
+    let group = self.text(&group)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(player, group, &mut out) }))?;
     Ok(out)
@@ -1505,7 +1517,7 @@ fn event_item_copy(&mut self, index: u32) -> Done<u64> {
 }
 fn set_event_item_copies(&mut self, items: Vec<u64>) -> Done<()> {
     let f = entry!(self.run()?, set_event_item_copies);
-    let items = rows(items)?;
+    let items = self.rows(items)?;
     done(self.native(|| unsafe { f(list_ptr(&items), items.len() as u32) }))
 }
 fn event_grid(&mut self, index: u32) -> Done<u64> {
@@ -1518,6 +1530,11 @@ fn set_event_result(&mut self, item: u64) -> Done<()> {
     let f = entry!(self.run()?, set_event_result);
     done(self.native(|| unsafe { f(item) }))
 }
+fn set_event_sign_lines(&mut self, lines: Vec<String>) -> Done<()> {
+    let f = entry!(self.run()?, set_event_sign_lines);
+    let lines = self.texts(&lines)?;
+    done(self.native(|| unsafe { f(list_ptr(&lines), lines.len() as u32) }))
+}
 fn set_event_vector(&mut self, x: f64, y: f64, z: f64) -> Done<()> {
     let f = entry!(self.run()?, set_event_vector);
     done(self.native(|| unsafe { f(x, y, z) }))
@@ -1525,6 +1542,26 @@ fn set_event_vector(&mut self, x: f64, y: f64, z: f64) -> Done<()> {
 fn set_death_outcome(&mut self, flags: u32) -> Done<()> {
     let f = entry!(self.run()?, set_death_outcome);
     done(self.native(|| unsafe { f(flags) }))
+}
+fn chat_recipients(&mut self, players: Vec<u64>) -> Done<()> {
+    let f = entry!(self.run()?, chat_recipients);
+    let players = self.rows(players)?;
+    done(self.native(|| unsafe { f(list_ptr(&players), players.len() as u32) }))
+}
+fn chat_content(&mut self, json: String) -> Done<()> {
+    let f = entry!(self.run()?, chat_content);
+    let json = self.text(&json)?;
+    done(self.native(|| unsafe { f(json) }))
+}
+fn set_event_text(&mut self, json: String) -> Done<()> {
+    let f = entry!(self.run()?, set_event_text);
+    let json = self.text(&json)?;
+    done(self.native(|| unsafe { f(json) }))
+}
+fn deny_login_json(&mut self, json: String) -> Done<()> {
+    let f = entry!(self.run()?, deny_login_json);
+    let json = self.text(&json)?;
+    done(self.native(|| unsafe { f(json) }))
 }
 fn window_item(&mut self, player: u64, window: i32, slot: i32) -> Done<u64> {
     let f = entry!(self.run()?, window_item);
@@ -1534,7 +1571,7 @@ fn window_item(&mut self, player: u64, window: i32, slot: i32) -> Done<u64> {
 }
 fn set_window_slots(&mut self, player: u64, window: i32, edits: Vec<wit::WindowEdit>) -> Done<()> {
     let f = entry!(self.run()?, set_window_slots);
-    let edits = rows(edits)?;
+    let edits = self.rows(edits)?;
     let edits: Vec<_> = edits
         .into_iter()
         .map(|v| abi::WindowEdit {
@@ -1563,8 +1600,8 @@ fn open_merchant(
     user: u64,
 ) -> Done<i32> {
     let f = entry!(self.run()?, open_merchant);
-    let title = self::text(&title)?;
-    let offers = rows(offers)?;
+    let title = self.text(&title)?;
+    let offers = self.rows(offers)?;
     let offers: Vec<_> = offers
         .into_iter()
         .map(|v| abi::Offer {
@@ -1595,7 +1632,7 @@ fn dimension_key(&mut self, dim: u64) -> Done<String> {
 }
 fn find_dimension(&mut self, key: String) -> Done<u64> {
     let f = entry!(self.run()?, find_dimension);
-    let key = self::text(&key)?;
+    let key = self.text(&key)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(key, &mut out) }))?;
     Ok(out)
@@ -1622,14 +1659,14 @@ fn dimension_info(&mut self, dim: u64) -> Done<wit::DimensionDetails> {
 }
 fn game_rule(&mut self, dim: u64, name: String) -> Done<String> {
     let f = entry!(self.run()?, game_rule);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(dim, name, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
 fn set_game_rule(&mut self, dim: u64, name: String, value: String) -> Done<()> {
     let f = entry!(self.run()?, set_game_rule);
-    let name = self::text(&name)?;
-    let value = self::text(&value)?;
+    let name = self.text(&name)?;
+    let value = self.text(&value)?;
     done(self.native(|| unsafe { f(dim, name, value) }))
 }
 fn world_spawn(&mut self) -> Done<wit::SpawnPoint> {
@@ -1684,7 +1721,7 @@ fn block_entities_in(&mut self, area: wit::Area) -> Done<Vec<wit::BlockPos>> {
 fn fill_blocks(&mut self, area: wit::Area, state: u64, only: Vec<u64>, edit: u32) -> Done<u32> {
     let f = entry!(self.run()?, fill_blocks);
     self.charge_query()?;
-    let only = rows(only)?;
+    let only = self.rows(only)?;
     let mut out = Default::default();
     done(self.native(|| unsafe {
         f(
@@ -1701,7 +1738,7 @@ fn fill_blocks(&mut self, area: wit::Area, state: u64, only: Vec<u64>, edit: u32
 fn write_blocks(&mut self, dim: u64, cells: Vec<wit::BlockWrite>, edit: u32) -> Done<u32> {
     let f = entry!(self.run()?, write_blocks);
     self.charge_query()?;
-    let cells = rows(cells)?;
+    let cells = self.rows(cells)?;
     let cells: Vec<_> = cells
         .into_iter()
         .map(|v| abi::BlockWrite {
@@ -1724,7 +1761,7 @@ fn capture_structure(&mut self, area: wit::Area, flags: u32) -> Done<u64> {
 fn decode_structure(&mut self, nbt: Vec<u8>) -> Done<u64> {
     let f = entry!(self.run()?, decode_structure);
     self.charge_query()?;
-    large(nbt.len())?;
+    self.large(nbt.len())?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(abi::Bytes::borrowed(&nbt), &mut out) }))?;
     Ok(out)
@@ -1794,7 +1831,7 @@ fn create_map(&mut self) -> Done<i32> {
 }
 fn paint_map(&mut self, id: i32, x: u8, y: u8, w: u8, h: u8, colors: Vec<u8>) -> Done<()> {
     let f = entry!(self.run()?, paint_map);
-    short(colors.len())?;
+    self.short(colors.len())?;
     done(self.native(|| unsafe { f(id, x, y, w, h, abi::Bytes::borrowed(&colors)) }))
 }
 fn send_map(
@@ -1808,7 +1845,7 @@ fn send_map(
     colors: Vec<u8>,
 ) -> Done<()> {
     let f = entry!(self.run()?, send_map);
-    short(colors.len())?;
+    self.short(colors.len())?;
     done(self.native(|| unsafe { f(player, id, x, y, w, h, abi::Bytes::borrowed(&colors)) }))
 }
 fn island_time_left(&mut self) -> Done<u32> {
@@ -1833,27 +1870,48 @@ fn server_metrics(&mut self) -> Done<wit::ServerHealth> {
         stale: out.stale,
     })
 }
+fn reply(&mut self, text: String) -> Done<()> {
+    let f = entry!(self.run()?, reply);
+    let text = self.text(&text)?;
+    done(self.native(|| unsafe { f(text) }))
+}
+fn sender_info(&mut self) -> Done<wit::CommandSource> {
+    let f = entry!(self.run()?, sender_info);
+    let mut out = Default::default();
+    done(self.native(|| unsafe { f(&mut out, size_of::<abi::SenderInfo>() as u32) }))?;
+    Ok(wit::CommandSource {
+        kind: out.kind,
+        player: out.player,
+        entity: out.entity,
+        level: out.level,
+        location: convert::location(out.location),
+    })
+}
+fn refresh_commands(&mut self, player: u64) -> Done<()> {
+    let f = entry!(self.run()?, refresh_commands);
+    done(self.native(|| unsafe { f(player) }))
+}
 fn share_currency(&mut self, name: String, plugin: String) -> Done<()> {
     let f = entry!(self.run()?, share_currency);
-    let name = self::text(&name)?;
-    let plugin = self::text(&plugin)?;
+    let name = self.text(&name)?;
+    let plugin = self.text(&plugin)?;
     done(self.native(|| unsafe { f(name, plugin) }))
 }
 fn sync_currency(&mut self, name: String) -> Done<()> {
     let f = entry!(self.run()?, sync_currency);
-    let name = self::text(&name)?;
+    let name = self.text(&name)?;
     done(self.native(|| unsafe { f(name) }))
 }
 fn call_service(&mut self, name: String, version: u32, request: String) -> Done<String> {
     let f = entry!(self.run()?, call_service);
-    let name = self::text(&name)?;
-    let request = self::text(&request)?;
+    let name = self.text(&name)?;
+    let request = self.text(&request)?;
     let bytes = self.native(|| buffer(|out| unsafe { f(name, version, request, out) }))?;
     String::from_utf8(bytes).map_err(|_| INVALID)
 }
 fn run_together(&mut self, players: Vec<wit::Uuid>, delay: u32, user: u64) -> Done<()> {
     let f = entry!(self.run()?, run_together);
-    let players = rows(players)?;
+    let players = self.rows(players)?;
     let players: Vec<_> = players.into_iter().map(|v| self::uuid(v)).collect();
     self.receipt(user, |user| unsafe {
         f(

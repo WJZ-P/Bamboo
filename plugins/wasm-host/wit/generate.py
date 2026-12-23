@@ -55,6 +55,7 @@ SHARED = {
 SPECIAL_FIELDS = {
     ("PreLogin", "reply"): None,
     ("ServerListPing", "reply"): None,
+    ("LoginVerdict", "reply"): None,
     ("PistonMove", "moved"): "list<block-pos>",
     ("PistonMove", "destroyed"): "list<block-pos>",
     ("BookEdit", "pages"): "list<string>",
@@ -318,8 +319,10 @@ IMPORTS = """\
     import kv-list: func(prefix: string, after: string, limit: u32) -> result<list<kv-entry>, s32>;
     // 只在 `on-suggestion` 里可用。 / Available during `on-suggestion` only.
     import add-suggestion: func(text: string) -> result<_, s32>;
-    // 只在能改的登录前和服务器列表事件里可用。
-    // Only callable while handling a writable pre-login or server-list event.
+    // 只在能改的登录前、登录结论和服务器列表事件里可用。`login-verdict` 的原因是 JSON，另外两种见各自
+    // 的字段。
+    // Only callable while handling a writable pre-login, login-verdict or server-list event. The
+    // reason of `login-verdict` is JSON; the other two write what their field holds.
     import network-reply: func(text: string) -> result<_, s32>;
 """
 
@@ -339,7 +342,7 @@ EXPORTS = """\
     /// 0 不允许，1 允许，2 没有意见（按登记的缺省等级算），负数是取负的状态码，也按缺省等级算。
     /// 0 denies, 1 allows, 2 abstains and leaves it to the registered default level. A negated
     /// status also falls back to the default level.
-    export permission-check: func(subject: permission-subject, node: string, user: u64) -> s32;
+    export permission-check: func(subject: permission-subject-v2, node: string, user: u64) -> s32;
 
     /// 下面返回 s32 的回调报告状态码，0 是成功。命令、任务返回别的值只算那一次没做成；`enable`
     /// 返回错误、返回 1（PANICKED）才停用这个组件。trap 或超时丢掉那一个实例，下次换新的，一分钟内
@@ -423,6 +426,7 @@ def render_wit(events, records, imports):
              *kept, "", *current]
     names = [m for m in re.findall(r"record (%?[\w-]+) \{", "\n".join(types))]
     replaced = {record_name(name) for _, _, name, _, old in events if old is not None}
+    replaced.add("permission-subject")
     calls = IMPORTS + imports
     signatures = "\n".join(re.findall(r"import [\w-]+: func(.*)", calls))
     used = [n for n in names if re.search(r"(?<![\w%-])" + re.escape(n) + r"(?![\w:-])", signatures)]
@@ -466,6 +470,7 @@ def render_table(events):
 SPECIAL_CONVERT = {
     ("PreLogin", "reply"): None,
     ("ServerListPing", "reply"): None,
+    ("LoginVerdict", "reply"): None,
     ("PistonMove", "moved"): "cells(e.moved)",
     ("PistonMove", "destroyed"): "cells(e.destroyed)",
     ("BookEdit", "pages"): "texts(e.pages, e.count)",

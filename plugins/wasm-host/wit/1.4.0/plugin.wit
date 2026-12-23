@@ -83,6 +83,7 @@ interface types {
     record border-info { x: f64, z: f64, size: f64, target: f64, remaining: s64, damage: f64, buffer: f64, warning-blocks: s32, warning-seconds: s32 }
     record account-info { balance: s64, revision: u64 }
     record permission-subject { player: u64, uuid: uuid, name: string, level: u8 }
+    record permission-subject-v2 { player: u64, uuid: uuid, name: string, level: u8, dimension: u64 }
 
     // 1.4
     record player-pose { yaw: f32, pitch: f32, selected-slot: s32, %flags: u32, velocity: velocity, latency-ms: s32, eye-height: f32 }
@@ -103,7 +104,10 @@ interface types {
     record chunk-ticket { ticket: u64, dimension: u64, x: s32, z: s32, radius: s32, level: u8, persist: bool }
     record server-health { tps: f64, mean-mspt: f64, peak-mspt: f64, target-tps: f64, players: u32, max-players: u32, islands: u32, uptime-ticks: s64, stale: u32 }
     record account-row { player: uuid, balance: s64 }
+    record command-source { kind: u32, player: u64, entity: u64, level: u32, location: location }
     record item-stock { count: s32, room: s32 }
+    record name-tag { prefix: option<string>, suffix: option<string>, color: option<u8>, visibility: option<u8>, collision: option<u8>, see-invisible: option<bool> }
+    record permission-entry { name: string, level: u8 }
     record kv-entry { key: string, value: list<u8> }
 
     // 1.3 的样子。1.4 给这几种事件加了字段，新的记录叫 `-v2`；导出收哪一种都行。
@@ -324,9 +328,12 @@ interface types {
     record entity-drops { subject: entity-subject, attacker: u64, attacker-uuid: uuid }
     record entity-damaged { target: data-target, attacker: u64, attacker-uuid: uuid, damage-type: s32, dealt: f32, absorbed: f32, killed: u32 }
     record entity-loaded { subject: entity-subject }
+    record custom-click { player: u64, id: string, payload: list<u8> }
     record window-click { player: u64, window: s32, slot: s32, input: s32, button: s32, region: u32, user: u64 }
     record window-close { player: u64, window: s32, user: u64, reason: u32 }
     record player-dying { player: u64, damage-type: s32, attacker: u64, attacker-uuid: uuid, direct: u64, attacker-is-player: u32 }
+    record announcement { player: u64, uuid: uuid, kind: u32, killer: u64, text: string }
+    record login-verdict { uuid: uuid, name: string, address: string, verdict: u32, reason: string }
     record container-change { player: u64, container: s32, dimension: u64, pos: block-pos, entity: u64, slot: s32, before: item, after: item }
     record region-cross { player: u64, region: u64, user: u64, entered: u32, cause: u32, can-cancel: u32, %from: location, to: location }
 }
@@ -344,7 +351,8 @@ world base {
         navigation-info, goal-info, clock-info, weather-info, border-info, account-info,
         player-pose, player-ref, spawn-point, particle-point, block-write, damage-spec, block-hit,
         window-edit, window-spec, offer, dimension-details, block-facts, structure-details,
-        place-spec, chunk-ticket, server-health, account-row, item-stock, kv-entry,
+        place-spec, chunk-ticket, server-health, account-row, command-source, item-stock,
+        name-tag, permission-entry, kv-entry,
     };
 
     // 只在 `load` 里可用。 / Available during `load` only.
@@ -442,8 +450,10 @@ world base {
     import kv-list: func(prefix: string, after: string, limit: u32) -> result<list<kv-entry>, s32>;
     // 只在 `on-suggestion` 里可用。 / Available during `on-suggestion` only.
     import add-suggestion: func(text: string) -> result<_, s32>;
-    // 只在能改的登录前和服务器列表事件里可用。
-    // Only callable while handling a writable pre-login or server-list event.
+    // 只在能改的登录前、登录结论和服务器列表事件里可用。`login-verdict` 的原因是 JSON，另外两种见各自
+    // 的字段。
+    // Only callable while handling a writable pre-login, login-verdict or server-list event. The
+    // reason of `login-verdict` is JSON; the other two write what their field holds.
     import network-reply: func(text: string) -> result<_, s32>;
     import set-health: func(player: u64, value: f32) -> result<_, s32>;
     import set-food: func(player: u64, value: food-view) -> result<_, s32>;
@@ -631,6 +641,15 @@ world base {
     import player-spawn: func(player: u64) -> result<spawn-point, s32>;
     /// 设置或清除个人重生点 / Set or clear the personal spawn.
     import set-player-spawn: func(player: u64, at: option<spawn-point>, forced: bool) -> result<_, s32>;
+    /// 按 HIDE_* 隐身，0 是现身 / Hide a player by HIDE_* bits, zero to show.
+    import set-hidden: func(player: u64, what: u32) -> result<_, s32>;
+    /// 设置能否看见隐身的人 / Set whether a player sees hidden ones.
+    import set-sees-hidden: func(viewer: u64, sees: bool) -> result<_, s32>;
+    /// 设置自己这一层名牌，空指针撤掉 / Set your name tag layer, null to remove it.
+    /// `none` 撤掉自己这一层；字段是 `none` 的不管。 / `none` removes your layer; a field that is `none` is left alone.
+    import set-name-tag: func(player: u64, tag: option<name-tag>) -> result<_, s32>;
+    /// 设置列表里的次序 / Set the order in the tab list.
+    import set-tab-order: func(player: u64, order: s32) -> result<_, s32>;
     /// 发送标题、副标题和时间，-1 不改 / Send a title, subtitle and times, -1 to keep a time.
     import title-json: func(player: u64, title: string, subtitle: string, fade-in: s32, stay: s32, fade-out: s32) -> result<_, s32>;
     /// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
@@ -707,10 +726,22 @@ world base {
     import event-grid: func(index: u32) -> result<u64, s32>;
     /// 换掉成品，0 清空 / Replace the result, zero clears it.
     import set-event-result: func(item: u64) -> result<_, s32>;
+    /// 换掉告示牌的四行 / Replace the four sign lines.
+    import set-event-sign-lines: func(lines: list<string>) -> result<_, s32>;
     /// 换掉击退或速度，每轴 ±10 / Replace knockback or velocity, within 10 per axis.
     import set-event-vector: func(x: f64, y: f64, z: f64) -> result<_, s32>;
     /// 决定死亡以后怎么办 / Choose what happens after death.
     import set-death-outcome: func(%flags: u32) -> result<_, s32>;
+    /// 这句话只发给这些人 / Send this chat to these players only.
+    /// 发送者总收得到。 / The sender always receives it.
+    import chat-recipients: func(players: list<u64>) -> result<_, s32>;
+    /// 只换显示的正文，签名照走 / Replace the displayed body and keep the signature.
+    import chat-content: func(json: string) -> result<_, s32>;
+    /// 把广播换成别的话 / Replace the announcement text.
+    import set-event-text: func(json: string) -> result<_, s32>;
+    /// 用组件写拒绝登录的原因 / Set the login refusal as a component.
+    /// `on-pre-login` 和 `on-login-verdict` 里。写了就是拒绝。 / In `on-pre-login` and `on-login-verdict`; writing one denies the login.
+    import deny-login-json: func(json: string) -> result<_, s32>;
     /// 打开自定义窗口 / Open a custom window.
     import open-window: func(player: u64, spec: window-spec) -> result<s32, s32>;
     /// 复制窗口里的一格 / Copy one window slot.
@@ -791,6 +822,22 @@ world base {
     import island-time-left: func() -> result<u32, s32>;
     /// 读取运行状况，任何线程 / Read server health on any thread.
     import server-metrics: func() -> result<server-health, s32>;
+    /// 回给执行命令的人 / Answer whoever ran the command.
+    /// 只在命令回调里，`text` 是 JSON。 / In command callbacks only; `text` is JSON.
+    import reply: func(text: string) -> result<_, s32>;
+    /// 读取执行命令的来源 / Read the command sender.
+    /// 只在命令回调里。 / In command callbacks only.
+    import sender-info: func() -> result<command-source, s32>;
+    /// 排一条命令，结果值作为 done 的第一个参数 / Queue a command; done gets the result value as its first argument.
+    /// `as-player` 是 0 时用控制台身份。给了 `user` 时做完来一次 `on-task(结果值, user)`。 / As the console when `as-player` is 0. With `user`, `on-task(result, user)` follows once it ran.
+    import run-command: func(as-player: u64, level: u8, line: string, user: option<u64>) -> result<_, s32>;
+    /// 列出权限节点，任何线程 / List permission nodes on any thread.
+    import permission-node-at: func(index: u32) -> result<permission-entry, s32>;
+    /// 重发命令树，0 是所有人 / Resend the command tree, zero for everyone.
+    import refresh-commands: func(player: u64) -> result<_, s32>;
+    /// 短名归插件，只在 on_load / Take over a vanilla command name during on_load.
+    /// 只在 `load` 里，先登记这条命令。 / During `load` only, after registering the command.
+    import override-command: func(root: string) -> result<_, s32>;
     /// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
     import share-currency: func(name: string, plugin: string) -> result<_, s32>;
     /// 按余额排名 / Rank accounts by balance.
@@ -806,6 +853,9 @@ world base {
     import run-together: func(players: list<uuid>, delay: u32, user: u64) -> result<_, s32>;
     /// 为什么没办成，只在 retired 里 / Why it did not happen, inside retired only.
     import retire-reason: func() -> result<u8, s32>;
+    /// 这条线程上最近一次失败的原因 / Why the last call on this thread failed.
+    /// 这次回调里的，组件宿主自己拒绝的也算；没有是 4（NOT_FOUND）。 / Within this callback, refusals of the component host included; 4 (NOT_FOUND) if none.
+    import last-error: func() -> result<string, s32>;
     /// 合岛时怎么并一个槽，只在 on_load / How to combine a slot when islands merge, during on_load.
     /// 只在 `load` 里，走 `on-islands-merged`。 / During `load` only; calls `on-islands-merged`.
     import on-islands-merged: func(slot: u64, user: u64) -> result<_, s32>;
@@ -827,7 +877,7 @@ world base {
 world plugin {
     include base;
     use types.{
-        command-target, command-argument, suggestion-request, permission-subject, window-slot,
+        command-target, command-argument, suggestion-request, permission-subject-v2, window-slot,
         player-join, player-quit, player-chat, player-command, block-break, block-place,
         bucket-fill, bucket-empty, use-block, use-air, use-entity-v2, sign-edit, move-block,
         move-chunk, player-teleport-v2, change-dimension, player-respawn, change-game-mode,
@@ -872,13 +922,14 @@ world plugin {
         entity-aggression-change, entity-baby-change, entity-water-change,
         entity-arrow-count-change, entity-stinger-count-change, entity-flags-change,
         entity-equipment-change, entity-attribute-change, entity-drops, entity-damaged,
-        entity-loaded, window-click, window-close, player-dying, container-change, region-cross,
+        entity-loaded, custom-click, window-click, window-close, player-dying, announcement,
+        login-verdict, container-change, region-cross,
     };
 
     /// 0 不允许，1 允许，2 没有意见（按登记的缺省等级算），负数是取负的状态码，也按缺省等级算。
     /// 0 denies, 1 allows, 2 abstains and leaves it to the registered default level. A negated
     /// status also falls back to the default level.
-    export permission-check: func(subject: permission-subject, node: string, user: u64) -> s32;
+    export permission-check: func(subject: permission-subject-v2, node: string, user: u64) -> s32;
 
     /// 下面返回 s32 的回调报告状态码，0 是成功。命令、任务返回别的值只算那一次没做成；`enable`
     /// 返回错误、返回 1（PANICKED）才停用这个组件。trap 或超时丢掉那一个实例，下次换新的，一分钟内
@@ -1330,12 +1381,18 @@ world plugin {
     export on-entity-damaged: func(event: entity-damaged, %flags: u16, user: u64) -> s32;
     /// 207
     export on-entity-loaded: func(event: entity-loaded, %flags: u16, user: u64) -> s32;
+    /// 208
+    export on-custom-click: func(event: custom-click, %flags: u16, user: u64) -> s32;
     /// 209
     export on-window-click: func(event: window-click, %flags: u16, user: u64) -> s32;
     /// 210
     export on-window-close: func(event: window-close, %flags: u16, user: u64) -> s32;
     /// 211
     export on-player-dying: func(event: player-dying, %flags: u16, user: u64) -> s32;
+    /// 212
+    export on-announcement: func(event: announcement, %flags: u16, user: u64) -> s32;
+    /// 213
+    export on-login-verdict: func(event: login-verdict, %flags: u16, user: u64) -> s32;
     /// 214
     export on-container-change: func(event: container-change, %flags: u16, user: u64) -> s32;
     /// 216

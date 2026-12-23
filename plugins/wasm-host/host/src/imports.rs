@@ -25,34 +25,6 @@ fn done(status: Status) -> Done {
     }
 }
 
-fn short(len: usize) -> Done {
-    if len > limits::INPUT_BYTES {
-        return Err(INVALID);
-    }
-    Ok(())
-}
-
-/// 一整个玩家、实体或结构文件的上限。 / The bound for whole players, entities and structure files.
-fn large(len: usize) -> Done {
-    if len > limits::LARGE_BYTES {
-        return Err(INVALID);
-    }
-    Ok(())
-}
-
-/// 交给原生宿主的列表。 / A list handed to the native host.
-fn rows<T>(values: Vec<T>) -> Done<Vec<T>> {
-    short(size_of_val(&values[..])).map(|()| values)
-}
-
-fn texts(values: &[String]) -> Done<Vec<abi::Str>> {
-    short(values.iter().map(|value| value.len() + 16).sum())?;
-    Ok(values
-        .iter()
-        .map(|value| abi::Str::borrowed(value))
-        .collect())
-}
-
 /// 空列表给空指针，「没写」和「写了零项」在原生接口里是一回事。
 /// A null pointer for an empty list; the native interface treats none and zero entries alike.
 fn list_ptr<T>(values: &[T]) -> *const T {
@@ -61,11 +33,6 @@ fn list_ptr<T>(values: &[T]) -> *const T {
     } else {
         values.as_ptr()
     }
-}
-
-fn text(value: &str) -> Done<abi::Str> {
-    short(value.len())?;
-    Ok(abi::Str::borrowed(value))
 }
 
 /// 这张注册表来自数据包。 / This registry comes from data packs.
@@ -176,6 +143,24 @@ fn guest_keys(bytes: &[u8], guest: &str) -> Done<Vec<String>> {
         .collect())
 }
 
+/// 还没执行的任务到了上限。 / The pending task limit was hit.
+const TASKS: &str = "this component already has 4096 tasks waiting";
+
+/// 一次宿主调用做成了没有。 / Whether a host call worked.
+trait Outcome {
+    fn failed(&self) -> bool;
+}
+impl Outcome for Status {
+    fn failed(&self) -> bool {
+        *self != Status::OK
+    }
+}
+impl<T> Outcome for Done<T> {
+    fn failed(&self) -> bool {
+        self.is_err()
+    }
+}
+
 macro_rules! entry {
     ($table:expr, $name:ident) => {
         $table.$name.ok_or(TOO_OLD)?
@@ -183,6 +168,42 @@ macro_rules! entry {
 }
 
 impl State {
+    /// 组件宿主自己拒绝了一次调用，没有问过原生宿主。原因留给 `last-error`。
+    /// The component host turned a call down itself without asking the native one. The reason is
+    /// kept for `last-error`.
+    #[cold]
+    fn refuse<T>(&self, code: i32, why: &str) -> Done<T> {
+        self.said.set(Some(why.into()));
+        Err(code)
+    }
+    fn short(&self, len: usize) -> Done {
+        if len > limits::INPUT_BYTES {
+            return self.refuse(INVALID, "an argument is over 1 MiB");
+        }
+        Ok(())
+    }
+    /// 一整个玩家、实体或结构文件的上限。 / The bound for whole players, entities and structure files.
+    fn large(&self, len: usize) -> Done {
+        if len > limits::LARGE_BYTES {
+            return self.refuse(INVALID, "the data is over 16 MiB");
+        }
+        Ok(())
+    }
+    /// 交给原生宿主的列表。 / A list handed to the native host.
+    fn rows<T>(&self, values: Vec<T>) -> Done<Vec<T>> {
+        self.short(size_of_val(&values[..])).map(|()| values)
+    }
+    fn texts(&self, values: &[String]) -> Done<Vec<abi::Str>> {
+        self.short(values.iter().map(|value| value.len() + 16).sum())?;
+        Ok(values
+            .iter()
+            .map(|value| abi::Str::borrowed(value))
+            .collect())
+    }
+    fn text(&self, value: &str) -> Done<abi::Str> {
+        self.short(value.len())?;
+        Ok(abi::Str::borrowed(value))
+    }
     fn charge_query(&mut self) -> Done {
         let Some(left) = self.queries_left.checked_sub(1) else {
             return self.used_up(Warning::Queries, "queries", limits::QUERIES);
@@ -209,7 +230,10 @@ impl State {
                 &format!("guest {id}: more than {limit} {what} in one callback, refused"),
             );
         }
-        Err(REFUSED)
+        self.refuse(
+            REFUSED,
+            &format!("more than {limit} {what} in one callback"),
+        )
     }
     /// 回来时要叫组件的 `entry`；没有这个导出就先说清楚，免得一直等不到。
     /// A call that will come back through `entry`; without that export, say so now instead of
@@ -229,14 +253,15 @@ impl State {
                 ),
             );
         }
-        Err(TOO_OLD)
+        let why = format!("the component does not export `{}`", entry.name());
+        self.refuse(TOO_OLD, &why)
     }
     /// 写一行日志，带组件的名字，受每秒行数的限制。
     /// Write one log line with the component's name, subject to the rate limit.
     pub(crate) fn log_line(&mut self, level: u8, text: &str) -> Done {
         let table = host::table().ok_or(NO_CONTEXT)?;
         let Some(dropped) = self.shared.log_allowed() else {
-            return Err(REFUSED);
+            return self.refuse(REFUSED, "too many log lines within a second");
         };
         let text = &text[..text.floor_char_boundary(limits::LOG_LINE_BYTES)];
         let id = &self.shared.id;
@@ -264,7 +289,7 @@ impl State {
         };
         let directory = entry!(table, world_directory);
         let shared = self.shared.clone();
-        self.native(|| {
+        let result = self.native(|| {
             shared.store.with(
                 || match buffer(|out| unsafe { directory(out) }) {
                     Ok(path) => String::from_utf8(path)
@@ -276,6 +301,10 @@ impl State {
                 },
                 work,
             )
+        });
+        result.or_else(|code| {
+            let why = format!("the component's own data answered {}", Status(code));
+            self.refuse(code, &why)
         })
     }
     /// 把存过的数据读进来。 / Read the saved data in.
@@ -309,8 +338,12 @@ impl State {
     /// 只有运行阶段、guest 没被停用时才能调世界接口。
     /// World functions work only in the run phase of a guest that is not disabled.
     fn run(&self) -> Done<&'static abi::HostTable> {
-        if self.phase != Phase::Run || self.shared.disabled() {
-            return Err(NO_CONTEXT);
+        if self.phase != Phase::Run {
+            let why = "`load` can only register and look names up; do this in `enable` or later";
+            return self.refuse(NO_CONTEXT, why);
+        }
+        if self.shared.disabled() {
+            return self.refuse(NO_CONTEXT, "this component was disabled");
         }
         host::table().ok_or(NO_CONTEXT)
     }
@@ -321,7 +354,10 @@ impl State {
     /// replayed `load` runs in a world but is refused them too, so every instance sees the same.
     fn tables(&self, packs: bool) -> Done<&'static abi::HostTable> {
         match self.phase {
-            Phase::Load | Phase::Replay if packs => Err(UNAVAILABLE),
+            Phase::Load | Phase::Replay if packs => {
+                let why = "data packs are not loaded during `load`; look this up in `enable`";
+                self.refuse(UNAVAILABLE, why)
+            }
             Phase::Load | Phase::Replay => host::table().ok_or(NO_CONTEXT),
             Phase::Manifest | Phase::Run => self.run(),
         }
@@ -329,16 +365,20 @@ impl State {
 
     /// 调一次原生宿主，把花在里面的时间从 guest 的预算里扣掉。
     /// Call the native host once, keeping the time spent there out of the guest's budget.
-    fn native<R>(&mut self, call: impl FnOnce() -> R) -> R {
+    fn native<R: Outcome>(&mut self, call: impl FnOnce() -> R) -> R {
         let before = clock::nanos();
         let result = call();
         self.meter.import_nanos += clock::nanos().saturating_sub(before);
+        if result.failed() {
+            // 原生宿主自己记着原因，`last-error` 该问它了。 / The native host has the reason now.
+            self.said.take();
+        }
         result
     }
 
     /// The native owner supplies the namespace. Accept the guest ID as a local shorthand.
     fn key(&self, key: &str) -> Done<String> {
-        short(key.len())?;
+        self.short(key.len())?;
         let id = &self.shared.id;
         let path = match key.split_once(':') {
             Some((namespace, path))
@@ -346,11 +386,11 @@ impl State {
             {
                 path
             }
-            Some(_) => return Err(INVALID),
+            Some(_) => return self.refuse(INVALID, "the key belongs to another plugin"),
             None => key,
         };
         if path.is_empty() {
-            return Err(INVALID);
+            return self.refuse(INVALID, "the key is empty");
         }
         Ok(path.to_owned())
     }
@@ -370,12 +410,10 @@ impl State {
     /// hand to the native host.
     fn receipt(&mut self, user: u64, schedule: impl FnOnce(u64) -> Status) -> Done {
         self.needs(Entry::Task)?;
-        let token = self
-            .shared
-            .tasks
-            .lock()
-            .insert(self.shared.index, user)
-            .ok_or(REFUSED)?;
+        let token = self.shared.tasks.lock().insert(self.shared.index, user);
+        let Some(token) = token else {
+            return self.refuse(REFUSED, TASKS);
+        };
         let status = self.native(|| schedule(token));
         if status != Status::OK {
             self.shared.tasks.lock().take(token);
@@ -403,7 +441,7 @@ impl State {
     fn ticket_left(&self) -> Done {
         let tickets = self.shared.tickets.lock();
         if tickets.iter().filter(|(_, persist)| !persist).count() >= limits::CHUNK_TICKETS {
-            return Err(REFUSED);
+            return self.refuse(REFUSED, "this component already holds 256 chunk tickets");
         }
         Ok(())
     }
@@ -411,7 +449,7 @@ impl State {
         match self.phase {
             Phase::Load => call(),
             Phase::Replay => Ok(()),
-            _ => Err(NO_CONTEXT),
+            _ => self.refuse(NO_CONTEXT, "this only works during `load`"),
         }
     }
 }
@@ -460,7 +498,7 @@ impl wit::PluginImports for State {
     }
     /// `load` 里和以后都能发布，和原生的一样。 / Works during `load` and later, as natively.
     fn provide_call(&mut self, name: String, version: u32, user: u64) -> Done {
-        text(&name)?;
+        self.text(&name)?;
         match self.phase {
             Phase::Replay => Ok(()),
             Phase::Load => host::provide_call(&self.shared, &name, version, user),
@@ -471,6 +509,68 @@ impl wit::PluginImports for State {
             }
         }
     }
+    fn set_name_tag(&mut self, player: u64, tag: Option<wit::NameTag>) -> Done {
+        let f = entry!(self.run()?, set_name_tag);
+        let tag = match &tag {
+            Some(tag) => Some(abi::NameTag {
+                size: size_of::<abi::NameTag>() as u32,
+                prefix: self.text(tag.prefix.as_deref().unwrap_or(""))?,
+                suffix: self.text(tag.suffix.as_deref().unwrap_or(""))?,
+                color: tag.color.map_or(-1, i32::from),
+                visibility: tag.visibility.unwrap_or(abi::NAME_TAG_KEEP),
+                collision: tag.collision.unwrap_or(abi::NAME_TAG_KEEP),
+                see_invisible: tag.see_invisible.map_or(abi::NAME_TAG_KEEP, u8::from),
+                ..Default::default()
+            }),
+            None => None,
+        };
+        let tag = tag.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        done(self.native(|| unsafe { f(player, tag) }))
+    }
+    fn run_command(&mut self, as_player: u64, level: u8, line: String, user: Option<u64>) -> Done {
+        let f = entry!(self.run()?, run_command);
+        let line = self.text(&line)?;
+        // 不要结果的不占任务名额。 / Without a wish for the result it takes no task.
+        let Some(user) = user else {
+            return done(self.native(|| unsafe { f(as_player, level, line, 0, None) }));
+        };
+        self.receipt(user, |user| unsafe {
+            f(as_player, level, line, user, Some(host::task))
+        })
+    }
+    fn permission_node_at(&mut self, index: u32) -> Done<wit::PermissionEntry> {
+        let f = entry!(self.run()?, permission_node_at);
+        let mut level = 0;
+        let level_out = &raw mut level;
+        let name = self.native(|| buffer(|out| unsafe { f(index, out, level_out) }))?;
+        Ok(wit::PermissionEntry {
+            name: String::from_utf8(name).map_err(|_| INVALID)?,
+            level,
+        })
+    }
+    fn override_command(&mut self, root: String) -> Done {
+        self.short(root.len())?;
+        self.register(|| {
+            host::declaration(
+                &self.shared,
+                host::table().and_then(|t| t.override_command),
+                &root,
+            )
+        })
+    }
+    /// 只看不取，和原生的一样。自己记着的总是更晚的那一次：原生宿主一失败，这边的就清掉了。
+    /// Peeks, as natively. A reason kept here is always the later one, since a failure of the native
+    /// host clears it.
+    fn last_error(&mut self) -> Done<String> {
+        if let Some(why) = self.said.take() {
+            let text = format!("the component host refused: {why}");
+            self.said.set(Some(why));
+            return Ok(text);
+        }
+        let f = entry!(self.tables(false)?, last_error);
+        let bytes = self.native(|| buffer(|out| unsafe { f(out) }))?;
+        String::from_utf8(bytes).map_err(|_| INVALID)
+    }
     fn currency_top(
         &mut self,
         name: String,
@@ -478,7 +578,7 @@ impl wit::PluginImports for State {
         limit: u32,
     ) -> Done<Vec<wit::AccountRow>> {
         let f = entry!(self.run()?, currency_top);
-        let name = text(&name)?;
+        let name = self.text(&name)?;
         let mut rows = vec![abi::AccountRow::default(); limit.min(1024) as usize];
         let mut count = 0;
         done(self.native(|| unsafe {
@@ -517,7 +617,7 @@ impl wit::PluginImports for State {
     ) -> Done<Vec<u64>> {
         let f = entry!(self.run()?, roll_loot);
         self.charge_query()?;
-        let table = text(&table)?;
+        let table = self.text(&table)?;
         let mut items = vec![0; 1024];
         let mut count = 0;
         done(self.native(|| unsafe {
@@ -537,7 +637,8 @@ impl wit::PluginImports for State {
     }
     fn open_window(&mut self, player: u64, spec: wit::WindowSpec) -> Done<i32> {
         let f = entry!(self.run()?, open_window);
-        let slots: Vec<_> = rows(spec.slots)?
+        let slots: Vec<_> = self
+            .rows(spec.slots)?
             .into_iter()
             .map(|slot| abi::WindowSlot {
                 item: slot.item,
@@ -547,7 +648,7 @@ impl wit::PluginImports for State {
             .collect();
         let native = abi::WindowSpec {
             size: size_of::<abi::WindowSpec>() as u32,
-            title: text(&spec.title)?,
+            title: self.text(&spec.title)?,
             kind: spec.kind,
             flags: spec.flags,
             count: slots.len() as u32,
@@ -562,7 +663,8 @@ impl wit::PluginImports for State {
     fn write_area(&mut self, bounds: wit::Area, states: Vec<Option<u64>>, edit: u32) -> Done<u32> {
         let f = entry!(self.run()?, write_area);
         self.charge_query()?;
-        let states: Vec<_> = rows(states)?
+        let states: Vec<_> = self
+            .rows(states)?
             .into_iter()
             .map(|state| state.unwrap_or(abi::BLOCK_UNCHANGED))
             .collect();
@@ -667,7 +769,7 @@ impl wit::PluginImports for State {
     }
 
     fn register_channel(&mut self, channel: String) -> Done {
-        short(channel.len())?;
+        self.short(channel.len())?;
         self.register(|| {
             host::declaration(
                 &self.shared,
@@ -677,7 +779,7 @@ impl wit::PluginImports for State {
         })
     }
     fn permission_node(&mut self, node: String, level: u8) -> Done {
-        short(node.len())?;
+        self.short(node.len())?;
         self.register(|| host::permission_node(&self.shared, &node, level))
     }
     fn permission_provider(&mut self, user: u64) -> Done {
@@ -690,9 +792,9 @@ impl wit::PluginImports for State {
         names: Vec<String>,
     ) -> Done {
         if nodes.len() != names.len() {
-            return Err(INVALID);
+            return self.refuse(INVALID, "there must be one permission per node");
         }
-        short(
+        self.short(
             nodes
                 .iter()
                 .zip(&names)
@@ -704,7 +806,7 @@ impl wit::PluginImports for State {
     fn network_reply(&mut self, content: String) -> Done {
         self.run()?;
         let reply = self.reply.ok_or(Status::UNAVAILABLE.0)?;
-        let content = text(&content)?;
+        let content = self.text(&content)?;
         done(self.native(|| unsafe { reply(content) }))
     }
     fn run_async(&mut self, user: u64) -> Done {
@@ -724,9 +826,9 @@ impl wit::PluginImports for State {
     fn open_chest(&mut self, player: u64, title: String, slots: Vec<u64>, user: u64) -> Done<i32> {
         let f = entry!(self.run()?, open_chest);
         if slots.len() > 54 {
-            return Err(INVALID);
+            return self.refuse(INVALID, "a chest has at most 54 slots");
         }
-        let title = text(&title)?;
+        let title = self.text(&title)?;
         let mut out = 0;
         done(self.native(|| unsafe {
             f(
@@ -764,38 +866,22 @@ impl wit::PluginImports for State {
     }
 
     fn listen(&mut self, kind: u16, priority: u8, flags: u8, user: u64) -> Done {
-        match self.phase {
-            Phase::Load => host::listen(&self.shared, kind, priority, flags, user),
-            Phase::Replay => Ok(()),
-            _ => Err(NO_CONTEXT),
-        }
+        self.register(|| host::listen(&self.shared, kind, priority, flags, user))
     }
 
     fn command(&mut self, name: String, level: u8, user: u64) -> Done {
-        match self.phase {
-            Phase::Load => {
-                short(name.len())?;
-                host::command(&self.shared, &name, level, user)
-            }
-            Phase::Replay => Ok(()),
-            _ => Err(NO_CONTEXT),
-        }
+        self.short(name.len())?;
+        self.register(|| host::command(&self.shared, &name, level, user))
     }
 
     fn command_tree(&mut self, scope: u8, nodes: Vec<wit::CommandTreeNode>) -> Done {
-        match self.phase {
-            Phase::Load => {
-                short(nodes.iter().map(|node| node.name.len() + 64).sum())?;
-                host::command_tree(&self.shared, scope, &nodes, None)
-            }
-            Phase::Replay => Ok(()),
-            _ => Err(NO_CONTEXT),
-        }
+        self.short(nodes.iter().map(|node| node.name.len() + 64).sum())?;
+        self.register(|| host::command_tree(&self.shared, scope, &nodes, None))
     }
 
     fn log(&mut self, level: u8, text: String) -> Done {
         if level > abi::LOG_TRACE {
-            return Err(INVALID);
+            return self.refuse(INVALID, "there is no such log level");
         }
         self.log_line(level, &text)
     }
@@ -825,19 +911,19 @@ impl wit::PluginImports for State {
 
     fn message(&mut self, player: u64, message: String, json: bool) -> Done {
         let send = entry!(self.run()?, message);
-        let message = text(&message)?;
+        let message = self.text(&message)?;
         done(self.native(|| unsafe { send(player, message, u8::from(json)) }))
     }
 
     fn title(&mut self, player: u64, title: String, subtitle: String) -> Done {
         let show = entry!(self.run()?, title);
-        let (title, subtitle) = (text(&title)?, text(&subtitle)?);
+        let (title, subtitle) = (self.text(&title)?, self.text(&subtitle)?);
         done(self.native(|| unsafe { show(player, title, subtitle) }))
     }
 
     fn action_bar(&mut self, player: u64, message: String) -> Done {
         let show = entry!(self.run()?, action_bar);
-        let message = text(&message)?;
+        let message = self.text(&message)?;
         done(self.native(|| unsafe { show(player, message) }))
     }
 
@@ -878,7 +964,7 @@ impl wit::PluginImports for State {
 
     fn find_block(&mut self, name: String) -> Done<u64> {
         let find = entry!(self.tables(false)?, find_block);
-        let name = text(&name)?;
+        let name = self.text(&name)?;
         let mut out = 0;
         done(self.native(|| unsafe { find(name, &mut out) }))?;
         Ok(out)
@@ -916,7 +1002,7 @@ impl wit::PluginImports for State {
     }
     fn registry_id(&mut self, kind: u8, key: String) -> Done<i32> {
         let read = entry!(self.tables(from_packs(kind))?, registry_id);
-        let key = text(&key)?;
+        let key = self.text(&key)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(kind, key, &mut out) }))?;
         Ok(out)
@@ -928,14 +1014,14 @@ impl wit::PluginImports for State {
     }
     fn in_tag(&mut self, kind: u8, id: i32, tag: String) -> Done<bool> {
         let read = entry!(self.tables(true)?, in_tag);
-        let tag = text(&tag)?;
+        let tag = self.text(&tag)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(kind, id, tag, &mut out) }))?;
         Ok(out != 0)
     }
     fn parse_state(&mut self, input: String) -> Done<u64> {
         let read = entry!(self.tables(false)?, parse_state);
-        let input = text(&input)?;
+        let input = self.text(&input)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(input, &mut out) }))?;
         Ok(out)
@@ -958,7 +1044,7 @@ impl wit::PluginImports for State {
     ) -> Done<Option<i32>> {
         let write = entry!(self.run()?, commit_slots);
         if !(1..=41).contains(&edits.len()) {
-            return Err(INVALID);
+            return self.refuse(INVALID, "between 1 and 41 slots can be edited at once");
         }
         let edits: Vec<_> = edits
             .into_iter()
@@ -1029,7 +1115,7 @@ impl wit::PluginImports for State {
     }
     fn has_permission(&mut self, player: u64, node: String) -> Done<bool> {
         let read = entry!(self.run()?, has_permission);
-        let node = text(&node)?;
+        let node = self.text(&node)?;
         self.charge_permission()?;
         let mut out = 0;
         done(self.native(|| unsafe { read(player, node, &mut out) }))?;
@@ -1047,7 +1133,9 @@ impl wit::PluginImports for State {
         self.needs(Entry::Task)?;
         let shared = self.shared.clone();
         let mut tasks = shared.tasks.lock();
-        let token = tasks.insert(shared.index, user).ok_or(REFUSED)?;
+        let Some(token) = tasks.insert(shared.index, user) else {
+            return self.refuse(REFUSED, TASKS);
+        };
         let task = abi::Task {
             call: Some(host::task),
             retired: Some(host::retired),
@@ -1187,7 +1275,7 @@ impl wit::PluginImports for State {
 
     fn set_island_value(&mut self, slot: u64, value: String) -> Done {
         let write = entry!(self.run()?, set_island_value);
-        let value = text(&value)?;
+        let value = self.text(&value)?;
         done(self.native(|| unsafe { write(slot, value) }))
     }
 
@@ -1228,14 +1316,14 @@ impl wit::PluginImports for State {
 
     fn item_component(&mut self, stack: u64, name: String) -> Done<Vec<u8>> {
         let read = entry!(self.run()?, item_component);
-        let name = text(&name)?;
+        let name = self.text(&name)?;
         self.native(|| buffer(|out| unsafe { read(stack, name, out) }))
     }
 
     fn set_item_component(&mut self, stack: u64, name: String, data: Vec<u8>) -> Done {
         let write = entry!(self.run()?, set_item_component);
-        let name = text(&name)?;
-        short(data.len())?;
+        let name = self.text(&name)?;
+        self.short(data.len())?;
         done(self.native(|| unsafe { write(stack, name, abi::Bytes::borrowed(&data)) }))
     }
 
@@ -1256,7 +1344,7 @@ impl wit::PluginImports for State {
     ) -> Done {
         let write = entry!(self.run()?, persistent_set);
         let key = self.key(&key)?;
-        short(data.len())?;
+        self.short(data.len())?;
         done(self.native(|| unsafe {
             write(
                 target(of),
@@ -1304,7 +1392,7 @@ impl wit::PluginImports for State {
     /// is handed over once the callback has succeeded.
     fn set_event_blocks(&mut self, blocks: Vec<wit::BlockPos>) -> Done {
         let read = entry!(self.run()?, event_blocks);
-        short(blocks.len().saturating_mul(12))?;
+        self.short(blocks.len().saturating_mul(12))?;
         let current = match &self.edits.blocks {
             Some(cells) => cells.clone(),
             None => {
@@ -1319,7 +1407,10 @@ impl wit::PluginImports for State {
         for cell in blocks {
             match free.get_mut(&(cell.x, cell.y, cell.z)) {
                 Some(left) if *left > 0 => *left -= 1,
-                _ => return Err(INVALID),
+                _ => {
+                    let why = "the list may only keep cells of the event, each once";
+                    return self.refuse(INVALID, why);
+                }
             }
             kept.push(pos(cell));
         }
@@ -1365,7 +1456,7 @@ impl wit::PluginImports for State {
     fn set_event_items(&mut self, items: Vec<wit::Item>) -> Done {
         let table = self.run()?;
         let (read, write) = (entry!(table, event_items), entry!(table, set_event_items));
-        short(items.len().saturating_mul(8))?;
+        self.short(items.len().saturating_mul(8))?;
         let before =
             match self.edits.items {
                 Some(_) => None,
@@ -1389,7 +1480,7 @@ impl wit::PluginImports for State {
 
     fn add_suggestion(&mut self, value: String) -> Done {
         let out = self.suggest.ok_or(NO_CONTEXT)?;
-        let value = text(&value)?;
+        let value = self.text(&value)?;
         done(self.native(|| unsafe { (out.add)(out.output, value) }))
     }
 }

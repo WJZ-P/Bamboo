@@ -187,6 +187,13 @@ impl Registrar {
     pub fn on_islands_merged(&self, slot: u64, user: u64) -> Result<(), Status> {
         done(bindings::on_islands_merged(slot, user))
     }
+    /// 让自己登记过的命令占住和原版重名的短名，原版那条改叫 `minecraft:<root>`。别的插件先占了是
+    /// `REFUSED`。
+    /// Let a command you registered take the short name of a vanilla one, which stays available as
+    /// `minecraft:<root>`. `REFUSED` when another plugin took it first.
+    pub fn override_command(&self, root: &str) -> Result<(), Status> {
+        done(bindings::override_command(root))
+    }
     /// 登记带一段原文参数的根命令。 / Register a root command taking one raw argument.
     pub fn command(&self, name: &str, level: u8, user: u64) -> Result<(), Status> {
         done(bindings::command(name, level, user))
@@ -215,10 +222,17 @@ pub trait Plugin: Sized + 'static {
     /// Runs once on the initial instance, after load and before enable.
     fn restore_dev_state(&mut self, _state: &[u8]) {}
 
-    /// A permission provider must answer from local state. No world access is available.
+    /// 权限提供者只凭自己的数据回答，碰不到世界。`false` 就是不允许，原版命令
+    /// （`minecraft.command.<名字>`）和选择器也来问，没见过的节点答 `false` 会把它们全关掉，所以平时写
+    /// [`Self::on_permission_query`]。
+    ///
+    /// A permission provider must answer from local state. No world access is available. `false`
+    /// denies, and vanilla commands (`minecraft.command.<name>`) and selectors are asked about too:
+    /// answering `false` to nodes you do not know switches them all off, so prefer
+    /// [`Self::on_permission_query`].
     fn on_permission(
         &mut self,
-        _player: &bindings::PermissionSubject,
+        _player: &crate::PermissionSubject,
         _node: &str,
         _user: u64,
     ) -> Result<bool, Status> {
@@ -232,9 +246,24 @@ pub trait Plugin: Sized + 'static {
     /// which denies nodes nobody registered. Implement this one instead of the above, not both. An
     /// error or a lack of free instances also falls back to the default level, so answer
     /// `Some(false)` to deny.
+    ///
+    /// 答案记在玩家身上，权限变了要 [`refresh_commands`](crate::api::refresh_commands)。
+    /// Answers about commands are remembered per player; call
+    /// [`refresh_commands`](crate::api::refresh_commands) when permissions change.
+    ///
+    /// ```
+    /// # use bamboo_wasm::{PermissionSubject, Status};
+    /// # fn staff(_: &str) -> bool { true }
+    /// fn on_permission_query(who: &PermissionSubject, node: &str) -> Result<Option<bool>, Status> {
+    ///     Ok(match node {
+    ///         "minecraft.command.gamemode" => Some(staff(&who.name)),
+    ///         _ => None, // 别的照旧 / leave everything else alone
+    ///     })
+    /// }
+    /// ```
     fn on_permission_query(
         &mut self,
-        player: &bindings::PermissionSubject,
+        player: &crate::PermissionSubject,
         node: &str,
         user: u64,
     ) -> Result<Option<bool>, Status> {
@@ -285,8 +314,10 @@ pub trait Plugin: Sized + 'static {
     ) -> Result<(), Status> {
         Ok(())
     }
-    /// 到期的任务。跟随玩家的任务带玩家句柄，其余为零。
-    /// A due task; player tasks carry the player handle, others zero.
+    /// 到期的任务。跟随玩家的任务带玩家句柄，[`run_command`](crate::api::run_command) 做完来的那次带
+    /// 结果值，其余为零。
+    /// A due task; player tasks carry the player handle, the one after
+    /// [`run_command`](crate::api::run_command) its result, others zero.
     fn on_task(&mut self, _player: u64, _user: u64) -> Result<(), Status> {
         Ok(())
     }
@@ -369,7 +400,7 @@ impl<P: Plugin> Adapter<P> {
             Ok(())
         }))
     }
-    pub fn permission(subject: &bindings::PermissionSubject, node: &str, user: u64) -> i32 {
+    pub fn permission(subject: &crate::PermissionSubject, node: &str, user: u64) -> i32 {
         let answer = with::<P, _>(|plugin| plugin.on_permission_query(subject, node, user));
         match answer {
             Ok(answer) => answer.map_or(i32::from(crate::abi::PERMISSION_DEFAULT), i32::from),

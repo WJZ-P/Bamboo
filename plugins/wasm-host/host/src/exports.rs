@@ -4,7 +4,7 @@
 //! A component's exports, looked up by name once at load with missing ones left empty. A missing
 //! export only takes its own feature away, so components built from older contracts and those
 //! with just a few exports both load.
-use crate::{convert, wit};
+use crate::{convert, wit, wit::bamboo::plugin::types::PermissionSubject as OldSubject};
 use wasmtime::{
     Error, Result, Store,
     component::{
@@ -56,8 +56,12 @@ impl Entry {
     }
 }
 
-/// 一个事件导出收哪一种记录。 / Which record an event export takes.
-pub(crate) type Forms = Box<[bool]>;
+/// 导出收哪一种记录，真的是 1.3 的。 / Which record an export takes; true for the one of 1.3.
+pub(crate) struct Forms {
+    /// 下标是事件编号。 / Indexed by event number.
+    events: Box<[bool]>,
+    permission: bool,
+}
 
 /// 一个组件有哪些导出，所有实例共用。 / The exports a component has, shared by its instances.
 pub(crate) struct Index {
@@ -183,7 +187,7 @@ impl Exports {
 
     /// 这个事件的导出收的是 1.3 的记录。 / This event's export takes the record of 1.3.
     pub(crate) fn old(&self, kind: u16) -> bool {
-        self.forms[usize::from(kind)]
+        self.forms.events[usize::from(kind)]
     }
 
     /// 调一个事件的导出。登记时已经确认有它。 / Call an event's export, known to exist since registration.
@@ -250,12 +254,23 @@ impl Exports {
     pub(crate) fn call_permission_check<T: 'static>(
         &self,
         store: &mut Store<T>,
-        subject: &wit::PermissionSubject,
+        subject: wit::PermissionSubjectV2,
         node: &str,
         user: u64,
     ) -> Result<i32> {
-        self.run(store, Entry::PermissionCheck, (subject, node, user))?
-            .ok_or_else(missing)
+        let entry = Entry::PermissionCheck;
+        if self.forms.permission {
+            let subject = OldSubject {
+                player: subject.player,
+                uuid: subject.uuid,
+                name: subject.name,
+                level: subject.level,
+            };
+            self.run(store, entry, (&subject, node, user))?
+        } else {
+            self.run(store, entry, (&subject, node, user))?
+        }
+        .ok_or_else(missing)
     }
     pub(crate) fn call_on_command<T: 'static>(
         &self,
@@ -347,6 +362,7 @@ fn check<T>(
     let wrong = |name: &str, error: Error| {
         format!("export `{name}` does not match the component contract: {error:#}")
     };
+    let mut permission = false;
     for (entry, name) in ENTRIES {
         let Some(func) = &entries[entry as usize] else {
             continue;
@@ -357,9 +373,13 @@ fn check<T>(
             Entry::Enable | Entry::Disable => is::<(), i32, T>(func, store),
             Entry::SaveDevState => is::<(), Vec<u8>, T>(func, store),
             Entry::RestoreDevState => is::<(Vec<u8>,), i32, T>(func, store),
-            Entry::PermissionCheck => {
-                is::<(wit::PermissionSubject, String, u64), i32, T>(func, store)
-            }
+            Entry::PermissionCheck => is::<(wit::PermissionSubjectV2, String, u64), i32, T>(
+                func, store,
+            )
+            .or_else(|current| {
+                permission = is::<(OldSubject, String, u64), i32, T>(func, store).is_ok();
+                if permission { Ok(()) } else { Err(current) }
+            }),
             Entry::Command => is::<(u64, String, u64), i32, T>(func, store),
             Entry::ParsedCommand => {
                 is::<(u64, Vec<wit::CommandArgument>, u64), i32, T>(func, store)
@@ -379,7 +399,10 @@ fn check<T>(
                 convert::form(kind, func, store).map_err(|error| wrong(name, error))?;
         }
     }
-    Ok(forms)
+    Ok(Forms {
+        events: forms,
+        permission,
+    })
 }
 
 #[cfg(test)]

@@ -2296,6 +2296,15 @@ pub(crate) unsafe fn call<T: 'static>(
             };
             exports.event(store, kind, &event, flags, user)
         }
+        abi::CUSTOM_CLICK => {
+            let e = record!(abi::CustomClick);
+            let event = wit::CustomClick {
+                player: e.player,
+                id: text(e.id),
+                payload: bytes(e.payload),
+            };
+            exports.event(store, kind, &event, flags, user)
+        }
         abi::WINDOW_CLICK => {
             let e = record!(abi::WindowClick);
             let event = wit::WindowClick {
@@ -2328,6 +2337,28 @@ pub(crate) unsafe fn call<T: 'static>(
                 attacker_uuid: uuid(e.attacker_uuid),
                 direct: e.direct,
                 attacker_is_player: e.attacker_is_player,
+            };
+            exports.event(store, kind, &event, flags, user)
+        }
+        abi::ANNOUNCEMENT => {
+            let e = record!(abi::Announcement);
+            let event = wit::Announcement {
+                player: e.player,
+                uuid: uuid(e.uuid),
+                kind: e.kind,
+                killer: e.killer,
+                text: text(e.text),
+            };
+            exports.event(store, kind, &event, flags, user)
+        }
+        abi::LOGIN_VERDICT => {
+            let e = record!(abi::LoginVerdict);
+            let event = wit::LoginVerdict {
+                uuid: uuid(e.uuid),
+                name: text(e.name),
+                address: text(e.address),
+                verdict: e.verdict,
+                reason: text(e.reason),
             };
             exports.event(store, kind, &event, flags, user)
         }
@@ -2644,9 +2675,12 @@ pub(crate) fn form<T>(kind: u16, func: &Func, store: &Store<T>) -> wasmtime::Res
         abi::ENTITY_DROPS => typed::<wit::EntityDrops, T>(func, store),
         abi::ENTITY_DAMAGED => typed::<wit::EntityDamaged, T>(func, store),
         abi::ENTITY_LOADED => typed::<wit::EntityLoaded, T>(func, store),
+        abi::CUSTOM_CLICK => typed::<wit::CustomClick, T>(func, store),
         abi::WINDOW_CLICK => typed::<wit::WindowClick, T>(func, store),
         abi::WINDOW_CLOSE => typed::<wit::WindowClose, T>(func, store),
         abi::PLAYER_DYING => typed::<wit::PlayerDying, T>(func, store),
+        abi::ANNOUNCEMENT => typed::<wit::Announcement, T>(func, store),
+        abi::LOGIN_VERDICT => typed::<wit::LoginVerdict, T>(func, store),
         abi::CONTAINER_CHANGE => typed::<wit::ContainerChange, T>(func, store),
         abi::REGION_CROSS => typed::<wit::RegionCross, T>(func, store),
         _ => Err(wasmtime::Error::msg("unknown event")),
@@ -2878,9 +2912,12 @@ pub(crate) const EVENTS: &[(u16, &str)] = &[
     (abi::ENTITY_DROPS, "on-entity-drops"),
     (abi::ENTITY_DAMAGED, "on-entity-damaged"),
     (abi::ENTITY_LOADED, "on-entity-loaded"),
+    (abi::CUSTOM_CLICK, "on-custom-click"),
     (abi::WINDOW_CLICK, "on-window-click"),
     (abi::WINDOW_CLOSE, "on-window-close"),
     (abi::PLAYER_DYING, "on-player-dying"),
+    (abi::ANNOUNCEMENT, "on-announcement"),
+    (abi::LOGIN_VERDICT, "on-login-verdict"),
     (abi::CONTAINER_CHANGE, "on-container-change"),
     (abi::REGION_CROSS, "on-region-cross"),
 ];

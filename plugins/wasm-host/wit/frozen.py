@@ -14,8 +14,8 @@ RELEASED = {
     "1.3.0": "0d878ef2a0d53df7e459c7ad8a28b1cf59ad9eff3f4a0541c1f6879ae87dcdd3",
 }
 
-# 1.4 在旧事件末尾加的字段。旧记录原样留着，新的叫 `-v2`。
-# Fields 1.4 appends to older events. The old record stays and the new one is named `-v2`.
+# 1.4 在旧事件和权限查询末尾加的字段。旧记录原样留着，新的叫 `-v2`。
+# Fields 1.4 appends to older events and the permission query. The old record stays and the new one is named `-v2`.
 ADDED = {
     "UseEntity": ("target",),
     "PlayerTeleport": ("cause", "reserved"),
@@ -23,6 +23,7 @@ ADDED = {
     "PlayerTrade": ("user",),
     "ContainerOpen": ("dimension", "pos", "container", "entity"),
     "ContainerClose": ("dimension", "pos", "reserved", "entity"),
+    "PermissionSubject": ("dimension",),
 }
 
 
@@ -48,7 +49,7 @@ def check(here, current):
         for (kind, name), signature in old_calls.items():
             now = calls.get((kind, name))
             # 导出换成 `-v2` 的记录时，宿主两种都收。 / The host takes both forms of a `-v2` export.
-            if now != signature and not (kind == "export" and now == signature.replace(",%flags", "-v2,%flags", 1)):
+            if now != signature and not (kind == "export" and now and now.replace("-v2,", ",") == signature):
                 problems.append(f"{kind} {name} differs from {version}")
     if problems:
         raise SystemExit("\n".join(problems))

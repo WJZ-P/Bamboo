@@ -30,8 +30,8 @@ pub mod bindings {
 pub mod abi;
 pub mod api;
 pub use api::{
-    BossBar, BossBarEdit, MapRect, Objective, ResourcePack, ScoreboardEdit, Slot, Team, TitleTimes,
-    Trade, Window,
+    BossBar, BossBarEdit, MapRect, NameTag, Objective, ResourcePack, ScoreboardEdit, Slot, Team,
+    TitleTimes, Trade, Window,
 };
 mod command;
 mod event;
@@ -43,13 +43,13 @@ mod shared;
 pub use bindings::{
     AccountInfo, AccountRow, Area, AttackTarget, AttributeInfo, BlockFacts as BlockInfo, BlockHit,
     BlockPos, BlockWrite, BorderInfo, ChunkTicket, ClockInfo, CollisionBounds as EntityBounds,
-    CommandArgument, CommandTarget, DamageInfo, DamageSpec, DataTarget,
-    DimensionDetails as DimensionInfo, EntityHit, EntitySubject, FoodView, GoalInfo, Item,
-    Location, MobEffect, ModifierValue as AttributeModifier, NavigationInfo, Offer, ParticlePoint,
-    PermissionSubject, PlaceSpec, PlayerDetails, PlayerPose as PlayerView, PlayerRef,
-    ServerHealth as ServerMetrics, SpawnPoint, StructureDetails as StructureInfo,
-    SuggestionRequest, TaskPlan, Uuid, Velocity, WeatherInfo, WindowEdit, WindowSlot, WindowSpec,
-    WorldCounts, XpView,
+    CommandArgument, CommandSource as SenderInfo, CommandTarget, DamageInfo, DamageSpec,
+    DataTarget, DimensionDetails as DimensionInfo, EntityHit, EntitySubject, FoodView, GoalInfo,
+    Item, Location, MobEffect, ModifierValue as AttributeModifier, NavigationInfo, Offer,
+    ParticlePoint, PermissionSubjectV2 as PermissionSubject, PlaceSpec, PlayerDetails,
+    PlayerPose as PlayerView, PlayerRef, ServerHealth as ServerMetrics, SpawnPoint,
+    StructureDetails as StructureInfo, SuggestionRequest, TaskPlan, Uuid, Velocity, WeatherInfo,
+    WindowEdit, WindowSlot, WindowSpec, WorldCounts, XpView,
 };
 pub use command::{ArgumentKind, Arguments, CommandNode, CommandScope, Suggestions};
 pub use event::{Event, EventData, kind};
