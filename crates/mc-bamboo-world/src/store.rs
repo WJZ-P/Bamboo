@@ -1215,7 +1215,17 @@ impl ChunkStore {
             inhabited,
         } = other;
         self.edited.chunks.extend(edited.chunks);
-        self.edited.revisions.extend(edited.revisions);
+        // 卸载过的区块在表里留着旧版本号；它后来加载在另一边，就只认那一边的。盖掉以后可能正好
+        // 等于上次存盘记下的那个，改过的区块被当成没改过。
+        // An unloaded chunk leaves its old revision behind. If the other side has since loaded the
+        // chunk, only that side's counts: overwritten, it might equal the one noted at the last
+        // save and an edited chunk would pass for unchanged.
+        for (pos, revision) in edited.revisions {
+            let elsewhere = self.loaded.as_ref().is_some_and(|set| set.contains(&pos));
+            if !elsewhere {
+                self.edited.revisions.insert(pos, revision);
+            }
+        }
         self.edited.last_revision = self.edited.last_revision.max(edited.last_revision);
         self.light.absorb(light);
         self.loaded
