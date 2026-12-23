@@ -62,7 +62,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_game_mode` | 切换游戏模式 | `api.set_game_mode(player, 1)?` | 生存 0、创造 1、冒险 2、旁观 3。成功后同步玩家能力和名单。 |
 | `effect` | 查询一个状态效果 | `api.effect(player, effect_id)?` | 传效果注册编号。返回剩余刻数、等级和标志，无此效果时返回 `NOT_FOUND`。 |
 | `add_effect` | 施加状态效果 | `api.add_effect(player, effect)?` | 玩家和生物句柄都行。`MobEffect` 中等级从 0 开始，持续时间用刻，−1 表示无限。生物免疫、已有更强的同种效果或被监听器拒绝时返回 `REFUSED`。 |
-| `remove_effect` | 移除状态效果 | `api.remove_effect(player, effect_id)?` | 传效果注册编号。未生效时返回 `NOT_FOUND`。1.4 会让 -1 清掉全部，还在接，现在是 `INVALID`。 |
+| `remove_effect` | 移除状态效果 | `api.remove_effect(player, effect_id)?` | 传效果注册编号，-1 清掉全部（1.4）。未生效时返回 `NOT_FOUND`，编号不对 `INVALID`。 |
 | `inventory_slot` | 读取背包格摘要 | `api.inventory_slot(player, 0)?` | 快捷栏 0–8，主背包 9–35，护甲 36–39，副手 40。返回种类和数量，空格数量为 0。 |
 | `set_inventory_slot` | 写入背包格摘要 | `api.set_inventory_slot(player, 0, value)?` | `Item` 只含种类和数量。同种保留组件，换种使用默认组件。多格同时改变用 `commit_slots`。 |
 | `request_teleport` | 申请玩家传送 | `api.request_teleport(player, destination, yaw, pitch, 7)?` | 传位置、朝向和标记。成功表示请求已登记。到达后进入 `on_task`，被替换、取消或离线时进入 `on_retired`。 |
@@ -351,26 +351,26 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 玩家与名单（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 还没接上的：`set_hidden`、`set_sees_hidden`、`set_name_tag`、`set_tab_order`、`open_player`、`close_player`，现在返回 `UNAVAILABLE`。组件插件暂时没有本节的函数。
 
-标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
+标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。别的只能对自己这个岛上的人用，不在手里是 `NOT_OWNED`；只借到事件主体的回调里除了 `player_view` 都是 `UNAVAILABLE`，用 `run_on_player` 等一刻再做。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `player_view` | 读朝向、姿态、速度和延迟 | `api.player_view(player)?` | 返回 `PlayerView`，`flags` 是 `VIEW_*`。能用 `player_info` 的回调都能用。不在手里 `NOT_OWNED`。 |
-| `player_text` | 读语言、地址、域名或客户端品牌 | `api.player_text(player, abi::PLAYER_TEXT_LANGUAGE)?` | 任何线程。返回文本，例如 `zh_cn`。不在线 `NOT_FOUND`。 |
-| `online_players` | 列出全部在线玩家 | `api.online_players()?` | 任何线程。返回 `PlayerRef` 列表，隐身的人也在，`hidden` 是他的 `HIDE_*`。 |
-| `find_player` | 按名字找人 | `api.find_player("Alex")?` | 任何线程，不联网。先找在线的，不分大小写，再找来过的，后者 `player` 为 0。没来过 `NOT_FOUND`。 |
+| `player_view` | 读朝向、姿态、速度和延迟 | `api.player_view(player)?.flags & abi::VIEW_SNEAKING != 0` | 返回 `PlayerView`，`flags` 是 `VIEW_*`，`velocity` 是客户端上一刻走过的位移。能用 `player_info` 的回调都能用，放置事件里只能读放置的那个人，别人是 `UNAVAILABLE`。不在手里 `NOT_OWNED`。 |
+| `player_text` | 读语言、地址、域名或客户端品牌 | `api.player_text(player, abi::PLAYER_TEXT_LANGUAGE)?` | 任何线程。语言例如 `zh_cn`，改了马上看得到；地址是不带端口的 IP；域名是他在客户端里填的；没报品牌是空串。不在线 `NOT_FOUND`。 |
+| `online_players` | 列出全部在线玩家 | `api.online_players()?` | 任何线程。返回 `PlayerRef` 列表，按进服先后，隐身的人也在，`hidden` 是他的 `HIDE_*`。`PlayerJoin` 里已经有他，`PlayerQuit` 里还有他。 |
+| `find_player` | 按名字找人 | `api.find_player("Alex")?.uuid` | 任何线程，不联网。先找在线的，不分大小写，再找来过的（`usercache.json` 里的也算），后者 `player` 为 0。没来过 `NOT_FOUND`。 |
 | `player_by_uuid` | 按 UUID 找人 | `api.player_by_uuid(uuid)?` | 任何线程。不在线时 `player` 为 0，没来过 `NOT_FOUND`。 |
 | `known_name` | 查一个人最近用的名字 | `api.known_name(uuid)?` | 任何线程。没来过 `NOT_FOUND`。 |
-| `set_held_slot` | 切换快捷栏 | `api.set_held_slot(player, 0)?` | 0–8，照发 `HeldSlotChange`，被拦下 `REFUSED`。不在手里 `NOT_OWNED`。 |
-| `set_flight` | 允许或禁止飞行 | `api.set_flight(player, true, false, None)?` | 依次是允许、正在飞、速度，`None` 不改速度。切换模式不会清掉。不允许却在飞是 `INVALID`，不在手里 `NOT_OWNED`。 |
-| `respawn` | 让正死着的人重生 | `api.respawn(player, None)?` | `None` 按官方规则找地方。人没死 `REFUSED`，不在手里 `NOT_OWNED`。 |
-| `effects` | 列出全部状态效果 | `api.effects(abi::DataTarget::player(player))?` | 玩家和生物都行，返回 `MobEffect` 列表。不在手里 `NOT_OWNED`。 |
-| `capture_player` | 把玩家的几部分存成一份数据 | `api.capture_player(player, abi::PART_INVENTORY)?` | `PART_*` 可以相加，返回带数据版本的字节。存背包前先关窗。持久键最多放 2 MiB，带着大量写满的书时会超，那就写文件；超过 100 MiB 的 `REFUSED`。不在手里 `NOT_OWNED`。 |
-| `restore_player` | 把存下的写回去 | `api.restore_player(player, &data, abi::PART_INVENTORY, 1)?` | 写完在 `on_task` 收到 `1`，没办成进 `on_retired`。含位置时先传送、落地后才算完。死着的人 `REFUSED`，一样都不写。 |
-| `player_spawn` | 读床或重生锚记的点 | `api.player_spawn(player)?` | 返回 `SpawnPoint`。没设过 `NOT_FOUND`。 |
-| `set_player_spawn` | 设置或清除个人重生点 | `api.set_player_spawn(player, None, false)?` | `None` 是清掉，最后一项是「没有床也算数」。被 `PlayerSetSpawn` 的监听器拦下 `REFUSED`。 |
+| `set_held_slot` | 切换快捷栏 | `api.set_held_slot(player, 0)?` | 0–8，照发 `HeldSlotChange`，被拦下 `REFUSED`。已经是那一格时不发事件，返回 `OK`。不在手里 `NOT_OWNED`。 |
+| `set_flight` | 允许或禁止飞行 | `api.set_flight(player, true, false, Some(0.1))?` | 依次是允许、正在飞、速度。速度 0–1，官方是 0.05，`None` 不改。切换模式、死亡、换维度都不清，下线就没了，不进存档。允许期间不摔伤，双击起飞照发 `PlayerToggle`。传不允许只收回自己给的，创造和旁观照样能飞；几个插件都给时全收回才落地。插件停用时宿主替你收回。不允许却在飞、速度越界是 `INVALID`，不在手里 `NOT_OWNED`。 |
+| `respawn` | 让正死着的人重生 | `api.respawn(player, None)?` | `None` 按官方规则找地方，给了位置就在那里，朝向不变。区块不在这个岛上时返回 `OK`，加载好才活过来。照发 `PlayerRespawn`，极限模式会变成旁观。人没死 `REFUSED`，位置出界 `INVALID`，不在手里 `NOT_OWNED`。`PlayerDeath` 里人还没死透，用 `run_on_player` 等一刻再调。 |
+| `effects` | 列出全部状态效果 | `api.effects(abi::DataTarget::player(player))?` | 玩家和生物（`DataTarget::entity`）都行，返回 `MobEffect` 列表，没有就是空的。不在手里 `NOT_OWNED`。 |
+| `capture_player` | 把玩家的几部分存成一份数据 | `let data = api.capture_player(player, abi::PART_INVENTORY)?` | `PART_*` 可以相加，返回带数据版本的字节，键名和 `playerdata` 里的一样。存背包前先关窗，光标和合成格里的退回背包，放不下的掉在脚边。持久键最多放 2 MiB，带着大量写满的书时会超，那就写文件；超过 100 MiB、有物品编不出来、人死着都是 `REFUSED`。不在手里 `NOT_OWNED`。 |
+| `restore_player` | 把存下的写回去 | `api.restore_player(player, &data, abi::PART_INVENTORY, 1)?` | 先整份查完再动手，返回错误时一样都没写：缺了要写的部分、有读不出来的物品 `INVALID`，数据比服务端新 `TOO_OLD`，死着的人、换模式被 `ChangeGameMode` 拦下 `REFUSED`，不在手里 `NOT_OWNED`。返回 `OK` 时除了位置都写好了，换下来的那份背包不留，要留先存。之后在 `on_task` 收到 `1`；含位置时要等落地，传送被拦下、人下线进 `on_retired`，已经写好的不撤。经验、饥饿、效果不发各自的事件。 |
+| `player_spawn` | 读床或重生锚记的点 | `api.player_spawn(player)?` | 返回 `SpawnPoint`，坐标是那一格的整数。没设过 `NOT_FOUND`，不在手里 `NOT_OWNED`。 |
+| `set_player_spawn` | 设置或清除个人重生点 | `api.set_player_spawn(player, Some(spawn), true)?` | 坐标取所在的那一格，`None` 是清掉。最后一项是「没有床也算数」。照发 `PlayerSetSpawn`（原因 `SET_SPAWN_COMMAND`），被拦下 `REFUSED`；清掉不发。出界 `INVALID`，不在手里 `NOT_OWNED`。 |
 | `set_hidden` | 让一个人隐身 | `api.set_hidden(player, abi::HIDE_BODY)?` | `HIDE_*` 相加：身体、名单、碰撞和选敌、进出广播，0 是现身。下一刻生效，按 UUID 记住，重进还在。不在线 `GONE`。 |
 | `set_sees_hidden` | 设置能否看见隐身的人 | `api.set_sees_hidden(player, true)?` | 给管理员用。不在线 `GONE`。 |
 | `set_name_tag` | 设置名牌前后缀、颜色和可见性 | `api.set_name_tag(player, None)?` | 传 `Some(NameTag {..})` 设置，`None` 撤掉自己这一层。不动存档里的计分板队伍。不在线 `GONE`。 |
@@ -380,22 +380,22 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 标题、侧栏和假画面（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 还没接上的：`show_blocks`、`particles_at`、`sound_at`，现在返回 `UNAVAILABLE`。组件插件暂时没有本节的函数。
 
 这些函数只给客户端发东西，不改世界。带 `player` 的不用持有这个人：他在别的岛时由宿主转交，返回 `OK`；已经不在线返回 `GONE`。文字是 JSON 组件，坏的 JSON 是 `INVALID`。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `title_json` | 发标题、副标题和停留时间 | `api.title_json(player, Some(r#"{"text":"Go","color":"gold"}"#), None, TitleTimes::KEEP)?` | `None` 是没有这一行，两行都空只改时间。时间按刻，-1 不改。 |
+| `title_json` | 发标题、副标题和停留时间 | `api.title_json(player, Some(r#"{"text":"Go","color":"gold"}"#), None, TitleTimes::KEEP)?` | `None` 是没有这一行，两行都空只改时间，正显示着的不动。时间按刻，-1 不改。 |
 | `clear_title` | 清掉标题 | `api.clear_title(player, false)?` | 第二项连停留时间一起还原。 |
 | `action_bar_json` | 发动作栏组件 | `api.action_bar_json(player, r#"{"text":"+1"}"#)?` | 显示在快捷栏上方。 |
-| `kick_json` | 用组件写原因踢人 | `api.kick_json(player, r#"{"text":"Bye"}"#)?` | 照发 `PlayerKick`，可能被监听器拦下。 |
-| `set_sidebar` | 给一个人看的侧栏 | `api.set_sidebar(player, Some(title), &lines)?` | 最多 15 行，不显示数字，不进计分板。每次传整份，宿主只发变了的行。标题传 `None` 撤掉。 |
-| `show_experience` | 只改经验条的显示 | `api.show_experience(player, Some(30), Some(0.5))?` | 做倒计时用，真的经验不动。进度 0–1，`None` 恢复真的。 |
+| `kick_json` | 用组件写原因踢人 | `api.kick_json(player, r#"{"text":"Bye"}"#)?` | 回调结束后断开，和 `kick` 一样。之后照发 `PlayerKick`，那时已经拦不住。 |
+| `set_sidebar` | 给一个人看的侧栏 | `api.set_sidebar(player, Some(r#""一号场""#), &[r#""剩余 4 人""#])?` | 最多 15 行，不显示数字，不进计分板。每次传整份，宿主只发变了的行，每刻都调也行。真计分板的侧栏被它盖住，撤掉就露出来。几个插件都写时显示最后写的，它撤掉露出前一个。标题传 `None` 撤掉自己这一份，下线、插件停用时宿主替你撤。 |
+| `show_experience` | 只改经验条的显示 | `api.show_experience(player, Some(30), Some(0.5))?` | 做倒计时用，真的经验不动。进度 0–1，`None` 恢复真的。真的经验一变、重生、换维度，客户端就收到真的，要接着显示就再调一次。插件停用时不收回，用完传两个 `None`。 |
 | `show_blocks` | 给一个人看假方块 | `api.show_blocks(player, dim, &cells)?` | `BlockWrite` 列表，`BLOCK_UNCHANGED` 恢复真的。重发区块会补上，他一点就变回真的。 |
 | `particles_at` | 在一组点上显示粒子 | `api.particles_at(dim, "minecraft:flame", &points, None, false)?` | 一次发一整圈，比逐个调省。`None` 发给附近的人，也可以列出观众。最后一项强制显示。 |
 | `sound_at` | 在一个位置播放声音 | `api.sound_at(at, "minecraft:block.bell.use", abi::SOURCE_BLOCKS, 1.0, 1.0, None)?` | 声音可以是资源包里的名字。音高 0–2。`None` 发给听得到的人。 |
-| `send_resource_pack` | 推送资源包 | `api.send_resource_pack(player, pack)?` | `ResourcePack` 填编号、地址、SHA-1、是否必须和提示。结果看 `ResourcePackStatus` 事件。 |
+| `send_resource_pack` | 推送资源包 | `api.send_resource_pack(player, ResourcePack { id, url: "https://example.com/pack.zip", ..Default::default() })?` | `ResourcePack` 填编号、地址、SHA-1、是否必须和提示。结果看 `ResourcePackStatus` 事件。必须的被拒绝时由客户端断开；服务器自己配了必须的包时，拒绝哪一个都会被断开，和官方一样。地址不是 http(s)、SHA-1 不是 40 位小写十六进制是 `INVALID`。 |
 | `remove_resource_pack` | 撤掉资源包 | `api.remove_resource_pack(player, None)?` | 传编号撤一个，`None` 撤掉全部。 |
 
 ## 实体与伤害（1.4）

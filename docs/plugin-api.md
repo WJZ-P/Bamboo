@@ -1104,9 +1104,46 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 `food` 和 `set_food` 使用饥饿值与饱和度。`experience` 和 `set_experience` 使用等级、累计点数和等级内进度（含 0，不含 1）。`FoodChange`、`ExperienceChange` 提供变更前后的值。取消会阻止这次写入。食物可被吃掉，饥饿消耗计数照常推进。回调借用主体玩家，需要读写完整状态时使用 `run_on_player`。
 
-`effect`、`add_effect`、`remove_effect` 对玩家和生物都有效，使用效果注册编号。效果包括剩余刻数（-1 为无限）、零起算等级和环境、粒子、图标三个标志。查找或移除未生效的效果返回 `NOT_FOUND`。
+`effect`、`add_effect`、`remove_effect` 对玩家和生物都有效，使用效果注册编号。效果包括剩余刻数（-1 为无限）、零起算等级和环境、粒子、图标三个标志。查找或移除未生效的效果返回 `NOT_FOUND`。1.4 起 `remove_effect` 传 -1 清掉全部。
 
 `title` 发送标题和副标题，`action_bar` 发送动作栏文字。`sound` 在玩家位置播放注册声音，音量和音高取非负有限值，种子固定为零。`particles` 在玩家位置发送指定数量的粒子，选项沿用游戏粒子命令语法。`kick` 接受玩家句柄和文本原因，可从全局或其它岛提交，写出口由拥有连接的一方处理。
+
+### 名单快照（1.4）
+
+`online_players`、`find_player`、`player_by_uuid`、`known_name`、`player_text` 读主控发布的一份不可变名单，哪条线程都能调。进出服和改语言时换一份新的；每条线程留着上次读到的那份，没换过就只看一个版本号，不碰锁。换岛、换维度、看片尾都不动名单，所以不会漏人，也不会同一个人出现两次。延迟是名单里原地改的数，不换快照。
+
+同一次回调里先后两次读，中间可能有人进出。要前后一致就只读一次，存着用。
+
+来过的人记在内存里：启动时读 `usercache.json`，进服时记上。文件只留最近的 1,000 人，更早来过的重启以后查不到。
+
+### 只涉及一个人的显示（1.4）
+
+标题、动作栏、侧栏、经验条、资源包和踢人不用持有那个人。他在手里就当场发；在别的岛上由主控转过去，同一名插件先后调的几次次序不变。返回 `OK` 时可能还没到，中间人走了就算了。
+
+侧栏在客户端是一个只有他知道的计分板目标。真计分板的普通侧栏和十六个队伍颜色的侧栏都会被盖住，后台换了显示的目标，岛的下一刻重新盖上；全部撤掉后按那时真的显示放回去。
+
+### 飞行许可（1.4）
+
+`set_flight` 给的是官方 `Abilities.mayfly`，不改游戏模式。服务端跟着认：悬空不踢，摔落不受伤，移动检查按给的速度放宽，客户端双击起飞会来 105 号事件。许可按插件分开记，跟着玩家换岛、换维度，存档里写的还是模式本来的样子。
+
+### 存一份、还一份（1.4）
+
+`capture_player` 的数据就是 `playerdata` 里的几个键，加上 `DataVersion`。所以反过来，一份完整的 `playerdata` 文件解压、去掉根名字以后，也能交给 `restore_player`。各部分写哪些键：
+
+| 部分 | 键 |
+|---|---|
+| `PART_INVENTORY` | `Inventory`、`equipment`、`SelectedItemSlot` |
+| `PART_ENDER_CHEST` | `EnderItems` |
+| `PART_EXPERIENCE` | `XpLevel`、`XpP`、`XpTotal`、`XpSeed` |
+| `PART_HEALTH` | `Health`、`AbsorptionAmount`、`foodLevel`、`foodTickTimer`、`foodSaturationLevel`、`foodExhaustionLevel` |
+| `PART_EFFECTS` | `active_effects` |
+| `PART_GAME_MODE` | `playerGameType` |
+| `PART_ATTRIBUTES` | `attributes`，不含装备、效果和插件临时加的修饰符 |
+| `PART_LOCATION` | `Pos`、`Rotation`、`Dimension` |
+
+`restore_player` 的先后是固定的：查完整份数据，换模式（可能被拦下），关窗，写背包、末影箱、属性、效果、生命和经验，最后请求传送。前两步过不去就一样都没写。生命超过那时的上限时夹到上限。开着的窗口里还没拿走的光标物品和合成材料算在换下来的背包里，不会掉到地上。
+
+旧版本存下的数据照样试着读，读不全就是 `INVALID`，玩家身上不变。竞技场这类用法先把原来的背包存进持久键或文件，再清背包；还回去、确认返回 `OK` 之后再删。
 
 ### 传送回执
 
