@@ -34,6 +34,10 @@ pub(crate) struct Presence {
     hint: u32,
     /// 查询用的，留着不反复分配。 / Lookup scratch, kept to avoid reallocating.
     spare: Vec<Arc<Watch>>,
+    /// 已经报过离开。之后还有下坐骑、存盘这些事会挪他，不能再报成进来。
+    /// Leaving has been reported. Getting off a mount and the like still move them afterwards and
+    /// must not read as coming back.
+    gone: bool,
 }
 
 impl Default for Presence {
@@ -44,6 +48,7 @@ impl Default for Presence {
             version: 0,
             hint: abi::CROSS_JOIN,
             spare: Vec::new(),
+            gone: false,
         }
     }
 }
@@ -55,6 +60,15 @@ impl Presence {
         if self.hint != abi::CROSS_RESPAWN {
             self.hint = cause;
         }
+    }
+
+    /// 插件已经听说他走了。 / Plugins were told that they left.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    pub(crate) fn go(&mut self) {
+        self.gone = true;
     }
 }
 
@@ -196,6 +210,9 @@ pub(crate) fn refuses_region(
     cause: u32,
 ) -> bool {
     let Some(local) = local else { return false };
+    if player.presence.gone {
+        return false;
+    }
     let index = local.index.as_ref();
     let mut presence = std::mem::take(&mut player.presence);
     // 骑手报过的位置走在人前面，从那儿算；走路和传送从人现在的地方算。
@@ -265,7 +282,7 @@ pub(crate) fn settle_regions(r: &mut Region) {
             continue;
         }
         // 落点还没定，人站在哪不作数。 / The landing is not known yet, so the position means nothing.
-        if player.spawn_pending.is_some() {
+        if player.spawn_pending.is_some() || presence.gone {
             continue;
         }
         let mut presence = std::mem::take(presence);

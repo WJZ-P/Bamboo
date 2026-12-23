@@ -2066,12 +2066,13 @@ fn apply_change<const CONFIRM: bool>(
             change.on_ground,
         )
     {
+        player.motion.reset_flying_ticks();
         movement::teleport(player, links, grid, now, start);
         return check_fall(player, blocks, Vec3::default(), change.on_ground);
     }
-    if !accept
-        || (crossed
-            && region.hook_mask & crate::plugin::STEPS != 0
+    let refused = accept
+        && crossed
+        && (region.hook_mask & crate::plugin::STEPS != 0
             && crate::plugin::crossing(
                 &mut region.plugins,
                 region.global.time.0,
@@ -2079,19 +2080,24 @@ fn apply_change<const CONFIRM: bool>(
                 player.position(),
                 change.target,
                 region.hook_mask,
-            ))
-        || (crossed
-            && region
+            )
+            || region
                 .extended_hooks
                 .contains(mc_bamboo_plugin::abi::REGION_CROSS)
-            && crate::plugin::regions::refuses_region(
-                &region.plugins,
-                region.global.time.0,
-                player,
-                change.target,
-                mc_bamboo_plugin::abi::CROSS_WALK,
-            ))
-    {
+                && crate::plugin::regions::refuses_region(
+                    &region.plugins,
+                    region.global.time.0,
+                    player,
+                    change.target,
+                    mc_bamboo_plugin::abi::CROSS_WALK,
+                ));
+    if !accept || refused {
+        if refused {
+            // 贴着不让进的地方往下掉，会一次次被拉回半空；那是服务端放的，不算他在飞。
+            // Falling along a closed place means being put back in mid-air again and again. The
+            // server does that, so it is not flying.
+            player.motion.reset_flying_ticks();
+        }
         set_rotation(player, change.yaw, change.pitch);
         movement::teleport(player, links, grid, now, start);
         return check_fall(player, blocks, Vec3::default(), change.on_ground);

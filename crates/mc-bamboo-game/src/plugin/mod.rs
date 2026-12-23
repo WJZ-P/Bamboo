@@ -444,6 +444,9 @@ pub(crate) fn quit(r: &mut Region, id: PlayerId) {
     if r.extended_hooks.contains(abi::REGION_CROSS) {
         regions::leave_regions(r, id);
     }
+    if let Some(player) = r.players.get_mut(&id) {
+        player.presence.go();
+    }
     if r.extended_hooks.contains(abi::PLAYER_KICK)
         && let Some(body) = r.links.take_kick_reason(id)
     {

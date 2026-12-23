@@ -474,6 +474,10 @@ fn refuses_step(region: &mut Region, id: PlayerId, to: Vec3) -> bool {
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
+    // 退服时的下坐骑，插件已经听说他走了。 / Getting off while quitting, after plugins heard of it.
+    if player.presence.is_gone() {
+        return false;
+    }
     let from = player.riding.told.unwrap_or_else(|| player.position());
     if BlockPos::containing(from) != BlockPos::containing(to)
         && crate::plugin::crossing(
@@ -2290,6 +2294,10 @@ pub(crate) fn on_move_vehicle(
             set_pose(entity, start, yaw, pitch);
             entity.remove_latest_movement_recording();
         });
+        // 被插件拉回半空的不算在飞，和走路一样。 / Put back in mid-air by a plugin is not flying, as on foot.
+        if refused && let Some(player) = region.players.get_mut(&id) {
+            player.riding.floating_ticks = 0;
+        }
         region.links.send(
             id,
             &MoveVehicle {

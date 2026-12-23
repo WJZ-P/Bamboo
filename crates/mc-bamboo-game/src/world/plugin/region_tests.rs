@@ -634,6 +634,42 @@ fn kept_tickets_and_the_world_directory_survive_restarts() {
     }
 }
 
+/// 插件中途出错被停用：它的票当场都放掉，写明要留的下次开服还给它。空服照样暂停，票撑不住。
+/// A plugin fails and is disabled: its tickets are let go at once, and those marked to be kept are
+/// handed back at the next start. An empty server still pauses whatever tickets there are.
+#[test]
+fn a_failed_plugin_gets_its_kept_tickets_back_and_none_stops_an_empty_server_pausing() {
+    let dir = WorldDir::new("regions-failed");
+    let open = || Harness::new_islands_with_save(2, dir.root(), 0);
+    let mut s = Stage::on(open(), turn());
+    s.ask(At::Global, |api, _| {
+        for (x, keep) in [(50, true), (80, false)] {
+            api.acquire_chunk_ticket_at(0, x, 7, 1, abi::TICKET_ENTITIES, keep)
+                .unwrap();
+        }
+    });
+    s.ticks(3);
+    assert_eq!(s.h.world.plugin_tickets.owned.len(), 2);
+    let fall: Job = Box::new(|_, _| panic!("on purpose"));
+    JOBS.lock().unwrap().insert(9, fall);
+    s.h.request(&s.alice, PlayRequest::unsigned_command("job 9 here"));
+    s.ticks(3);
+    assert!(s.h.world.plugin_tickets.owned.is_empty());
+    assert!(s.h.world.plugin_tickets.columns.is_empty());
+    s.h.shut_down();
+    drop(s);
+
+    let mut s = Stage::on(open(), turn());
+    let tickets = s.ask(At::Global, |api, _| api.chunk_tickets().unwrap());
+    assert_eq!(tickets.iter().map(|t| t.x).collect::<Vec<_>>(), [50]);
+    assert_eq!(s.h.world.plugin_tickets.owned.len(), 1);
+    s.h.world.master.global.properties.pause_when_empty_seconds = 1;
+    s.h.leave(&s.alice);
+    s.ticks(40);
+    assert!(s.h.world.master.paused, "有票也照样暂停");
+    s.h.shut_down();
+}
+
 mod other {
     use super::*;
     struct Other;
@@ -868,6 +904,69 @@ fn changing_dimension_is_told_once() {
     }
 }
 
+/// 从高处贴着不让进的区域往下掉、一直按着前进：每次都被拉回半空，不能算成飞行踢掉。骑着也一样。
+/// Falling along a closed region while holding forward: every refusal puts them back in mid-air,
+/// which must not count as flying. The same goes for a mount.
+#[test]
+fn being_refused_in_mid_air_is_not_flying() {
+    for riding in [false, true] {
+        let mut s = Stage::new(0);
+        let x = f64::from(s.stand());
+        let who = s.alice.id;
+        s.watch(area(x as i32 + 1, -100, 200), abi::WATCH_ASK, 1);
+        SHUT.lock().unwrap().push(1);
+        let at = Vec3::new(x + 0.95, s.h.player(&s.alice).position().y + 30.0, 8.5);
+        s.h.move_to_position(&s.alice, at);
+        let region = s.h.player_region(&s.alice);
+        region.players.get_mut(&who).unwrap().game_mode = GameMode::Survival;
+        if riding {
+            let mut boat = Entity::boat(entity_type::OAK_BOAT, Vec3::default());
+            boat.position = at;
+            let boat = region.entities.spawn(boat);
+            crate::riding::mount(region, who, boat);
+        }
+        s.confirm(&s.alice);
+        s.h.tick();
+        for _ in 0..200 {
+            if riding {
+                let id = s.h.player(&s.alice).riding.vehicle.unwrap();
+                let boat = s.h.player_region(&s.alice).entities.public_at(id);
+                let here = boat.unwrap().position;
+                // 被拉回以后客户端先报一次原处，再往前。 / Pulled back, the client reports that place, then moves.
+                for position in [here, here.add(Vec3::new(0.3, -0.05, 0.0))] {
+                    s.h.request(
+                        &s.alice,
+                        PlayRequest::MoveVehicle {
+                            position,
+                            yaw: -90.0,
+                            pitch: 0.0,
+                            on_ground: false,
+                        },
+                    );
+                }
+            } else {
+                let here = s.h.player(&s.alice).position();
+                s.h.request(
+                    &s.alice,
+                    PlayRequest::MovePlayer {
+                        position: Some(here.add(Vec3::new(0.1, -0.08, 0.0))),
+                        rotation: None,
+                        on_ground: false,
+                        horizontal_collision: false,
+                    },
+                );
+                s.h.client_tick_end(&s.alice);
+            }
+            s.h.tick();
+            s.confirm(&s.alice);
+            assert!(!s.alice.is_closed(), "riding: {riding}");
+        }
+        assert!(s.crossings(who).len() > 100, "一直在被拒");
+        assert!(s.x() < x + 1.0);
+        s.h.shut_down();
+    }
+}
+
 #[test]
 fn being_carried_is_told_once_and_can_be_refused() {
     for threads in [0, 2] {
@@ -1015,6 +1114,29 @@ fn players_are_brought_together_while_others_run() {
         assert!(met.try_recv().is_err(), "只来一次");
         assert_eq!(s.h.player(&bob).health.food.food_level, 9);
         assert_eq!(s.take(), [Seen::Retired(2, abi::RETIRED_OFFLINE)]);
+
+        // 一个在主世界、一个在下界，也合得到一起。 / Players in different dimensions meet too.
+        let region = s.h.player_region(&bob);
+        region.players.get_mut(&bob.id).unwrap().is_op = true;
+        region.players.get_mut(&bob.id).unwrap().permission_level = 4;
+        s.h.request(
+            &bob,
+            PlayRequest::unsigned_command("execute in minecraft:the_nether run tp @s 8 100 8"),
+        );
+        s.until("到下界", |h| {
+            let island = h.world.islands.island_of_player(bob.id);
+            island.is_some_and(|id| crate::island::dim_of(id) == DimId::Nether)
+        });
+        let (send, met) = mpsc::channel();
+        let job: Job = Box::new(move |api, _| {
+            let both = handles.map(|player| api.player(player).map(|info| info.dimension));
+            let _ = send.send(both);
+        });
+        JOBS.lock().unwrap().insert(4, job);
+        s.ask(At::Here, move |api, _| api.run_together(&[a, b], 1, 4))
+            .unwrap();
+        s.ticks(10);
+        assert_eq!(met.try_recv(), Ok([Ok(0), Ok(1)]));
         s.h.shut_down();
     }
 }
@@ -1338,3 +1460,6 @@ fn region_costs() {
         begun.elapsed().as_nanos() as f64 / 1e5
     );
 }
+
+#[path = "region_walk_tests.rs"]
+mod walk_tests;
