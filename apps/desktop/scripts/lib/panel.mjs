@@ -14,11 +14,11 @@ export const PANEL_BIN = process.env.PANEL_BIN || fileURLToPath(
   new URL("../../../../target/debug/bamboo-panel" + (process.platform === "win32" ? ".exe" : ""), import.meta.url),
 );
 
-/** Start a panel on a new server directory with the given extra server.properties lines. */
-export async function startPanel(t, properties, dir) {
+/** Start a panel on a new server directory with the given extra server.properties lines.
+ * `args` go on the command line; `token` is random unless given. */
+export async function startPanel(t, properties, dir, { args = [], token = randomBytes(32).toString("hex") } = {}) {
   const own = !dir;
   dir ??= await mkdtemp(join(tmpdir(), "bamboo-panel-"));
-  const token = randomBytes(32).toString("hex");
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -40,7 +40,7 @@ export async function startPanel(t, properties, dir) {
   }
   reservation.close();
   await once(reservation, "close");
-  const child = spawn(PANEL_BIN, ["--server-dir", dir, "--port", "0"], {
+  const child = spawn(PANEL_BIN, ["--server-dir", dir, "--port", "0", ...args], {
     env: { ...process.env, BAMBOO_PANEL_TOKEN: token, RUST_LOG: "info" },
     stdio: ["ignore", "pipe", "inherit"],
   });

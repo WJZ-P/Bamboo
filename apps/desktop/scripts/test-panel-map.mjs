@@ -87,7 +87,7 @@ test("the map follows the saved world, running or not", { timeout: 240000 }, asy
   // Only with the token, from this page, and only what the map lists.
   const wanted = { dim: OVERWORLD, level: 0, x: 0, z: 0, version: 0 };
   assert.equal((await ask(wanted, { authorization: "Bearer " + "x".repeat(64) })).status, 401);
-  assert.equal((await ask(wanted, { origin: "http://elsewhere.test" })).status, 401);
+  assert.equal((await ask(wanted, { origin: "http://elsewhere.test" })).status, 421);
   assert.equal((await fetch(url + "map", { method: "POST", body: "{}" })).status, 401);
   for (const dim of ["", "minecraft:..", "minecraft:../../..", "..:..", "minecraft:overworld/../overworld", "/etc:x"]) {
     assert.equal((await ask({ ...wanted, dim })).status, 204, dim);

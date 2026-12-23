@@ -1,6 +1,6 @@
 // node scripts/make-icon.mjs：从标题栏像素图生成各平台图标，最近邻取样，不混色。
 // Generate PNG, ICO and ICNS directly from the title bar sprite without smoothing.
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
@@ -18,21 +18,23 @@ function chunk(type, data) {
   return Buffer.concat([length, body, checksum]);
 }
 
-function png(size) {
+/** `inset` 是四周留的边，`back` 是底色（`#rrggbb`），不给就是透明的。 */
+function png(size, inset = 0, back = null) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(size, 0);
   header.writeUInt32BE(size, 4);
   header.set([8, 6], 8); // 8-bit RGBA
   const stride = 1 + 4 * size; // 每行第一个字节是滤波方式 0。
   const raw = Buffer.alloc(stride * size);
-  const sample = (i) => Math.floor(((i + 0.5) * ART.length) / size);
+  const sample = (i) => Math.floor(((i - inset + 0.5) * ART.length) / (size - 2 * inset));
   for (let y = 0; y < size; y++) {
     const line = ART[sample(y)];
     for (let x = 0; x < size; x++) {
-      const ch = line[sample(x)];
-      if (ch === ".") continue;
+      const ch = line?.[sample(x)] ?? ".";
+      const color = ch === "." ? back : PALETTE[ch];
+      if (!color) continue;
       const offset = stride * y + 1 + x * 4;
-      raw.writeUIntBE(Number.parseInt(PALETTE[ch].slice(1), 16), offset, 3);
+      raw.writeUIntBE(Number.parseInt(color.slice(1), 16), offset, 3);
       raw[offset + 3] = 255;
     }
   }
@@ -88,3 +90,14 @@ save("icon.icns", icnsBlock("icns", Buffer.concat(
   Object.entries(mac).map(([type, size]) => icnsBlock(type, images.get(size))),
 )));
 save("../../../../assets/icon.png", images.get(256));
+
+// 网页面板装到手机桌面用的。手机会把图标切成圆的或圆角的，所以铺满底色、竹子缩在中间。
+// For the web panel on a phone's home screen. Phones cut icons round, so these fill the background
+// and keep the bamboo in the middle.
+const web = resolve(icons, "../../public");
+mkdirSync(web, { recursive: true });
+const BACK = "#26262b";
+writeFileSync(resolve(web, "icon-192.png"), png(192));
+writeFileSync(resolve(web, "icon-512.png"), png(512));
+writeFileSync(resolve(web, "icon-maskable.png"), png(512, 96, BACK));
+writeFileSync(resolve(web, "apple-touch-icon.png"), png(180, 26, BACK));

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ThemeProvider } from "styled-components";
-import { connect } from "./api/panel";
+import { connect, login, type SignedOut } from "./api/panel";
 import { Item } from "./art/Pix";
 import { Button, Panel, TextInput } from "./components/ui";
 import { useColorMode } from "./state/prefs";
@@ -9,16 +9,17 @@ import { lightTheme, theme } from "./theme/theme";
 
 interface PanelLoginProps {
   start: () => void;
-  /** 登录后面板不再认这个令牌（比如换了令牌重启过）。 */
-  onExpired: () => void;
-  expired: boolean;
+  /** 登录后又失效了：到期、在别的设备上被退出、面板换了令牌。 */
+  onExpired: (reason: SignedOut) => void;
+  /** 为什么又回到登录页，或者为什么连不上。 */
+  reason?: Error;
 }
 
-export function PanelLogin({ start, onExpired, expired }: PanelLoginProps) {
+export function PanelLogin({ start, onExpired, reason }: PanelLoginProps) {
   const [mode] = useColorMode();
   const palette = mode === "light" ? lightTheme : theme;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(expired ? "原来的令牌已失效，请输入现在的令牌。" : "");
+  const [error, setError] = useState(reason?.message ?? "");
   return (
     <ThemeProvider theme={palette}>
       <GlobalStyle />
@@ -44,8 +45,10 @@ export function PanelLogin({ start, onExpired, expired }: PanelLoginProps) {
             onSubmit={async (e) => {
               e.preventDefault();
               setBusy(true);
+              const form = new FormData(e.currentTarget);
               try {
-                await connect(new FormData(e.currentTarget).get("token") as string, onExpired);
+                await login(form.get("token") as string, form.has("remember"));
+                await connect(onExpired);
                 start();
               } catch (e) {
                 setError(e instanceof Error ? e.message : "连接失败");
@@ -63,6 +66,10 @@ export function PanelLogin({ start, onExpired, expired }: PanelLoginProps) {
               id="token"
               placeholder="BAMBOO_PANEL_TOKEN"
             />
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input type="checkbox" name="remember" style={{ width: 18, height: 18, margin: 0 }} />
+              记住这台设备 30 天
+            </label>
             {error && (
               <span role="alert" style={{ color: palette.color.red }}>
                 {error}

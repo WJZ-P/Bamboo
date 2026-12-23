@@ -1,15 +1,21 @@
 //! Headless control panel. Only the static UI is public. Keep game data outside the UI bundle.
+#[path = "panel/address.rs"]
+mod address;
 mod api;
 mod backend;
 mod controller;
 #[path = "panel/download.rs"]
 mod download;
+#[path = "panel/gzip.rs"]
+mod gzip;
 mod history;
 mod jobs;
 mod live;
 mod log_bridge;
 mod metrics;
 mod plugins;
+#[path = "panel/session.rs"]
+mod session;
 mod settings;
 mod text;
 #[path = "panel/tiles.rs"]
@@ -18,30 +24,25 @@ mod tiles;
 mod upload;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Request as HttpRequest, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use flate2::{Compression, write::GzEncoder};
 use include_dir::{Dir, include_dir};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    env, fs,
-    io::Write,
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
-use subtle::ConstantTimeEq;
+use std::{env, fs, path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, broadcast, watch};
 
+use address::Addresses;
 use api::{Access, Context, Request};
 use backend::Backend;
+use controller::now_ms;
 use log_bridge::LogHub;
+use session::{Caller, Sessions};
 use text::{Answer, Text, text};
 
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
@@ -105,78 +106,51 @@ mod host {
 struct Panel {
     host: host::AppHandle,
     backend: Arc<Backend>,
-    token: String,
+    addresses: Addresses,
+    sessions: Sessions,
     // Keep state-changing calls ordered across tabs, including during a graceful shutdown.
     action: Mutex<()>,
     closing: watch::Sender<bool>,
 }
 
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    let Some(host) = headers.get(header::HOST).and_then(|s| s.to_str().ok()) else {
-        return false;
+/// 地址不对的一律不答，页面也不给。 / Nothing is served at an address that is not the panel's.
+async fn guard_address(State(panel): State<Arc<Panel>>, req: HttpRequest, next: Next) -> Response {
+    let page = matches!(*req.method(), Method::GET | Method::HEAD);
+    let Err(why) = panel.addresses.check(req.headers(), page) else {
+        return next.run(req).await;
     };
-    let name = host.split(':').next().unwrap_or_default();
-    if !matches!(name, "127.0.0.1" | "localhost") {
-        return false;
+    let status = StatusCode::MISDIRECTED_REQUEST;
+    if !page {
+        return (status, Json(why)).into_response();
     }
-    if let Some(origin) = headers.get(header::ORIGIN)
-        && origin.as_bytes() != format!("http://{host}").as_bytes()
-    {
-        return false;
-    }
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|s| s.as_bytes().strip_prefix(b"Bearer "))
-        .is_some_and(|s| bool::from(s.ct_eq(token.as_bytes())))
+    // 直接打开网页的人看得到这句话。 / Someone who opened the page reads this.
+    let headers = [
+        (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (status, headers, format!("{}\n\n{}\n", why.zh, why.en)).into_response()
 }
 
-async fn guard_api(State(panel): State<Arc<Panel>>, req: HttpRequest, next: Next) -> Response {
-    if !authorized(req.headers(), &panel.token) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn guard_api(State(panel): State<Arc<Panel>>, mut req: HttpRequest, next: Next) -> Response {
+    let caller = match panel.sessions.caller(req.headers(), now_ms()) {
+        Ok(caller) => caller,
+        Err(why) => return panel.deny(why).await,
+    };
+    req.extensions_mut().insert(caller);
+    next.run(req).await
+}
+
+/// 除了页面本身，什么都不许缓存。`no-transform` 是告诉中间的代理别自己攒着压缩。
+/// Nothing but the page itself may be cached. `no-transform` keeps proxies from holding answers
+/// back to compress them on their own.
+async fn uncached(req: HttpRequest, next: Next) -> Response {
     let mut response = next.run(req).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-transform"),
+    );
     response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
-}
-
-/// 脚本和页面压缩一次，留着给以后每次打开用。字体和图片本来就是压缩格式。
-/// Text assets are compressed once; fonts and images are already compressed.
-fn gzipped(name: &str) -> Option<Bytes> {
-    static FILES: OnceLock<HashMap<&'static str, Bytes>> = OnceLock::new();
-    FILES
-        .get_or_init(|| {
-            let text = |name: &str| {
-                [".html", ".js", ".css"]
-                    .iter()
-                    .any(|end| name.ends_with(end))
-            };
-            let roots = UI.files().chain(UI.dirs().flat_map(Dir::files));
-            roots
-                .filter_map(|file| {
-                    let name = file.path().to_str().filter(|name| text(name))?;
-                    let mut out = GzEncoder::new(Vec::new(), Compression::best());
-                    out.write_all(file.contents()).ok()?;
-                    Some((name, out.finish().ok()?.into()))
-                })
-                .collect()
-        })
-        .get(name)
-        .cloned()
-}
-
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|item| {
-                let mut parts = item.split(';').map(str::trim);
-                parts.next() == Some("gzip")
-                    && !parts.any(|q| matches!(q, "q=0" | "q=0.0" | "q=0.00" | "q=0.000"))
-            })
-        })
 }
 
 async fn assets(req: HttpRequest) -> Response {
@@ -184,6 +158,10 @@ async fn assets(req: HttpRequest) -> Response {
     let name = if name.is_empty() { "index.html" } else { name };
     let mime = match name {
         "index.html" => "text/html; charset=utf-8",
+        "manifest.webmanifest" => "application/manifest+json",
+        "icon-192.png" | "icon-512.png" | "icon-maskable.png" | "apple-touch-icon.png" => {
+            "image/png"
+        }
         p if p.starts_with("assets/") && p.ends_with(".js") => "text/javascript",
         p if p.starts_with("assets/") && p.ends_with(".woff2") => "font/woff2",
         p if p.starts_with("assets/") && p.ends_with(".png") => "image/png",
@@ -212,7 +190,7 @@ async fn assets(req: HttpRequest) -> Response {
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
-    match gzipped(name).filter(|_| accepts_gzip(req.headers())) {
+    match gzip::asset(&UI, name).filter(|_| gzip::accepted(req.headers())) {
         Some(body) => (headers, [(header::CONTENT_ENCODING, "gzip")], body).into_response(),
         None => (headers, file.contents()).into_response(),
     }
@@ -259,7 +237,12 @@ impl Panel {
     }
 }
 
-async fn events(State(panel): State<Arc<Panel>>) -> Response {
+async fn events(
+    State(panel): State<Arc<Panel>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Response {
+    let packed = gzip::accepted(&headers);
     let closing = panel.closing.subscribe();
     let events = panel.host.events.subscribe();
     if *closing.borrow() {
@@ -271,13 +254,16 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
     // On overrun, skip the stale tail *before* reading the latest snapshot
     // so concurrent changes are still queued after it. No task per tab.
     let stream = futures_util::stream::unfold(
-        (panel, events, closing),
-        |(panel, mut events, closing)| async move {
+        (panel, events, closing, caller),
+        |(panel, mut events, closing, caller)| async move {
             if *closing.borrow() {
                 return None;
             }
             let event = events.recv().await;
-            if *closing.borrow() {
+            // 退出登录或过期的，下一条就不给了。性能采样每秒都有，所以最多一秒就断开。
+            // Signed out or expired: it gets nothing more. Samples come every second, so the
+            // stream ends within one.
+            if *closing.borrow() || !panel.sessions.still(&caller, now_ms()) {
                 return None;
             }
             let data = match event {
@@ -288,14 +274,23 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
                     panel.catch_up()
                 }
             };
-            Some((data, (panel, events, closing)))
+            Some((data, (panel, events, closing, caller)))
         },
     );
-    (
+    let headers = (
         [(header::CONTENT_TYPE, "application/x-ndjson")],
-        Body::from_stream(stream),
-    )
-        .into_response()
+        // nginx 默认会攒满一块才往下发，界面就以为断线了。
+        // By default nginx holds data back until a block is full, and the page takes that for a
+        // lost connection.
+        [("x-accel-buffering", "no")],
+        packed.then_some([(header::CONTENT_ENCODING, "gzip")]),
+    );
+    let body = if packed {
+        Body::from_stream(gzip::stream(stream))
+    } else {
+        Body::from_stream(stream)
+    };
+    (headers.0, headers.1, headers.2, body).into_response()
 }
 
 async fn run(panel: Arc<Panel>, request: Request) -> Answer<Value> {
@@ -315,13 +310,18 @@ async fn run(panel: Arc<Panel>, request: Request) -> Answer<Value> {
     api::run(panel.context(), request).await
 }
 
-async fn rpc(State(panel): State<Arc<Panel>>, Json(request): Json<Request>) -> Response {
+async fn rpc(
+    State(panel): State<Arc<Panel>>,
+    headers: HeaderMap,
+    Json(request): Json<Request>,
+) -> Response {
     // A tab closing in the middle of a stop must not interrupt world saving.
-    match tokio::spawn(run(panel, request)).await {
-        Ok(Ok(data)) => Json(data).into_response(),
-        Ok(Err(error)) => refused(error),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let answer = match tokio::spawn(run(panel, request)).await {
+        Ok(Ok(data)) => gzip::json(gzip::accepted(&headers), &data).ok(),
+        Ok(Err(error)) => Some(refused(error)),
+        Err(_) => None,
+    };
+    answer.unwrap_or_else(|| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// 没做成的请求：400，正文是中英各一份的原因。 / A failed request: 400 with the reason.
@@ -342,6 +342,7 @@ async fn shutdown(panel: Arc<Panel>) {
     let _ = panel.host.events.send(Bytes::new());
     let _guard = panel.action.lock().await;
     panel.backend.jobs.stop_checks();
+    panel.sessions.close();
     panel.backend.server.shutdown().await;
 }
 
@@ -363,6 +364,11 @@ impl std::fmt::Display for Plain {
 
 impl std::error::Error for Plain {}
 
+/// 命令行的错误两种话各一行。 / Command line errors, one line per language.
+fn plain(text: Text) -> Plain {
+    Plain(format!("{}\n{}", text.zh, text.en))
+}
+
 /// 面板自己的端口打不开。和游戏端口是两回事，要用 `--port` 改。
 /// The panel's own port, changed with `--port` and unrelated to the game port.
 fn panel_port_error(port: u16, error: &std::io::Error) -> Plain {
@@ -383,19 +389,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut root = mc_bamboo_server::portable::root()?.map_or_else(env::current_dir, Ok)?;
     let mut port = 8765u16;
     let mut start = false;
+    let mut addresses = Addresses::default();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--server-dir" => root = PathBuf::from(args.next().ok_or("missing directory")?),
             "--port" => port = args.next().ok_or("missing port")?.parse()?,
             "--start" => start = true,
+            "--public-url" => {
+                let url = args.next().ok_or("missing public address")?;
+                addresses = Addresses::public(&url).map_err(plain)?;
+            }
             "--version" | "-V" => {
                 println!("Bamboo Panel {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--help" => {
                 println!(
-                    "bamboo-panel [--server-dir DIR] [--port 8765] [--start]\nSet BAMBOO_PANEL_TOKEN to at least 32 printable ASCII characters."
+                    "bamboo-panel [--server-dir DIR] [--port 8765] [--start] [--public-url https://HOST]\n\
+                     Set BAMBOO_PANEL_TOKEN to at least 32 printable ASCII characters.\n\
+                     The panel only listens on 127.0.0.1. Behind an https reverse proxy, name the address people open with --public-url."
                 );
                 return Ok(());
             }
@@ -406,6 +419,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Set BAMBOO_PANEL_TOKEN to 32–256 printable non-space ASCII characters".into());
     }
+    if addresses.public_url().is_some() && session::is_weak(&token) {
+        return Err(plain(text!(
+            "这个令牌太好猜，从外面能打开面板时不能用。换一串随机的，比如 openssl rand -hex 32 给的。",
+            "This token is too easy to guess for a panel that can be opened from outside. Use a \
+             random one, for example from: openssl rand -hex 32"
+        ))
+        .into());
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|error| panel_port_error(port, &error))?;
@@ -414,6 +435,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let logs = Arc::new(LogHub::default());
     let guard =
         log_bridge::setup_logging(&root, &logs).map_err(|error| Plain(error.to_string()))?;
+    logs.hide(&token);
+    let sessions = Sessions::open(&root, &token);
     let host = host::AppHandle {
         root,
         events: broadcast::channel(64).0,
@@ -423,7 +446,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let panel = Arc::new(Panel {
         host,
         backend,
-        token,
+        addresses,
+        sessions,
         action: Mutex::new(()),
         closing: watch::channel(false).0,
     });
@@ -442,29 +466,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ))
         })?;
     }
-    let api = Router::new()
-        .route("/api", post(rpc))
-        .route("/events", post(events))
-        .route("/map", post(tiles::tile))
-        .layer(DefaultBodyLimit::max(256 * 1024))
-        .route(
-            "/upload",
-            post(upload::plugin).layer(DefaultBodyLimit::max(upload::MAX_BYTES)),
-        )
-        .route_layer(middleware::from_fn_with_state(panel.clone(), guard_api));
-    // 下载是浏览器自己去取的，带不上令牌，靠地址里只能用一次的凭据。
-    // Browsers fetch downloads on their own, without the token; a one-time ticket in the address
-    // stands in for it.
-    let app = api
-        .route("/download/{ticket}", get(download::backup))
-        .fallback(assets)
-        .with_state(panel.clone());
+    let app = router(panel.clone());
     println!("Bamboo panel http://{}/", listener.local_addr()?);
+    if let Some(url) = panel.addresses.public_url() {
+        println!("Open it at {url}/");
+    }
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown(panel))
         .await?;
     guard.flush();
     Ok(())
+}
+
+fn router(panel: Arc<Panel>) -> Router {
+    let api = Router::new()
+        .route("/api", post(rpc))
+        .route("/events", post(events))
+        .route("/map", post(tiles::tile))
+        .route("/logout", post(session::logout))
+        .route("/devices", post(session::devices))
+        .route("/devices/forget", post(session::forget))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .route(
+            "/upload",
+            post(upload::plugin).layer(DefaultBodyLimit::max(upload::MAX_BYTES)),
+        )
+        .route_layer(middleware::from_fn_with_state(panel.clone(), guard_api))
+        .route(
+            "/login",
+            post(session::login).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route_layer(middleware::from_fn(uncached));
+    // 下载是浏览器自己去取的，带不上令牌，靠地址里只能用一次的凭据。
+    // Browsers fetch downloads on their own, without the token; a one-time ticket in the address
+    // stands in for it.
+    api.route("/download/{ticket}", get(download::backup))
+        .fallback(assets)
+        .layer(middleware::from_fn_with_state(panel.clone(), guard_address))
+        .with_state(panel)
 }
 
 #[cfg(test)]
@@ -480,24 +519,24 @@ mod tests {
                 events: broadcast::channel(2).0,
             },
             backend: Arc::default(),
-            token: String::new(),
+            addresses: Addresses::default(),
+            sessions: Sessions::open(&env::temp_dir().join("no-such-directory"), ""),
             action: Mutex::new(()),
             closing: watch::channel(false).0,
         })
+    }
+
+    async fn watch(panel: &Arc<Panel>) -> Response {
+        let caller = Extension(Caller::Token);
+        events(State(panel.clone()), caller, HeaderMap::new()).await
     }
 
     #[tokio::test]
     async fn slow_tab_catches_up_without_disconnecting_or_replaying_obsolete_state() {
         let panel = test_panel();
         panel.backend.world.pretend_pushed();
-        let mut slow = events(State(panel.clone()))
-            .await
-            .into_body()
-            .into_data_stream();
-        let mut fast = events(State(panel.clone()))
-            .await
-            .into_body()
-            .into_data_stream();
+        let mut slow = watch(&panel).await.into_body().into_data_stream();
+        let mut fast = watch(&panel).await.into_body().into_data_stream();
         for i in 0..8 {
             host::emit(&panel.host, "old", i).unwrap();
             let data = fast.next().await.unwrap().unwrap();
@@ -539,7 +578,7 @@ mod tests {
         let _ = panel.host.events.send(Bytes::new());
         assert!(slow.next().await.is_none());
         assert_eq!(
-            events(State(panel)).await.status(),
+            watch(&panel).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
@@ -598,20 +637,5 @@ mod tests {
         std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut text)
             .unwrap();
         assert_eq!(text, page);
-    }
-
-    #[test]
-    fn panel_checks_host_origin_and_bearer() {
-        let mut h = HeaderMap::new();
-        h.insert(header::HOST, "localhost:8765".parse().unwrap());
-        assert!(!authorized(&h, "test"));
-        h.insert(header::AUTHORIZATION, "Bearer test".parse().unwrap());
-        assert!(authorized(&h, "test"));
-        assert!(!authorized(&h, "other"));
-        h.insert(header::ORIGIN, "http://other.test".parse().unwrap());
-        assert!(!authorized(&h, "test"));
-        h.remove(header::ORIGIN);
-        h.insert(header::HOST, "other.test:8765".parse().unwrap());
-        assert!(!authorized(&h, "test"));
     }
 }

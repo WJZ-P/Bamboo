@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useLayoutEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { isPanel } from "../../api/panel";
+import { isPanel, logout } from "../../api/panel";
 import type { ServerPhase } from "../../state/ServerContext";
 import { useSettingsDraft } from "../../state/SettingsDraft";
 import { errorText, toastStore } from "../../state/toastStore";
@@ -80,6 +80,7 @@ export function useExitGuard(phase: ServerPhase) {
     if (running) setClosing(true);
     try {
       if (isPanel) {
+        await logout();
         // Do not prompt a second time after explicit confirmation.
         window.removeEventListener("beforeunload", beforeUnload);
         window.location.reload();
@@ -128,7 +129,7 @@ export function useExitGuard(phase: ServerPhase) {
               </h2>
               {running && <p>在线玩家会断开连接。应用会等服务器保存世界并停止后再退出。</p>}
               {dirty && <p>还有 {unsaved} 项设置未保存。退出后这些修改会丢失。</p>}
-              {isPanel && <p>只退出当前标签页，不会停止服务器。</p>}
+              {isPanel && <p>这个浏览器要重新输入令牌才能再进来。服务器不会停。</p>}
               <footer>
                 <Button type="button" onClick={cancel}>{dirty ? "继续编辑" : "取消"}</Button>
                 <Button type="button" $variant="redstone" onClick={() => void exit()}>{confirmLabel}</Button>

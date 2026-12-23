@@ -14,7 +14,6 @@ const MAX_RETRY_MS = 10_000;
 const OPEN_TIMEOUT_MS = 10_000;
 const SILENCE_MS = 15_000;
 
-let key = "";
 let used = false;
 let connected = true;
 const events = new EventTarget();
@@ -46,26 +45,18 @@ function report(value: boolean) {
   }
 }
 
-/** Check a log message before export without handing the panel credential to the UI. */
-export function containsPanelToken(message: string) {
-  return key.length > 0 && message.includes(key);
-}
+/** 没登录，或者登录失效了。 / Not signed in, or no longer. */
+export class SignedOut extends ApiError {}
 
 const LOST = new ApiError({
   zh: "和面板的连接断了，没有收到结果。重新连上后请核对一下状态。",
   en: "The connection to the panel was lost before the result came back. Check the state once it reconnects.",
 });
-const BAD_TOKEN = new ApiError({
-  zh: "面板令牌无效，请检查后重试。",
-  en: "The panel token was not accepted. Check it and try again.",
-});
-
 /** 没做成的回答：正文是 `Text` 就照它说，不是就只说面板没响应。 */
 function failure(status: number, body: string) {
-  if (status === 401) return BAD_TOKEN;
   try {
     const text: unknown = JSON.parse(body);
-    if (isText(text)) return new ApiError(text);
+    if (isText(text)) return status === 401 ? new SignedOut(text) : new ApiError(text);
   } catch {
     // 不是我们的正文，多半是中间的代理答的。 / Not ours, most likely a proxy in between.
   }
@@ -81,7 +72,11 @@ function post(path: string, body?: string, signal?: AbortSignal) {
     mode: "same-origin",
     redirect: "error",
     cache: "no-store",
-    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    // 反向代理常给网页加 `Referrer-Policy: no-referrer`，那样浏览器连 Origin 也不写，面板会当成别的网页。
+    // Reverse proxies often add `Referrer-Policy: no-referrer`, which blanks Origin as well, and the
+    // panel would take the request for another page's.
+    referrerPolicy: "same-origin",
+    headers: { "Content-Type": "application/json" },
     body,
     signal,
   });
@@ -109,7 +104,6 @@ export function upload<T>(path: string, file: File, progress: (sent: number) => 
   return new Promise<T>((resolve, reject) => {
     const call = new XMLHttpRequest();
     call.open("POST", path);
-    call.setRequestHeader("Authorization", "Bearer " + key);
     call.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
     call.upload.onprogress = (event) => progress(event.loaded);
     call.onerror = () => reject(LOST);
@@ -127,7 +121,6 @@ export async function subscribe<T>(name: string, handler: (event: { payload: T }
 
 const dispatch = (name: string, detail: unknown) => events.dispatchEvent(new CustomEvent(name, { detail }));
 
-class Rejected extends ApiError {}
 
 interface Stream {
   body: ReadableStream<Uint8Array<ArrayBuffer>>;
@@ -144,8 +137,9 @@ async function open(): Promise<Stream> {
         en: "Cannot reach the panel. Check that it is running and that the SSH tunnel is up.",
       });
     });
-    if (response.status === 401) throw new Rejected(BAD_TOKEN.text);
-    if (!response.ok || !response.body) throw failure(response.status, "");
+    if (!response.ok || !response.body) {
+      throw failure(response.status, await response.text());
+    }
     return { body: response.body, abort };
   } finally {
     window.clearTimeout(timer);
@@ -213,7 +207,7 @@ const pause = (ms: number) =>
     };
   });
 
-async function follow(stream: Stream, expired: () => void) {
+async function follow(stream: Stream, expired: (reason: SignedOut) => void) {
   for (;;) {
     await read(stream).catch(() => {});
     // 先马上试一次，隧道抖一下不会惊动界面。 / A blip reconnects before anyone notices.
@@ -231,10 +225,9 @@ async function follow(stream: Stream, expired: () => void) {
         break;
       } catch (reason) {
         next?.abort.abort();
-        if (reason instanceof Rejected) {
-          key = "";
+        if (reason instanceof SignedOut) {
           report(true);
-          expired();
+          expired(reason);
           return;
         }
       }
@@ -244,16 +237,53 @@ async function follow(stream: Stream, expired: () => void) {
 }
 
 /** Open the subscription before fetching snapshots. One connection serves the whole page.
- * `expired` runs when the host no longer accepts the token. */
-export async function connect(token: string, expired: () => void) {
-  key = token;
-  try {
-    const stream = await open();
-    if (used) await resync();
-    used = true;
-    void follow(stream, expired);
-  } catch (reason) {
-    key = "";
-    throw reason;
-  }
+ * Rejects with {@link SignedOut} when this browser has to {@link login} first; `expired` runs when
+ * that happens later on. */
+export async function connect(expired: (reason: SignedOut) => void) {
+  const stream = await open();
+  if (used) await resync();
+  used = true;
+  void follow(stream, expired);
 }
+
+/**
+ * 用令牌登录。之后靠浏览器自己带的 cookie，网页手里不留令牌，刷新也不用重输；`remember` 是 30 天，
+ * 不勾的关掉浏览器或者 12 小时没用就要重新登录。接着调 {@link connect}。
+ *
+ * Trade the token for a cookie that the browser sends by itself: the page keeps no token, and a
+ * reload stays signed in. `remember` lasts 30 days; without it the session ends with the browser or
+ * after twelve hours unused. Call {@link connect} next.
+ */
+export const login = async (token: string, remember: boolean) => {
+  await send("/login", { token, remember });
+};
+
+/** 退出这个浏览器，同一个浏览器的别的标签页也一起。 / Signs this browser out, all its tabs. */
+export const logout = async () => {
+  await send("/logout", {}).catch((reason) => {
+    if (!(reason instanceof SignedOut)) throw reason;
+  });
+};
+
+/** 一台登录着的设备。脚本用的令牌不算。 / A signed-in device. Scripts with the token are not listed. */
+export interface Device {
+  id: string;
+  /** 就是正在用的这个浏览器，排在最前。 / This very browser, listed first. */
+  current: boolean;
+  /** 浏览器和系统的名字，不用翻译：`Chrome`、`Windows`、`iPhone`。认不出的是空的。 */
+  browser: string;
+  os: string;
+  /** 登录时勾了「记住这台设备」。 */
+  remembered: boolean;
+  createdAtMs: number;
+  /** 最后一次用面板。页面开着就一直在往前走。 / Last use; an open page keeps it current. */
+  seenAtMs: number;
+  /** 到时候要重新登录。没勾「记住」的，用着就会往后推。 / Moves on with use unless remembered. */
+  untilMs: number;
+}
+
+export const listDevices = async (): Promise<Device[]> => (await send("/devices", {})).json();
+
+/** 让一台设备马上退出，`null` 是除了自己都退出，返回剩下的。 / `null` signs all others out. */
+export const forgetDevice = async (id: string | null): Promise<Device[]> =>
+  (await send("/devices/forget", { id })).json();

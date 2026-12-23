@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { PanelLogin } from "./PanelLogin";
-import { isPanel } from "./api/panel";
+import { connect, isPanel, SignedOut } from "./api/panel";
 import { App } from "./App";
 import { watchAttention } from "./state/attention";
 import { startLogStream } from "./state/logStore";
@@ -43,7 +43,10 @@ function start() {
   );
 }
 if (isPanel) {
-  const login = (expired: boolean) =>
-    view.render(<PanelLogin key={String(expired)} expired={expired} start={start} onExpired={() => login(true)} />);
-  login(false);
+  let shown = 0;
+  const login = (reason?: Error) =>
+    view.render(<PanelLogin key={shown++} reason={reason} start={start} onExpired={login} />);
+  // 登录过的浏览器直接进去；头一次来的不说「登录失效」。
+  // A browser that signed in before goes straight in. A new one is not told that it was signed out.
+  connect(login).then(start, (reason: Error) => login(reason instanceof SignedOut ? undefined : reason));
 } else start();

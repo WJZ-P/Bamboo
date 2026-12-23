@@ -2,7 +2,7 @@ import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import styled, { useTheme } from "styled-components";
 
 import type { LogLevel, LogLine, MetricsSample } from "../api/bamboo";
-import { containsPanelToken, isPanel } from "../api/panel";
+import { isPanel } from "../api/panel";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { PixelChart, type Series } from "../components/console/charts";
 import { CommandBar } from "../components/console/CommandBar";
@@ -410,7 +410,7 @@ function LogConsole() {
     setFilter("ALL");
   };
   const containsPrivateValue = (text: string) =>
-    containsPanelToken(text) || (!!settings?.forwardingSecret && text.includes(settings.forwardingSecret));
+    !!settings?.forwardingSecret && text.includes(settings.forwardingSecret);
   const exportLogs = async (save: boolean) => {
     try {
       const text = logText(visibleLines, containsPrivateValue);

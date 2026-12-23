@@ -41,7 +41,9 @@ bash bamboo-linux-x86_64/install.sh
 ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 user@server
 ```
 
-保持隧道运行，在自己电脑上打开同一个面板地址。别把令牌发给玩家；游戏端口默认是 25565，跟管理端口是两回事。关网页不会停服，但运行面板的进程需要一直在。用 Ctrl+C 或 SIGTERM 让面板存盘退出。
+保持隧道运行，在自己电脑上打开同一个面板地址。令牌输一次就行，勾上「记住这台设备」保留 30 天。别把令牌发给玩家；游戏端口默认是 25565，跟管理端口是两回事。关网页不会停服，但运行面板的进程需要一直在。用 Ctrl+C 或 SIGTERM 让面板存盘退出。
+
+**用自己的网址打开**：在这台服务器上放一个带 HTTPS 的反向代理，启动面板时加上 `--public-url https://panel.example.com`（换成自己的网址）。面板仍然只监听本机。代理怎么配、要注意什么，见[运行说明](https://wjz-p.github.io/Bamboo/docs/running.html#web-panel)。
 
 ## 只用终端开服
 
@@ -97,7 +99,7 @@ docker run -dit --init --name bamboo --restart unless-stopped --stop-timeout 600
 - `docker logs -f bamboo` 看日志。`docker attach bamboo` 进控制台输入命令，按 Ctrl+P 再按 Ctrl+Q 离开；按 Ctrl+C 会停服。在控制台输入 `stop` 也会存盘退出，但 `--restart unless-stopped` 会接着把它开回来。
 - 玩家突然连不上、`docker ps` 里容器却还在运行，先看 `docker logs --tail 50 bamboo`。最后一行说「有东西没存进盘里」的话，处理好硬盘再 `docker restart bamboo`。
 - 再次开服用 `docker start bamboo`。改了 `server.properties` 里的 `server-port`，`-p` 也要跟着改。
-- 网页面板只监听 `127.0.0.1`，用 `-p` 映射不出来。要用面板，请直接在宿主机上运行 `bamboo-panel`。
+- 网页面板只监听 `127.0.0.1`，用 `-p` 映射不出来，加了 `--public-url` 也一样。要用面板，请直接在宿主机上运行 `bamboo-panel`。
 
 ## 可选插件
 

@@ -70,10 +70,28 @@ struct LogBuffers {
 #[derive(Default)]
 pub struct LogHub {
     buffers: Mutex<LogBuffers>,
+    /// 不能出现在界面日志里的东西：面板的令牌。 / What must not show: the panel's token.
+    #[cfg(feature = "panel")]
+    secret: std::sync::OnceLock<String>,
 }
 
 impl LogHub {
-    fn push(&self, level: &'static str, target: String, message: String) {
+    /// 界面上的日志常被复制出去求助，有人把令牌误贴进控制台时，这里先抹掉。
+    /// Logs get copied from the UI to ask for help. Should someone paste the token into the console
+    /// by mistake, it is blotted out here.
+    #[cfg(feature = "panel")]
+    pub fn hide(&self, secret: &str) {
+        let _ = self.secret.set(secret.to_owned());
+    }
+
+    #[cfg_attr(not(feature = "panel"), allow(unused_mut))]
+    fn push(&self, level: &'static str, target: String, mut message: String) {
+        #[cfg(feature = "panel")]
+        if let Some(secret) = self.secret.get()
+            && message.contains(secret)
+        {
+            message = message.replace(secret, "••••••••");
+        }
         let timestamp_ms = now_ms();
         let mut buffers = self.buffers.lock().expect("日志缓冲区的锁不应该中毒");
         let line = buffers.line(timestamp_ms, level, target, message);

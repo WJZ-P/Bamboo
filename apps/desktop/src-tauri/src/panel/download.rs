@@ -26,9 +26,11 @@ use axum::{
 };
 use mc_bamboo_server::backup;
 use tokio::{sync::watch, task};
-use uuid::Uuid;
 
-use crate::Panel;
+use crate::{
+    Panel,
+    session::{self, cookies},
+};
 
 /// 发出去之后多久内要开始下。 / How soon after it was issued a download must begin.
 const TO_BEGIN: Duration = Duration::from_secs(60);
@@ -56,15 +58,10 @@ fn tickets() -> MutexGuard<'static, Vec<Ticket>> {
     tickets
 }
 
-/// 244 位随机数。 / 244 random bits.
-fn secret() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
-}
-
 /// 给一份备份发一个下载地址。 / Issue an address to download a backup from.
 pub fn issue(server: &FilePath, name: &str) -> io::Result<String> {
     backup::path(server, name)?;
-    let secret = secret();
+    let secret = session::secret();
     let address = format!("/download/{secret}");
     let mut tickets = tickets();
     if tickets.len() >= MAX_TICKETS {
@@ -87,7 +84,7 @@ fn redeem(secret: &str, resume: Option<&str>) -> Option<(PathBuf, String, Option
     let ticket = tickets.iter_mut().find(|ticket| ticket.secret == secret)?;
     let cookie = match &ticket.owner {
         None => {
-            let owner = self::secret();
+            let owner = session::secret();
             ticket.owner = Some(owner.clone());
             Some(owner)
         }
@@ -112,7 +109,8 @@ pub async fn backup(
     let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let range = text(header::RANGE);
     // 开始过的只认带着 cookie 的续传。 / Once begun, only a resume with the cookie counts.
-    let owner = range.and_then(|_| cookie(text(header::COOKIE)?));
+    let owner = range.and_then(|_| cookies(&headers).find(|(name, _)| *name == COOKIE));
+    let owner = owner.map(|(_, value)| value);
     let Some((server, name, cookie)) = redeem(&ticket, owner) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -161,9 +159,15 @@ pub async fn backup(
     {
         fields.insert(header::CONTENT_RANGE, range);
     }
+    let secure = if panel.over_https(&headers) {
+        "; Secure"
+    } else {
+        ""
+    };
     if let Some(cookie) = cookie
         && let Ok(cookie) = format!(
-            "{COOKIE}={cookie}; Path=/download/{ticket}; Max-Age={}; HttpOnly; SameSite=Strict",
+            "{COOKIE}={cookie}; Path=/download/{ticket}; Max-Age={}; HttpOnly; \
+             SameSite=Strict{secure}",
             TO_RESUME.as_secs()
         )
         .parse()
@@ -171,13 +175,6 @@ pub async fn backup(
         fields.insert(header::SET_COOKIE, cookie);
     }
     response
-}
-
-fn cookie(header: &str) -> Option<&str> {
-    header
-        .split(';')
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(name, value)| (name == COOKIE).then_some(value))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -270,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_ticket_works_once_and_then_only_for_its_browser() {
-        let secret = secret();
+        let secret = session::secret();
         assert_eq!(secret.len(), 64);
         let ticket = |secret: &str, until| Ticket {
             secret: secret.to_owned(),
