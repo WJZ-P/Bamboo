@@ -141,6 +141,11 @@ pub(crate) fn failed(call: &'static str, status: Status) -> Status {
 pub(super) fn no_context(frame: &Active<'_>) -> Status {
     if frame.lease.is_some_and(super::Lease::revoked) {
         crate::fail!(NO_CONTEXT, "the server no longer waits for this callback")
+    } else if frame.suggesting() {
+        crate::fail!(
+            NO_CONTEXT,
+            "on_suggestion only sees its request; keep what it needs in the plugin beforehand"
+        )
     } else if !frame.world {
         crate::fail!(
             NO_CONTEXT,

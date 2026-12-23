@@ -1035,6 +1035,14 @@ struct Active<'a> {
     retired: Cell<Option<RetireReason>>,
 }
 
+impl Active<'_> {
+    /// 补全只看得到请求本身，连任务也不能排。 / A suggestion only sees its request and cannot
+    /// even schedule a task.
+    fn suggesting(&self) -> bool {
+        !self.world && self.callback == NAMES[SUGGESTION]
+    }
+}
+
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
 
 // 实体工作池的线程名在创建时固定，每条线程只判断一次。
@@ -1134,7 +1142,9 @@ fn no_task() -> Status {
 }
 pub(super) unsafe extern "C" fn network_reply(input: abi::Str) -> Status {
     traced!(frame(|f| {
-        let Some(f) = f.filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked)) else {
+        let Some(f) =
+            f.filter(|f| !f.world && !f.suggesting() && !f.lease.is_some_and(Lease::revoked))
+        else {
             return crate::fail!(
                 NO_CONTEXT,
                 "only a login or server list callback that is still awaited can reply"
@@ -1713,12 +1723,33 @@ impl HookTable {
             // 补全线程上没有外层回调，只看自己抽没抽中。
             // No outer callback on the suggestion worker; only this call's sample matters.
             let start = slot.count().then(std::time::Instant::now);
+            // 有了这一层，日志说得出没做成的是哪个宿主函数；世界照旧碰不到。
+            // With this frame the log can name the host call that failed; the world stays out
+            // of reach.
+            let mut nowhere = ();
+            let frame = Active {
+                hooks: self,
+                world: false,
+                context: RefCell::new(&mut nowhere),
+                items: RefCell::default(),
+                lease: None,
+                plugin,
+                index: tree.plugin,
+                callback: NAMES[SUGGESTION],
+                depth: 1,
+                timing: false,
+                nested: Cell::new(0),
+                fault: Cell::new(None),
+                retired: Cell::new(None),
+            };
+            let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
             let status = input.call(call, node.suggest_user, values);
+            drop(restore);
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
             let name = tree.nodes.first().map(|root| root.name.as_str());
-            if plugin.settle(SUGGESTION, name, status, None) != Status::OK {
+            if plugin.settle(SUGGESTION, name, status, frame.fault.take()) != Status::OK {
                 values.clear();
             }
         }
@@ -2197,7 +2228,7 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
         let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
-        if f.lease.is_some_and(Lease::revoked) {
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
             return fault::no_context(f);
         }
         if task.call.is_none() {
@@ -2408,7 +2439,7 @@ pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
         let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
-        if f.lease.is_some_and(Lease::revoked) {
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
             return fault::no_context(f);
         }
         let Some(call) = task.call else {
