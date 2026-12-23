@@ -69,7 +69,10 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
     let dimension = region.dim.index() as u64;
     let mut context = Call::global(
         region.tick.game_time(),
-        super::GlobalSnapshot::from_view(&region.global),
+        super::GlobalSnapshot {
+            roster: Some(local.session.roster.clone()),
+            ..super::GlobalSnapshot::from_view(&region.global)
+        },
     );
     for ChunkNotice {
         pos,

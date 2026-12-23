@@ -1232,6 +1232,9 @@ impl Global {
         if let Some(names) = &self.plugin_names {
             Arc::make_mut(&mut names.write().unwrap()).remove(&id);
         }
+        if let Some(session) = &self.plugin_session {
+            session.roster.leave(id);
+        }
         Some(encode_frames(&PlayerInfoRemove {
             profile_ids: &[entry.uuid],
         }))
@@ -1344,6 +1347,9 @@ impl Global {
     pub(crate) fn set_latency(&mut self, id: PlayerId, millis: i32) {
         if let Some(entry) = self.roster.get_mut(&id) {
             entry.latency = millis;
+        }
+        if let Some(session) = &self.plugin_session {
+            session.roster.set_latency(id, millis);
         }
     }
 

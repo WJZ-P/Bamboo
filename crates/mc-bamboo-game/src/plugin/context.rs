@@ -1579,15 +1579,23 @@ impl Context for Call<'_, '_> {
     fn remove_effect(&mut self, target: Handle, effect: i32) -> Result<(), Status> {
         use crate::command::select::Target;
         let (r, target) = self.living_holder(target)?;
-        mc_bamboo_data::registries::mob_effect::name_of(effect).ok_or(Status::INVALID)?;
+        // -1 是全部。 / -1 means every effect.
+        let effect = match effect {
+            -1 => None,
+            id => Some(
+                mc_bamboo_data::registries::mob_effect::name_of(id)
+                    .map(|_| id)
+                    .ok_or(Status::INVALID)?,
+            ),
+        };
         let removed = match target {
-            Target::Player(id) => crate::player_effects::clear(r, id, Some(effect)),
+            Target::Player(id) => crate::player_effects::clear(r, id, effect),
             Target::World(id) => {
                 let chunk = r.entities.public_at(id).map(|row| row.chunk_position());
                 if let Some(chunk) = chunk {
                     r.dirty.mark_entities(chunk);
                 }
-                entity_api::block_world(r, |world| world.clear_mob_effects(id, Some(effect)))
+                entity_api::block_world(r, |world| world.clear_mob_effects(id, effect))
             }
         };
         removed.then_some(()).ok_or(Status::NOT_FOUND)
@@ -1888,7 +1896,7 @@ impl Context for Call<'_, '_> {
                 })
                 .and_then(|id| r.players.get(&id))
                 .map(|p| (player_info(p, p.dim), p.name.as_str())),
-            Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
+            Access::Placing(world, dim, names, _) => player_id(id).and_then(|id| {
                 let p = world.level().player_view(id.0)?;
                 let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
                 let info = abi::PlayerInfo {
@@ -2008,7 +2016,7 @@ impl Context for Call<'_, '_> {
                         .flatten()
                 })
             }
-            Access::Placing(w, d, _)
+            Access::Placing(w, d, ..)
                 if d.index() as u64 == dim
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
@@ -2055,7 +2063,7 @@ impl Context for Call<'_, '_> {
             {
                 write_region_block(r, pos, id);
             }
-            Access::Placing(w, d, _)
+            Access::Placing(w, d, ..)
                 if d.index() as u64 == dim
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>

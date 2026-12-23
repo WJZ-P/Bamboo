@@ -1912,8 +1912,7 @@ fn plan_attack(
         sweep_targets,
         smash,
         smash_fall_distance,
-        attacker_flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        attacker_flying: player.sync.is_fall_flying() || player.abilities().flying,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
             .enemy
@@ -3734,8 +3733,7 @@ fn stabber_facts(region: &Region, id: PlayerId) -> Option<StabberFacts> {
             mc_bamboo_data::tags::fluid_tags::WATER,
         ),
         fall_flying: player.sync.is_fall_flying(),
-        flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        flying: player.sync.is_fall_flying() || player.abilities().flying,
         has_vehicle: player.riding.vehicle.is_some(),
         game_mode: match player.game_mode {
             GameMode::Survival => "survival",

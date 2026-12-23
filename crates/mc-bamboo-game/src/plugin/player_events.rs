@@ -615,7 +615,7 @@ pub(crate) fn refuses_bucket_capture(
     }
     let pos = target.block_position();
     let dimension = r.dim.index() as u64;
-    let (allowed, effects) = super::with_block_dispatch(r, |mut w, listener| {
+    let (allowed, effects) = super::with_block_dispatch(r, id, |mut w, listener| {
         let state = u64::from(w.block_state(pos).0);
         let allowed = listener.allows(
             &mut w,
@@ -907,6 +907,7 @@ pub(crate) fn refuses_spawn(
     p: &Player,
     spawn: crate::world_state::RespawnData,
     cause: u8,
+    forced: bool,
 ) -> bool {
     subject_event(
         local,
@@ -920,7 +921,7 @@ pub(crate) fn refuses_spawn(
             yaw: spawn.yaw,
             pitch: spawn.pitch,
             cause,
-            forced: u8::from(cause == abi::SET_SPAWN_COMMAND),
+            forced: u8::from(forced),
         },
     )
 }

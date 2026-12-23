@@ -479,7 +479,7 @@ impl Api {
         let f = self.0.add_effect.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, value) })
     }
-    /// 移除效果 / Remove a status effect.
+    /// 移除效果，1.4 的宿主上 -1 是全部 / Remove a status effect; -1 removes all on a 1.4 host.
     pub fn remove_effect(self, player: abi::Handle, effect: i32) -> Result<(), Status> {
         let f = self.0.remove_effect.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, effect) })

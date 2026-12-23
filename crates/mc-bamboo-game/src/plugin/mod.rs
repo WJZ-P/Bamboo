@@ -26,9 +26,12 @@ pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
 
 pub(crate) struct Session {
     pub controls_used: std::sync::atomic::AtomicBool,
+    /// 有插件给过飞行或侧栏。 / Some plugin granted flight or a sidebar.
+    pub extras_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Commands>,
     pub names: Option<Names>,
+    pub roster: Arc<Roster>,
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -61,7 +64,8 @@ pub(crate) mod combat;
 mod entities;
 mod entity_events;
 mod persistent;
-mod players;
+pub(crate) mod players;
+pub(crate) use players::{PlayerExtras, Roster};
 mod regions;
 mod server;
 mod stacks;
@@ -148,6 +152,9 @@ enum Access<'a, 'w> {
         &'a mut BlockWorld<'w>,
         DimId,
         &'a BTreeMap<PlayerId, String>,
+        // 发起放置的人。他被方块世界借走了，样子先抄一份。
+        // Whoever is placing. The block world borrows them, so their view is copied beforehand.
+        Option<(PlayerId, abi::PlayerView)>,
     ),
 }
 pub(crate) mod chat_format;
@@ -155,6 +162,7 @@ pub(crate) mod permissions;
 
 #[derive(Default)]
 pub(crate) struct GlobalSnapshot {
+    roster: Option<Arc<Roster>>,
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
@@ -163,6 +171,7 @@ pub(crate) struct GlobalSnapshot {
 impl GlobalSnapshot {
     pub(crate) fn from_global(global: &crate::global::Global) -> Self {
         Self {
+            roster: global.plugin_session.as_ref().map(|s| s.roster.clone()),
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
@@ -171,6 +180,7 @@ impl GlobalSnapshot {
 
     pub(crate) fn from_view(view: &crate::global::GlobalView) -> Self {
         Self {
+            roster: None,
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
@@ -469,6 +479,7 @@ struct BlockUseDispatch<'a> {
     lease: Option<&'a Lease>,
     dim: DimId,
     now: i64,
+    view: Option<(PlayerId, abi::PlayerView)>,
     effects: Vec<GlobalEffect>,
 }
 impl BlockUseDispatch<'_> {
@@ -524,7 +535,7 @@ impl BlockUseDispatch<'_> {
         let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
         let mut call = Call {
             local: Some(self.bridge),
-            access: Access::Placing(world, self.dim, &names),
+            access: Access::Placing(world, self.dim, &names, self.view),
             now: self.now,
             chat: None,
             damage: None,
@@ -553,7 +564,7 @@ pub(crate) fn placing(
 ) -> mc_bamboo_blocks::Outcome {
     let mask = r.hook_mask;
     let dim = r.dim;
-    with_block_dispatch(r, |world, listener| {
+    with_block_dispatch(r, id, |world, listener| {
         let item = stack.item;
         let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
         if hit.is_none()
@@ -638,6 +649,7 @@ pub(crate) fn placing(
 
 fn with_block_dispatch<T>(
     r: &mut Region,
+    actor: PlayerId,
     work: impl FnOnce(BlockWorld<'_>, &mut BlockUseDispatch<'_>) -> T,
 ) -> T {
     let local = r.plugins.as_ref().unwrap();
@@ -651,6 +663,10 @@ fn with_block_dispatch<T>(
         lease: lease.as_deref(),
         dim,
         now: r.global.time.0,
+        view: r
+            .players
+            .get(&actor)
+            .map(|p| (actor, players::view(p, session.roster.latency(actor)))),
         effects: Vec::new(),
     };
     let (mut level, ticks) = r.block_level();

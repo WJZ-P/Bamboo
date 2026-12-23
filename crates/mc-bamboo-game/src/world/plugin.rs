@@ -17,11 +17,23 @@ impl World {
         let _bound = self.bind_data();
         let session = Arc::new(Session {
             controls_used: Default::default(),
+            extras_used: Default::default(),
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
                 .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
+            roster: crate::plugin::Roster::new(),
             hooks,
         });
+        session
+            .roster
+            .learn(&self.master.global.admin.user_cache.saved_entries());
+        // 开服时还没有人；测试会在有人之后才装插件。
+        // Nobody is online at startup; tests install plugins later than that.
+        for (id, uuid, name) in self.master.global.roster_players() {
+            let profile = crate::plugin::players::Profile::named(name);
+            session.roster.join(id, uuid, profile);
+        }
+        session.hooks.serve_players(session.roster.clone());
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
             r.extended_hooks = session.hooks.extended_hooks();
@@ -145,6 +157,7 @@ impl World {
                         crate::plugin::deliver(r, target, &content)
                     }));
                 }
+                GlobalEffect::PluginDeliver(task) => self.route_plugin_delivery(task),
                 GlobalEffect::PluginKick { target, reason } => {
                     self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
@@ -669,3 +682,7 @@ mod change_tests;
 #[cfg(test)]
 #[path = "plugin/visibility_tests.rs"]
 mod visibility_tests;
+
+#[cfg(test)]
+#[path = "plugin/players_tests.rs"]
+mod players_tests;

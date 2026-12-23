@@ -845,6 +845,11 @@ fn resend_book(region: &mut Region, id: PlayerId, pos: BlockPos, container_id: i
         );
     }
 }
+/// 服务端关掉讲台窗口。 / Close the lectern window from the server.
+pub(crate) fn close(region: &mut Region, id: PlayerId) {
+    close_view(region, id, true);
+}
+
 fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
     let Some(view) = region.lecterns.views.remove(&id) else {
         return;

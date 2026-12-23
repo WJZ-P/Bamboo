@@ -1026,6 +1026,8 @@ mod label_tests {
     fn bridge_first_lease_read_and_replacement_do_not_allocate() {
         let bridge = EntityBridge::new(Arc::new(Session {
             controls_used: Default::default(),
+            extras_used: Default::default(),
+            roster: super::super::Roster::new(),
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
             names: None,

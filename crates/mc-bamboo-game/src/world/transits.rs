@@ -468,6 +468,7 @@ impl World {
                 self.land_player_through_gateway(from, transit, entry, Some(vehicle))
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
+            TransitTarget::RespawnAt(spot) => self.land_respawn_at(from, id, transit.to, spot),
             TransitTarget::EndPlatform => self.land_player_on_end_platform(from, transit),
             TransitTarget::EndReturn => self.land_player_end_return(from, transit),
             TransitTarget::Credits => self.enter_credits(from, id),
@@ -870,6 +871,57 @@ impl World {
         let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
         crate::player_respawn::respawn_resolved(region, id, None, missing);
         self.publish_player_demand();
+        Landing::Done
+    }
+
+    /// 等插件指定的那个区块加载进某个岛，把死着的人搬过去重生。
+    /// Wait until the chunk a plugin chose is loaded on an island, then move the dead player there
+    /// and respawn them.
+    fn land_respawn_at(
+        &mut self,
+        from: RegionId,
+        id: PlayerId,
+        to: DimId,
+        spot: DimensionTransition,
+    ) -> Landing {
+        let dead = self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+            .is_some_and(|player| player.dead);
+        if !dead || !self.ensure_host(to) {
+            return Landing::Done;
+        }
+        let chunk = ChunkPos::containing(spot.pos.x, spot.pos.z);
+        self.apply_ticket_ops_in(
+            to,
+            [TicketOp::WithRadius {
+                ty: TicketType::PlayerSpawn,
+                pos: chunk,
+                radius: 1,
+                add: true,
+            }],
+        );
+        let Some(target) = self.islands.island_of_chunk_in(to, chunk) else {
+            return Landing::Wait;
+        };
+        // 挂票可能把岛并了，人在哪儿要重新问。
+        // The ticket may have merged islands, so look the player up again.
+        let Some(from) = self.islands.island_of_player(id) else {
+            return Landing::Done;
+        };
+        if !self.islands.acks_handed_back(target)
+            || !self.islands.is_parked(from)
+            || !self.islands.acks_handed_back(from)
+            || !self.reserve_transit_uuid(from, id, to)
+        {
+            return Landing::Wait;
+        }
+        self.drop_carried_items(from, id);
+        self.carry_player(from, target, id, chunk);
+        let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
+        crate::player_respawn::respawn_chosen(region, id, spot);
+        self.retarget_player_ticket(id, dim_of(from), to, chunk);
         Landing::Done
     }
 

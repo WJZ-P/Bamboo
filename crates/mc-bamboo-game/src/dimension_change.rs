@@ -180,6 +180,8 @@ pub(crate) enum TransitTarget {
     /// player's own point already broke (falling back to the world spawn in
     /// another dimension) and `NO_RESPAWN_BLOCK_AVAILABLE` is due.
     Respawn { missing: bool },
+    /// 死着的人在插件指定的地方重生。 / Respawning at a place a plugin chose.
+    RespawnAt(DimensionTransition),
     /// 下界传送门（[`crate::nether_portal`]）：缩放并夹进目标边界的点 `pos`，入口传送门的轴
     /// `axis`（入口那格已经不是传送门时是 X）和实体在入口矩形里的相对位置 `relative`
     /// （`PortalShape.getRelativePosition`）。找门 / 建门在目标维度上解析。

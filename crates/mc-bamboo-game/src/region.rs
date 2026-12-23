@@ -140,14 +140,6 @@ pub(crate) fn abilities_for_player(game_mode: GameMode, flying: bool) -> PlayerA
     }
 }
 
-/// 官方 `ServerPlayer.onUpdateAbilities`：能力按当前游戏模式推（非旁观不飞）。
-///
-/// Official `ServerPlayer.onUpdateAbilities`: derive abilities from the game mode
-/// (not flying unless spectator).
-pub(crate) fn abilities_for(game_mode: GameMode) -> PlayerAbilities {
-    abilities_for_player(game_mode, false)
-}
-
 pub(crate) const ABILITIES: PlayerAbilities = PlayerAbilities {
     invulnerable: true,
     flying: false,

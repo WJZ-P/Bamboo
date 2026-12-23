@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
         ABILITY_FLAG_FLYING, AddEntity, BundleDelimiter, ClientInformation,
         ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_SHIFT_KEY_DOWN, ENTITY_FLAG_SPRINTING,
         ENTITY_FLAG_SWIMMING, EffectParticle, EntityData, EntityPositionSync, EquipmentSlot,
-        GameMode, HumanoidArm, INPUT_FLAG_SHIFT, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
+        HumanoidArm, INPUT_FLAG_SHIFT, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
         PlayerCommandKind, Pose, PositionDelta, PositionPath, RemoveEntities, RotateHead,
         SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation, SwingAnimationType, VecDelta,
         pack_degrees,
@@ -1016,13 +1016,12 @@ pub(crate) fn on_player_abilities(region: &mut Region, id: PlayerId, flags: u8) 
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    let flying = flags & ABILITY_FLAG_FLYING != 0 && may_fly(player.game_mode);
+    let flying = flags & ABILITY_FLAG_FLYING != 0 && player.may_fly();
     if refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_FLIGHT, flying) {
         // 拒绝时把服务端的能力发回去，客户端回到原来的飞行状态（Paper 的 `onUpdateAbilities`）。
         // A refusal resends the server's abilities so the client returns to its flight state.
         if let Some(player) = region.players.get(&id) {
-            let abilities =
-                crate::region::abilities_for_player(player.game_mode, player.sync.flying);
+            let abilities = player.abilities();
             region.links.send(id, &abilities);
         }
         return;
@@ -1030,11 +1029,6 @@ pub(crate) fn on_player_abilities(region: &mut Region, id: PlayerId, flags: u8) 
     if let Some(player) = region.players.get_mut(&id) {
         player.sync.flying = flying;
     }
-}
-
-/// 官方 `Abilities.mayfly` 的取值。
-fn may_fly(game_mode: GameMode) -> bool {
-    matches!(game_mode, GameMode::Creative | GameMode::Spectator)
 }
 
 /// `player_command`：冲刺、开始滑翔、起跳，以及骑乘时开坐骑物品栏。`entities.md` 第 10 节。

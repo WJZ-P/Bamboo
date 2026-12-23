@@ -203,10 +203,11 @@ pub(crate) fn snapshot_without_recipes(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
-    let abilities = player.abilities();
-    data.abilities.flying = abilities.flying;
-    data.abilities.fly_speed = abilities.flying_speed;
-    data.abilities.walk_speed = abilities.walking_speed;
+    // 插件给的飞行许可和速度不进存档。 / Flight and speed granted by plugins are not saved.
+    data.abilities.flying =
+        crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying;
+    data.abilities.fly_speed = player.fly_speed;
+    data.abilities.walk_speed = player.walk_speed;
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
@@ -313,7 +314,7 @@ pub(crate) fn saved_block_pos(position: [f64; 3]) -> mc_bamboo_core::BlockPos {
 ///
 /// 0..8 hotbar, 9..35 main inventory; armour and the offhand are not part of
 /// `Inventory` and travel in `equipment`.
-fn disk_to_menu(disk: i32) -> Option<usize> {
+pub(crate) fn disk_to_menu(disk: i32) -> Option<usize> {
     match disk {
         0..=8 => Some(36 + disk as usize),
         9..=35 => Some(disk as usize),

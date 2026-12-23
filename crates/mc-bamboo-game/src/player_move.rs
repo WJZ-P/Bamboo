@@ -2272,6 +2272,15 @@ fn reject_speed(
     } else {
         METRES_PER_TICK
     };
+    // 官方只防原来的飞行速度。插件调快了的，照客户端加速度算出的极限（疾跑水平约每刻 22 格乘
+    // 速度，再加上升）放宽。
+    // Vanilla only expects the stock flying speed. For a plugin's faster one, allow what the
+    // client's acceleration tops out at: about 22 blocks per tick times the speed when sprinting,
+    // plus climbing.
+    let limit = match player.extras.fly_speed() {
+        Some(speed) if player.sync.flying => limit.max((24.0 * speed).powi(2)),
+        _ => limit,
+    };
     let limit = f64::from(limit * packets as f32);
     if moved - expected > limit {
         warn!(
@@ -2445,7 +2454,7 @@ fn floating_now(
         && !stands_on_something
         && player.game_mode != GameMode::Spectator
         && !allow_flight
-        && !may_fly(player.game_mode)
+        && !player.may_fly()
         // `ServerGamePacketListenerImpl.handleMovePlayer`：漂浮效果期间
         // 不把悬空记成飞行，80 刻的飞行踢出因此不会误伤。
         // `handleMovePlayer`: levitation exempts the player from the
@@ -2857,10 +2866,6 @@ fn box_at(player: &Player, feet: Vec3) -> Aabb {
 
 pub(crate) fn step_height(player: &Player) -> f32 {
     player.attributes.value(attribute::STEP_HEIGHT) as f32
-}
-
-fn may_fly(mode: GameMode) -> bool {
-    matches!(mode, GameMode::Creative | GameMode::Spectator)
 }
 
 fn clamp_position(position: Vec3) -> Vec3 {

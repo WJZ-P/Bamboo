@@ -43,6 +43,9 @@ pub(crate) enum GlobalEffect {
         target: PlayerId,
         reason: mc_bamboo_protocol::text::Component,
     },
+    /// 交给一名玩家所在的岛去做，他在哪儿由各岛自己认。
+    /// Work for the island holding one player; each island checks whether that is itself.
+    PluginDeliver(crate::links::IslandTask),
     PluginTicket(mc_bamboo_plugin::TicketChange),
     PluginScoreboard(crate::scoreboard::plugin_api::Change),
     PluginBoss {
@@ -260,6 +263,7 @@ impl GlobalEffect {
             | Self::GameMode { .. }
             | Self::Hat { .. }
             | Self::ChatSession { .. }
+            | Self::PluginDeliver(_)
             | Self::PluginTabName { .. } => Reach::Links,
             Self::Deferred {
                 bound,
@@ -297,6 +301,7 @@ impl GlobalEffect {
                 | Self::GameMode { .. }
                 | Self::Hat { .. }
                 | Self::ChatSession { .. }
+                | Self::PluginDeliver(_)
         )
     }
 }
@@ -614,6 +619,10 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
     match effect {
         GlobalEffect::PluginMessage { target, content } => {
             crate::plugin::deliver(region, target, &content)
+        }
+        GlobalEffect::PluginDeliver(task) => {
+            task(region);
+            region.links.fan_out(|| task);
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),

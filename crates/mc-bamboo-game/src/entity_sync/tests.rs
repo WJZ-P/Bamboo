@@ -10,7 +10,7 @@ use mc_bamboo_data::packets::play::clientbound;
 use mc_bamboo_protocol::{
     codec::Reader,
     frame::{MAX_FRAME_LEN, find_frame},
-    packet::play::PlayRequest,
+    packet::play::{GameMode, PlayRequest},
 };
 use uuid::Uuid;
 

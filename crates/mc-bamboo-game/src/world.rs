@@ -3980,10 +3980,16 @@ impl World {
         if !global.admin.user_cache.take_dirty() {
             return;
         }
+        if global.plugin_session.is_none() && global.admin_messages.is_none() {
+            return;
+        }
+        let entries = global.admin.user_cache.saved_entries();
+        if let Some(session) = &global.plugin_session {
+            session.roster.learn(&entries);
+        }
         let Some(sender) = &global.admin_messages else {
             return;
         };
-        let entries = global.admin.user_cache.saved_entries();
         if sender
             .send(crate::admin::AdminMessage::SaveUserCache(entries))
             .is_err()
@@ -4378,6 +4384,14 @@ impl World {
         let request_stats = request.saves.stats.take();
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
+        let profile = self.plugins.is_some().then(|| {
+            let mut profile = crate::plugin::players::Profile::named(&request.name);
+            profile.language.clone_from(&request.client.language);
+            profile.address.clone_from(&request.peer_ip);
+            profile.host = std::mem::take(&mut request.origin.host);
+            profile.brand = std::mem::take(&mut request.origin.brand);
+            profile
+        });
         let entry = RosterEntry {
             uuid,
             name: request.name.clone(),
@@ -4482,6 +4496,9 @@ impl World {
                 region.links.send_frames(id, &frames);
             }
             let frames = global.add_player(id, entry);
+            if let (Some(session), Some(profile)) = (&global.plugin_session, profile) {
+                session.roster.join(id, uuid, profile);
+            }
             region.links.broadcast(&frames);
 
             region.send_own_entity_data(id);
@@ -5681,6 +5698,10 @@ impl World {
             );
         }
         player.client = information;
+        if let Some(local) = &region.plugins {
+            let roster = &local.session.roster;
+            roster.set_language(id, &player.client.language);
+        }
 
         let show = player.shows_hat();
         self.with_players(island, Borrow::Nobody, |port, region| {
@@ -6066,6 +6087,7 @@ impl World {
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);
+                crate::plugin::players::sweep(&mut island.region, true);
             }
             self.consume_plugin_tickets(true);
             self.purge_plugin_boss_bars(true);
@@ -6639,6 +6661,7 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
     crate::plugin::combat::cleanup(region, false);
+    crate::plugin::players::sweep(region, false);
     crate::plugin::observe(region);
     deferred_food
 }

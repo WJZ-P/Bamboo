@@ -99,6 +99,11 @@ impl InventoryCursor {
         &self.carried
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, stack: ItemStack) {
+        self.carried = stack;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             carried: ItemStack::empty(),
