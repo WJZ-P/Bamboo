@@ -396,7 +396,7 @@ fn look_up(
                 for_each_candidate_entity(
                     region,
                     volume,
-                    selector.distance,
+                    selector,
                     origin,
                     limited_type,
                     &mut |public| {
@@ -436,16 +436,16 @@ fn look_up(
     Ok(sort_and_limit(world, found, selector, origin))
 }
 
-/// 按选择器的范围盒、距离上界和正值 `type=` 缩窄非玩家实体候选集合，保持 uid 升序。
+/// 按选择器的范围盒、正值 `type=`、`tag=` 和距离上界缩窄非玩家实体候选集合，保持 uid 升序。
 /// `visit` 返回 `false` 时提前停止（用于 `arbitrary` 达到 `limit` 时截断）。
 ///
-/// Narrow non-player candidates using the selector's volume box, finite distance
-/// upper bound, or positive `type=` filter while keeping ascending uid order.
+/// Narrow non-player candidates using the selector's volume box, positive `type=` filter,
+/// `tag=` or finite distance upper bound while keeping ascending uid order.
 /// Stops early when `visit` returns `false`.
 fn for_each_candidate_entity(
     region: &Region,
     volume: Option<Aabb>,
-    distance: Option<NumberBounds<f64>>,
+    selector: &EntitySelector,
     origin: Vec3,
     limited_type: Option<i32>,
     visit: &mut dyn FnMut(&EntityPublic) -> bool,
@@ -471,6 +471,23 @@ fn for_each_candidate_entity(
         }
         return;
     }
+    let reach = selector
+        .distance
+        .and_then(|bounds| bounds.max)
+        .filter(|max| max.is_finite() && (0.0..=1024.0).contains(max));
+    // 带标签的通常只有几个：比这个类型的少，或者本来得走全表时，从它们里面挑。
+    // Few entities carry a tag: pick from those when they are fewer than the type's, or when
+    // the whole table would be walked.
+    let tagged_is_narrower = match limited_type {
+        Some(ty) => region.entities.tagged_count() < region.entities.count_of_type(ty),
+        None => reach.is_none(),
+    };
+    if tagged_is_narrower && only_tagged(selector) {
+        region
+            .entities
+            .for_each_tagged(limited_type, &mut |public| public.removed || visit(public));
+        return;
+    }
     if let Some(ty) = limited_type {
         for uid in region.entities.uids_of_type(ty) {
             if let Some(public) = region.entities.public_at(uid)
@@ -482,10 +499,7 @@ fn for_each_candidate_entity(
         }
         return;
     }
-    if let Some(max) = distance.and_then(|bounds| bounds.max)
-        && max.is_finite()
-        && (0.0..=1024.0).contains(&max)
-    {
+    if let Some(max) = reach {
         // `distance` 按脚底距离算；加 1 格余量确保挂画/展示框等碰撞盒偏移不漏。
         let r = max + 1.0;
         let area = Aabb::new(
@@ -509,6 +523,24 @@ fn for_each_candidate_entity(
             return;
         }
     }
+}
+
+/// 这个选择器是不是只选得中带标签的实体：`tag=名字` 或者 `tag=!`。`predicate=` 可能取随机数，
+/// 写在标签前面时每个实体都要先问它，不能跳过没有标签的。
+///
+/// Whether the selector can only pick entities with a tag: `tag=name` or `tag=!`. A
+/// `predicate=` may draw random numbers, and one written before the tag is asked of every
+/// entity first, so untagged ones cannot be skipped.
+fn only_tagged(selector: &EntitySelector) -> bool {
+    use mc_bamboo_command::SelectorFilter;
+    selector
+        .filters
+        .iter()
+        .take_while(|filter| !matches!(filter, SelectorFilter::Predicate(..)))
+        .any(|filter| match filter {
+            SelectorFilter::Tag(tag, inverted) => tag.is_empty() == *inverted,
+            _ => false,
+        })
 }
 
 /// 官方 `EntitySelectorParser.limitToType`：正值的 `type=` 已经把候选缩到一个类型；
@@ -1197,5 +1229,123 @@ mod predicate_tests {
             )
             .is_ok_and(|found| found.is_empty())
         );
+    }
+}
+
+#[cfg(test)]
+mod tagged_tests {
+    use super::*;
+
+    /// `tag=` 只看带标签的那几行：选出来的是谁、先后、取过几次随机数，都和从头到尾逐个看一遍
+    /// 相同。
+    ///
+    /// A `tag=` selector looks only at the tagged rows: whom it picks, in which order, and how
+    /// many random numbers it draws equal walking the whole table.
+    #[test]
+    fn a_tag_filter_picks_what_walking_the_whole_table_would() {
+        use mc_bamboo_blocks::{LevelRandom, entity::Entity};
+        use mc_bamboo_command::{StringReader, argument::entity::parse_entity};
+
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let mut layers = mc_bamboo_loot::data::Layers::default();
+        layers
+            .layer_mut(mc_bamboo_loot::data::Kind::Predicate)
+            .insert(
+                "test:coin".into(),
+                r#"{"type":"random_chance","chance":0.5}"#,
+            );
+        let loot = mc_bamboo_loot::LootData::new(
+            std::sync::Arc::clone(&region.global.data.tag_snapshot),
+            layers,
+        );
+        region.global.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+            loot: std::sync::Arc::new(loot),
+            ..Default::default()
+        });
+        for i in 0..40 {
+            let at = Vec3::new(f64::from(i), 70.0, 0.5);
+            let mut entity = match i % 3 {
+                0 => Entity::cow(at),
+                1 => Entity::experience_orb(at, 1),
+                _ => Entity::zombie(at),
+            };
+            for (name, every) in [("a", 4), ("b", 6)] {
+                if i % every == 0 {
+                    entity.tags_mut().push(name.to_owned());
+                }
+            }
+            region.entities.spawn(entity);
+        }
+        let source = source::of(&region, id);
+        let check = |region: &mut Region| {
+            let everyone = region.entities.ids();
+            for (text, narrowed) in [
+                ("@e[tag=a]", true),
+                ("@e[tag=!]", true),
+                ("@e[tag=a,tag=b]", true),
+                ("@e[tag=!b,tag=a]", true),
+                ("@e[tag=nobody]", true),
+                ("@e[type=cow,tag=a]", true),
+                ("@e[type=!cow,tag=a]", true),
+                ("@e[tag=a,limit=3]", true),
+                ("@e[tag=a,sort=furthest,limit=4]", true),
+                ("@e[tag=a,distance=9..]", true),
+                ("@e[tag=a,predicate=test:coin]", true),
+                ("@e[tag=a,predicate=test:coin,limit=2]", true),
+                ("@e[tag=a,distance=..14]", false),
+                ("@e[tag=]", false),
+                ("@e[tag=!a]", false),
+                ("@e[predicate=test:coin,tag=a]", false),
+                ("@e[type=cow,predicate=test:coin,tag=a]", false),
+            ] {
+                let parsed = parse_entity(&mut StringReader::new(text), false, false).unwrap();
+                let selector = parsed.as_entity().unwrap();
+                region.random = LevelRandom::new(3);
+                let Ok(found) = targets_with(region, source, 2, selector) else {
+                    panic!("{text} 选不出来");
+                };
+                let drawn = region.random.source().seed();
+                region.random = LevelRandom::new(3);
+                let origin = selector.position(source.position);
+                let volume = volume_box(origin, selector);
+                let players = region.players.keys().map(|&id| Target::Player(id));
+                let all = players.chain(everyone.iter().map(|&uid| Target::World(uid)));
+                let each: Vec<Target> = all
+                    .filter(|&target| {
+                        matches(region, region, target, selector, origin, volume, None)
+                    })
+                    .take(result_limit(selector))
+                    .collect();
+                let each = sort_and_limit(region, each, selector, origin);
+                assert_eq!(found, each, "{text}");
+                assert_eq!(drawn, region.random.source().seed(), "{text}");
+                let mut looked_at = 0;
+                for_each_candidate_entity(
+                    region,
+                    volume,
+                    selector,
+                    origin,
+                    positive_type(selector),
+                    &mut |_| {
+                        looked_at += 1;
+                        true
+                    },
+                );
+                assert!(
+                    !narrowed || looked_at <= region.entities.tagged_count(),
+                    "{text} 看了 {looked_at} 个"
+                );
+            }
+        };
+        check(&mut region);
+        for (index, uid) in region.entities.ids().into_iter().enumerate() {
+            region.entities.with_mut(uid, |entity| match index % 5 {
+                0 => entity.tags_mut().clear(),
+                1 => entity.tags_mut().push("a".to_owned()),
+                2 => entity.removed = true,
+                _ => {}
+            });
+        }
+        check(&mut region);
     }
 }
