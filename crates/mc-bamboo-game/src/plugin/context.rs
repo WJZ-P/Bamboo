@@ -1943,7 +1943,7 @@ impl Context for Call<'_, '_> {
                 Some((info, names.get(&id)?.as_str()))
             }),
         }
-        .ok_or(Status::NOT_OWNED)
+        .ok_or_else(|| absent(id))
     }
     fn message(&mut self, id: Handle, text: &str, json: bool) -> Status {
         let content = match text_component(text, json) {

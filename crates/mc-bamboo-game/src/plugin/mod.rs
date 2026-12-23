@@ -106,6 +106,21 @@ pub(crate) fn handle(id: PlayerId) -> Handle {
 fn player_id(handle: Handle) -> Option<PlayerId> {
     i32::try_from(handle.checked_sub(1)?).ok().map(PlayerId)
 }
+/// 这次回调里找不到这名玩家。 / This callback does not reach that player.
+#[cold]
+fn absent(player: Handle) -> Status {
+    if player == 0 {
+        fail!(
+            NOT_OWNED,
+            "handle 0 is no player; commands from the console come with it"
+        )
+    } else {
+        fail!(
+            NOT_OWNED,
+            "player {player} is not on this island; use run_on_player"
+        )
+    }
+}
 fn player_info(p: &Player, dim: DimId) -> abi::PlayerInfo {
     let (high, low) = p.uuid.as_u64_pair();
     let pos = p.position();
@@ -258,7 +273,7 @@ impl Call<'_, '_> {
     }
 
     fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {
-        let id = player_id(player).ok_or(Status::NOT_OWNED)?;
+        let id = player_id(player).ok_or_else(|| absent(player))?;
         match &mut self.access {
             Access::Island(r)
                 if r.players.contains_key(&id)
