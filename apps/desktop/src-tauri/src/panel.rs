@@ -295,6 +295,17 @@ async fn events(
 }
 
 async fn run(panel: Arc<Panel>, request: Request) -> Answer<Value> {
+    // 误贴进来的令牌不能执行：命令会原样写进 `latest.log`，`say` 还会发给所有玩家。
+    // A token pasted by mistake must not run: commands go into `latest.log` as they are, and `say`
+    // would show it to every player.
+    if let Request::RunCommand { line: text } | Request::Say { text, .. } = &request
+        && panel.backend.logs.has_secret(text)
+    {
+        return Err(text!(
+            "这里面有面板的管理令牌，没有发出去。",
+            "This contains the panel's token, so it was not sent."
+        ));
+    }
     let turn = match request.access() {
         Access::Free => None,
         Access::InTurn => Some(panel.action.lock().await),

@@ -126,8 +126,9 @@ test("one sign-in lasts through reloads and restarts, and ends at once when told
   copy.forEach((value, name) => laptop.jar.set(name, value));
   assert.equal(await laptop.snapshot(), 401);
 
-  // The token pasted into the console by mistake does not show in the UI's log.
-  await panel.rejected("run_command", { line: token });
+  // The token pasted into the console by mistake goes nowhere: not to the log, not to the players.
+  assert.match(await panel.rejected("run_command", { line: "say " + token }), /令牌/);
+  assert.match(await panel.rejected("say", { text: token, place: "chat", to: null }), /令牌/);
   const seen = JSON.stringify(await panel.rpc("recent_logs"));
   assert.ok(seen.includes("signed in to the web panel") && !seen.includes(token));
 
@@ -150,6 +151,11 @@ test("one sign-in lasts through reloads and restarts, and ends at once when told
   const old = browser(renamed.url);
   phone.jar.forEach((value, name) => old.jar.set(name, value));
   assert.equal(await old.snapshot(), 401, "a new token has to end every session");
+  await stop(renamed);
+  const back = await startPanel(t, [], dir, { token });
+  const revived = browser(back.url);
+  phone.jar.forEach((value, name) => revived.jar.set(name, value));
+  assert.equal(await revived.snapshot(), 401, "going back to the old token revived a session");
 });
 
 test("only the panel's own addresses work, whatever the forwarding headers say", { timeout: 60000 }, async (t) => {
@@ -192,6 +198,8 @@ test("only the panel's own addresses work, whatever the forwarding headers say",
       /^__Host-bamboo_[\da-f]{8}=[\da-f]{64}; Path=\/; HttpOnly; SameSite=Strict; Secure; Max-Age=2592000$/,
     );
     assert.equal(await outside.snapshot(), 200);
+    // A password on the proxy itself reaches the panel as well and is no wrong token.
+    assert.equal(await outside.snapshot({ Authorization: "Basic YTpi" }), 200);
     assert.equal(await outside.snapshot({ Origin: "http://panel.example.com" }), 421);
     assert.equal(await outside.snapshot({ Origin: "https://evil.test" }), 421);
     // Downloads are plain visits without an Origin. Their cookie is for https as well.
@@ -208,8 +216,17 @@ test("only the panel's own addresses work, whatever the forwarding headers say",
     file.destroy();
     assert.equal(file.statusCode, 200);
     assert.match(file.headers["set-cookie"][0], /SameSite=Strict; Secure$/);
+    const resume = file.headers["set-cookie"][0].split(";")[0];
+    const carryOn = async Cookie => {
+      const { status } = await send(url, address, { headers: { ...visit, Cookie, Range: "bytes=1-2" } });
+      return status;
+    };
+    // The session cookie may be gone after the browser was closed; the download's own is enough.
+    assert.deepEqual([await carryOn(resume), await carryOn(visit.Cookie + "; " + resume)], [206, 206]);
     assert.match((await outside.post("/logout")).headers["set-cookie"][0], /^__Host-.*; Secure; Max-Age=0$/);
     assert.equal(outside.jar.size, 0);
+    // Signed out, it cannot go on with the download either.
+    assert.deepEqual([await carryOn(resume), await carryOn(visit.Cookie + "; " + resume)], [404, 404]);
   }
   // An SSH tunnel still works, and forged headers do not turn it into https.
   const tunnel = browser(url, undefined, forged);

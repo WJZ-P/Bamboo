@@ -84,6 +84,13 @@ impl LogHub {
         let _ = self.secret.set(secret.to_owned());
     }
 
+    #[cfg(feature = "panel")]
+    pub fn has_secret(&self, text: &str) -> bool {
+        self.secret
+            .get()
+            .is_some_and(|secret| text.contains(secret))
+    }
+
     #[cfg_attr(not(feature = "panel"), allow(unused_mut))]
     fn push(&self, level: &'static str, target: String, mut message: String) {
         #[cfg(feature = "panel")]

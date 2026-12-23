@@ -2,13 +2,14 @@
 //! 有效，只能用一次。
 //!
 //! 几 GB 的文件中途会断，所以头一次用的时候给那个浏览器一个只对这个地址有效的 cookie，之后只有
-//! 它能用 `Range` 接着下；地址被别人看到也没有用。
+//! 它能用 `Range` 接着下；地址被别人看到也没有用。那个浏览器退出登录以后，下到一半的也断开。
 //!
 //! Downloads of a backup. The browser fetches it on its own, without the token; the ticket in the
 //! address stands in for it. It comes from `reveal_backup`, lasts a minute and works once.
 //!
 //! Gigabytes do get cut off, so the first use leaves that browser a cookie valid for this address
 //! only. From then on it alone may carry on with a `Range`; the address is of no use to others.
+//! Signing that browser out cuts it off, halfway through or not.
 
 use std::{
     fs::File,
@@ -29,7 +30,8 @@ use tokio::{sync::watch, task};
 
 use crate::{
     Panel,
-    session::{self, cookies},
+    controller::now_ms,
+    session::{self, Caller, cookies},
 };
 
 /// 发出去之后多久内要开始下。 / How soon after it was issued a download must begin.
@@ -42,12 +44,15 @@ const COOKIE: &str = "bamboo_download";
 
 static TICKETS: Mutex<Vec<Ticket>> = Mutex::new(Vec::new());
 
+#[derive(Clone)]
 struct Ticket {
     secret: String,
     server: PathBuf,
     name: String,
     /// 开始下了：那个浏览器手里的 cookie。 / Set once begun: the cookie of that browser.
     owner: Option<String>,
+    /// 那个浏览器的登录，脚本来下的没有。 / The session of that browser; scripts have none.
+    device: Option<Caller>,
     until: Instant,
 }
 
@@ -72,27 +77,33 @@ pub fn issue(server: &FilePath, name: &str) -> io::Result<String> {
         server: server.to_path_buf(),
         name: name.to_owned(),
         owner: None,
+        device: None,
         until: Instant::now() + TO_BEGIN,
     });
     Ok(address)
 }
 
-/// 用掉一张凭据，返回要下的文件和要给浏览器的 cookie。
-/// Use a ticket up; returns the file and the cookie for the browser.
-fn redeem(secret: &str, resume: Option<&str>) -> Option<(PathBuf, String, Option<String>)> {
+/// 用掉一张凭据，返回那张凭据，和头一次用时要给浏览器的 cookie。
+/// Use a ticket up; returns it, and on the first use the cookie for the browser.
+fn redeem(
+    secret: &str,
+    resume: Option<&str>,
+    device: Option<Caller>,
+) -> Option<(Ticket, Option<String>)> {
     let mut tickets = tickets();
     let ticket = tickets.iter_mut().find(|ticket| ticket.secret == secret)?;
     let cookie = match &ticket.owner {
         None => {
             let owner = session::secret();
             ticket.owner = Some(owner.clone());
+            ticket.device = device;
             Some(owner)
         }
         Some(owner) if resume == Some(owner) => None,
         Some(_) => return None,
     };
     ticket.until = Instant::now() + TO_RESUME;
-    Some((ticket.server.clone(), ticket.name.clone(), cookie))
+    Some((ticket.clone(), cookie))
 }
 
 pub async fn backup(
@@ -111,9 +122,26 @@ pub async fn backup(
     // 开始过的只认带着 cookie 的续传。 / Once begun, only a resume with the cookie counts.
     let owner = range.and_then(|_| cookies(&headers).find(|(name, _)| *name == COOKIE));
     let owner = owner.map(|(_, value)| value);
-    let Some((server, name, cookie)) = redeem(&ticket, owner) else {
+    let now = now_ms();
+    let Ok(device) = panel.sessions.visitor(&headers, now) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let Some((begun, cookie)) = redeem(&ticket, owner, device) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ticket {
+        server,
+        name,
+        device,
+        ..
+    } = begun;
+    let signed_in = move |panel: &Panel| {
+        let device = device.as_ref();
+        device.is_none_or(|device| panel.sessions.still(device, now_ms()))
+    };
+    if !signed_in(&panel) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let opening = name.clone();
     let opened = task::spawn_blocking(move || backup::open(&server, &opening)).await;
     let Ok(Ok((mut file, info))) = opened else {
@@ -150,7 +178,10 @@ pub async fn backup(
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
             (header::REFERRER_POLICY, "no-referrer".to_owned()),
         ],
-        body(file, end - start, panel.closing.subscribe()),
+        body(file, end - start, panel.closing.subscribe(), {
+            let panel = Arc::clone(&panel);
+            move || signed_in(&panel)
+        }),
     )
         .into_response();
     let fields = response.headers_mut();
@@ -212,14 +243,23 @@ fn parse_range(text: &str, size: u64) -> Range {
     }
 }
 
-/// 边读边发，内存里只有一小块。面板要退出时断开，不等几个 GB 下完。
-/// Read as it is sent, with one small piece in memory. When the panel closes the download is cut
-/// off instead of keeping it open for gigabytes.
-fn body(file: File, length: u64, closing: watch::Receiver<bool>) -> Body {
+/// 边读边发，内存里只有一小块。面板要退出、那个浏览器退出登录时断开，不等几个 GB 下完。
+/// Read as it is sent, with one small piece in memory. When the panel closes or the browser is
+/// signed out, the download is cut off instead of keeping it open for gigabytes.
+fn body(
+    file: File,
+    length: u64,
+    closing: watch::Receiver<bool>,
+    allowed: impl Fn() -> bool + Send + 'static,
+) -> Body {
     Body::from_stream(futures_util::stream::unfold(
-        (Some(file), length, closing),
-        |(file, left, mut closing)| async move {
+        (Some(file), length, closing, allowed),
+        |(file, left, mut closing, allowed)| async move {
             let mut file = file.filter(|_| left > 0)?;
+            if !allowed() {
+                let cut = Err(io::ErrorKind::ConnectionAborted.into());
+                return Some((cut, (None, 0, closing, allowed)));
+            }
             let reading = task::spawn_blocking(move || {
                 let mut chunk = vec![0; left.min(CHUNK as u64) as usize];
                 file.read_exact(&mut chunk)?;
@@ -232,9 +272,9 @@ fn body(file: File, length: u64, closing: watch::Receiver<bool>) -> Body {
             Some(match read {
                 Ok((file, chunk)) => {
                     let left = left - chunk.len() as u64;
-                    (Ok(Bytes::from(chunk)), (Some(file), left, closing))
+                    (Ok(Bytes::from(chunk)), (Some(file), left, closing, allowed))
                 }
-                Err(error) => (Err(error), (None, 0, closing)),
+                Err(error) => (Err(error), (None, 0, closing, allowed)),
             })
         },
     ))
@@ -265,6 +305,26 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 0), Range::Outside);
     }
 
+    #[tokio::test]
+    async fn signing_out_cuts_a_download_off() {
+        use futures_util::StreamExt;
+        let path = std::env::temp_dir().join(format!("panel-download-{}", session::secret()));
+        std::fs::write(&path, vec![7; 3 * CHUNK]).unwrap();
+        let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let allowed = Arc::clone(&signed_in);
+        let (_open, closing) = watch::channel(false);
+        let file = File::open(&path).unwrap();
+        let sent = body(file, 3 * CHUNK as u64, closing, move || {
+            allowed.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        let mut sent = sent.into_data_stream();
+        assert_eq!(sent.next().await.unwrap().unwrap().len(), CHUNK);
+        signed_in.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(sent.next().await.unwrap().is_err());
+        assert!(sent.next().await.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn a_ticket_works_once_and_then_only_for_its_browser() {
         let secret = session::secret();
@@ -274,18 +334,23 @@ mod tests {
             server: PathBuf::from("server"),
             name: "a.zip".to_owned(),
             owner: None,
+            device: None,
             until,
         };
         tickets().push(ticket(&secret, Instant::now() + TO_BEGIN));
-        assert!(redeem("别的", None).is_none());
-        let (_, name, cookie) = redeem(&secret, Some("猜的")).unwrap();
+        assert!(redeem("别的", None, None).is_none());
+        let phone = || Some(Caller::Device("phone".to_owned()));
+        let (begun, cookie) = redeem(&secret, Some("猜的"), phone()).unwrap();
         let cookie = cookie.unwrap();
-        assert_eq!(name, "a.zip");
-        assert!(redeem(&secret, None).is_none() && redeem(&secret, Some("猜的")).is_none());
-        let (_, _, again) = redeem(&secret, Some(&cookie)).unwrap();
-        assert_eq!(again, None);
+        assert_eq!((&*begun.name, &begun.device), ("a.zip", &phone()));
+        for wrong in [None, Some("猜的")] {
+            assert!(redeem(&secret, wrong, phone()).is_none());
+        }
+        // 归头一次来的那个登录，之后不换。 / It stays with the session that began it.
+        let (again, cookie) = redeem(&secret, Some(&cookie), None).unwrap();
+        assert_eq!((again.device, cookie), (phone(), None));
         // 过了时间没开始下的作废。 / One not begun in time is void.
         TICKETS.lock().unwrap().push(ticket("old", Instant::now()));
-        assert!(redeem("old", None).is_none());
+        assert!(redeem("old", None, None).is_none());
     }
 }

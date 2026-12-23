@@ -191,11 +191,13 @@ impl Sessions {
             };
         }
         let mark = hex(hash(&[stored.id.as_bytes(), b" ", token.as_bytes()]));
+        let mut ended = false;
         if stored.token != mark {
             stored.token = mark;
+            ended = !stored.sessions.is_empty();
             stored.sessions.clear();
         }
-        Self {
+        let sessions = Self {
             token: hash(&[token.as_bytes()]),
             file,
             stored: Mutex::new(stored),
@@ -205,7 +207,13 @@ impl Sessions {
                 warned: None,
             }),
             held: Arc::new(()),
+        };
+        // 磁盘上也马上作废，不然换回原来的令牌，它们又能用了。
+        // On disk as well, or going back to the old token would bring them back.
+        if ended {
+            sessions.save(&sessions.live(0));
         }
+        sessions
     }
 
     /// 只剩没过期的。 / With the expired ones gone.
@@ -223,9 +231,11 @@ impl Sessions {
     /// 谁发来的。`Origin` 对不对已经由 [`Addresses`](crate::address::Addresses) 看过了。
     /// Who is asking. Whether `Origin` fits was checked before, by the addresses.
     pub fn caller(&self, headers: &HeaderMap, now: u64) -> Result<Caller, Denied> {
-        if let Some(value) = headers.get(header::AUTHORIZATION) {
-            let token = value.as_bytes().strip_prefix(b"Bearer ");
-            return if token.is_some_and(|token| self.is_token(token)) {
+        // 前面的代理自己要密码时，浏览器带的是 `Basic`，那是给代理看的，不是输错了令牌。
+        // With a password on the proxy in front, browsers send `Basic`. That is for the proxy and no
+        // wrong token.
+        if let Some(token) = headers.get(header::AUTHORIZATION).and_then(bearer) {
+            return if self.is_token(token) {
                 Ok(Caller::Token)
             } else {
                 Err(Denied::WrongToken)
@@ -251,6 +261,23 @@ impl Sessions {
         let id = stored.sessions[at].id.clone();
         self.used(&mut stored, at, now);
         Ok(Caller::Device(id))
+    }
+
+    /// 浏览器自己打开的网址（下载）是哪个登录来取的，没带登录 cookie 的是空的。带着的已经失效就是错。
+    /// 这里不看 `Origin`，所以只能用来收紧，不能凭它放行。
+    ///
+    /// Which session a plain visit, a download, belongs to; none without a session cookie, and an
+    /// error when the session is over. `Origin` is not looked at, so this may only narrow access,
+    /// never grant it.
+    pub fn visitor(&self, headers: &HeaderMap, now: u64) -> Result<Option<Caller>, Denied> {
+        let stored = self.live(now);
+        if let Some(at) = position(&stored, headers) {
+            return Ok(Some(Caller::Device(stored.sessions[at].id.clone())));
+        }
+        if ours(&stored, headers).next().is_some() {
+            return Err(Denied::SignedOut);
+        }
+        Ok(None)
     }
 
     /// 记下刚用过；磁盘上隔一小时记一次就够。 / Note the use; the disk hears of it once an hour.
@@ -402,14 +429,24 @@ impl Sessions {
 /// 请求带来的 cookie 是哪一个登录。同名的可能不止一个，挨个看。
 /// The session a request's cookies belong to. Several may share the name, so each is tried.
 fn position(stored: &Stored, headers: &HeaderMap) -> Option<usize> {
+    ours(stored, headers).find_map(|value| {
+        let hash = hex(hash(&[value.as_bytes()]));
+        let mut sessions = stored.sessions.iter();
+        sessions.position(|session| session.hash == hash)
+    })
+}
+
+/// 这个面板的登录 cookie 的值。 / The values of this panel's session cookies.
+fn ours<'a>(stored: &Stored, headers: &'a HeaderMap) -> impl Iterator<Item = &'a str> {
     let names = [true, false].map(|https| Sessions::cookie_name(&stored.id, https));
     cookies(headers)
-        .filter(|(name, _)| names.iter().any(|ours| ours == name))
-        .find_map(|(_, value)| {
-            let hash = hex(hash(&[value.as_bytes()]));
-            let mut sessions = stored.sessions.iter();
-            sessions.position(|session| session.hash == hash)
-        })
+        .filter(move |(name, _)| names.iter().any(|ours| ours == name))
+        .map(|(_, value)| value)
+}
+
+fn bearer(value: &HeaderValue) -> Option<&[u8]> {
+    let (scheme, token) = value.as_bytes().split_at_checked(7)?;
+    scheme.eq_ignore_ascii_case(b"Bearer ").then_some(token)
 }
 
 pub fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
@@ -644,6 +681,8 @@ mod tests {
         let changed = Sessions::open(&place.0, "another token of at least 32 characters");
         assert_eq!(device(&changed, &headers, 3), None);
         assert_eq!(changed.live(0).id, again.live(0).id);
+        // 换回原来的令牌，它们也不会回来。 / Going back to the old token does not revive them.
+        assert_eq!(device(&place.open(), &headers, 3), None);
         // 坏掉的文件只是要重新登录。 / A damaged file only means signing in again.
         fs::write(place.0.join(FILE), "{").unwrap();
         assert_eq!(device(&place.open(), &headers, 3), None);
@@ -697,8 +736,11 @@ mod tests {
             other.insert("sec-fetch-site", site.parse().unwrap());
             assert_eq!(device(&sessions, &other, 1), None, "{site}");
         }
-        // 带了令牌就只看令牌。 / With a token, only the token counts.
+        // 代理自己的密码不是令牌。 / The proxy's own password is no token.
         let mut both = good;
+        both.insert(header::AUTHORIZATION, "Basic YTpi".parse().unwrap());
+        assert!(device(&sessions, &both, 1).is_some());
+        // 带了令牌就只看令牌。 / With a token, only the token counts.
         both.insert(header::AUTHORIZATION, "Bearer nope".parse().unwrap());
         assert_eq!(sessions.caller(&both, 1), Err(Denied::WrongToken));
         both.insert(
