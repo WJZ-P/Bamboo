@@ -131,6 +131,41 @@ pub fn lower_background_thread() {
     }
 }
 
+/// 把当前线程降成「闲着才跑」：没有谁在等的活，比如给界面画世界地图。处理器和磁盘都先让给别的线程。
+/// 在这条线程自己开头调一次；系统拒绝就照常跑。
+///
+/// - macOS：`QOS_CLASS_UTILITY`，读写磁盘也排在后面。
+/// - Windows：后台模式，处理器、磁盘和内存都降。
+/// - Linux：nice 加 15；内核缺省按 nice 定读写的先后，磁盘也一起降了。没有在 Linux 上实测过。
+///
+/// Lower the current thread to run when nothing else wants to, for work nobody waits on such as
+/// drawing the world map for the UI. Others get the CPU and the disk first. Call once at the start
+/// of the thread itself; if the system refuses, it runs as usual.
+///
+/// - macOS: `QOS_CLASS_UTILITY`, which also puts its disk access behind.
+/// - Windows: background mode, lowering CPU, disk and memory priority.
+/// - Linux: nice plus 15; by default the kernel derives the I/O priority from it, so the disk
+///   follows. Not measured on Linux.
+pub fn yield_to_everyone() {
+    // SAFETY: 三种都只改调用线程自己的优先级，不碰任何内存。
+    // SAFETY: each changes only the calling thread's own priority; none touches memory.
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(15);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

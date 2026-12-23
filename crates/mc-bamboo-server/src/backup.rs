@@ -96,7 +96,7 @@ fn cancelled() -> io::Error {
 
 // A single portable component, including on Unix where a backslash or colon
 // could otherwise turn into a different path on extraction under Windows.
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > MAX_NAME
         || name.ends_with([' ', '.'])

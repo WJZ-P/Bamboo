@@ -7,7 +7,7 @@ crate 划分、依赖方向和线程模型的简述。本文原是 README 的「
 | 路径 | 职责 |
 |---|---|
 | `crates/mc-bamboo` | 命令行入口，可执行文件 `bamboo` |
-| `crates/mc-bamboo-server` | 网络层：监听、连接状态机、读写队列、登录准入；另管日志、备份、卡顿诊断和大事记 |
+| `crates/mc-bamboo-server` | 网络层：监听、连接状态机、读写队列、登录准入；另管日志、备份、卡顿诊断、大事记和世界俯视图 |
 | `crates/mc-bamboo-game` | 世界线程：tick、玩家、区块跟踪、实体同步、方块交互、方块实体的物品数据、聊天，不依赖 tokio |
 | `crates/mc-bamboo-protocol` | 网络协议：VarInt、帧、数据包、物品数据组件，只处理字节 |
 | `crates/mc-bamboo-world` | 游戏世界：区块、调色板、光照、超平坦，不知道网络 |

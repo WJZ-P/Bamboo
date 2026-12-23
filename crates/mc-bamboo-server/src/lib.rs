@@ -39,6 +39,7 @@ mod server;
 mod test_log;
 mod tick_metrics;
 pub mod timeline;
+pub mod world_map;
 
 pub use code_of_conduct::CodeOfConductError;
 pub use config::{

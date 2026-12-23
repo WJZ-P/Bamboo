@@ -24,6 +24,7 @@ flate2.workspace = true
 hmac.workspace = true
 mc-bamboo-advancements.workspace = true
 mc-bamboo-auth.workspace = true
+mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true
 mc-bamboo-game.workspace = true
 mc-bamboo-loot.workspace = true
@@ -54,4 +55,5 @@ libc.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+mc-bamboo-world.workspace = true
 tempfile = "3"
