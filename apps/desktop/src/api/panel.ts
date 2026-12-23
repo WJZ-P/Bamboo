@@ -1,4 +1,7 @@
-import type { LogLine, MetricsSample, ServerSnapshot } from "./bamboo";
+import type { LogLine } from "./logs";
+import type { LagReport, MetricsSample } from "./performance";
+import type { ServerSnapshot } from "./server";
+import { ApiError, isText } from "./text";
 
 // The development preview keeps its local mock. A packaged browser build talks only to its own host.
 export const isPanel = import.meta.env.PROD && !("__TAURI_INTERNALS__" in window);
@@ -46,6 +49,30 @@ export function containsPanelToken(message: string) {
   return key.length > 0 && message.includes(key);
 }
 
+const LOST = new ApiError({
+  zh: "和面板的连接断了，没有收到结果。重新连上后请核对一下状态。",
+  en: "The connection to the panel was lost before the result came back. Check the state once it reconnects.",
+});
+const BAD_TOKEN = new ApiError({
+  zh: "面板令牌无效，请检查后重试。",
+  en: "The panel token was not accepted. Check it and try again.",
+});
+
+/** 没做成的回答：正文是 `Text` 就照它说，不是就只说面板没响应。 */
+function failure(status: number, body: string) {
+  if (status === 401) return BAD_TOKEN;
+  try {
+    const text: unknown = JSON.parse(body);
+    if (isText(text)) return new ApiError(text);
+  } catch {
+    // 不是我们的正文，多半是中间的代理答的。 / Not ours, most likely a proxy in between.
+  }
+  return new ApiError({
+    zh: `面板暂时不可用（${status}）`,
+    en: `The panel is unavailable right now (${status})`,
+  });
+}
+
 function post(path: string, body?: string, signal?: AbortSignal) {
   return fetch(path, {
     method: "POST",
@@ -58,13 +85,36 @@ function post(path: string, body?: string, signal?: AbortSignal) {
   });
 }
 
-export async function request<T>(method: string, args?: object): Promise<T> {
-  const response = await post("/api", JSON.stringify({ method, args })).catch(() => {
-    throw new Error("和面板的连接断了，没有收到结果。重新连上后请核对一下状态。");
+async function send(path: string, body: unknown) {
+  const response = await post(path, JSON.stringify(body)).catch(() => {
+    throw LOST;
   });
-  if (response.status === 401) throw new Error("面板令牌无效，请检查后重试。");
-  if (!response.ok) throw new Error((await response.text()) || "面板暂时不可用");
-  return response.json();
+  if (!response.ok) throw failure(response.status, await response.text());
+  return response;
+}
+
+export async function request<T>(method: string, args?: object): Promise<T> {
+  return (await send("/api", { method, args })).json();
+}
+
+/** 一块地图瓦片，还没画好时是空的。 / A map tile, empty while it is still being drawn. */
+export async function fetchTile(tile: object) {
+  return (await send("/map", tile)).arrayBuffer();
+}
+
+/** 上传一个文件，边传边报传了多少字节。 / Upload a file and report the bytes sent so far. */
+export function upload<T>(path: string, file: File, progress: (sent: number) => void) {
+  return new Promise<T>((resolve, reject) => {
+    const call = new XMLHttpRequest();
+    call.open("POST", path);
+    call.setRequestHeader("Authorization", "Bearer " + key);
+    call.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    call.upload.onprogress = (event) => progress(event.loaded);
+    call.onerror = () => reject(LOST);
+    call.onload = () =>
+      call.status === 200 ? resolve(JSON.parse(call.responseText)) : reject(failure(call.status, call.responseText));
+    call.send(file);
+  });
 }
 
 export async function subscribe<T>(name: string, handler: (event: { payload: T }) => void) {
@@ -75,7 +125,7 @@ export async function subscribe<T>(name: string, handler: (event: { payload: T }
 
 const dispatch = (name: string, detail: unknown) => events.dispatchEvent(new CustomEvent(name, { detail }));
 
-class Rejected extends Error {}
+class Rejected extends ApiError {}
 
 interface Stream {
   body: ReadableStream<Uint8Array<ArrayBuffer>>;
@@ -87,10 +137,13 @@ async function open(): Promise<Stream> {
   const timer = window.setTimeout(() => abort.abort(), OPEN_TIMEOUT_MS);
   try {
     const response = await post("/events", undefined, abort.signal).catch(() => {
-      throw new Error("无法连接面板，请检查面板进程和 SSH 隧道。");
+      throw new ApiError({
+        zh: "无法连接面板，请检查面板进程和 SSH 隧道。",
+        en: "Cannot reach the panel. Check that it is running and that the SSH tunnel is up.",
+      });
     });
-    if (response.status === 401) throw new Rejected("令牌无效，请重新输入。");
-    if (!response.ok || !response.body) throw new Error("无法连接到面板。");
+    if (response.status === 401) throw new Rejected(BAD_TOKEN.text);
+    if (!response.ok || !response.body) throw failure(response.status, "");
     return { body: response.body, abort };
   } finally {
     window.clearTimeout(timer);
@@ -129,12 +182,14 @@ export interface Resync {
 
 /** 断线期间错过的状态、日志和采样一次补上。 / Replace whatever was missed while offline. */
 async function resync() {
-  const [snapshot, logs, metrics] = await Promise.all([
+  const [snapshot, logs, metrics, lag] = await Promise.all([
     request<ServerSnapshot>("get_snapshot"),
     request<LogLine[]>("recent_logs"),
     request<MetricsSample[]>("recent_metrics"),
+    request<LagReport | null>("lag_report"),
   ]);
   dispatch("bamboo://state", snapshot);
+  dispatch("bamboo://lag", lag);
   dispatch("bamboo://resync", { logs, metrics } satisfies Resync);
 }
 

@@ -1,5 +1,9 @@
 //! Native paths and event dispatch. The headless binary supplies its own host.
-use crate::settings::OLD_SETTINGS_FILE;
+use crate::{
+    controller::{HostInfo, OS},
+    settings::OLD_SETTINGS_FILE,
+};
+use mc_bamboo_server::timeline::Who;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -7,6 +11,16 @@ use std::{
 pub use tauri::{AppHandle, async_runtime::spawn};
 use tauri::{Emitter, Manager};
 const SERVER_SUBDIRECTORY: &str = "server";
+
+/// 从这里做的事，大事记里记在桌面窗口名下。 / Who the timeline names for what is done here.
+pub const WHO: Who = Who::App;
+
+pub const INFO: HostInfo = HostInfo {
+    kind: "app",
+    os: OS,
+    open_folders: true,
+    pick_files: true,
+};
 
 pub fn emit(
     app: &AppHandle,

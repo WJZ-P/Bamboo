@@ -7,13 +7,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod backend;
 mod commands;
 mod controller;
 mod host;
+mod jobs;
+mod live;
 mod log_bridge;
 mod metrics;
 mod plugins;
 mod settings;
+mod text;
 
 use mc_bamboo_server::logging::LogGuard;
 use std::sync::{
@@ -23,9 +27,8 @@ use std::sync::{
 use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::{
-    controller::ServerController,
+    backend::Backend,
     log_bridge::{LogHub, setup_logging},
-    metrics::MetricsHub,
 };
 
 fn main() {
@@ -44,16 +47,14 @@ fn main() {
     });
     tauri::Builder::default()
         .manage(host::Portable(portable))
-        .manage(ServerController::default())
-        .manage(Arc::clone(&logs))
-        .manage(Arc::new(MetricsHub::default()))
+        .manage(Arc::new(Backend::new(Arc::clone(&logs))))
         .setup(move |app| {
             let guard = match early_guard {
                 Some(guard) => guard,
                 None => {
                     let directory =
                         settings::server_directory(app.handle()).map_err(std::io::Error::other)?;
-                    setup_logging(&directory, app.state::<Arc<LogHub>>().inner())
+                    setup_logging(&directory, &logs)
                 }
             };
             app.manage(guard);
@@ -62,16 +63,13 @@ fn main() {
                     .data_directory(data)
                     .build()?;
             }
-            log_bridge::spawn_forwarder(app.handle().clone(), app.state::<Arc<LogHub>>().inner());
-            metrics::spawn_sampler(
-                app.handle().clone(),
-                app.state::<Arc<MetricsHub>>().inner(),
-                app.state::<ServerController>().server_reader(),
-            );
+            backend::spawn_background(app.handle(), app.state::<Arc<Backend>>().inner());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::api,
+            commands::map_tile,
+            commands::pick_plugin,
             commands::open_plugins_dir,
             commands::open_server_dir,
             commands::open_connect_help,
@@ -96,7 +94,7 @@ fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
                     let app = handle.clone();
                     let ready = Arc::clone(&drained);
                     tauri::async_runtime::spawn(async move {
-                        app.state::<ServerController>().shutdown().await;
+                        app.state::<Arc<Backend>>().server.shutdown().await;
                         ready.store(true, Ordering::Release);
                         app.exit(code.unwrap_or(0));
                     });

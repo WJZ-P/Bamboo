@@ -61,16 +61,30 @@ async function startPanel(t, properties, dir) {
     assert.equal(result.status, 200, method + (result.ok ? "" : ": " + await result.clone().text()));
     return result.json();
   };
+  /** The reason a request was refused. It always comes in both languages. */
   const rejected = async (method, args) => {
     const result = await call(method, args);
     assert.equal(result.status, 400, method);
-    return result.text();
+    const reason = await result.json();
+    assert.ok(reason.zh && reason.en, method);
+    return reason.zh;
   };
-  return { dir, token, port, child, exit, url, headers, rpc, rejected };
+  /** Start something that takes a while and wait for it, returning how it ended. */
+  const finished = async (method, args) => {
+    const { id, done } = await rpc(method, args);
+    assert.equal(done, null);
+    for (let i = 0; i < 300; ++i) {
+      const job = (await rpc("jobs")).find(job => job.id === id);
+      if (job.done) return job.done;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(method + " did not finish");
+  };
+  return { dir, token, port, child, exit, url, headers, rpc, rejected, finished };
 }
 
 test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 }, async (t) => {
-  const { dir, token, port, child, exit, url, headers, rpc, rejected } = await startPanel(t, [
+  const { dir, token, port, child, exit, url, headers, rpc, rejected, finished } = await startPanel(t, [
     "# a note",
     "rcon.password=hunter2",
     "my-own-key=kept",
@@ -98,7 +112,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   await mkdir(legacy, { recursive: true });
   await writeFile(join(legacy, "old.mca"), "preserve");
   assert.match(await rejected("start_server", { settings }), /旧版 Minecraft 的存档/);
-  assert.equal((await rpc("get_snapshot")).running, false);
+  assert.equal((await rpc("get_snapshot")).state, "stopped");
   assert.equal(await readFile(join(legacy, "old.mca"), "utf8"), "preserve");
   await assert.rejects(stat(join(dir, "world", "session.lock")), { code: "ENOENT" });
   await rm(legacy, { recursive: true });
@@ -129,13 +143,13 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     method: "POST", headers, body: JSON.stringify({ method: "start_server", args: { settings: expected } }),
   });
   assert.equal(staleStart.status, 400);
-  assert.equal((await rpc("get_snapshot")).running, false);
+  assert.equal((await rpc("get_snapshot")).state, "stopped");
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   // Taken ports name the port and where to change it, for the game and for the panel itself.
   const squatter = createServer().listen(port, "127.0.0.1");
   await once(squatter, "listening");
   const taken = await rejected("start_server", { settings });
-  assert.ok(taken.includes(`端口 ${port} 已被占用`) && taken.includes("设置 → 基本"), taken);
+  assert.ok(taken.includes(`端口 ${port} 已被占用`) && taken.includes("设置里换一个端口"), taken);
   squatter.close();
   await once(squatter, "close");
   const panelPort = new URL(url).port;
@@ -147,15 +161,15 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal((await once(second, "close"))[0], 1);
   assert.ok(complaint.includes(`面板端口 ${panelPort} 已被占用`) && complaint.includes("--port"), complaint);
   const started = await rpc("start_server", { settings });
-  assert.equal(started.running, true);
+  assert.equal(started.state, "running");
+  assert.deepEqual([started.problem, started.waiting, started.restartPlanned], [null, [], false]);
+  assert.equal(started.host.kind, "panel");
   assert.match(started.bambooVersion, /^\d+\.\d+\.\d+/);
   await rejected("create_backup", { world: settings.levelName });
   assert.deepEqual(await rpc("list_backups"), []);
   const waitForSample = async (matches) => {
     for (let i = 0; i < 100; ++i) {
       const sample = (await rpc("recent_metrics")).at(-1);
-      // 开服头 20 秒还不判断卡不卡，但字段一直在。 / Null until the server has settled.
-      if (sample) assert.ok("lag" in sample && !sample.lag?.now);
       if (sample && matches(sample.tick)) return sample.tick;
       await new Promise(resolve => setTimeout(resolve, 150));
     }
@@ -170,10 +184,12 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.ok(islands.total > 0 && islands.inFlight <= islands.total && islands.behind <= islands.total);
   assert.equal(islands.occupied, 0);
   assert.equal(typeof islands.hybrid, "boolean");
-  await rpc("send_command", { command: "tick freeze" });
+  await rpc("run_command", { line: "tick freeze" });
   const frozen = await waitForSample(t => t?.phase === "frozen");
   assert.equal(frozen.window, null);
-  await rpc("send_command", { command: "tick unfreeze" });
+  await rpc("run_command", { line: "tick unfreeze" });
+  // 开服头 20 秒还不判断卡不卡。 / Null until the server has settled.
+  assert.ok(!(await rpc("lag_report"))?.now);
   // A restart must finish even when the page that asked for it is gone.
   const before = await rpc("get_snapshot");
   assert.equal(before.lanAddress, null);
@@ -186,11 +202,11 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   setTimeout(() => page.abort(), 5);
   await restart.then(response => response.body?.cancel(), () => {});
   let after = before;
-  for (let i = 0; i < 100 && !(after.running && after.startedAtMs > before.startedAtMs); i++) {
+  for (let i = 0; i < 100 && !(after.state === "running" && after.startedAtMs > before.startedAtMs); i++) {
     await new Promise(resolve => setTimeout(resolve, 100));
     after = await rpc("get_snapshot");
   }
-  assert.ok(after.running && after.startedAtMs > before.startedAtMs, "the server did not come back");
+  assert.ok(after.state === "running" && after.startedAtMs > before.startedAtMs, "the server did not come back");
   // The gameplay keys share server.properties. Saving them leaves every other line alone.
   const lines = async () => (await readFile(join(dir, "server.properties"), "utf8")).split("\n");
   const logged = async (pattern) => {
@@ -204,27 +220,30 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const linesBefore = await lines();
   assert.ok(linesBefore.includes("rcon.password=hunter2") && linesBefore.includes("my-own-key=kept"));
   const play = { ...settings, difficulty: "hard", whiteList: true };
-  assert.equal((await rpc("save_settings", { settings: play, expected: settings })).saved, true);
+  const edited = await rpc("save_settings", { settings: play, expected: settings });
+  assert.equal(edited.saved, true);
+  assert.deepEqual(edited.waiting.sort(), ["difficulty", "whiteList"]);
+  assert.deepEqual((await rpc("get_snapshot")).waiting.sort(), edited.waiting);
   const linesAfter = await lines();
   assert.equal(linesAfter.length, linesBefore.length);
   assert.deepEqual(linesAfter.filter((line, i) => line !== linesBefore[i]), ["difficulty=hard", "white-list=true"]);
   // The saved world is easy. The file wins on the next start.
-  await rpc("send_command", { command: "difficulty" });
+  await rpc("run_command", { line: "difficulty" });
   await logged(/The difficulty is Easy/);
-  await rpc("restart_server", { settings: play });
-  await rpc("send_command", { command: "difficulty" });
+  assert.deepEqual((await rpc("restart_server", { settings: play })).waiting, []);
+  await rpc("run_command", { line: "difficulty" });
   await logged(/The difficulty is Hard/);
   // Commands rewrite these two keys behind the page. Its older copy must still restart the server
   // and must not undo them.
-  await rpc("send_command", { command: "whitelist off" });
-  await rpc("send_command", { command: "setidletimeout 7" });
+  await rpc("run_command", { line: "whitelist off" });
+  await rpc("run_command", { line: "setidletimeout 7" });
   let current;
   for (let i = 0; i < 100 && (current?.whiteList !== false || current.playerIdleTimeout !== 7); ++i) {
     await new Promise(resolve => setTimeout(resolve, 100));
     current = await rpc("current_settings");
   }
   assert.deepEqual(current, { ...play, whiteList: false, playerIdleTimeout: 7 });
-  assert.equal((await rpc("restart_server", { settings: play })).running, true);
+  assert.equal((await rpc("restart_server", { settings: play })).state, "running");
   assert.deepEqual(await rpc("current_settings"), current);
   // A directory change on disk only applies after a full stop, not to the running generation.
   const custom = join(dir, "custom plugins");
@@ -235,7 +254,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal(active.directory, plugins);
   assert.deepEqual(active.plugins.map(p => p.id), ["panel_probe"]);
   assert.deepEqual(active.plugins[0].dependencies, dependencies);
-  await rpc("send_command", { command: "list" });
+  await rpc("run_command", { line: "list" });
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   let messages = "";
   while (
@@ -247,21 +266,32 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     assert.ok(!done);
     messages += value;
   }
-  assert.equal((await rpc("stop_server")).running, false);
-  assert.equal((await rpc("get_snapshot")).running, false);
+  // Nobody is online, so a restart that waits for an empty server happens at once.
+  const planned = await rpc("get_snapshot");
+  await rpc("restart_server", { settings: play, whenEmpty: true });
+  for (let i = 0; i < 100; i++) {
+    const now = await rpc("get_snapshot");
+    if (now.state === "running" && now.startedAtMs > planned.startedAtMs) break;
+    assert.ok(i < 99, "the planned restart did not happen");
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal((await rpc("get_snapshot")).restartPlanned, false);
+  assert.equal((await rpc("stop_server", {})).state, "stopped");
+  assert.equal((await rpc("get_snapshot")).state, "stopped");
   await waitForSample(t => t === null);
   const original = await readFile(join(dir, "world", "level.dat"));
-  assert.match(await rejected("create_backup", { world: "stale" }), /世界名称已有更新/);
+  assert.match((await finished("create_backup", { world: "stale" })).error.zh, /世界名称已有更新/);
   assert.deepEqual(await rpc("list_backups"), []);
-  const backup = await rpc("create_backup", { world: settings.levelName });
+  assert.deepEqual(await finished("create_backup", { world: settings.levelName }), { ok: true, error: null });
+  const [backup] = await rpc("list_backups");
   assert.equal(backup.world, "world");
   assert.match(backup.name, /^bamboo-[0-9]+-[\da-f-]+\.zip$/i);
   assert.equal(backup.size, (await stat(join(dir, "backups", backup.name))).size);
   assert.ok(backup.size > 0);
-  assert.deepEqual(await rpc("list_backups"), [backup]);
-  const check = await rpc("verify_backup", { name: backup.name });
-  assert.ok(check.files > 0 && check.uncompressedBytes >= original.length);
-  await rejected("verify_backup", { name: "../backups/" + backup.name });
+  const [recorded] = (await rpc("timeline", { before: null, limit: 5, kinds: ["backup"] })).events;
+  assert.deepEqual([recorded.ok, recorded.name, recorded.bytes], [true, backup.name, backup.size]);
+  assert.deepEqual(await finished("verify_backup", { name: backup.name }), { ok: true, error: null });
+  assert.equal((await finished("verify_backup", { name: "../backups/" + backup.name })).ok, false);
   // A corrupt CRC on level.dat is invisible to the lightweight list call.
   const path = join(dir, "backups", backup.name);
   const damaged = await readFile(path);
@@ -270,7 +300,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   damaged[central + 16] ^= 1;
   await writeFile(path, damaged);
   assert.deepEqual(await rpc("list_backups"), [backup]);
-  assert.match(await rejected("verify_backup", { name: backup.name }), /level\.dat/);
+  assert.match((await finished("verify_backup", { name: backup.name })).error.zh, /level\.dat/);
   assert.deepEqual(await readFile(join(dir, "world", "level.dat")), original);
   assert.equal((await fetch(url + "backups/" + backup.name)).status, 404);
   const stopped = await rpc("list_plugins");
@@ -280,10 +310,10 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   // actual world data, not just a zero exit status or an existing level.dat.
   const storage = join(dir, "world", "data", "bamboo", "command_storage.dat");
   const marker = "saved_on_host_exit";
-  assert.equal((await rpc("start_server", { settings: await rpc("load_settings") })).running, true);
+  assert.equal((await rpc("start_server", { settings: await rpc("load_settings") })).state, "running");
   await waitForSample(t => t?.phase === "running" && t.window);
-  await rpc("send_command", { command: `data modify storage bamboo:shutdown test set value "${marker}"` });
-  await rpc("send_command", { command: "data get storage bamboo:shutdown test" });
+  await rpc("run_command", { line: `data modify storage bamboo:shutdown test set value "${marker}"` });
+  await rpc("run_command", { line: "data get storage bamboo:shutdown test" });
   let seen = false;
   for (let i = 0; i < 100 && !seen; i++) {
     const entries = await rpc("recent_logs");
@@ -292,7 +322,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   }
   assert.ok(seen, "the world did not confirm the storage change");
   // Windows kills the process directly, so exercise explicit stop there.
-  if (process.platform === "win32") await rpc("stop_server");
+  if (process.platform === "win32") await rpc("stop_server", {});
   child.kill("SIGTERM");
   const [code, signal] = await exit;
   // Node terminates Windows processes directly. Unix runs the panel's SIGTERM handler.
@@ -302,13 +332,14 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
 });
 
 test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async (t) => {
-  const { dir, rpc, rejected } = await startPanel(t, []);
+  const { dir, rpc, rejected, finished } = await startPanel(t, []);
   const settings = await rpc("load_settings");
-  const command = async (line) => rpc("send_command", { command: line });
+  const command = async (line) => rpc("run_command", { line: line });
   await rpc("start_server", { settings });
   await command("data modify storage bamboo:restore marker set value 1");
-  await rpc("stop_server");
-  const backup = await rpc("create_backup", { world: "world" });
+  await rpc("stop_server", {});
+  assert.equal((await finished("create_backup", { world: "world" })).ok, true);
+  const [backup] = await rpc("list_backups");
   const storage = join("data", "bamboo", "command_storage.dat");
   const old = await readFile(join(dir, "world", storage));
 
@@ -316,30 +347,36 @@ test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async
   await command('data modify storage bamboo:restore marker set value "played on"');
   const restore = { name: backup.name, world: "world" };
   assert.match(await rejected("restore_backup", restore), /先停止服务器/);
-  await rpc("stop_server");
+  await rpc("stop_server", {});
   const played = await readFile(join(dir, "world", storage));
   assert.notDeepEqual(played, old);
 
   // Refused restores leave the world and its folder alone.
   const before = (await readdir(dir)).sort();
-  assert.match(await rejected("restore_backup", { ...restore, world: "stale" }), /世界/);
-  await rejected("restore_backup", { ...restore, name: "../backups/" + backup.name });
+  const fails = async (args) => {
+    const done = await finished("restore_backup", args);
+    assert.equal(done.ok, false);
+    return done.error.zh;
+  };
+  assert.match(await fails({ ...restore, world: "stale" }), /世界/);
+  await fails({ ...restore, name: "../backups/" + backup.name });
   const path = join(dir, "backups", backup.name);
   const healthy = await readFile(path);
   await writeFile(path, healthy.subarray(0, healthy.length - 100));
-  await rejected("restore_backup", restore);
+  await fails(restore);
   await writeFile(path, healthy);
   assert.deepEqual((await readdir(dir)).sort(), before);
   assert.deepEqual(await readFile(join(dir, "world", storage)), played);
 
-  const done = await rpc("restore_backup", restore);
-  assert.equal(done.world, "world");
-  assert.equal(done.source, "world");
-  assert.match(done.kept, /^world-before-restore-\d{8}-\d{6}$/);
+  assert.equal((await finished("restore_backup", restore)).ok, true);
+  const [done] = (await rpc("timeline", { before: null, limit: 5, kinds: ["restored"] })).events;
+  assert.equal(done.name, backup.name);
+  assert.deepEqual(done.by, { kind: "panel" });
+  assert.match(done.keptAs, /^world-before-restore-\d{8}-\d{6}$/);
   assert.deepEqual(await readFile(join(dir, "world", storage)), old);
-  assert.deepEqual(await readFile(join(dir, done.kept, storage)), played);
-  assert.deepEqual((await readdir(dir)).sort(), [...before, done.kept].sort());
-  assert.equal((await rpc("start_server", { settings })).running, true);
+  assert.deepEqual(await readFile(join(dir, done.keptAs, storage)), played);
+  assert.deepEqual((await readdir(dir)).sort(), [...before, done.keptAs].sort());
+  assert.equal((await rpc("start_server", { settings })).state, "running");
 
   // Another program on the same world: the start fails with the reason instead of reporting a
   // server that stops right away.
@@ -354,10 +391,10 @@ test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async
   const reason = await other.rejected("start_server", { settings: await other.rpc("load_settings") });
   assert.match(reason, /打不开世界.*另一个程序正开着这个世界/);
   const snapshot = await other.rpc("get_snapshot");
-  assert.deepEqual([snapshot.running, snapshot.problem], [false, null]);
+  assert.deepEqual([snapshot.state, snapshot.problem], ["stopped", null]);
   other.child.kill("SIGKILL");
   await other.exit;
-  assert.equal((await rpc("stop_server")).problem, null);
+  assert.equal((await rpc("stop_server", {})).problem, null);
 });
 
 test("admin lists and damaged settings can be handled from the page", { timeout: 90000 }, async (t) => {
@@ -401,12 +438,12 @@ test("admin lists and damaged settings can be handled from the page", { timeout:
   await settled("ops.json", list => list[0]?.uuid === op.id);
   await settled("banned-players.json", list => list[0]?.name === name && list[0].reason === "拆家\n@e");
   await settled("banned-ips.json", list => list.length === 0);
-  await rpc("send_command", { command: "whitelist on" });
+  await rpc("run_command", { line: "whitelist on" });
   const after = await rpc("rosters", { change: { list: "operators", add: false, id: op.id } });
   assert.deepEqual([after.operators, after.whitelistOn], [[], true]);
   await settled("ops.json", list => list.length === 0);
   await rejected("reset_settings");
-  await rpc("stop_server");
+  await rpc("stop_server", {});
   assert.deepEqual((await rpc("rosters", {})).bans, banned.bans);
 
   // A damaged file is kept under another name; the healthy one keeps its settings.

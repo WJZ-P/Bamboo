@@ -10,11 +10,17 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::host::{AppHandle, emit};
+use mc_bamboo_server::LagReport;
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::{
+    backend::Backend,
+    host::{AppHandle, emit},
+};
+
 const METRICS_EVENT: &str = "bamboo://metrics";
+const LAG_EVENT: &str = "bamboo://lag";
 /// 采样间隔，和任务管理器默认的更新速度一样。
 const INTERVAL: Duration = Duration::from_secs(1);
 /// 界面的曲线显示最近 60 秒，打开界面时用这些补齐。
@@ -35,22 +41,15 @@ pub struct MetricsSample {
     cpu_count: usize,
     /// 运行中的主控刻采样。没有开服或世界尚未完成首刻时为空。
     tick: Option<mc_bamboo_server::TickMetrics>,
-    /// 现在卡不卡、为什么；历史里只有最新的一条带着。
-    lag: Option<Arc<mc_bamboo_server::LagReport>>,
-}
-
-impl MetricsSample {
-    /// 补上正在运行的服务端的情况。
-    pub fn read_server(&mut self, server: &mc_bamboo_server::ServerHandle) {
-        self.tick = server.tick_metrics();
-        self.lag = server.lag_report();
-    }
 }
 
 /// 采样线程和命令共用的最近采样。
 #[derive(Default)]
 pub struct MetricsHub {
     recent: Mutex<VecDeque<MetricsSample>>,
+    /// 现在卡不卡、为什么。没开服或者刚开服时是空的。
+    /// Whether the server lags and why; empty while stopped or just started.
+    lag: Mutex<Option<Arc<LagReport>>>,
 }
 
 impl MetricsHub {
@@ -59,10 +58,25 @@ impl MetricsHub {
         if recent.len() == RECENT_CAPACITY {
             recent.pop_front();
         }
-        if let Some(previous) = recent.back_mut() {
-            previous.lag = None;
-        }
         recent.push_back(sample);
+    }
+
+    /// 换上新的卡顿报告，返回是不是真的变了。服务端只在有变化时才换一份新的。
+    /// Take the latest lag report and say whether it changed; the server only makes a new one
+    /// when something did.
+    fn replace_lag(&self, report: Option<Arc<LagReport>>) -> bool {
+        let mut lag = self.lag.lock().expect("卡顿报告的锁不应该中毒");
+        let same = match (&*lag, &report) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        *lag = report;
+        !same
+    }
+
+    pub fn lag(&self) -> Option<Arc<LagReport>> {
+        self.lag.lock().expect("卡顿报告的锁不应该中毒").clone()
     }
 
     /// 最近的采样，从旧到新。
@@ -136,7 +150,6 @@ impl Sampler {
             system_memory_total: self.system.total_memory(),
             cpu_count,
             tick: None,
-            lag: None,
         }
     }
 }
@@ -150,12 +163,8 @@ fn cpu_share(cpu_ms: u64, wall: Duration, cpus: usize) -> f32 {
 }
 
 /// 启动采样线程。读不了系统信息时只记一条警告，界面上的面板保持空白。
-pub fn spawn_sampler(
-    app: AppHandle,
-    hub: &Arc<MetricsHub>,
-    read_server: impl Fn(&mut MetricsSample) + Send + 'static,
-) {
-    let hub = Arc::clone(hub);
+pub fn spawn_sampler(app: AppHandle, backend: &Arc<Backend>) {
+    let backend = Arc::clone(backend);
     let mut sampler = match Sampler::new() {
         Ok(sampler) => sampler,
         Err(error) => {
@@ -170,10 +179,17 @@ pub fn spawn_sampler(
             loop {
                 thread::sleep(INTERVAL);
                 let mut sample = sampler.sample();
-                read_server(&mut sample);
-                hub.push(sample.clone());
+                let server = backend
+                    .server
+                    .observe(|server| (server.tick_metrics(), server.lag_report()));
+                let (tick, lag) = server.unwrap_or_default();
+                sample.tick = tick;
+                backend.metrics.push(sample.clone());
                 // 这里出错也不写日志：每秒一次，界面关着时会刷满日志。
                 let _ = emit(&app, METRICS_EVENT, sample);
+                if backend.metrics.replace_lag(lag.clone()) {
+                    let _ = emit(&app, LAG_EVENT, lag);
+                }
             }
         });
     if let Err(error) = spawned {
@@ -233,15 +249,23 @@ mod tests {
                 system_memory_total: 0,
                 cpu_count: 1,
                 tick: None,
-                lag: Some(Arc::default()),
             });
         }
         let recent = hub.recent();
         assert_eq!(recent.len(), RECENT_CAPACITY);
         assert_eq!(recent[0].timestamp_ms, 5);
-        let with_lag = recent.iter().filter(|sample| sample.lag.is_some());
-        assert_eq!(with_lag.count(), 1, "卡顿报告只跟着最新的一条");
-        assert!(recent[RECENT_CAPACITY - 1].lag.is_some());
         assert_eq!(recent.last().map(|sample| sample.timestamp_ms), Some(64));
+    }
+
+    #[test]
+    fn the_lag_report_only_counts_as_new_when_the_server_made_another() {
+        let hub = MetricsHub::default();
+        assert!(!hub.replace_lag(None));
+        let report = Arc::<LagReport>::default();
+        assert!(hub.replace_lag(Some(Arc::clone(&report))));
+        assert!(!hub.replace_lag(Some(report)));
+        assert!(hub.replace_lag(Some(Arc::default())));
+        assert!(hub.lag().is_some());
+        assert!(hub.replace_lag(None));
     }
 }

@@ -1,10 +1,20 @@
 //! Headless control panel. Only the static UI is public. Keep game data outside the UI bundle.
 mod api;
+mod backend;
 mod controller;
+#[path = "panel/download.rs"]
+mod download;
+mod jobs;
+mod live;
 mod log_bridge;
 mod metrics;
 mod plugins;
 mod settings;
+mod text;
+#[path = "panel/tiles.rs"]
+mod tiles;
+#[path = "panel/upload.rs"]
+mod upload;
 
 use axum::{
     Json, Router,
@@ -13,7 +23,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use flate2::{Compression, write::GzEncoder};
 use include_dir::{Dir, include_dir};
@@ -28,16 +38,29 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, broadcast, watch};
 
-use api::{Access, Request};
-use controller::ServerController;
+use api::{Access, Context, Request};
+use backend::Backend;
 use log_bridge::LogHub;
-use metrics::MetricsHub;
+use text::{Answer, Text, text};
 
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
 
 mod host {
     use super::*;
+    use controller::{HostInfo, OS};
+    use mc_bamboo_server::timeline::Who;
     pub use tokio::spawn;
+
+    /// 从这里做的事，大事记里记在网页面板名下。 / Who the timeline names for what is done here.
+    pub const WHO: Who = Who::Panel;
+
+    pub const INFO: HostInfo = HostInfo {
+        kind: "panel",
+        os: OS,
+        open_folders: false,
+        pick_files: false,
+    };
+
     #[derive(Clone)]
     pub struct AppHandle {
         pub root: PathBuf,
@@ -69,9 +92,7 @@ mod host {
 
 struct Panel {
     host: host::AppHandle,
-    server: ServerController,
-    logs: Arc<LogHub>,
-    metrics: Arc<MetricsHub>,
+    backend: Arc<Backend>,
     token: String,
     // Keep state-changing calls ordered across tabs, including during a graceful shutdown.
     action: Mutex<()>,
@@ -186,18 +207,30 @@ async fn assets(req: HttpRequest) -> Response {
 }
 
 impl Panel {
+    fn context(&self) -> Context<'_> {
+        Context {
+            host: &self.host,
+            backend: &self.backend,
+        }
+    }
+
     /// A lagging tab gets one bounded replacement snapshot on its own stream.
     /// Other tabs continue to see only the normal live frames.
-    async fn catch_up(&self) -> Result<Bytes, serde_json::Error> {
+    fn catch_up(&self) -> Result<Bytes, serde_json::Error> {
         let mut frames = Vec::new();
         serde_json::to_writer(
             &mut frames,
-            &("bamboo://state", self.server.snapshot().await),
+            &("bamboo://state", self.backend.server.snapshot()),
         )?;
         frames.push(b'\n');
-        serde_json::to_writer(&mut frames, &("bamboo://log", self.logs.recent()))?;
+        serde_json::to_writer(&mut frames, &("bamboo://log", self.backend.logs.recent()))?;
         frames.push(b'\n');
-        serde_json::to_writer(&mut frames, &("bamboo://catchup", self.metrics.recent()))?;
+        serde_json::to_writer(&mut frames, &("bamboo://lag", self.backend.metrics.lag()))?;
+        frames.push(b'\n');
+        serde_json::to_writer(
+            &mut frames,
+            &("bamboo://catchup", self.backend.metrics.recent()),
+        )?;
         frames.push(b'\n');
         Ok(frames.into())
     }
@@ -227,7 +260,7 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
                 Err(broadcast::error::RecvError::Closed) => return None,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     events = events.resubscribe();
-                    panel.catch_up().await
+                    panel.catch_up()
                 }
             };
             Some((data, (panel, events, closing)))
@@ -240,36 +273,35 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
         .into_response()
 }
 
-async fn run(panel: Arc<Panel>, request: Request) -> Result<Value, String> {
+async fn run(panel: Arc<Panel>, request: Request) -> Answer<Value> {
     let turn = match request.access() {
-        Access::Read => None,
-        Access::Change => Some(panel.action.lock().await),
-        Access::Long => Some(
-            panel
-                .action
-                .try_lock()
-                .map_err(|_| "面板正在处理其他操作，请稍后重试。")?,
-        ),
+        Access::Free => None,
+        Access::InTurn => Some(panel.action.lock().await),
+        Access::Long => Some(panel.action.try_lock().map_err(|_| {
+            text!(
+                "面板正在处理其他操作，请稍后重试。",
+                "The panel is busy with something else. Try again in a moment."
+            )
+        })?),
     };
     if turn.is_some() && *panel.closing.borrow() {
-        return Err("面板正在退出".into());
+        return Err(text!("面板正在退出", "The panel is closing"));
     }
-    let context = api::Context {
-        host: &panel.host,
-        server: &panel.server,
-        logs: &panel.logs,
-        metrics: &panel.metrics,
-    };
-    api::run(context, request).await
+    api::run(panel.context(), request).await
 }
 
 async fn rpc(State(panel): State<Arc<Panel>>, Json(request): Json<Request>) -> Response {
     // A tab closing in the middle of a stop must not interrupt world saving.
     match tokio::spawn(run(panel, request)).await {
         Ok(Ok(data)) => Json(data).into_response(),
-        Ok(Err(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Ok(Err(error)) => refused(error),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// 没做成的请求：400，正文是中英各一份的原因。 / A failed request: 400 with the reason.
+fn refused(error: Text) -> Response {
+    (StatusCode::BAD_REQUEST, Json(error)).into_response()
 }
 
 async fn shutdown(panel: Arc<Panel>) {
@@ -284,7 +316,7 @@ async fn shutdown(panel: Arc<Panel>) {
     panel.closing.send_replace(true);
     let _ = panel.host.events.send(Bytes::new());
     let _guard = panel.action.lock().await;
-    panel.server.shutdown().await;
+    panel.backend.server.shutdown().await;
 }
 
 /// `main` 返回的错误用 `Debug` 打印，字符串会带引号和转义；这里照原文打。
@@ -359,15 +391,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         root,
         events: broadcast::channel(64).0,
     };
-    let metrics = Arc::new(MetricsHub::default());
-    log_bridge::spawn_forwarder(host.clone(), &logs);
-    let server = ServerController::default();
-    metrics::spawn_sampler(host.clone(), &metrics, server.server_reader());
+    let backend = Arc::new(Backend::new(logs));
+    backend::spawn_background(&host, &backend);
     let panel = Arc::new(Panel {
         host,
-        server,
-        logs,
-        metrics,
+        backend,
         token,
         action: Mutex::new(()),
         closing: watch::channel(false).0,
@@ -375,8 +403,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if start {
         // 网页还没开，提示里的「到设置页改」要先去掉 --start 才做得到。
         let started = match settings::load(&panel.host) {
-            Ok(config) => panel.server.start(&panel.host, &config).await.map(|_| ()),
-            Err(error) => Err(error),
+            Ok(config) => {
+                let server = &panel.backend.server;
+                server.start(panel.context(), &config).await.map(drop)
+            }
+            Err(error) => Err(error.into()),
         };
         started.map_err(|error| {
             Plain(format!(
@@ -387,9 +418,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/api", post(rpc))
         .route("/events", post(events))
+        .route("/map", post(tiles::tile))
         .layer(DefaultBodyLimit::max(256 * 1024))
+        .route(
+            "/upload",
+            post(upload::plugin).layer(DefaultBodyLimit::max(upload::MAX_BYTES)),
+        )
         .route_layer(middleware::from_fn_with_state(panel.clone(), guard_api));
-    let app = api.fallback(assets).with_state(panel.clone());
+    // 下载是浏览器自己去取的，带不上令牌，靠地址里只能用一次的凭据。
+    // Browsers fetch downloads on their own, without the token; a one-time ticket in the address
+    // stands in for it.
+    let app = api
+        .route("/download/{ticket}", get(download::backup))
+        .fallback(assets)
+        .with_state(panel.clone());
     println!("Bamboo panel http://{}/", listener.local_addr()?);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown(panel))
@@ -410,9 +452,7 @@ mod tests {
                 root: env::temp_dir(),
                 events: broadcast::channel(2).0,
             },
-            server: ServerController::default(),
-            logs: Arc::new(LogHub::default()),
-            metrics: Arc::new(MetricsHub::default()),
+            backend: Arc::default(),
             token: String::new(),
             action: Mutex::new(()),
             closing: watch::channel(false).0,
@@ -449,9 +489,15 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(frames[0][0], "bamboo://state");
-        assert_eq!(frames[0][1]["running"], false);
-        assert_eq!(frames[1], json!(["bamboo://log", []]));
-        assert_eq!(frames[2], json!(["bamboo://catchup", []]));
+        assert_eq!(frames[0][1]["state"], "stopped");
+        assert_eq!(
+            frames[1..],
+            [
+                json!(["bamboo://log", []]),
+                json!(["bamboo://lag", null]),
+                json!(["bamboo://catchup", []]),
+            ]
+        );
         host::emit(&panel.host, "new", 42).unwrap();
         for stream in [&mut slow, &mut fast] {
             let data = stream.next().await.unwrap().unwrap();

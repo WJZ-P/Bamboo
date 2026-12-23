@@ -492,6 +492,20 @@ impl ServerSettings {
     ///
     /// 边界和 `ServerConfig::normalized`、`bamboo.toml` 的读法一致：那边会把越界的值悄悄
     /// 改掉，与其让用户以为自己填的值生效了，不如在保存和启动时就说清楚。
+    /// 两份设置里不一样的项，用界面上的名字。 / The items that differ, by their names in the UI.
+    pub fn differing(&self, other: &Self) -> Vec<String> {
+        let fields = |settings: &Self| match serde_json::to_value(settings) {
+            Ok(serde_json::Value::Object(fields)) => fields,
+            _ => serde_json::Map::new(),
+        };
+        let other = fields(other);
+        fields(self)
+            .into_iter()
+            .filter(|(name, value)| other.get(name) != Some(value))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.host.trim().is_empty() {
             return Err("监听地址不能为空".to_owned());

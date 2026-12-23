@@ -161,7 +161,7 @@ export interface MetricsSample {
   cpuCount: number;
   tick: TickMetrics | null;
   /** 只有最新的一条带着；开服约半分钟后才有。 */
-  lag: LagReport | null;
+  lag?: LagReport | null;
 }
 
 /** 时间花在哪类活上，和 Rust 侧 `LagCost` 一一对应。 */

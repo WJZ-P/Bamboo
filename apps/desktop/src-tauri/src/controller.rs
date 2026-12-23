@@ -1,133 +1,199 @@
-//! 在桌面应用进程里启动和停止服务端，并把状态变化推送给界面。
+//! 在这个进程里启动和停止服务端，并把状态变化推给界面。
+//! Starts and stops the server inside this process and tells the UI about every change.
 
 use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        Arc, Weak,
+        Arc, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::host::{AppHandle, emit};
 use mc_bamboo_server::{
-    GAME_VERSION, PROTOCOL_VERSION, PlayerInfo, RosterChange, Server, ServerEvent, ServerHandle,
-    dev_restart::Stopped,
+    GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle, dev_restart::Stopped,
 };
 use serde::Serialize;
-use tokio::task::{self, JoinHandle};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, broadcast::error::RecvError, oneshot},
+    sync::{Mutex, OwnedMutexGuard, broadcast::error::RecvError, oneshot},
+    task::{self, JoinHandle, JoinSet},
 };
 use tracing::{info, warn};
 
-use crate::{metrics::MetricsSample, plugins::PluginsView, settings::ServerSettings};
+use crate::{
+    api::{self, Context},
+    backend::Backend,
+    host::{self, AppHandle, emit},
+    live,
+    settings::{self, ServerSettings},
+    text::{Answer, Text, text},
+};
 
-/// 服务端状态变化时发给界面的事件名。
+/// 服务端状态变化时发给界面的事件名。 / Sent to the UI whenever the server's state changes.
 const STATE_EVENT: &str = "bamboo://state";
-/// 在线玩家变化时发给界面的事件名。
-const PLAYERS_EVENT: &str = "bamboo://players";
 
 /// 启动时最多等世界打开这么久，过了就先显示运行中。
 /// The longest a start waits for the world to open before it shows as running.
-const WORLD_OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+const WORLD_OPEN_WAIT: Duration = Duration::from_secs(30);
 
-/// 改名单最多等世界线程这么久：正版服查一个没见过的名字要联网。
-/// How long a list change waits for the world thread; looking up a new name goes online.
-const ROSTER_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
-
+/// 正在运行的服务端。 / The running server.
 struct RunningServer {
-    address: SocketAddr,
     /// 启动时选定的目录，整个运行期间（包括开发重启）保持不变。
+    /// Chosen at the start and kept for the whole run, dev restarts included.
     plugins_directory: PathBuf,
-    started_at_ms: u64,
-    max_players: u32,
-    /// 和 started_at_ms 一起在 running 锁内更新。 / Replaced with the timestamp under one lock.
+    /// 这次运行用的设置，和文件里现在的一比就知道哪些要等重启。
+    /// What this run uses; comparing it with the files tells what waits for a restart.
+    settings: ServerSettings,
+    /// 开发重启换一代时一起换。 / Replaced when a dev restart starts a new generation.
     handle: ServerHandle,
     stop: oneshot::Sender<()>,
-    server_task: JoinHandle<()>,
+    server_task: JoinHandle<Option<ProblemKind>>,
 }
 
 /// 真正还在运行的服务端。世界线程崩溃时服务端会自己结束，这时还没有人调用 `stop`，
 /// 那一项还留在 `running` 里，但已经不算运行了。
+///
+/// The server that really runs. When its world thread crashes it ends on its own; its entry may
+/// still be there for a moment but no longer counts.
 fn alive(running: &Option<RunningServer>) -> Option<&RunningServer> {
     running
         .as_ref()
         .filter(|server| !server.server_task.is_finished())
 }
 
-/// 界面显示用的玩家信息。
-#[derive(Debug, Clone, Serialize)]
+/// 服务器在哪一步。 / Where the server is in its life.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PlayerView {
-    name: String,
-    uuid: String,
+pub enum State {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    /// 在存盘。 / Saving.
+    Stopping,
 }
 
-impl From<PlayerInfo> for PlayerView {
-    fn from(player: PlayerInfo) -> Self {
-        Self {
-            name: player.name,
-            uuid: player.uuid,
-        }
-    }
-}
-
-/// 某一时刻的服务端状态。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerSnapshot {
-    running: bool,
-    address: Option<String>,
-    /// 监听所有网卡时，这台机器的局域网地址（带端口）。 / LAN address when bound to every interface.
-    lan_address: Option<String>,
-    started_at_ms: Option<u64>,
-    max_players: Option<u32>,
-    players: Vec<PlayerView>,
-    /// 上一次停下得不正常：没存完，或者出错自己停了。下次启动时清掉。
-    /// The last run ended badly; cleared by the next start.
-    problem: Option<Problem>,
-    /// Bamboo 自己的版本，和 `--version` 打印的一样。
-    bamboo_version: &'static str,
-    game_version: &'static str,
-    protocol_version: i32,
-}
-
-/// 服务器停下得不正常。 / The server did not stop cleanly.
+/// 上一次停得不正常。下次启动时清掉。 / The last run ended badly; cleared by the next start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Problem {
+pub struct Problem {
+    kind: ProblemKind,
+    at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProblemKind {
     /// 停下了，但有东西没存进盘里。 / Stopped with something not saved.
     Unsaved,
     /// 出错自己停了。 / Stopped because of a failure.
     Failed,
 }
 
-/// 上一次停得正不正常，运行的任务写，快照读。
-/// How the last run ended: written by the server task, read by snapshots.
-type LastProblem = Arc<std::sync::Mutex<Option<Problem>>>;
-
-fn problem_of(last: &LastProblem) -> Option<Problem> {
-    *last
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// 这个界面所在的宿主能做什么。 / What the host of this UI can do.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInfo {
+    /// `app` 是桌面窗口，`panel` 是网页面板。 / `app` is the desktop window, `panel` the web one.
+    pub kind: &'static str,
+    pub os: &'static str,
+    /// 能用系统的文件管理器打开目录。 / Can show folders in the system file manager.
+    pub open_folders: bool,
+    /// 能弹系统的选文件窗口。 / Can show the system file picker.
+    pub pick_files: bool,
 }
 
-fn set_problem(last: &LastProblem, problem: Option<Problem>) {
-    *last
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
+/// 编译这个程序的系统，用界面认的名字。 / The system this was built for, as the UI names it.
+pub const OS: &str = if cfg!(windows) {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
+
+/// 界面看到的状态。只有一份，改完当场推出去，所以推送的先后就是改动的先后。
+/// What the UI sees. There is one copy and every change is sent before the lock is released, so
+/// events arrive in the order things happened.
+#[derive(Debug, Clone, Default)]
+struct Status {
+    state: State,
+    address: Option<SocketAddr>,
+    started_at_ms: Option<u64>,
+    max_players: Option<u32>,
+    problem: Option<Problem>,
+    waiting: Vec<String>,
+    restart_planned: bool,
+}
+
+impl Status {
+    fn stopped(problem: Option<Problem>) -> Self {
+        Self {
+            problem,
+            ..Self::default()
+        }
+    }
+
+    fn snapshot(&self) -> ServerSnapshot {
+        ServerSnapshot {
+            state: self.state,
+            address: self.address.map(|address| address.to_string()),
+            lan_address: self.address.and_then(lan_address),
+            started_at_ms: self.started_at_ms,
+            max_players: self.max_players,
+            problem: self.problem,
+            waiting: self.waiting.clone(),
+            restart_planned: self.restart_planned,
+            host: host::INFO,
+            bamboo_version: env!("CARGO_PKG_VERSION"),
+            game_version: GAME_VERSION,
+            protocol_version: PROTOCOL_VERSION,
+        }
+    }
+}
+
+/// 某一时刻的服务端状态，界面上的 `ServerSnapshot` 和它一一对应。
+/// The server at one moment; matches `ServerSnapshot` in the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSnapshot {
+    state: State,
+    address: Option<String>,
+    /// 监听所有网卡时，这台机器的局域网地址（带端口）。 / LAN address when bound to every interface.
+    lan_address: Option<String>,
+    started_at_ms: Option<u64>,
+    max_players: Option<u32>,
+    problem: Option<Problem>,
+    /// 改过、要重启才用得上的设置项。 / Settings saved but not in use until a restart.
+    waiting: Vec<String>,
+    /// 已经安排「没人时重启」。 / A restart is set for when nobody is online.
+    restart_planned: bool,
+    host: HostInfo,
+    /// Bamboo 自己的版本，和 `--version` 打印的一样。
+    bamboo_version: &'static str,
+    game_version: &'static str,
+    protocol_version: i32,
+}
+
+/// 重启是现在就做，还是等没人在线。 / Restart now, or once nobody is online.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartWhen {
+    Now,
+    Empty,
 }
 
 /// 持有运行中的服务端。同一时间最多只有一个。
-/// `force_handle` 在第一次优雅停止期间留着句柄，让第二次按停止能强制退出。
+/// `force_handle` 在优雅停止期间留着句柄，让强制退出用。
+///
+/// Holds the running server, one at most. `force_handle` keeps its handle during a graceful stop
+/// so that it can still be forced to quit.
 #[derive(Default)]
 pub struct ServerController {
-    running: Arc<Mutex<Option<RunningServer>>>,
+    running: Mutex<Option<RunningServer>>,
+    status: std::sync::Mutex<Status>,
     force_handle: Mutex<Option<ServerHandle>>,
-    problem: LastProblem,
     exiting: AtomicBool,
     // Held until an explicit stop has finished saving, even though the
     // running slot is already empty during the save.
@@ -137,36 +203,54 @@ pub struct ServerController {
 }
 
 impl ServerController {
-    /// Sample the active generation without keeping a server alive or
-    /// waiting for startup/shutdown. The metrics thread only holds a weak ref.
-    pub fn server_reader(&self) -> impl Fn(&mut MetricsSample) + Send + 'static {
-        let source = Arc::downgrade(&self.running);
-        move |sample| {
-            let Some(source) = source.upgrade() else {
-                return;
-            };
-            if let Ok(running) = source.try_lock()
-                && let Some(running) = alive(&running)
-            {
-                sample.read_server(&running.handle);
-            }
+    pub fn snapshot(&self) -> ServerSnapshot {
+        self.status().snapshot()
+    }
+
+    fn status(&self) -> MutexGuard<'_, Status> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 改状态并推给每个窗口。 / Change the state and tell every window.
+    fn update(&self, host: &AppHandle, change: impl FnOnce(&mut Status)) -> ServerSnapshot {
+        let mut status = self.status();
+        change(&mut status);
+        let snapshot = status.snapshot();
+        if let Err(error) = emit(host, STATE_EVENT, snapshot.clone()) {
+            warn!(%error, "failed to send the server state to the window");
         }
+        snapshot
     }
 
-    pub async fn snapshot(&self) -> ServerSnapshot {
-        self.snapshot_with(alive(&*self.running.lock().await))
+    /// 正在运行的服务端；停着、正在启动或停止时是空的，不等。
+    /// The running server, or nothing (without waiting) while stopped, starting or stopping.
+    pub async fn handle(&self) -> Option<ServerHandle> {
+        if self.status().state != State::Running {
+            return None;
+        }
+        alive(&*self.running.lock().await).map(|server| server.handle.clone())
     }
 
-    fn snapshot_with(&self, running: Option<&RunningServer>) -> ServerSnapshot {
-        snapshot_of(running, problem_of(&self.problem))
+    /// 给采样线程看一眼正在运行的服务端。不等锁：开关服的当口这一秒就空着。
+    /// A look at the running server for the sampling thread. It never waits: a second that falls
+    /// on a start or stop stays empty.
+    pub fn observe<T>(&self, read: impl FnOnce(&ServerHandle) -> T) -> Option<T> {
+        let running = self.running.try_lock().ok()?;
+        alive(&running).map(|server| read(&server.handle))
+    }
+
+    /// 正在运行的服务端和它的插件目录。 / The running server and its plugin directory.
+    pub async fn with_plugins(&self) -> Option<(ServerHandle, PathBuf)> {
+        let running = self.running.lock().await;
+        alive(&running).map(|server| (server.handle.clone(), server.plugins_directory.clone()))
     }
 
     pub async fn start(
         &self,
-        app: &AppHandle,
+        cx: Context<'_>,
         settings: &ServerSettings,
-    ) -> Result<ServerSnapshot, String> {
-        self.launch(app, settings, None).await
+    ) -> Answer<ServerSnapshot> {
+        self.launch(cx, settings, None).await
     }
 
     /// `before` 是重启时停服没停干净留下的问题，开起来之后照样要让人看见。
@@ -174,152 +258,154 @@ impl ServerController {
     /// `before` is what went wrong in the stop of a restart; it must still be seen afterwards.
     async fn launch(
         &self,
-        app: &AppHandle,
+        cx: Context<'_>,
         settings: &ServerSettings,
         before: Option<Problem>,
-    ) -> Result<ServerSnapshot, String> {
+    ) -> Answer<ServerSnapshot> {
         let mut running = self.running.lock().await;
         if self.exiting.load(Ordering::Acquire) {
-            return Err("应用正在退出".into());
+            return Err(text!("应用正在退出", "The app is closing"));
         }
         if self.backup.try_lock().is_err() {
-            return Err("正在备份或恢复世界，等它做完再开服。".into());
+            return Err(text!(
+                "正在备份或恢复世界，等它做完再开服。",
+                "A backup or restore is running. Start the server when it is done."
+            ));
         }
         if self.force_handle.lock().await.is_some() {
-            return Err("服务器正在存盘，请稍后再试。".into());
+            return Err(text!(
+                "服务器正在存盘，请稍后再试。",
+                "The server is still saving. Try again in a moment."
+            ));
         }
         if alive(&running).is_some() {
-            return Err("服务器已经在运行了".to_owned());
+            return Err(text!("服务器已经在运行了", "The server is already running"));
         }
         running.take();
-        let (directory, files, settings) = launch_files(app, settings)?;
-        let host = settings.host.trim();
-        let listener = TcpListener::bind(format!("{host}:{}", settings.port))
-            .await
-            .map_err(|error| listen_error(host, settings.port, &error))?;
-        let address = listener
-            .local_addr()
-            .map_err(|error| format!("读取监听地址失败：{error}"))?;
-        let plugins = crate::plugins::directory(&directory)?;
-        let max_players = settings.max_players;
-        let mut config = settings.to_server_config(&files, &directory);
-        config.plugins_directory = Some(plugins.clone());
-        let mut server =
-            Server::new(listener, config).map_err(|error| format!("服务器没能启动：{error}"))?;
-        server.enable_tick_metrics();
-        let handle = server.handle();
-
-        let (stop, stopped) = oneshot::channel::<()>();
-        let (ended, mut failed) = oneshot::channel::<()>();
-        let host = app.clone();
-        let slot = Arc::downgrade(&self.running);
-        let problem = Arc::clone(&self.problem);
-        set_problem(&problem, before);
-        let rebuild = Rebuild {
-            plugins: plugins.clone(),
-            directory,
-            settings,
-        };
-        let server_task = task::spawn(async move {
-            let last = match serve(server, stopped, &slot, &host, rebuild).await {
-                Stopped::Unsaved => Some(Problem::Unsaved),
-                Stopped::Failed => Some(Problem::Failed),
-                Stopped::Normal | Stopped::DevRestart(_) => None,
+        let launch = launch_files(cx.host, settings)?;
+        let last = self.status().problem;
+        self.update(cx.host, |status| {
+            *status = Status {
+                state: State::Starting,
+                problem: before,
+                ..Status::default()
             };
-            set_problem(&problem, last);
-            // `launch` may still be waiting for the world with the slot locked.
-            let _ = ended.send(());
-            // An explicit stop already took the entry and publishes its own final state.
-            if let Some(slot) = slot.upgrade() {
-                let mut running = slot.lock().await;
-                if running
-                    .as_ref()
-                    .is_some_and(|s| s.server_task.id() == task::id())
-                {
-                    running.take();
-                    emit_state(&host, &snapshot_of(None, last));
-                }
-            }
         });
-
-        // 等世界真的打开再说「已启动」：打不开的话直接给出原因。开得特别久的不一直等。
-        // Say "started" only once the world is open, and give the reason when it does not. A
-        // very slow world is not waited for forever.
-        tokio::select! {
-            biased;
-            () = handle.world_opened() => {}
-            _ = &mut failed => {
-                set_problem(&self.problem, before);
-                return Err(handle.world_failure().unwrap_or_else(|| {
-                    "服务器没能启动。控制台里的红字写着原因。".into()
-                }));
+        match open(cx, launch).await {
+            Ok((server, address)) => {
+                info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
+                let max_players = server.settings.max_players;
+                *running = Some(server);
+                Ok(self.update(cx.host, |status| {
+                    status.state = State::Running;
+                    status.address = Some(address);
+                    status.started_at_ms = Some(now_ms());
+                    status.max_players = Some(max_players);
+                }))
             }
-            () = tokio::time::sleep(WORLD_OPEN_WAIT) => {}
+            Err(error) => {
+                self.update(cx.host, |status| *status = Status::stopped(before.or(last)));
+                Err(error)
+            }
         }
-
-        info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
-        *running = Some(RunningServer {
-            address,
-            plugins_directory: plugins,
-            started_at_ms: now_ms(),
-            max_players,
-            handle,
-            stop,
-            server_task,
-        });
-
-        let snapshot = self.snapshot_with(alive(&running));
-        emit_state(app, &snapshot);
-        Ok(snapshot)
     }
 
-    pub async fn stop(&self, app: &AppHandle) -> ServerSnapshot {
-        // 先把运行项摘出来就放掉锁，别在 `.await` 等服务端时一直占着：
-        // 第二次按停止要能进来触发强制退出。
-        // Take the running entry and drop the lock before awaiting, so a second
-        // stop press can get in and force quit while the first one waits.
-        let mut slot = self.running.lock().await;
-        if let Some(server) = slot.take() {
-            let _saving = self.saving.lock().await;
-            // 优雅停止期间留着句柄，供第二次按停止强制退出。
-            *self.force_handle.lock().await = Some(server.handle);
-            drop(slot);
-            // 接收端已经结束时发送会失败，那也正是我们要的结果。
-            finish_server(server.stop, server.server_task).await;
-            // Keep the stop notification ordered before a subsequent start.
-            slot = self.running.lock().await;
-            *self.force_handle.lock().await = None;
-            info!("Bamboo stopped");
-        } else if !self.exiting.load(Ordering::Acquire)
-            && let Some(handle) = self.force_handle.lock().await.as_ref()
-        {
-            // 第二次按停止：不再等存盘，强制退出。
-            handle.force_stop();
-            warn!("forcing the server to quit before the world finished saving");
+    /// 停服，等存完盘。`force` 是正在停的时候不再等，直接退出。
+    /// Stop and wait for the save. `force` gives up on a save that is going on and quits.
+    pub async fn stop(&self, cx: Context<'_>, force: bool) -> ServerSnapshot {
+        if force {
+            if !self.exiting.load(Ordering::Acquire)
+                && let Some(handle) = self.force_handle.lock().await.as_ref()
+            {
+                handle.force_stop();
+                warn!("forcing the server to quit before the world finished saving");
+            }
+            return self.snapshot();
         }
-
-        let snapshot = self.snapshot_with(None);
-        emit_state(app, &snapshot);
+        // 先把运行项摘出来就放掉锁，别在 `.await` 等服务端时一直占着。
+        // Take the running entry and drop the lock before waiting for the server.
+        let mut slot = self.running.lock().await;
+        let Some(server) = slot.take() else {
+            return self.snapshot();
+        };
+        let _saving = self.saving.lock().await;
+        *self.force_handle.lock().await = Some(server.handle);
+        self.update(cx.host, |status| {
+            status.state = State::Stopping;
+            status.restart_planned = false;
+        });
         drop(slot);
-        snapshot
+        // 接收端已经结束时发送会失败，那也正是我们要的结果。
+        let problem = finish_server(server.stop, server.server_task).await;
+        // Keep the stop notification ordered before a subsequent start.
+        let _slot = self.running.lock().await;
+        *self.force_handle.lock().await = None;
+        info!("Bamboo stopped");
+        self.update(cx.host, |status| *status = Status::stopped(problem))
     }
 
     /// 停服存盘，再按这份设置开服。整个过程在后端做完，发起的页面中途关掉也会开回来。
-    /// 设置有问题时先报错，不会停下正在跑的服务器。
+    /// 设置有问题时先报错，不会停下正在跑的服务器。等没人时再做的，最后一个人走了就做。
     ///
     /// Stop, save and start again without relying on the requesting page. Settings that could
-    /// not start are refused before the running server is touched.
+    /// not start are refused before the running server is touched. A restart that waits for an
+    /// empty server happens when the last player leaves.
     pub async fn restart(
         &self,
-        app: &AppHandle,
+        cx: Context<'_>,
         settings: &ServerSettings,
-    ) -> Result<ServerSnapshot, String> {
-        launch_files(app, settings)?;
-        if alive(&*self.running.lock().await).is_none() {
-            return Err("服务器没有在运行".into());
+        when: RestartWhen,
+    ) -> Answer<ServerSnapshot> {
+        launch_files(cx.host, settings)?;
+        let Some(server) = self.handle().await else {
+            return Err(not_running());
+        };
+        if when == RestartWhen::Empty {
+            let planned = self.update(cx.host, |status| status.restart_planned = true);
+            // 记下之后再看一眼人数，刚好在这之前走掉的最后一个人才不会漏掉。
+            // Count after planning, or a last player leaving in between would be missed.
+            if server.online_players().is_empty() {
+                restart_if_planned(cx.host, cx.backend);
+            }
+            return Ok(planned);
         }
-        let before = self.stop(app).await.problem;
-        self.launch(app, settings, before).await
+        let before = self.stop(cx, false).await.problem;
+        self.launch(cx, settings, before).await
+    }
+
+    pub fn cancel_restart(&self, cx: Context<'_>) -> ServerSnapshot {
+        self.update(cx.host, |status| status.restart_planned = false)
+    }
+
+    /// 最后一个人走了，做之前安排好的重启。没人看着，没开起来就记成出错停下。
+    /// The last player left: do the restart that was planned. Nobody is watching, so a failed one
+    /// shows as a server that stopped because of a failure.
+    async fn planned_restart(&self, cx: Context<'_>) {
+        let result = match settings::current(cx.host) {
+            Ok(settings) => self.restart(cx, &settings, RestartWhen::Now).await,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = result {
+            warn!("没人时重启没有做成：{error}");
+            self.update(cx.host, |status| {
+                status.restart_planned = false;
+                if status.state == State::Stopped {
+                    status.problem = Some(Problem::now(ProblemKind::Failed));
+                }
+            });
+        }
+    }
+
+    /// 存了新设置：和这次运行用的一比，返回哪些要等重启，状态里也记上。
+    /// New settings were saved: return which of them wait for a restart, and show it.
+    pub async fn settings_saved(&self, cx: Context<'_>, saved: &ServerSettings) -> Vec<String> {
+        let running = self.running.lock().await;
+        let Some(server) = alive(&running) else {
+            return Vec::new();
+        };
+        let waiting = server.settings.differing(saved);
+        self.update(cx.host, |status| status.waiting.clone_from(&waiting));
+        waiting
     }
 
     /// Closing the host is never the second press of “stop”. Wait for a
@@ -336,157 +422,36 @@ impl ServerController {
         }
     }
 
-    /// Only back up the configured world. Transfer the exclusion guard to the
-    /// worker so even a disconnected UI cannot race a new start against a ZIP.
-    pub async fn create_backup(
-        &self,
-        app: &AppHandle,
-        world: String,
-    ) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
-        let guard = self
-            .claim_stopped_world("请先停止服务器，等存盘完成后再备份。")
-            .await?;
-        let root = crate::settings::server_directory(app)?;
-        task::spawn_blocking(move || {
-            let _guard = guard;
-            mc_bamboo_server::backup::create_if_current(&root, Some(&world))
-        })
-        .await
-        .map_err(|e| format!("备份任务中断：{e}"))?
-        .map_err(|e| e.to_string())
-    }
-
     /// 占住停着的世界：拿着返回的锁，开服、备份、恢复都进不来。
     ///
     /// Claim the stopped world: no start, backup or restore gets in while the guard lives.
-    async fn claim_stopped_world(
-        &self,
-        still_running: &str,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-        let guard = Arc::clone(&self.backup)
-            .try_lock_owned()
-            .map_err(|_| "正在备份或恢复世界，请等它做完。")?;
+    pub async fn claim_stopped_world(&self, still_running: Text) -> Answer<OwnedMutexGuard<()>> {
+        let guard = Arc::clone(&self.backup).try_lock_owned().map_err(|_| {
+            text!(
+                "正在备份或恢复世界，请等它做完。",
+                "A backup or restore is already running. Wait for it to finish."
+            )
+        })?;
         if self.exiting.load(Ordering::Acquire) {
-            return Err("应用正在退出".into());
+            return Err(text!("应用正在退出", "The app is closing"));
         }
         let running = self.running.lock().await;
         if alive(&running).is_some() || self.force_handle.lock().await.is_some() {
-            return Err(still_running.into());
+            return Err(still_running);
         }
         Ok(guard)
     }
 
-    /// 用一份备份换掉现在的世界，旧世界改名留在旁边。`world` 是确认框里写给用户看的那个
-    /// 世界，和设置里现在的对不上就不动。锁交给干活的线程，网页关掉也不会放开服的进来。
-    ///
-    /// Swap a backup in for the current world, which is kept under a new name. `world` is the
-    /// one the user confirmed; a different current setting refuses. The guard moves into the
-    /// worker, so closing the page lets no start in.
-    pub async fn restore_backup(
-        &self,
-        app: &AppHandle,
-        name: String,
-        world: String,
-    ) -> Result<mc_bamboo_server::backup::RestoreInfo, String> {
-        let guard = self
-            .claim_stopped_world("请先停止服务器，等存盘完成后再恢复。")
-            .await?;
-        let root = crate::settings::server_directory(app)?;
-        let done = task::spawn_blocking(move || {
-            let _guard = guard;
-            mc_bamboo_server::backup::restore(&root, &name, Some(&world))
-        })
-        .await
-        .map_err(|e| format!("恢复任务中断：{e}"))?
-        .map_err(|e| e.to_string())?;
-        info!(world = %done.world, kept = ?done.kept, "world restored from a backup");
-        Ok(done)
-    }
-
-    pub async fn list_backups(
-        &self,
-        app: &AppHandle,
-    ) -> Result<Vec<mc_bamboo_server::backup::BackupInfo>, String> {
-        let root = crate::settings::server_directory(app)?;
-        task::spawn_blocking(move || mc_bamboo_server::backup::list(&root))
-            .await
-            .map_err(|e| format!("查询备份中断：{e}"))?
-            .map_err(|e| e.to_string())
-    }
-
-    /// A read-only check can run on a live server. Serialize only checks,
-    /// never stop/commands, even if the requesting tab is closed.
-    pub async fn verify_backup(
-        &self,
-        app: &AppHandle,
-        name: String,
-    ) -> Result<mc_bamboo_server::backup::BackupCheck, String> {
-        let guard = Arc::clone(&self.verification)
+    /// 一次只检查一份备份，不挡着停服和命令。 / One backup check at a time; stops and commands go on.
+    pub fn claim_verification(&self) -> Answer<OwnedMutexGuard<()>> {
+        Arc::clone(&self.verification)
             .try_lock_owned()
-            .map_err(|_| "正在校验另一份备份，请稍后重试。")?;
-        let root = crate::settings::server_directory(app)?;
-        task::spawn_blocking(move || {
-            let _guard = guard;
-            mc_bamboo_server::backup::verify(&root, &name)
-        })
-        .await
-        .map_err(|e| format!("校验任务中断：{e}"))?
-        .map_err(|e| e.to_string())
-    }
-
-    /// 四份管理名单。运行时问世界线程，先改 `change` 这一条；停着时只读看文件，改不了。
-    ///
-    /// The four admin lists. A running server applies `change` first; a stopped one only shows
-    /// what the files hold.
-    pub async fn rosters(
-        &self,
-        app: &AppHandle,
-        change: Option<RosterChange>,
-    ) -> Result<serde_json::Value, String> {
-        let handle = alive(&*self.running.lock().await).map(|server| server.handle.clone());
-        let Some(handle) = handle else {
-            if change.is_some() {
-                return Err("服务器没有在运行，启动之后才能改名单。".into());
-            }
-            let root = crate::settings::server_directory(app)?;
-            return task::spawn_blocking(move || {
-                let files = mc_bamboo_server::config_files::read(&root)
-                    .map_err(|error| format!("读取配置文件失败：{error}"))?;
-                Ok(mc_bamboo_server::saved_rosters(&root, &files))
+            .map_err(|_| {
+                text!(
+                    "正在校验另一份备份，请稍后重试。",
+                    "Another backup is being checked. Try again in a moment."
+                )
             })
-            .await
-            .map_err(|error| format!("读取名单中断：{error}"))?;
-        };
-        if let Some(change) = &change {
-            info!(?change, "changing an admin list from the panel");
-        }
-        match tokio::time::timeout(ROSTER_WAIT, handle.rosters(change)).await {
-            Ok(Err(error)) if error == "Server stopped" => {
-                Err("服务器正在停止，名单没有改。".into())
-            }
-            Ok(result) => result,
-            Err(_) => {
-                Err("服务器太忙，还没有回应。过一会儿重新打开这一页，看看改好了没有。".into())
-            }
-        }
-    }
-
-    /// 配置文件写坏时的出路：坏的改名留底，写一份默认的。只在停着时做。
-    ///
-    /// The way out of damaged settings files: keep them under another name and write defaults.
-    /// Only while stopped.
-    pub async fn reset_settings(&self, app: &AppHandle) -> Result<Vec<String>, String> {
-        let _guard = self
-            .claim_stopped_world("请先停止服务器，再重新生成配置文件。")
-            .await?;
-        let root = crate::settings::server_directory(app)?;
-        let kept = mc_bamboo_server::config_files::reset_damaged(&root)
-            .map_err(|error| error.to_string())?;
-        warn!(
-            ?kept,
-            "damaged settings files were kept and replaced with defaults"
-        );
-        Ok(kept)
     }
 
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
@@ -496,64 +461,35 @@ impl ServerController {
     /// Run one line typed in the UI as server-console input. The line is echoed
     /// to the log as `> command` first, so both the UI and `logs/latest.log` show
     /// what was sent; the command's own feedback is logged by the world thread.
-    pub async fn send_command(&self, command: &str) -> Result<(), String> {
+    pub async fn send_command(&self, command: &str) -> Answer<()> {
         let command = command.trim();
         if command.is_empty() {
-            return Err("命令是空的".to_owned());
+            return Err(text!("命令是空的", "The command is empty"));
         }
         if command.contains(['\r', '\n']) {
-            return Err("一次只能发一行命令".to_owned());
+            return Err(text!(
+                "一次只能发一行命令",
+                "Commands are sent one line at a time"
+            ));
         }
-        let running = self.running.lock().await;
-        let Some(server) = alive(&running) else {
-            return Err("服务器没有在运行，命令发不出去".to_owned());
-        };
+        let server = self.handle().await.ok_or_else(not_running)?;
         info!("> {command}");
-        if server.handle.console_command(command) {
+        if server.console_command(command) {
             Ok(())
         } else {
-            Err("服务器正在停止，命令没有送到".to_owned())
+            Err(text!(
+                "服务器正在停止，命令没有送到",
+                "The server is stopping; the command did not reach it"
+            ))
         }
     }
 
     #[cfg(feature = "desktop")]
-    pub async fn plugins_directory(&self, app: &AppHandle) -> Result<PathBuf, String> {
-        if let Some(server) = alive(&*self.running.lock().await) {
-            return Ok(server.plugins_directory.clone());
+    pub async fn plugins_directory(&self, app: &AppHandle) -> Answer<PathBuf> {
+        if let Some((_, directory)) = self.with_plugins().await {
+            return Ok(directory);
         }
-        crate::plugins::directory(&crate::settings::server_directory(app)?)
-    }
-
-    /// 插件页的内容：运行时是服务端发现和装载的结果，没运行时只读扫描 `plugins/`。
-    ///
-    /// The plugin page: the server's discovery and load result while running, otherwise a
-    /// read-only scan of `plugins/`.
-    pub async fn plugins(&self, app: &AppHandle) -> Result<PluginsView, String> {
-        let running = self.running.lock().await;
-        Ok(match alive(&running) {
-            Some(server) => {
-                let handle = &server.handle;
-                PluginsView::new(
-                    true,
-                    handle.dev_restart_available(),
-                    &server.plugins_directory,
-                    handle.plugins(),
-                )
-            }
-            None => {
-                drop(running);
-                let directory =
-                    crate::plugins::directory(&crate::settings::server_directory(app)?)?;
-                let scanned = task::spawn_blocking({
-                    let directory = directory.clone();
-                    move || mc_bamboo_server::try_scan_plugins(&directory)
-                })
-                .await
-                .map_err(|error| format!("扫描插件任务中断：{error}"))?
-                .map_err(|error| format!("扫描插件目录失败：{error}"))?;
-                PluginsView::new(false, false, &directory, scanned)
-            }
-        })
+        Ok(crate::plugins::directory(&host::server_directory(app)?)?)
     }
 
     #[cfg(feature = "desktop")]
@@ -561,35 +497,149 @@ impl ServerController {
         &self,
         app: &AppHandle,
         selected: Option<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Answer<()> {
         let running = self.running.lock().await;
         if alive(&running).is_some() {
-            return Err("请先停止服务器再更换插件目录".into());
+            return Err(text!(
+                "请先停止服务器再更换插件目录",
+                "Stop the server before changing the plugin folder"
+            ));
         }
-        crate::plugins::save_directory(
-            &crate::settings::server_directory(app)?,
+        Ok(crate::plugins::save_directory(
+            &host::server_directory(app)?,
             selected.as_deref(),
-        )
+        )?)
     }
 
     /// 插件开发重启：和在控制台输入 `plugins dev-restart` 同一条路。
     /// A plugin dev restart: the same path as typing `plugins dev-restart` on the console.
-    pub async fn dev_restart(&self) -> Result<(), String> {
-        let running = self.running.lock().await;
-        let Some(server) = alive(&running) else {
-            return Err("服务器没有在运行".to_owned());
-        };
-        let handle = &server.handle;
-        if !handle.dev_restart_available() {
-            return Err("没有装上的插件，不需要开发重启".to_owned());
+    pub async fn dev_restart(&self) -> Answer<()> {
+        let server = self.handle().await.ok_or_else(not_running)?;
+        if !server.dev_restart_available() {
+            return Err(text!(
+                "没有装上的插件，不需要开发重启",
+                "No plugin is loaded, so there is nothing to restart for"
+            ));
         }
         info!("> {}", mc_bamboo_server::dev_restart::COMMAND);
-        if handle.request_dev_restart() {
+        if server.request_dev_restart() {
             Ok(())
         } else {
-            Err("服务器正在停止，开发重启没有送到".to_owned())
+            Err(text!(
+                "服务器正在停止，开发重启没有送到",
+                "The server is stopping; the restart did not reach it"
+            ))
         }
     }
+}
+
+impl Problem {
+    fn now(kind: ProblemKind) -> Self {
+        Self {
+            kind,
+            at_ms: now_ms(),
+        }
+    }
+}
+
+fn not_running() -> Text {
+    text!("服务器没有在运行", "The server is not running")
+}
+
+/// 按核对过的设置把服务端开起来，等世界真的打开再返回；打不开直接给出原因。开得特别久的
+/// 不一直等。
+///
+/// Start the server from checked settings and return once its world is open, or with the reason
+/// it could not. A very slow world is not waited for forever.
+async fn open(cx: Context<'_>, launch: Launch) -> Answer<(RunningServer, SocketAddr)> {
+    let Launch {
+        directory,
+        files,
+        settings,
+    } = launch;
+    let host = settings.host.trim();
+    let listener = TcpListener::bind(format!("{host}:{}", settings.port))
+        .await
+        .map_err(|error| listen_error(host, settings.port, &error))?;
+    let address = listener.local_addr().map_err(|error| {
+        text!(
+            "读取监听地址失败：{error}",
+            "Cannot read the listening address: {error}"
+        )
+    })?;
+    let plugins = crate::plugins::directory(&directory)?;
+    let mut config = settings.to_server_config(&files, &directory);
+    config.plugins_directory = Some(plugins.clone());
+    let mut server = Server::new(listener, config).map_err(|error| {
+        text!(
+            "服务器没能启动：{error}",
+            "The server could not start: {error}"
+        )
+    })?;
+    server.enable_tick_metrics();
+    let handle = server.handle();
+
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (ended, mut failed) = oneshot::channel::<()>();
+    let rebuild = Rebuild {
+        plugins: plugins.clone(),
+        directory,
+        settings: settings.clone(),
+    };
+    let app = cx.host.clone();
+    let backend = Arc::clone(cx.backend);
+    let server_task = task::spawn(async move {
+        let kind = match serve(server, stopped, &app, &backend, rebuild).await {
+            Stopped::Unsaved => Some(ProblemKind::Unsaved),
+            Stopped::Failed => Some(ProblemKind::Failed),
+            Stopped::Normal | Stopped::DevRestart(_) => None,
+        };
+        // `launch` may still be waiting for the world with the slot locked.
+        let _ = ended.send(());
+        // An explicit stop already took the entry and publishes its own final state.
+        let controller = &backend.server;
+        let mut running = controller.running.lock().await;
+        if running
+            .as_ref()
+            .is_some_and(|server| server.server_task.id() == task::id())
+        {
+            running.take();
+            controller.update(&app, |status| {
+                *status = Status::stopped(kind.map(Problem::now));
+            });
+        }
+        kind
+    });
+
+    tokio::select! {
+        biased;
+        () = handle.world_opened() => {}
+        _ = &mut failed => {
+            return Err(handle.world_failure().map_or_else(
+                || text!(
+                    "服务器没能启动。控制台里的红字写着原因。",
+                    "The server could not start. The red lines in the console say why."
+                ),
+                Text::from,
+            ));
+        }
+        () = tokio::time::sleep(WORLD_OPEN_WAIT) => {}
+    }
+    let running = RunningServer {
+        plugins_directory: plugins,
+        settings,
+        handle,
+        stop,
+        server_task,
+    };
+    Ok((running, address))
+}
+
+/// 开服要用的东西，都核对过。 / What a start needs, already checked.
+struct Launch {
+    directory: PathBuf,
+    files: mc_bamboo_server::config_files::ConfigFiles,
+    settings: ServerSettings,
 }
 
 /// 开服前核对界面给的设置，返回服务器目录、里面的两份配置文件和开服用的设置。
@@ -602,28 +652,30 @@ impl ServerController {
 /// settings to start with. The files are the base: official keys without UI and the advanced
 /// `bamboo.toml` keys come from there, by the CLI's rules; the UI values go on top. The whitelist
 /// switch and the idle timeout follow the file, because commands rewrite them while running.
-fn launch_files(
-    app: &AppHandle,
-    settings: &ServerSettings,
-) -> Result<
-    (
-        PathBuf,
-        mc_bamboo_server::config_files::ConfigFiles,
-        ServerSettings,
-    ),
-    String,
-> {
+fn launch_files(host: &AppHandle, settings: &ServerSettings) -> Answer<Launch> {
     // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
     settings.validate()?;
     // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
-    let directory = crate::settings::server_directory(app)?;
-    let files = mc_bamboo_server::config_files::read(&directory)
-        .map_err(|error| format!("读取配置文件失败：{error}"))?;
+    let directory = host::server_directory(host)?;
+    let files = mc_bamboo_server::config_files::read(&directory).map_err(|error| {
+        text!(
+            "读取配置文件失败：{error}",
+            "Cannot read the settings: {error}"
+        )
+    })?;
     let settings = settings.with_command_writes(&files);
     if ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
-        return Err("服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。".into());
+        return Err(text!(
+            "服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。",
+            "The settings files have changed. Reload them on the settings page and check them \
+             before starting."
+        ));
     }
-    Ok((directory, files, settings))
+    Ok(Launch {
+        directory,
+        files,
+        settings,
+    })
 }
 
 /// 进程内重起时重新组装配置要用的东西。 / What an in-process restart rebuilds the config from.
@@ -642,12 +694,12 @@ struct Rebuild {
 async fn serve(
     mut server: Server,
     mut stopped: oneshot::Receiver<()>,
-    slot: &Weak<Mutex<Option<RunningServer>>>,
     app: &AppHandle,
+    backend: &Arc<Backend>,
     rebuild: Rebuild,
 ) -> Stopped {
     loop {
-        let outcome = run_generation(server, &mut stopped, app).await;
+        let outcome = run_generation(server, &mut stopped, app, backend).await;
         let Stopped::DevRestart(restart) = outcome else {
             return outcome;
         };
@@ -666,20 +718,20 @@ async fn serve(
         match restart.into_server(config) {
             Ok(mut next) => {
                 next.enable_tick_metrics();
-                let Some(slot) = slot.upgrade() else {
-                    return Stopped::Normal;
-                };
-                let mut running = slot.lock().await;
+                let controller = &backend.server;
+                let mut running = controller.running.lock().await;
                 let Some(current) = running
                     .as_mut()
-                    .filter(|s| s.server_task.id() == task::id())
+                    .filter(|server| server.server_task.id() == task::id())
                 else {
                     // A stop took the server while this generation was being assembled.
                     return Stopped::Normal;
                 };
                 current.handle = next.handle();
-                current.started_at_ms = next_start(current.started_at_ms, now_ms());
-                emit_state(app, &snapshot_of(Some(current), None));
+                controller.update(app, |status| {
+                    let before = status.started_at_ms.unwrap_or_default();
+                    status.started_at_ms = Some(next_start(before, now_ms()));
+                });
                 info!("plugin dev restart: the server restarted in this process");
                 server = next;
             }
@@ -695,30 +747,46 @@ async fn serve(
 ///
 /// Why the game port cannot be opened and where to change it; anything else keeps the system's
 /// own wording.
-fn listen_error(host: &str, port: u16, error: &std::io::Error) -> String {
+fn listen_error(host: &str, port: u16, error: &std::io::Error) -> Text {
     use std::io::ErrorKind;
     match error.kind() {
-        ErrorKind::AddrInUse => format!(
+        ErrorKind::AddrInUse => text!(
             "端口 {port} 已被占用，可能另一个 Bamboo 或 Minecraft 服务端还开着。\
-             先关掉它，或者到「设置 → 基本」换一个端口。"
+             先关掉它，或者到设置里换一个端口。",
+            "Port {port} is already in use, perhaps by another Bamboo or Minecraft server. \
+             Close it, or pick another port in the settings."
         ),
-        ErrorKind::AddrNotAvailable => format!(
-            "这台机器没有 {host} 这个地址。请到「设置 → 基本」把监听地址改成 0.0.0.0，\
-             公网 IP 和域名不用填在这里。"
+        ErrorKind::AddrNotAvailable => text!(
+            "这台机器没有 {host} 这个地址。请到设置里把监听地址改成 0.0.0.0，\
+             公网 IP 和域名不用填在这里。",
+            "This machine has no address {host}. Set the listening address to 0.0.0.0 in the \
+             settings; public IPs and domain names do not go there."
         ),
-        ErrorKind::PermissionDenied => format!(
+        ErrorKind::PermissionDenied => text!(
             "系统不让使用端口 {port}：它可能被系统保留，1024 以下的端口还要管理员权限。\
-             请到「设置 → 基本」换一个端口。"
+             请到设置里换一个端口。",
+            "The system refuses port {port}: it may be reserved, and ports below 1024 need \
+             administrator rights. Pick another port in the settings."
         ),
-        _ => format!("无法监听 {host}:{port}：{error}"),
+        _ => text!(
+            "无法监听 {host}:{port}：{error}",
+            "Cannot listen on {host}:{port}: {error}"
+        ),
     }
 }
 
-async fn finish_server(stop: oneshot::Sender<()>, task: JoinHandle<()>) {
+/// 让服务端停下，等它存完，返回哪里没停好。
+/// Tell the server to stop, wait for its save and return what went wrong.
+async fn finish_server(
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<Option<ProblemKind>>,
+) -> Option<Problem> {
     let _ = stop.send(());
-    if let Err(error) = task.await {
+    let kind = task.await.unwrap_or_else(|error| {
         warn!(%error, "server task ended abnormally");
-    }
+        Some(ProblemKind::Failed)
+    });
+    kind.map(Problem::now)
 }
 
 /// 问系统出门走哪块网卡。UDP 的 connect 只选路由，不发包；公网或虚拟网段的地址不给出，免得误导。
@@ -738,35 +806,27 @@ fn lan_address(listening: SocketAddr) -> Option<String> {
     }
 }
 
-fn snapshot_of(running: Option<&RunningServer>, problem: Option<Problem>) -> ServerSnapshot {
-    ServerSnapshot {
-        running: running.is_some(),
-        address: running.map(|server| server.address.to_string()),
-        lan_address: running.and_then(|server| lan_address(server.address)),
-        started_at_ms: running.map(|server| server.started_at_ms),
-        max_players: running.map(|server| server.max_players),
-        players: running
-            .map(|server| {
-                let mut players = server.handle.online_players();
-                players.sort_by(|left, right| left.name.cmp(&right.name));
-                players.into_iter().map(PlayerView::from).collect()
-            })
-            .unwrap_or_default(),
-        problem,
-        bamboo_version: env!("CARGO_PKG_VERSION"),
-        game_version: GAME_VERSION,
-        protocol_version: PROTOCOL_VERSION,
-    }
-}
-
-// Scope the subscription to one run: an old player event cannot overtake the next snapshot.
+/// 跑一代服务端，推实况的任务跟着它生灭。
+/// Run one generation of the server; the tasks that push live data live and die with it.
 async fn run_generation(
     server: Server,
     stopped: &mut oneshot::Receiver<()>,
     app: &AppHandle,
+    backend: &Arc<Backend>,
 ) -> Stopped {
     let handle = server.handle();
     let mut events = handle.subscribe();
+    let mut following = JoinSet::new();
+    following.spawn(live::follow(
+        app.clone(),
+        Arc::clone(backend),
+        handle.clone(),
+    ));
+    following.spawn(api::world::follow(
+        app.clone(),
+        Arc::clone(backend),
+        handle.clone(),
+    ));
     let serving = server.run_until_stopped(async {
         let _ = stopped.await;
     });
@@ -775,11 +835,33 @@ async fn run_generation(
         tokio::select! {
             outcome = &mut serving => return outcome,
             event = events.recv() => match event {
-                Ok(ServerEvent::PlayerJoined(_) | ServerEvent::PlayerLeft(_)) | Err(RecvError::Lagged(_)) => emit_players(app, &handle),
+                Ok(ServerEvent::PlayerLeft(_)) | Err(RecvError::Lagged(_)) => {
+                    if handle.online_players().is_empty() {
+                        restart_if_planned(app, backend);
+                    }
+                }
+                Ok(ServerEvent::PlayerJoined(_)) => {}
                 Err(RecvError::Closed) => return serving.await,
             },
         }
     }
+}
+
+/// 有安排好的重启就在后台做：它要先停下这个服务端，不能在服务端自己的任务里等。
+/// Do a planned restart in the background: it stops this server first, so the server's own task
+/// must not wait for it.
+fn restart_if_planned(app: &AppHandle, backend: &Arc<Backend>) {
+    if !std::mem::take(&mut backend.server.status().restart_planned) {
+        return;
+    }
+    let (app, backend) = (app.clone(), Arc::clone(backend));
+    task::spawn(async move {
+        let cx = Context {
+            host: &app,
+            backend: &backend,
+        };
+        backend.server.planned_restart(cx).await;
+    });
 }
 
 // The web UI uses this as a generation ID as well as the uptime origin.
@@ -787,22 +869,7 @@ fn next_start(previous: u64, now: u64) -> u64 {
     now.max(previous.saturating_add(1))
 }
 
-fn emit_players(app: &AppHandle, handle: &ServerHandle) {
-    let mut players = handle.online_players();
-    players.sort_by(|left, right| left.name.cmp(&right.name));
-    let players: Vec<PlayerView> = players.into_iter().map(PlayerView::from).collect();
-    if let Err(error) = emit(app, PLAYERS_EVENT, players) {
-        warn!(%error, "failed to send the player list to the window");
-    }
-}
-
-fn emit_state(app: &AppHandle, snapshot: &ServerSnapshot) {
-    if let Err(error) = emit(app, STATE_EVENT, snapshot) {
-        warn!(%error, "failed to send the server state to the window");
-    }
-}
-
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
@@ -816,19 +883,35 @@ mod tests {
     use super::*;
 
     /// 一个已经停了的服务端留下的那一项，或者一个还在运行的。
-    async fn entry(server_task: JoinHandle<()>) -> RunningServer {
+    async fn entry(server_task: JoinHandle<Option<ProblemKind>>) -> RunningServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let server = Server::new(listener, ServerConfig::default()).unwrap();
         RunningServer {
-            address,
             plugins_directory: PathBuf::from("plugins"),
-            started_at_ms: 0,
-            max_players: 20,
+            settings: ServerSettings::default(),
             handle: server.handle(),
             stop: oneshot::channel().0,
             server_task,
         }
+    }
+
+    /// 等到有人放手才结束的任务，用来当还在运行的服务端。
+    /// A task that ends when its sender is dropped, standing in for a running server.
+    fn running_task() -> (oneshot::Sender<()>, JoinHandle<Option<ProblemKind>>) {
+        let (hold, wait) = oneshot::channel();
+        let task = task::spawn(async {
+            let _ = wait.await;
+            None
+        });
+        (hold, task)
+    }
+
+    async fn ended_task() -> JoinHandle<Option<ProblemKind>> {
+        let task = task::spawn(async { None });
+        while !task.is_finished() {
+            yield_now().await;
+        }
+        task
     }
 
     #[test]
@@ -841,7 +924,7 @@ mod tests {
     #[tokio::test]
     async fn host_exit_waits_for_the_save_and_allows_the_task_to_retire() {
         let controller = Arc::new(ServerController::default());
-        let running = controller.running.clone();
+        let retiring = controller.clone();
         let (stop, signal) = oneshot::channel();
         let (saving, started) = oneshot::channel();
         let (saved, finish) = oneshot::channel();
@@ -850,7 +933,8 @@ mod tests {
             saving.send(()).unwrap();
             finish.await.unwrap();
             // The real task checks the generation under this lock on return.
-            assert!(running.lock().await.is_none());
+            assert!(retiring.running.lock().await.is_none());
+            None
         });
         let mut instance = entry(task).await;
         instance.stop = stop;
@@ -865,7 +949,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(!controller.snapshot().await.running);
+        assert!(controller.running.lock().await.is_none());
         controller.shutdown().await;
     }
 
@@ -898,21 +982,13 @@ mod tests {
         assert!(controller.send_command("   ").await.is_err());
 
         // 自己结束了的服务端也不算运行，命令同样发不出去。
-        let ended = task::spawn(async {});
-        while !ended.is_finished() {
-            yield_now().await;
-        }
-        *controller.running.lock().await = Some(entry(ended).await);
+        controller.status().state = State::Running;
+        *controller.running.lock().await = Some(entry(ended_task().await).await);
         assert!(controller.send_command("list").await.is_err());
 
         // 多行输入不收：控制台一次只执行一行。
-        let (_keep_running, wait) = oneshot::channel::<()>();
-        *controller.running.lock().await = Some(
-            entry(task::spawn(async {
-                let _ = wait.await;
-            }))
-            .await,
-        );
+        let (_hold, task) = running_task();
+        *controller.running.lock().await = Some(entry(task).await);
         assert!(controller.send_command("say a\nstop").await.is_err());
     }
 
@@ -924,17 +1000,20 @@ mod tests {
         let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = taken.local_addr().unwrap().port();
         let error = TcpListener::bind(("127.0.0.1", port)).await.unwrap_err();
-        let text = listen_error("127.0.0.1", port, &error);
-        assert!(text.contains(&format!("端口 {port} 已被占用")), "{text}");
-        assert!(
-            text.contains("另一个 Bamboo") && text.contains("设置 → 基本"),
-            "{text}"
-        );
+        let text = listen_error("127.0.0.1", port, &error).to_string();
+        for expected in [
+            &format!("端口 {port} 已被占用"),
+            &format!("Port {port} is already in use"),
+            "另一个 Bamboo",
+            "设置里换一个端口",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
         assert!(!text.contains("os error"), "{text}");
 
         // 把公网 IP 填进监听地址：192.0.2.0/24 是文档保留网段，哪台机器都没有。
         let error = TcpListener::bind(("192.0.2.1", 0)).await.unwrap_err();
-        let text = listen_error("192.0.2.1", 25565, &error);
+        let text = listen_error("192.0.2.1", 25565, &error).to_string();
         assert!(
             text.contains("192.0.2.1") && text.contains("0.0.0.0"),
             "{text}"
@@ -952,20 +1031,30 @@ mod tests {
 
     #[tokio::test]
     async fn server_that_ended_on_its_own_does_not_count_as_running() {
-        let (_keep_running, wait) = oneshot::channel::<()>();
-        let running = Some(
-            entry(task::spawn(async {
-                let _ = wait.await;
-            }))
-            .await,
-        );
-        assert!(snapshot_of(alive(&running), None).running);
+        let (_hold, task) = running_task();
+        assert!(alive(&Some(entry(task).await)).is_some());
+        assert!(alive(&Some(entry(ended_task().await).await)).is_none());
+    }
 
-        let ended = task::spawn(async {});
-        while !ended.is_finished() {
-            yield_now().await;
-        }
-        let running = Some(entry(ended).await);
-        assert!(!snapshot_of(alive(&running), None).running);
+    #[test]
+    fn a_stopped_server_forgets_its_address_but_keeps_the_problem() {
+        let problem = Problem::now(ProblemKind::Unsaved);
+        let mut status = Status {
+            state: State::Running,
+            address: Some("127.0.0.1:25565".parse().unwrap()),
+            waiting: vec!["motd".into()],
+            ..Status::default()
+        };
+        let view = serde_json::to_value(status.snapshot()).unwrap();
+        assert_eq!(view["state"], "running");
+        assert_eq!(view["waiting"], serde_json::json!(["motd"]));
+        status = Status::stopped(Some(problem));
+        let view = serde_json::to_value(status.snapshot()).unwrap();
+        assert_eq!(
+            (&view["state"], &view["address"]),
+            (&"stopped".into(), &serde_json::Value::Null)
+        );
+        assert_eq!(view["problem"]["kind"], "unsaved");
+        assert!(view["problem"]["atMs"].as_u64().unwrap() > 0);
     }
 }

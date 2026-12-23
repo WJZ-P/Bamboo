@@ -72,7 +72,8 @@ test("every tab sees each restart, all bundled plugins reload and the world stil
         const { done, value } = await next.next();
         assert.ok(!done, "panel stream closed early");
         const [event, payload] = JSON.parse(value);
-        if (event === "bamboo://state") return payload;
+        // Starting and stopping are announced too; wait for where they lead.
+        if (event === "bamboo://state" && /^(running|stopped)$/.test(payload.state)) return payload;
       }
     };
   }
@@ -99,7 +100,7 @@ test("every tab sees each restart, all bundled plugins reload and the world stil
   const settings = await rpc("load_settings");
   const initial = await rpc("start_server", { settings });
   assert.deepEqual(await state(), initial);
-  assert.ok(initial.running && initial.startedAtMs > 0);
+  assert.ok(initial.state === "running" && initial.startedAtMs > 0);
   assert.equal(initial.maxPlayers, 27);
   await ready();
   // A single transition misses leaked locks or a listener tied to the first
@@ -113,11 +114,19 @@ test("every tab sees each restart, all bundled plugins reload and the world stil
     previous = restarted.startedAtMs;
     await ready();
   }
-  const stopped = await rpc("stop_server");
+  const stopped = await rpc("stop_server", {});
   assert.deepEqual(await state(), stopped);
-  assert.equal(stopped.running, false);
+  assert.equal(stopped.state, "stopped");
   assert.equal(stopped.startedAtMs, null);
-  const archive = await rpc("create_backup", { world: settings.levelName });
-  const check = await rpc("verify_backup", { name: archive.name });
-  assert.ok(check.files > 0 && check.uncompressedBytes > 0);
+  const finished = async (method, args) => {
+    const { id } = await rpc(method, args);
+    for (;;) {
+      const { done } = (await rpc("jobs")).find(job => job.id === id);
+      if (done) return done.ok;
+      await delay(50);
+    }
+  };
+  assert.ok(await finished("create_backup", { world: settings.levelName }));
+  const [archive] = await rpc("list_backups");
+  assert.ok(await finished("verify_backup", { name: archive.name }));
 });
