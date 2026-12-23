@@ -740,6 +740,52 @@ fn odd_ways_to_poll_a_flow_stay_sound() {
     drop(away);
 }
 
+mod stopped {
+    use super::*;
+    pub static HEARD: Mutex<Option<Gone>> = Mutex::new(None);
+    pub static CLOSED: AtomicBool = AtomicBool::new(false);
+    pub extern "C" fn run_global(delay: u32, task: abi::Task) -> Status {
+        match CLOSED.load(Relaxed) {
+            true => refuse(delay, task),
+            false => super::run_global(delay, task),
+        }
+    }
+    struct Stopped;
+    impl Plugin for Stopped {
+        fn load(_: &mut App<Self>) -> Result<Self> {
+            Ok(Self)
+        }
+        fn enable(&self, server: Server) -> Result {
+            server.flow(|_: Me<Self>, cx: Flow| async move {
+                let error = cx.background(|| ()).await.unwrap_err();
+                *HEARD.lock().unwrap() = error.why_gone();
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+    plugin!(Stopped, static_when = test);
+}
+/// 后台部分做完时服已经关了：流程听到原因，不会永远停在那一步。
+/// The server stopped while the background part ran: the flow hears why instead of staying there.
+#[test]
+fn a_flow_that_cannot_come_back_hears_why() {
+    let _guard = alone();
+    let host = abi::HostTable {
+        run_async: Some(run_async),
+        run_global: Some(stopped::run_global),
+        ..table()
+    };
+    let (plugin, _) = load_on(stopped::bamboo_plugin_v1, "/tmp", host);
+    assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    let start = TASKS.lock().unwrap().pop().unwrap();
+    assert_eq!(unsafe { start.call.unwrap()(0, start.user) }, Status::OK);
+    stopped::CLOSED.store(true, Relaxed);
+    assert_eq!(drive(false), [Status::OK]);
+    assert_eq!(*stopped::HEARD.lock().unwrap(), Some(Gone::Stopping));
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+}
+
 mod keeper {
     use super::*;
     use std::collections::BTreeMap;
