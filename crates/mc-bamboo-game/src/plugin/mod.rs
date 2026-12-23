@@ -902,16 +902,8 @@ pub(crate) fn command(
     if let Some(index) = index {
         let status = scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
         command_result(status.unwrap_or(Status::OK))?;
-    } else if let Some(local) = &r.plugins {
-        let ids = local
-            .session
-            .hooks
-            .plugins()
-            .iter()
-            .map(|p| p.id())
-            .collect::<Vec<_>>()
-            .join(", ");
-        crate::command::feedback::success(r, source, Component::text(ids), false);
+    } else {
+        status::list(r, source);
     }
     Ok(())
 }
@@ -938,6 +930,8 @@ mod dispatch_bench;
 
 mod player_events;
 pub(crate) use player_events::*;
+
+pub(crate) mod status;
 
 mod inventory_events;
 pub(crate) use inventory_events::*;

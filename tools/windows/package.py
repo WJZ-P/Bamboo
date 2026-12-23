@@ -37,11 +37,12 @@ def inputs(binary_dir, plugins):
     for name in LICENSES:
         files[f"licenses/{name}"] = ROOT / "apps/desktop/src/assets/fonts/licenses" / name
     # Use the same architecture, size, layout and archive checks as the CI merger.
+    source_dir = runpy.run_path(str(ROOT / "tools/package-plugins.py"))["source_dir"]
     native = runpy.run_path(str(ROOT / "tools/merge-plugins.py"))
     for key in native["IDS"]:
         archive = regular(plugins / f"{key}.zip")
         manifest, _ = native["read_build"](plugins, key, native["WINDOWS"])
-        expected = ROOT / "plugins" / key.replace("_", "-") / "plugin.toml"
+        expected = source_dir(key.replace("_", "-")) / "plugin.toml"
         if manifest != expected.read_bytes().replace(b"\r\n", b"\n"):
             raise ValueError(f"Out-of-date manifest in {archive.name}; rebuild bundled plugins")
         files[f"optional-plugins/{archive.name}"] = archive
@@ -54,7 +55,7 @@ def package(binary_dir, plugins, output):
     source = (f"Commit: {commit}\nSource: https://github.com/WJZ-P/Bamboo/archive/{commit}.tar.gz\n"
               "Target: x86_64-pc-windows-msvc\n")
     if git("status", "--porcelain", "--", "Cargo.toml", "Cargo.lock", "crates", "apps/desktop",
-           "plugins/bamboo-*", "tools/windows"):
+           "plugins/bamboo-*", "plugins/wasm-host", "tools/windows"):
         source += "Local development build with changes on top of the commit above.\n"
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as scratch:

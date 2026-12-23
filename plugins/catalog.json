@@ -62,5 +62,21 @@
     },
     "commands": ["/welcome", "/welcome first", "/rules [page]"],
     "source": "plugins/bamboo-welcome"
+  },
+  {
+    "id": "wasm_host",
+    "name": "Wasm Host",
+    "author": "Bamboo Contributors",
+    "version": "1.4.0",
+    "abi": "1.4",
+    "runtime": "native",
+    "language": "Rust",
+    "category": "tools",
+    "description": {
+      "zh": "想装 .wasm 组件插件就先装它。它自己不加玩法。建一个文件夹 plugins/wasm_host/plugins/，把 .wasm 放进去，重启后就会加载。",
+      "en": "Install this first to use .wasm component plugins. It adds no gameplay itself: create the folder plugins/wasm_host/plugins/, put .wasm files in it and restart."
+    },
+    "commands": [],
+    "source": "plugins/wasm-host"
   }
 ]

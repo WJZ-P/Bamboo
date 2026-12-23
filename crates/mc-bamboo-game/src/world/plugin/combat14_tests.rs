@@ -1436,7 +1436,7 @@ fn loaded_entities_are_announced_to_the_plugin_that_marked_them() {
             for key in keys {
                 data.entry(uid)
                     .or_default()
-                    .push(((*key).to_owned(), Tag::Int(1)));
+                    .push(((*key).to_owned(), mc_bamboo_nbt::Tag::Int(1)));
             }
             uid
         };

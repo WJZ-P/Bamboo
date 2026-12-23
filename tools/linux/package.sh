@@ -41,14 +41,14 @@ install -m 0644 -- "$root/tools/linux/README.md" "$root/LICENSE" "$stage/"
 install -m 0644 -- "$root"/apps/desktop/src/assets/fonts/licenses/* "$stage/licenses/"
 printf 'Commit: %s\nSource: https://github.com/%s/archive/%s.tar.gz\nTarget: x86_64-unknown-linux-gnu\n' \
   "$commit" "$repository" "$commit" > "$stage/SOURCE"
-if [[ -n $(git -C "$root" status --porcelain -- Cargo.toml Cargo.lock crates apps/desktop 'plugins/bamboo-*' tools/linux) ]]; then
+if [[ -n $(git -C "$root" status --porcelain -- Cargo.toml Cargo.lock crates apps/desktop 'plugins/bamboo-*' plugins/wasm-host tools/linux) ]]; then
   printf 'Local development build with changes on top of the commit above.\n' >> "$stage/SOURCE"
 fi
 
 # Deliberately opt-in, and never bundle arbitrary local or community ZIPs.
 if [[ -n ${BAMBOO_PLUGIN_DIR:-} ]]; then
   mkdir "$stage/optional-plugins"
-  for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus; do
+  for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus wasm_host; do
     install -m 0644 -- "$BAMBOO_PLUGIN_DIR/$id.zip" "$stage/optional-plugins/"
   done
 fi

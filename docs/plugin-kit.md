@@ -282,6 +282,7 @@ app.command(cmd("buy").run(|_: &Self, player: Player| player.tell("bought", &[("
 ```rust
 # use bamboo_plugin::prelude::*;
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Settings {
     price: i64,
     wait: Span,
@@ -300,7 +301,13 @@ settings.reload()?;
 # Ok(Self) } }
 ```
 
-写错时插件不装，日志里是 `config.toml:1 price: 要大于 0`。`reload` 出错时继续用原来的；想让执行重载的人也看到写错在哪，
+`config` 的第二个参数是带注释的默认配置，通常写成 `include_str!("../default.toml")`。没有文件时写出这一份；升级后里面新加的
+选项连同注释补进服主的文件，他写的不动，删掉的不会补回来。新选项在结构体上要有 `#[serde(default)]`，缺省值和 `default.toml`
+里写的一样，细则见[配置文件](plugin-guide.md#配置文件)。
+
+有 `deny_unknown_fields` 时，写错的名字只在日志里提醒，例如 `config.toml:2 不认识 prcie，是不是想写 price`，别的选项照常生效；不写就没有提醒。
+
+写错值时插件不装，日志里是 `config.toml:1 price: 要大于 0`。`reload` 出错时继续用原来的；想让执行重载的人也看到写错在哪，
 写 `settings.reload().or_else(|error| Err(Error::say(error.to_string())))?`。
 
 | 数据 | 用什么 | 什么时候没 |

@@ -31,13 +31,107 @@ fn c_type(ty: &str) -> String {
     .into()
 }
 
+/// 入口和两个小工具。Windows 不标导出，DLL 里就一个符号都没有，服务端找不到入口。
+/// The entry point and two helpers. Without an export mark a Windows DLL exposes no symbol at all
+/// and the server cannot find the entry point.
+const ENTRY: &str = r#"
+/* Marks what the server looks up. On Windows a DLL exports nothing without it. */
+#ifndef BAMBOO_EXPORT
+#if defined(_WIN32)
+#define BAMBOO_EXPORT __declspec(dllexport)
+#else
+#define BAMBOO_EXPORT __attribute__((visibility("default")))
+#endif
+#endif
+
+/* Define this one function; it is all the server looks for. The descriptor must stay valid, so make
+ * it static. Set its abi_minor to the lowest version that has every function you call. */
+BAMBOO_EXPORT const BambooPluginDescriptor *bamboo_plugin_v1(void);
+
+/* A null-terminated UTF-8 string as the host takes it. It borrows the text. */
+static inline BambooStr bamboo_str(const char *text) {
+    BambooStr str;
+    str.ptr = (const uint8_t *)text;
+    str.len = 0;
+    while (text[str.len] != 0) str.len++;
+    return str;
+}
+"#;
+
+/// 契约里的说明，写成 C 注释。只要英文的一半：头文件全是 ASCII，中文 Windows 的 MSVC 不加
+/// `/utf-8` 才不会报编码警告。
+/// The contract's description as a C comment. Only the English half: an all-ASCII header gives no
+/// encoding warning from MSVC on a Chinese Windows without `/utf-8`.
+fn note(out: &mut String, indent: &str, docs: &[&str], since: Option<u16>) {
+    let text: Vec<_> = docs
+        .iter()
+        .filter_map(|meta| {
+            let (_, text) = meta.split_once('"')?;
+            let (text, _) = text.rsplit_once('"')?;
+            Some(text.trim().replace("\\\"", "\"").replace("\\\\", "\\"))
+        })
+        .collect();
+    let text = text
+        .join(" ")
+        .replace(['’', '‘'], "'")
+        .replace('–', "-")
+        .replace('×', "x");
+    let chinese =
+        |c: char| ('\u{3000}'..='\u{9fff}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c);
+    let english = text.rfind(chinese).map_or(&*text, |at| {
+        let rest = &text[at..];
+        rest.split_once(" / ").map_or("", |(_, rest)| rest)
+    });
+    let mut words: Vec<_> = english.split_whitespace().map(str::to_owned).collect();
+    if let Some(minor) = since {
+        words.insert(0, format!("Since 1.{minor}."));
+    }
+    if words.is_empty() || !english.is_ascii() || english.contains("*/") {
+        assert!(
+            since.is_none() && english.is_empty(),
+            "not a plain comment: {text}"
+        );
+        return;
+    }
+    let mut line = format!("{indent}/*");
+    for word in words {
+        if line.len() + word.len() > 96 {
+            writeln!(out, "{line}").unwrap();
+            line = format!("{indent} *");
+        }
+        write!(line, " {word}").unwrap();
+    }
+    writeln!(out, "{line} */").unwrap();
+}
+
+/// 函数表里的这一项从哪个小版本起有。 / The minor version a host table field came with.
+fn came_with(record: &str, field: &str) -> Option<u16> {
+    let snapshots = [
+        include_str!("snapshots/bamboo_plugin_1_0.h"),
+        include_str!("snapshots/bamboo_plugin_1_1.h"),
+        include_str!("snapshots/bamboo_plugin_1_2.h"),
+        include_str!("snapshots/bamboo_plugin_1_3.h"),
+    ];
+    let has = |header: &str| {
+        let (_, table) = header
+            .split_once("typedef struct BambooHostTable {")
+            .unwrap();
+        let (table, _) = table.split_once('}').unwrap();
+        table.contains(&format!(" {field};"))
+    };
+    let first = snapshots.iter().position(|header| has(header));
+    let minor = first.unwrap_or(snapshots.len()) as u16;
+    (record == "HostTable" && minor != 0).then_some(minor)
+}
+
 #[test]
 fn generated_header_matches_contract() {
     let mut out = String::from(
         "#ifndef BAMBOO_PLUGIN_H\n#define BAMBOO_PLUGIN_H\n\n#include <stddef.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n",
     );
     declarations(&mut out);
-    out.push_str("\nconst BambooPluginDescriptor *bamboo_plugin_v1(void);\n\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
+    out.push_str(ENTRY);
+    out.push_str("\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include/bamboo_plugin.h");
     if std::env::var_os("BAMBOO_GENERATE_PLUGIN_HEADER").is_some() {
         std::fs::write(&path, out.as_bytes()).unwrap();
@@ -51,8 +145,10 @@ fn types_are_declared_before_they_are_used() {
     let mut text = String::new();
     declarations(&mut text);
     let mut declared = std::collections::BTreeSet::from(["BambooStatus"]);
+    let is_code =
+        |line: &&str| !line.starts_with("#define") && !line.trim_start().starts_with(['/', '*']);
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    for line in text.lines().filter(|line| !line.starts_with("#define")) {
+    for line in text.lines().filter(is_code) {
         // 一行的最后一个名字是它声明的，记录在右括号那一行才算声明完。
         // The last name of a line is what it declares; a record is complete at its closing brace.
         let names: Vec<_> = line
@@ -81,7 +177,8 @@ fn types_are_declared_before_they_are_used() {
 
 fn declarations(out: &mut String) {
     macro_rules! number {
-        ($(#[$d:meta])* $name:ident: $ty:ty = $value:expr) => {
+        ($(#[$d:meta])* $name:ident: $ty:ty = $value:expr) => {{
+            note(out, "", &[$(stringify!($d)),*], None);
             writeln!(
                 out,
                 "#define BAMBOO_{} (({}){}{})",
@@ -97,7 +194,7 @@ fn declarations(out: &mut String) {
                 }
             )
             .unwrap()
-        };
+        }};
     }
     macro_rules! status {
         ($($name:ident = $value:literal),* $(,)?) => {{
@@ -106,7 +203,8 @@ fn declarations(out: &mut String) {
         }};
     }
     macro_rules! alias {
-        ($(#[$d:meta])* $name:ident = $ty:ty) => {
+        ($(#[$d:meta])* $name:ident = $ty:ty) => {{
+            note(out, "", &[$(stringify!($d)),*], None);
             writeln!(
                 out,
                 "typedef {} Bamboo{};",
@@ -114,10 +212,11 @@ fn declarations(out: &mut String) {
                 stringify!($name)
             )
             .unwrap()
-        };
+        }};
     }
     macro_rules! callback {
         ($(#[$d:meta])* $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty) => {{
+            note(out, "", &[$(stringify!($d)),*], None);
             let args: &[String] = &[$(format!("{} {}", c_type(stringify!($ty)), stringify!($arg))),*];
             writeln!(out, "typedef {} (*Bamboo{})({});", c_type(stringify!($ret)), stringify!($name),
                 if args.is_empty() { "void".to_owned() } else { args.join(", ") }).unwrap();
@@ -125,8 +224,13 @@ fn declarations(out: &mut String) {
     }
     macro_rules! record {
         ($(#[$d:meta])* $name:ident { $($(#[$f:meta])* $field:ident: $ty:ty),* $(,)? }) => {{
+            note(out, "", &[$(stringify!($d)),*], None);
             writeln!(out, "typedef struct Bamboo{} {{", stringify!($name)).unwrap();
-            $(writeln!(out, "    {} {};", c_type(stringify!($ty)), stringify!($field)).unwrap();)*
+            $(
+                let since = came_with(stringify!($name), stringify!($field));
+                note(out, "    ", &[$(stringify!($f)),*], since);
+                writeln!(out, "    {} {};", c_type(stringify!($ty)), stringify!($field)).unwrap();
+            )*
             writeln!(out, "}} Bamboo{};", stringify!($name)).unwrap();
         }};
     }
@@ -183,7 +287,10 @@ fn assert_extends_frozen(version: &str, frozen_header: &str) {
     // Preserve declarations verbatim. Embedded values also freeze their size.
     fn records(header: &str) -> BTreeMap<&str, Vec<&str>> {
         let mut result = BTreeMap::new();
-        let mut lines = header.lines();
+        let is_comment = |line: &&str| line.trim_start().starts_with(['/', '*']);
+        let lines = header.lines().filter(|line| !is_comment(line));
+        // 导出标记不改变声明。 / The export mark does not change the declaration.
+        let mut lines = lines.map(|line| line.strip_prefix("BAMBOO_EXPORT ").unwrap_or(line));
         while let Some(line) = lines.next() {
             if let Some(name) = line
                 .strip_prefix("typedef struct ")

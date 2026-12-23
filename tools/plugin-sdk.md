@@ -30,12 +30,15 @@ cargo test --offline -p my-greeter
 python3 tools/my-greeter/package.py
 ```
 
+要发给别人时，用 `tools/plugin-template/pack.py` 把几个平台的 zip 并成一个并检查，自动编译的模板在 `tools/plugin-template/ci/plugin.yml`。
+想让插件有自己的仓库，加 `--dir ../my-greeter`，依赖会写成 Bamboo 仓库的地址，编译时要联网。[从头走一遍](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#在自己的仓库里开始)
+
 打开 `tools/my-greeter/src/lib.rs` 修改命令和监听器。安装生成的
 `target/plugin-packages/my_greeter.zip` 后，试试 `/my_greeter:hello Bamboo`。
 脚手架只创建项目，不覆盖已有目录，也不修改根目录的 Cargo 文件。首次测试新项目时不要加
 `--locked`，让 Cargo 把它记入本地锁文件。[ID 与目录规则](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)
 
-- Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
+- Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`，[C 例子](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#用-c-写原生插件)在它旁边的 `examples/c`。
 - `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试，[写法和例子](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#写测试)。普通插件无需链接游戏实现。
 
 ### 选敌示例

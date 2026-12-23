@@ -13,6 +13,7 @@ on:
       - "tools/plugin-template/**"
       - "tools/new-plugin.py"
       - "tools/test_new_plugin.py"
+      - "tools/test_pack.py"
       - "tools/package-plugin-sdk.py"
       - "tools/check-plugin-sdk.py"
       - "tools/plugin-sdk-smoke.rs"
@@ -45,7 +46,9 @@ jobs:
           rustup target add wasm32-wasip2
           rustup component add rustfmt
       - name: Check plugin scaffolding
-        run: python tools/test_new_plugin.py -v
+        run: |
+          python tools/test_new_plugin.py -v
+          python tools/test_pack.py -v
       - name: Load the native starter and WASM examples from the extracted SDK
         run: |
           python tools/check-plugin-sdk.py --with-wasm

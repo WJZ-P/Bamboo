@@ -195,6 +195,14 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
         }
+        // 写错名字的只提醒，别的照常；以前就有的文件一个字不补。
+        // A misspelt name is only pointed out, and a file from before gets nothing added.
+        fs::remove_file(dir.path().join(".config.toml.options")).unwrap();
+        let old = "welcome = ['hi']\nrules = ['a']\nfirst_jion = ['x']";
+        fs::write(&path, old).unwrap();
+        let settings = Live::<Settings>::open(path.clone(), default).unwrap();
+        assert!(settings.first_join.is_empty() && settings.rules_per_page == 32);
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
     }
 
     #[test]
