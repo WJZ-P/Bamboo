@@ -65,6 +65,35 @@ ID 须以小写英文字母开头，最长 64 个字符，可用小写英文字�
 
 `Cargo.toml` 里的包名是 `my-greeter`，用于选择要构建的包。`[lib].name` 和 `plugin.toml` 的 `id` 都是 `my_greeter`，决定库名、zip 名和命令前缀。`plugin.toml` 的 `abi` 沿用模板值，对应这份源码的 SDK。升级 SDK 时用模板测试核对清单版本。
 
+## 写清单
+
+`plugin.toml` 放在插件目录或 zip 的根上，服务端启动时只看这一份就决定装不装、按什么顺序装。
+
+```toml
+id = "my_shop"              # 必填。和目录名、zip 名、[lib].name 相同
+name = "My Shop"            # 必填。显示用的名字
+version = "1.2.0"           # 必填。三段的语义化版本，别的插件拿它判断合不合用
+abi = 1                     # 必填。契约的主版本
+authors = ["Alex"]          # 可选
+description = "卖东西"       # 可选
+
+[dependencies]              # 没有就不能用的插件
+bamboo_lands = ">=0.3"
+
+[optional-dependencies]     # 有就用、没有也行的插件
+bamboo_menus = "^0.2"
+```
+
+- 键是对方的 `id`，值是[版本要求](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html)，写法和 Cargo 一样：`"*"` 不限，`"1.2"` 等于 `"^1.2"`（1.2 以上、2.0 以下），`">=1.2, <1.5"` 是范围。
+- 依赖先装、先启用，关服时后停用。对方在 `on_load` 或 `on_enable` 里发布的服务，本插件的 `on_enable` 里就找得到。
+- 必需的依赖没装、版本不合、自己没装成功，或者互相依赖绕成一圈时，本插件跳过，依赖它的插件也跟着跳过。日志和「插件」页写明缺哪一个。
+- 可选的依赖版本不合时当作没装。运行时用 `api.plugin_enabled("bamboo_menus")?` 问它在不在。
+- 不认识的键不影响装载，但会在日志里提醒，写错的 `[dependancies]` 不会悄悄变成「没有依赖」：
+
+```text
+WARN plugin.toml has an unknown key "dependancies", did you mean "dependencies"; the known keys are id, name, version, abi, authors, description, dependencies, optional-dependencies path=…/plugins/my_shop
+```
+
 ## 写监听器和命令
 
 打开 `tools/my-greeter/src/lib.rs`。`on_load` 用 `registrar.event` 登记聊天事件，用 `registrar.command` 登记命令。命令的权限级别是 0，普通玩家可以执行。
@@ -84,6 +113,91 @@ if matches!(event.data, EventData::Chat("quiet")) {
 ```
 
 `on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+
+## 你的代码会在哪条线程上跑
+
+世界按玩家聚集的地方切成一座座**岛**，各岛在自己的线程上同时往前走。所以：
+
+- **回调会同时进来。** 两座岛上的玩家可以同时触发同一个监听器。`self` 里要改的东西放进 `Mutex` 或原子变量，编译器会拦住忘了的（插件类型要实现 `Send + Sync`）。
+- **同一个玩家的回调一次只跑一个，而且按他发送的顺序来。** 他说一句话再敲一条命令，一定先收到聊天、再收到命令，换岛也一样。只按玩家分开存的数据不会自己和自己抢。例外是 `on_suggestion`、`PreLogin`、`run_async`：它们在别的线程上，可能和这个玩家的其他回调同时跑，和它们共用的数据要上锁。
+- **一次回调只碰得到它那座岛。** 别的岛上的玩家和方块返回 `NOT_OWNED`：对人用 `run_on_player`，对地方用 `run_at`，对实体用 `run_on_entity`，把活送过去做。`message`、`kick` 不受这个限制。
+- **自己开的线程碰不到世界**，全部宿主函数返回 `NO_CONTEXT`。慢活（查数据库、发请求）交给 `run_async`：先在命令里把玩家的 UUID 记进 `self`，后台做完把结果放进 `self`，再从后台直接排一个 `run_on_player`，在那里取出来用。
+
+### 每种回调在哪条线程
+
+| 回调 | 能碰到什么 | 线程 |
+| --- | --- | --- |
+| `on_enable` `on_disable` `on_retired` `run_global` `WorldSave` | 全局 | `bamboo-world` |
+| `ChunkDelivered` `ChunkReclaimed` | 全局 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_command` `Join` `Quit` `Chat` `Command` | 本岛 | `bamboo-world` |
+| `Break` `UseBlock` `ContainerOpen` `PlayerRespawn` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_exclusive` | 全世界 | `bamboo-world` |
+| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
+| `PreLogin` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
+| `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
+| `on_suggestion` | 都碰不到 | 每个插件自己一条 |
+
+- `run_…`、`schedule`、`request_teleport`、`restore_player` 指它们排的 `on_task`。
+- 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
+- 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。
+- 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。
+- `bamboo-world` 是主控线程。线程名在系统的调试器和采样工具里看得到；插件里的 `thread::current().name()` 是空的，因为动态库带着自己的一份标准库。
+
+### 别拿着自己的锁调宿主
+
+有些函数在返回**之前**就会触发事件，而事件可能又进到你自己的插件里：
+
+```rust,ignore
+// 会死锁：spawn_entity 返回之前先触发 EntitySpawn，
+// 而 on_event 也在等 self.pets 这把锁。
+let mut pets = self.pets.lock().unwrap();
+let pet = self.api.spawn_entity(PIG, at)?;
+pets.insert(pet, player);
+
+// 先调宿主，拿到结果再上锁。
+let pet = self.api.spawn_entity(PIG, at)?;
+self.pets.lock().unwrap().insert(pet, player);
+```
+
+死锁的岛停着不动，30 秒后被判死，岛上的人全部断线，上次存盘以来的改动丢失。
+
+| 函数 | 返回之前可能进来的回调 |
+| --- | --- |
+| `add_effect` `remove_effect` | `EntityPotionEffect` |
+| `capture_player` | `ContainerClose` |
+| `clear_entity_target` `set_entity_target` | `TargetChange` |
+| `has_permission` | `on_permission` |
+| `open_chest` | `ContainerClose` `ContainerOpen` |
+| `remove_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRemove` `EntityRide` |
+| `respawn` | `PlayerRespawn` |
+| `restore_player` | `ChangeGameMode` `ContainerClose` |
+| `ride_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRide` |
+| `set_entity_health` | `BlockReceiveGameEvent` `EntityDeath` `EntityDropItem` `EntityHurt` `EntityReceiveGameEvent` `EntitySpawn` |
+| `set_entity_velocity` | `PlayerVelocity` |
+| `set_experience` | `ExperienceChange` |
+| `set_food` | `FoodChange` |
+| `set_game_mode` | `ChangeGameMode` |
+| `set_health` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` `PlayerDeath` |
+| `set_held_slot` | `HeldSlotChange` |
+| `set_player_spawn` | `PlayerSetSpawn` |
+| `spawn_entity` | `EntitySpawn` |
+| `write_block` | `BlockDropItem` `BlockForm` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` |
+
+表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。
+
+### 合岛、拆岛和区块卸载
+
+- **`IslandLocal` 是缓存，不是账本。** 两座岛碰到一起时只留接收方的那份，另一份直接丢掉；拆开以后新岛从缺省值开始。丢不起的数据用 `PersistentKey` 存在玩家、实体或区块上，或者放进 `self`。
+- 跟着玩家的周期任务（`TASK_PLAYER`）随他换岛接着跑，下线才结束。
+- 留在一块地方的周期任务（`TASK_CHUNK`、`run_at`）等那个区块卸载就**永久结束**，收到一次 `on_retired`，区块再载入也不会恢复。要一直跑，就在 `ChunkDelivered` 里重新排。
+- 实体的句柄只在这次运行里有效，要记住一个实体就记 UUID，用 `entity_by_uuid` 换回来。
+
+这一节的两张表和各条保证由 `crates/bamboo-plugin-test/tests/threads.rs` 在单岛和多岛下跑一遍核对。
 
 ## 写测试
 
@@ -212,7 +326,7 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 ## 写一个 WASM 组件插件
 
-WASM 支持 224 个宿主接口和 205 种事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 种事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+WASM 支持 224 个宿主接口和 205 个事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 个事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
 
 **请同时更新服务器和 wasm_host，并用配套 SDK 重新构建每个组件。** 开发版沿用 `bamboo:plugin@1.3.0` 包名，WIT 导出集合已变化。旧的二进制可能因缺少导出而无法装载。持久数据的插件命名空间变为 `wasm.<id>`，旧键不会自动迁移。
 
@@ -292,6 +406,7 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 写 guest 时记住三件事：
 
 - 缺省每个线程用自己的实例，`self` 里的数据不跨岛共享。要共享就用 `PersistentKey`、`IslandLocal`，或者在清单上加 `.single()`。
+- `PersistentKey` 能存的种类和原生 SDK 一样，列表是 `Vec<Tag>`，复合是 `Compound`；嵌套最多 128 层，因为组件的调用栈小。
 - 事件、任务和命令回调的预算是 5 ms，超出就被打断并停用。
 - 没有文件、网络、环境变量和线程；`println!` 会 trap，日志用 `api::log`。
 

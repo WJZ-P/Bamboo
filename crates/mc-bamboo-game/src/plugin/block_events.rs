@@ -49,7 +49,12 @@ impl<'a> Amount<'a> {
     }
     pub(super) fn set(&mut self, value: i32) -> Status {
         if !self.range.contains(&value) {
-            return Status::INVALID;
+            return fail!(
+                INVALID,
+                "{value} is not {} to {}",
+                self.range.start(),
+                self.range.end()
+            );
         }
         self.pending = Some(value);
         Status::OK
@@ -118,10 +123,10 @@ impl BlockAccess<'_, '_> {
         for cell in kept {
             let pos = BlockPos::new(cell.x, cell.y, cell.z);
             let Some(index) = current.iter().position(|&p| p == pos) else {
-                return Status::INVALID;
+                return fail!(INVALID, "cell {pos:?} was not in the event");
             };
             if std::mem::replace(&mut taken[index], true) {
-                return Status::INVALID;
+                return fail!(INVALID, "cell {pos:?} is listed twice");
             }
             next.push(pos);
         }

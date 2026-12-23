@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_arguments)]
 use super::{
     args::{self, Result, act, bits, check, one, rows},
+    fault::{early, traced},
     items::{self, ItemCopies, access, valid_item},
 };
 use crate::abi::{self, DataTarget, Handle, Status, Uuid};
@@ -134,7 +135,7 @@ pub(super) const fn edits(kind: u16) -> bool {
 fn stack(items: &mut ItemCopies, handle: Handle) -> Result<&ItemStack> {
     let item = &*items.item(handle)?;
     valid_item(item)?;
-    check(!item.is_empty(), item)
+    check(!item.is_empty(), item, "the item is empty")
 }
 
 /// 零是空格。 / Zero means an empty slot.
@@ -147,13 +148,25 @@ fn slot(items: &mut ItemCopies, handle: Handle) -> Result<ItemStack> {
     Ok(item.clone())
 }
 
+fn rule(value: u8) -> Result<u8> {
+    check(
+        value <= abi::SLOT_FREE,
+        value,
+        "a slot has no such SLOT_* rule",
+    )
+}
+
 /// 一批格子编码以后太大就不收，客户端也收不下。
 /// Refuse slots that encode too large for the client.
 fn within_budget<'a>(stacks: impl IntoIterator<Item = &'a ItemStack>) -> Result<()> {
     let mut encoded = Vec::new();
     for stack in stacks {
         stack.write(&mut encoded);
-        check(encoded.len() <= WINDOW_BYTES, ())?;
+        check(
+            encoded.len() <= WINDOW_BYTES,
+            (),
+            "the items take more than 256 KiB",
+        )?;
     }
     Ok(())
 }
@@ -167,7 +180,11 @@ pub(crate) unsafe extern "C" fn give_item(
 ) -> Status {
     unsafe {
         one(left, || {
-            check((1..=AMOUNT).contains(&count), ())?;
+            check(
+                (1..=AMOUNT).contains(&count),
+                (),
+                "the count is not between 1 and 1,000,000",
+            )?;
             let all = u32::from(abi::GIVE_ALL_OR_NOTHING);
             let drop = u32::from(abi::GIVE_DROP_REST);
             let flags = bits(flags.into(), all | drop)?;
@@ -187,7 +204,11 @@ pub(crate) unsafe extern "C" fn take_items(
 ) -> Status {
     unsafe {
         one(taken, || {
-            check((1..=AMOUNT).contains(&count), ())?;
+            check(
+                (1..=AMOUNT).contains(&count),
+                (),
+                "the count is not between 1 and 1,000,000",
+            )?;
             let all = bits(flags.into(), abi::TAKE_ALL_OR_NOTHING.into())? != 0;
             access(|_, ctx, items| ctx.take_items(target, stack(items, sample)?, count, all))
         })
@@ -200,7 +221,7 @@ pub(crate) unsafe extern "C" fn count_items(
     room: *mut i32,
 ) -> Status {
     if room.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the room pointer is null");
     }
     unsafe {
         one(count, || {
@@ -236,7 +257,7 @@ pub(crate) unsafe extern "C" fn set_cooldown(
     ticks: i32,
 ) -> Status {
     act(|ctx, _| {
-        check(ticks >= 0, ())?;
+        check(ticks >= 0, (), "the ticks are negative")?;
         ctx.set_cooldown(player, unsafe { args::name(group) }?, ticks)
     })
 }
@@ -257,7 +278,11 @@ pub(crate) extern "C" fn give_experience(player: Handle, points: i32) -> Status 
 }
 pub(crate) extern "C" fn damage_item(player: Handle, slot: i32, amount: i32) -> Status {
     act(|ctx, _| {
-        check(slot >= 0 && amount >= 0, ())?;
+        check(
+            slot >= 0 && amount >= 0,
+            (),
+            "the slot or the amount is negative",
+        )?;
         ctx.damage_item(player, slot, amount)
     })
 }
@@ -300,14 +325,14 @@ pub(crate) unsafe extern "C" fn set_event_item_copies(
     handles: *const Handle,
     count: u32,
 ) -> Status {
-    items::status(access(|_, ctx, items| {
+    traced!(items::status(access(|_, ctx, items| {
         let handles = unsafe { args::list(handles, count, EVENT_ITEMS) }?;
         let next = handles
             .iter()
             .map(|&handle| stack(items, handle).cloned())
             .collect::<Result<_>>()?;
         ctx.set_event_item_copies(next)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn event_grid(index: u32, item: *mut Handle) -> Status {
     unsafe {
@@ -317,12 +342,12 @@ pub(crate) unsafe extern "C" fn event_grid(index: u32, item: *mut Handle) -> Sta
     }
 }
 pub(crate) extern "C" fn set_event_result(item: Handle) -> Status {
-    items::status(access(|_, ctx, items| {
+    traced!(items::status(access(|_, ctx, items| {
         let item = (item != 0)
             .then(|| stack(items, item).cloned())
             .transpose()?;
         ctx.set_event_result(item)
-    }))
+    })))
 }
 
 pub(crate) unsafe extern "C" fn open_window(
@@ -340,7 +365,12 @@ pub(crate) unsafe extern "C" fn open_window(
                 abi::WINDOW_ANVIL => spec.count == 3,
                 _ => false,
             };
-            check(size, ())?;
+            check(
+                size,
+                (),
+                "no window of this kind has that many slots: chests 9 to 54 in nines, hoppers 5, \
+                 dispensers 9, anvils 3",
+            )?;
             let lock = u32::from(abi::WINDOW_LOCK_INVENTORY);
             let report = u32::from(abi::WINDOW_REPORT_INVENTORY);
             let flags = bits(spec.flags.into(), lock | report)?;
@@ -352,7 +382,7 @@ pub(crate) unsafe extern "C" fn open_window(
                     .map(|cell| {
                         Ok(WindowCell {
                             item: slot(items, cell.item)?,
-                            rule: check(cell.rule <= abi::SLOT_FREE, cell.rule)?,
+                            rule: rule(cell.rule)?,
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -378,7 +408,7 @@ pub(crate) unsafe extern "C" fn window_item(
 ) -> Status {
     unsafe {
         one(item, || {
-            check(index >= 0, ())?;
+            check(index >= 0, (), "the slot is negative")?;
             access(|frame, ctx, items| {
                 items.add(ctx.window_item(frame.index, player, window, index)?)
             })
@@ -391,7 +421,7 @@ pub(crate) unsafe extern "C" fn set_window_slots(
     edits: *const abi::WindowEdit,
     count: u32,
 ) -> Status {
-    items::status(access(|frame, ctx, items| {
+    traced!(items::status(access(|frame, ctx, items| {
         let edits = unsafe { args::list(edits, count, 54) }?;
         let mut seen = 0u64;
         let edits = edits
@@ -401,18 +431,19 @@ pub(crate) unsafe extern "C" fn set_window_slots(
                 check(
                     (0..54).contains(&edit.slot) && seen >> edit.slot & 1 == 0,
                     (),
+                    "a slot is outside the window or listed twice",
                 )?;
                 seen |= 1 << edit.slot;
                 let cell = WindowCell {
                     item: slot(items, edit.item)?,
-                    rule: check(edit.rule <= abi::SLOT_FREE, edit.rule)?,
+                    rule: rule(edit.rule)?,
                 };
                 Ok((edit.slot, cell))
             })
             .collect::<Result<Vec<_>>>()?;
         within_budget(edits.iter().map(|(_, cell)| &cell.item))?;
         ctx.set_window_slots(frame.index, player, window, edits)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn window_text(
     player: Handle,
@@ -427,7 +458,7 @@ pub(crate) unsafe extern "C" fn window_text(
 }
 pub(crate) extern "C" fn close_window(player: Handle, window: i32) -> Status {
     act(|ctx, plugin| {
-        check(window >= 0, ())?;
+        check(window >= 0, (), "the window is negative")?;
         ctx.close_window(plugin, player, (window != 0).then_some(window))
     })
 }
@@ -442,13 +473,17 @@ pub(crate) unsafe extern "C" fn open_merchant(
     unsafe {
         one(window, || {
             let title = args::component(title)?;
-            check(count > 0, ())?;
+            check(count > 0, (), "there are no offers")?;
             let offers = args::list(offers, count, OFFERS)?;
             access(|frame, ctx, items| {
                 let trades = offers
                     .iter()
                     .map(|offer| {
-                        check(offer.max_uses > 0 && offer.experience >= 0, ())?;
+                        check(
+                            offer.max_uses > 0 && offer.experience >= 0,
+                            (),
+                            "an offer has no uses or negative experience",
+                        )?;
                         Ok(Trade {
                             first: stack(items, offer.first)?.clone(),
                             second: slot(items, offer.second)?,

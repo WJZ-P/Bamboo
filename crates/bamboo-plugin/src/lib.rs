@@ -27,7 +27,7 @@ pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
-pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
+pub use context::{Api, Blocks, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
 #[doc(hidden)]
 pub use instance::Instance;
 pub use island_local::IslandLocal;
@@ -409,15 +409,37 @@ fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
 /// 多个静态插件链接进同一测试时，用 static_when 指定取消符号导出的条件。
 /// Export the library entry point, also callable directly from static tests. Use
 /// `static_when = feature = "static-registration"` to link multiple plugins into one test.
+///
+/// 缺省只能装在不比本 SDK 旧的宿主上。写 `min_abi = 2` 就能装到 1.2 的宿主，用更新的函数之前
+/// 先问 [`Api::supports`]。
+///
+/// By default the plugin loads only on hosts at least as new as this SDK. `min_abi = 2` accepts
+/// 1.2 hosts; ask [`Api::supports`] before using anything newer.
+///
+/// ```
+/// # use bamboo_plugin::{Plugin, Registrar, Status};
+/// # struct Mine;
+/// # impl Plugin for Mine {
+/// #     fn on_load(_: &Registrar) -> Result<Self, Status> { Ok(Self) }
+/// # }
+/// bamboo_plugin::export_plugin!(Mine, min_abi = 2);
+/// # assert_eq!(unsafe { (*bamboo_plugin_v1()).abi_minor }, 2);
+/// ```
 #[macro_export]
 macro_rules! export_plugin {
-    ($plugin:ty) => {
-        $crate::export_plugin!(@entry #[unsafe(no_mangle)] $plugin);
+    ($plugin:ty $(,)?) => {
+        $crate::export_plugin!($plugin, min_abi = $crate::abi::ABI_MINOR);
     };
-    ($plugin:ty, static_when = $condition:meta) => {
-        $crate::export_plugin!(@entry #[cfg_attr(not($condition), unsafe(no_mangle))] $plugin);
+    ($plugin:ty, static_when = $condition:meta $(,)?) => {
+        $crate::export_plugin!($plugin, min_abi = $crate::abi::ABI_MINOR, static_when = $condition);
     };
-    (@entry #[$export:meta] $plugin:ty) => {
+    ($plugin:ty, min_abi = $minor:expr $(,)?) => {
+        $crate::export_plugin!(@entry #[unsafe(no_mangle)] $plugin, $minor);
+    };
+    ($plugin:ty, min_abi = $minor:expr, static_when = $condition:meta $(,)?) => {
+        $crate::export_plugin!(@entry #[cfg_attr(not($condition), unsafe(no_mangle))] $plugin, $minor);
+    };
+    (@entry #[$export:meta] $plugin:ty, $minor:expr) => {
         #[cfg(panic = "abort")]
         compile_error!("native plugins require panic = \"unwind\"");
 
@@ -472,7 +494,14 @@ macro_rules! export_plugin {
             static DESCRIPTOR: abi::PluginDescriptor = abi::PluginDescriptor {
                 size: std::mem::size_of::<abi::PluginDescriptor>() as u32,
                 abi_major: abi::ABI_MAJOR,
-                abi_minor: abi::ABI_MINOR,
+                abi_minor: {
+                    const MINOR: u16 = $minor;
+                    assert!(
+                        MINOR <= abi::ABI_MINOR,
+                        "min_abi is newer than the bamboo-plugin crate this plugin is built with"
+                    );
+                    MINOR
+                },
                 on_load: Some(load),
                 on_enable: Some(enable),
                 on_disable: Some(disable),
@@ -510,6 +539,65 @@ mod tests {
     }
     mod second {
         export_plugin!(super::Closing, static_when = test);
+    }
+
+    static OLD_HOST: std::sync::Mutex<Option<Api>> = std::sync::Mutex::new(None);
+    struct Careful;
+    impl Plugin for Careful {
+        fn on_load(registrar: &Registrar) -> Result<Self, Status> {
+            *OLD_HOST.lock().unwrap() = Some(registrar.api());
+            Ok(Self)
+        }
+    }
+    mod careful {
+        export_plugin!(super::Careful, min_abi = 2, static_when = test);
+    }
+
+    /// 1.2 的宿主只给到 `set_event_items`，后面的函数缺着也不会读出界。
+    /// A 1.2 host stops at `set_event_items`; the functions after it are missing, not garbage.
+    #[test]
+    fn a_plugin_that_accepts_an_older_host_can_ask_what_it_has() {
+        extern "C" fn log(_: u8, _: abi::Str) -> Status {
+            Status::OK
+        }
+        extern "C" fn listen(_: u16, _: u8, _: u8, _: Option<abi::ListenerFn>, _: u64) -> Status {
+            Status::OK
+        }
+        #[repr(C)]
+        struct Older(
+            [usize; std::mem::offset_of!(abi::HostTable, owns_chunk) / size_of::<usize>()],
+        );
+        let host = abi::HostTable {
+            size: size_of::<Older>() as u32,
+            abi_minor: 2,
+            log: Some(log),
+            listen: Some(listen),
+            ..Default::default()
+        };
+        // 真的只有这么长，读多了会被内存检查抓到。 / Truly this short, so an overread is caught.
+        let host = Box::new(unsafe { (&raw const host).cast::<Older>().read() });
+        let dir = std::env::current_dir().unwrap();
+        let info = abi::LoadInfo {
+            size: size_of::<abi::LoadInfo>() as u32,
+            plugin_dir: abi::Str::borrowed(dir.to_str().unwrap()),
+        };
+        let descriptor = unsafe { &*careful::bamboo_plugin_v1() };
+        assert_eq!((descriptor.abi_major, descriptor.abi_minor), (1, 2));
+        let load = descriptor.on_load.unwrap();
+        assert_eq!(
+            unsafe { load((&raw const *host).cast(), &info) },
+            Status::OK
+        );
+        let api = OLD_HOST.lock().unwrap().take().unwrap();
+        assert_eq!(
+            [1, 2, 3].map(|minor| api.supports(minor)),
+            [true, true, false]
+        );
+        assert_eq!(api.show_dialog(1, "{}"), Err(Status::TOO_OLD));
+        assert_eq!(
+            api.read_blocks(Default::default(), &mut Blocks::default()),
+            Err(Status::TOO_OLD)
+        );
     }
 
     #[test]

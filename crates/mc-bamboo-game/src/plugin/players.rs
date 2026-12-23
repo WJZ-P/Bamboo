@@ -53,21 +53,34 @@ pub(super) fn view(p: &Player, latency_ms: i32) -> abi::PlayerView {
 
 /// 和 `request_teleport` 同样的范围。 / The same bounds as `request_teleport`.
 fn within_world(at: &abi::Location) -> Result<DimId, Status> {
-    let dim = dimension(at.dimension).map_err(|_| Status::INVALID)?;
+    let dim = dimension(at.dimension)
+        .map_err(|_| fail!(INVALID, "there is no dimension {}", at.dimension))?;
     let flat = -30_000_000.0..30_000_000.0;
     let inside = flat.contains(&at.x)
         && flat.contains(&at.z)
         && (-20_000_000.0..20_000_000.0).contains(&at.y);
-    inside.then_some(dim).ok_or(Status::INVALID)
+    inside
+        .then_some(dim)
+        .ok_or_else(|| fail!(INVALID, "the location is outside the world"))
 }
 
 impl Call<'_, '_> {
-    fn roster(&self) -> Option<&Roster> {
+    pub(super) fn roster(&self) -> Option<&Roster> {
         match (&self.local, &self.access) {
             (Some(local), _) => Some(&local.session().roster),
             (None, Access::Global(snapshot)) => snapshot.roster.as_deref(),
+            (None, Access::World(world)) => Some(&world.plugins.as_ref()?.session.roster),
+            (None, Access::Island(r)) => Some(&r.plugins.as_ref()?.session.roster),
             _ => None,
         }
+    }
+
+    /// 此刻在线，不管在哪座岛。 / Online right now, on any island.
+    fn present(&self, player: Handle) -> Result<PlayerId, Status> {
+        let roster = self.roster().ok_or(Status::UNAVAILABLE)?;
+        player_id(player)
+            .filter(|&id| roster.is_online(id))
+            .ok_or_else(|| fail!(GONE, "player {player} is not online"))
     }
 
     /// 在他所在的岛上做一件只涉及他的事：在手里当场做，不在就交给主控转过去。
@@ -82,10 +95,7 @@ impl Call<'_, '_> {
             work(r, id);
             return Ok(());
         }
-        let id = player_id(player).ok_or(Status::GONE)?;
-        if !self.roster().ok_or(Status::UNAVAILABLE)?.is_online(id) {
-            return Err(Status::GONE);
-        }
+        let id = self.present(player)?;
         self.effects
             .push(GlobalEffect::PluginDeliver(Arc::new(move |r| {
                 if r.players.contains_key(&id) {
@@ -117,7 +127,7 @@ impl PlayersContext for Call<'_, '_> {
         }
         crate::inventory::on_set_carried_item(r, id, slot as i16);
         if selected(r) != slot {
-            return Err(Status::REFUSED);
+            return Err(fail!(REFUSED, "a HeldSlotChange listener refused"));
         }
         r.links.send(id, &SetHeldSlot { slot });
         Ok(())
@@ -132,7 +142,7 @@ impl PlayersContext for Call<'_, '_> {
         speed: Option<f32>,
     ) -> Result<(), Status> {
         if speed.is_some_and(|speed| !(0.0..=1.0).contains(&speed)) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "the speed is not between 0 and 1"));
         }
         let (r, id) = self.owned_region(player)?;
         extras::set_flight(r, id, plugin, allowed, flying, speed);
@@ -144,7 +154,7 @@ impl PlayersContext for Call<'_, '_> {
         let (r, id) = self.owned_region(player)?;
         let dead = &r.players[&id];
         if !dead.dead {
-            return Err(Status::REFUSED);
+            return Err(fail!(REFUSED, "the player is not dead"));
         }
         match at {
             None => crate::player_respawn::respawn(r, id),
@@ -193,7 +203,7 @@ impl PlayersContext for Call<'_, '_> {
         let (r, id) = self.owned_region(player)?;
         let who = &r.players[&id];
         if who.dead || who.health.is_dead_or_dying() {
-            return Err(Status::REFUSED);
+            return Err(fail!(REFUSED, "the player is dead"));
         }
         let uuid = player_info(who, r.dim).uuid;
         let save = save::Save::read(data, parts)?;
@@ -218,7 +228,9 @@ impl PlayersContext for Call<'_, '_> {
 
     fn player_spawn(&mut self, player: Handle) -> Result<abi::SpawnPoint, Status> {
         let (r, id) = self.owned_region(player)?;
-        let spawn = r.players[&id].respawn.ok_or(Status::NOT_FOUND)?;
+        let spawn = r.players[&id]
+            .respawn
+            .ok_or_else(|| fail!(NOT_FOUND, "the player has no spawn point of their own"))?;
         Ok(abi::SpawnPoint {
             at: abi::Location {
                 dimension: spawn.dim.index() as u64,
@@ -263,7 +275,7 @@ impl PlayersContext for Call<'_, '_> {
                 forced,
             )
         {
-            return Err(Status::REFUSED);
+            return Err(fail!(REFUSED, "a PlayerSetSpawn listener refused"));
         }
         player.respawn = spawn;
         player.respawn_forced = forced && spawn.is_some();
@@ -312,10 +324,7 @@ impl PlayersContext for Call<'_, '_> {
     }
 
     fn kick_json(&mut self, player: Handle, reason: Component) -> Result<(), Status> {
-        let target = player_id(player).ok_or(Status::GONE)?;
-        if !self.roster().ok_or(Status::UNAVAILABLE)?.is_online(target) {
-            return Err(Status::GONE);
-        }
+        let target = self.present(player)?;
         // 和 `kick` 走同一条路，回调跑完才断开。 / The same path as `kick`: they go once the callback ends.
         self.effects
             .push(GlobalEffect::PluginKick { target, reason });

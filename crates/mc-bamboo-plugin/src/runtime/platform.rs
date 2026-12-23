@@ -1,21 +1,28 @@
 //! World-local registry and bounded mailboxes. Calls never invoke another plugin inline.
-use super::{Active, Status, active};
+use super::{Active, Status};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 mod economy;
 
-pub(super) fn access(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
-    active(|entry| {
-        let Some(f) = entry else {
-            return Status::NO_CONTEXT;
-        };
-        if f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
-            return Status::NO_CONTEXT;
+/// 能用名册和账本的回调；记下是哪个函数归调用的那层管。
+/// A callback that may use the directory and ledgers; recording the function is up to the caller.
+pub(super) fn within<T>(work: impl FnOnce(&Active<'_>) -> T) -> Result<T, Status> {
+    super::frame(|entry| {
+        let f = entry.ok_or(Status::NO_CONTEXT)?;
+        if !f.world || f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
+            return Err(super::fault::no_context(f));
         }
-        work(f)
+        Ok(work(f))
     })
+}
+pub(super) fn access<F: FnOnce(&Active<'_>) -> Status>(work: F) -> Status {
+    let status = within(work).unwrap_or_else(|status| status);
+    if status != Status::OK {
+        return super::fault::failed(std::any::type_name::<F>(), status);
+    }
+    status
 }
 pub(super) fn check_name(s: &str) -> Result<(), Status> {
     if s.is_empty()
@@ -25,7 +32,10 @@ pub(super) fn check_name(s: &str) -> Result<(), Status> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
     {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "{s:?} is not a name: a lowercase letter, then letters, digits, '.', '_' or '-'"
+        ));
     }
     Ok(())
 }
@@ -153,7 +163,10 @@ impl Platform {
         let (mut d, now) = self.directory(f)?;
         let (to, actual) = d.lookup(name)?;
         if actual != version {
-            return Err(Status::TOO_OLD);
+            return Err(crate::fail!(
+                TOO_OLD,
+                "{name} is version {actual}, not {version}"
+            ));
         }
         if d.requests.len() >= 4096
             || d.requests.values().filter(|r| r.from == f.index).count() >= 256

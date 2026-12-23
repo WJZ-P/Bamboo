@@ -137,10 +137,16 @@ impl State {
             min: pos(bounds.min),
             max: pos(bounds.max),
         };
-        let mut out = vec![0; limit as usize];
+        // 结果不会比格子多，小选区就少占些。 / Never more results than cells, so small boxes take less.
+        let side = |lo: i32, hi: i32| u64::try_from(i64::from(hi) - i64::from(lo)).unwrap_or(0);
+        let cells = side(bounds.min.x, bounds.max.x)
+            .saturating_mul(side(bounds.min.y, bounds.max.y))
+            .saturating_mul(side(bounds.min.z, bounds.max.z));
+        let room = cells.clamp(1, limit.into()) as u32;
+        let mut out = vec![0; room as usize];
         let mut count = 0;
-        done(self.native(|| unsafe { read(bounds, out.as_mut_ptr(), limit, &mut count) }))?;
-        if count > limit {
+        done(self.native(|| unsafe { read(bounds, out.as_mut_ptr(), room, &mut count) }))?;
+        if count > room {
             return Err(INVALID);
         }
         out.truncate(count as usize);
@@ -496,7 +502,7 @@ impl wit::PluginImports for State {
     }
     fn snapshot_blocks(&mut self, bounds: wit::Area) -> Done<Vec<Option<u64>>> {
         let read = entry!(self.run()?, snapshot_blocks);
-        let values = self.area_query(bounds, 4096, read)?;
+        let values = self.area_query(bounds, 32_768, read)?;
         Ok(values
             .into_iter()
             .map(|v| (v != u64::MAX).then_some(v))

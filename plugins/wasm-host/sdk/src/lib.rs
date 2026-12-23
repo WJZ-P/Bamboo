@@ -30,6 +30,7 @@ pub use api::{BossBar, BossBarEdit, Objective, ScoreboardEdit, Team};
 mod command;
 mod event;
 mod guest;
+mod nbt;
 mod persistent;
 
 pub use bindings::{
@@ -44,6 +45,7 @@ pub use event::{Event, EventData, kind};
 #[doc(hidden)]
 pub use guest::Adapter;
 pub use guest::{Manifest, Plugin, Registrar};
+pub use nbt::{Compound, Tag};
 pub use persistent::{IslandLocal, ItemCopy, PersistentKey, PersistentValue};
 
 /// 结果码，数值和 C ABI 的 `Status` 相同。 / Result code numbered as the C ABI `Status`.

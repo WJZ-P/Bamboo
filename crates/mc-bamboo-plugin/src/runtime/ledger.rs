@@ -8,7 +8,8 @@ use super::{
     ASYNC,
     anywhere::anywhere,
     args::{self, Result, check, rows},
-    platform::{access, check_name},
+    fault::traced,
+    platform::{check_name, within},
 };
 use crate::{
     abi::{self, Status},
@@ -24,15 +25,18 @@ unsafe fn registered<'a>(name: abi::Str) -> Result<&'a str> {
 }
 
 pub(crate) unsafe extern "C" fn share_currency(name: abi::Str, plugin: abi::Str) -> Status {
-    access(|_| {
-        args::status((|| {
-            unsafe { registered(name) }?;
-            let plugin = unsafe { args::name(plugin) }?;
-            let component = plugin.strip_prefix("wasm.").unwrap_or(plugin);
-            check(plugin == "*" || manifest::valid_id(component), ())?;
-            Err(Status::UNAVAILABLE)
-        })())
-    })
+    let answer = within(|_| {
+        unsafe { registered(name) }?;
+        let plugin = unsafe { args::name(plugin) }?;
+        let component = plugin.strip_prefix("wasm.").unwrap_or(plugin);
+        check(
+            plugin == "*" || manifest::valid_id(component),
+            (),
+            "that is neither a plugin id nor *",
+        )?;
+        Err(Status::UNAVAILABLE)
+    });
+    traced!(args::status(answer.and_then(|answer| answer)))
 }
 pub(crate) unsafe extern "C" fn currency_top(
     name: abi::Str,
@@ -41,22 +45,24 @@ pub(crate) unsafe extern "C" fn currency_top(
     capacity: u32,
     count: *mut u32,
 ) -> Status {
-    access(|_| unsafe {
-        // 分页取的，后面还有人也不算装不下：接的时候最多交回 `capacity` 行。
-        // Paged: more accounts after this page is not a short buffer, so return at most `capacity`.
+    // 分页取的，后面还有人也不算装不下：接的时候最多交回 `capacity` 行。
+    // Paged: more accounts after this page is not a short buffer, so return at most `capacity`.
+    unsafe {
         rows(out, capacity, count, || {
-            registered(name)?;
-            Err(Status::UNAVAILABLE)
+            within(|_| {
+                registered(name)?;
+                Err(Status::UNAVAILABLE)
+            })?
         })
-    })
+    }
 }
 pub(crate) unsafe extern "C" fn sync_currency(name: abi::Str) -> Status {
     // 等落盘会停住这条线程，岛和主控都停不起。
     // Waiting for the disk blocks this thread, which islands and the master cannot afford.
-    args::status(args::kind(ASYNC).and_then(|()| {
+    traced!(args::status(args::kind(ASYNC).and_then(|()| {
         unsafe { registered(name) }?;
         Err(Status::UNAVAILABLE)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn provide_call(
     name: abi::Str,
@@ -66,14 +72,19 @@ pub(crate) unsafe extern "C" fn provide_call(
 ) -> Status {
     let provide = || {
         unsafe { registered(name) }?;
-        check(version != 0 && call.is_some(), ())?;
+        check(
+            version != 0 && call.is_some(),
+            (),
+            "the version is 0, or there is no function to call",
+        )?;
         Err(Status::UNAVAILABLE)
     };
     // `on_load` 里和以后的回调里都能发布。 / Allowed during on_load and in later callbacks.
-    args::status(match args::loading(|_| provide()) {
-        Err(Status::NO_CONTEXT) => anywhere(|_, _| provide()),
-        answer => answer,
-    })
+    traced!(args::status(if crate::loading() {
+        args::loading(|_| provide())
+    } else {
+        anywhere(|_, _| provide())
+    }))
 }
 pub(crate) unsafe extern "C" fn call_service(
     name: abi::Str,
@@ -81,14 +92,16 @@ pub(crate) unsafe extern "C" fn call_service(
     request: abi::Str,
     reply: *mut abi::TextBuffer,
 ) -> Status {
-    access(|_| unsafe {
+    unsafe {
         args::blob(reply, || -> Result<Vec<u8>> {
-            registered(name)?;
-            args::text(request, MESSAGE)?;
-            check(version != 0, ())?;
-            Err(Status::UNAVAILABLE)
+            within(|_| {
+                registered(name)?;
+                args::text(request, MESSAGE)?;
+                check(version != 0, (), "the version is 0")?;
+                Err(Status::UNAVAILABLE)
+            })?
         })
-    })
+    }
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ impl Lease {
     pub fn revoke(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
-    fn revoked(&self) -> bool {
+    pub(super) fn revoked(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -51,14 +51,62 @@ pub enum Target {
     /// 等待传送落地的连接 / The connection whose teleport landed.
     Arrival(abi::Uuid, Handle),
     /// 在主控报告请求已作废 / Report a void request on the master.
-    Retired,
+    Retired(RetireReason),
 }
+
+/// 任务为什么没能执行，数值和契约里 `RETIRED_*` 一致。
+/// Why a task never ran, with the numbers of `RETIRED_*` in the contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RetireReason {
+    /// 区块没加载。 / The chunk was not loaded.
+    NotLoaded = 1,
+    /// 玩家不在线。 / The player was offline.
+    Offline = 2,
+    /// 传送被拒绝，或者人死了。 / The teleport was refused, or the player had died.
+    Refused = 3,
+    /// 后来的另一次传送顶替了它。 / A later teleport took its place.
+    Replaced = 4,
+    /// 目的地一直没准备好。 / The destination was never ready.
+    TimedOut = 5,
+    /// 实体没了。 / The entity was gone.
+    Gone = 6,
+}
+
+const _: () = {
+    assert!(RetireReason::NotLoaded as u8 == abi::RETIRED_NOT_LOADED);
+    assert!(RetireReason::Offline as u8 == abi::RETIRED_OFFLINE);
+    assert!(RetireReason::Refused as u8 == abi::RETIRED_REFUSED);
+    assert!(RetireReason::Replaced as u8 == abi::RETIRED_REPLACED);
+    assert!(RetireReason::TimedOut as u8 == abi::RETIRED_TIMEOUT);
+    assert!(RetireReason::Gone as u8 == abi::RETIRED_GONE);
+};
+
+impl Target {
+    fn retired(self) -> RetireReason {
+        match self {
+            Self::Retired(reason) => reason,
+            Self::At(..) => RetireReason::NotLoaded,
+            Self::Player(_) | Self::Arrival(..) => RetireReason::Offline,
+            Self::Global | Self::Exclusive | Self::Entity(_) => RetireReason::Gone,
+        }
+    }
+}
+
+/// 一个插件用 `run_global` 这类接口排的任务和还没到的回执，最多这么多件在等。真有用处的远远到不了；写错的
+/// 循环到这里停下，不会把服务器的内存吃光。
+///
+/// Most tasks from `run_global` and its kin and receipts one plugin may have waiting. Useful plugins stay far
+/// below it; a runaway loop stops here instead of taking all of the server's memory.
+pub const PENDING_TASKS: usize = 65_536;
 
 /// 等待主控编号或派出的任务。 / Submitted task awaiting numbering or dispatch.
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
     timer: Handle,
     goal: bool,
+    /// 占着 [`PENDING_TASKS`] 的一个名额。 / Holds one of the [`PENDING_TASKS`].
+    counted: bool,
     /// 插件装载序 / Plugin index.
     pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
@@ -984,6 +1032,31 @@ pub trait Context:
     fn read_block(&self, _: Handle, _: abi::BlockPos) -> Result<Handle, Status> {
         Err(Status::NOT_OWNED)
     }
+    /// 读一整块长方体，按 y、z、x 排（x 最快），读不到的格子写 `Handle::MAX`。`out` 正好一格
+    /// 一个。
+    /// Read a box in y, z, x order (x fastest) with `Handle::MAX` for cells that cannot be read.
+    /// `out` holds exactly one entry per cell.
+    fn read_blocks(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let mut cells = out.iter_mut();
+        for y in lo.y..hi.y {
+            for z in lo.z..hi.z {
+                for x in lo.x..hi.x {
+                    let state = match self.read_block(area.dimension, abi::BlockPos { x, y, z }) {
+                        Ok(state) => state,
+                        Err(Status::NOT_OWNED) => Handle::MAX,
+                        Err(status) => return Err(status),
+                    };
+                    cells.next().ok_or(Status::INVALID)?.write(state);
+                }
+            }
+        }
+        Ok(())
+    }
     /// 修改方块 / Set an owned block.
     fn write_block(&mut self, _: Handle, _: abi::BlockPos, _: Handle) -> Status {
         Status::NOT_OWNED
@@ -1012,10 +1085,13 @@ impl Context for () {}
 
 pub(super) mod combat;
 pub(super) mod extensions;
+pub(super) mod fault;
 pub(super) mod items;
 pub(super) mod platform;
 pub(super) mod queries;
 pub(super) mod timers;
+
+use fault::{early, failed, traced};
 
 struct Active<'a> {
     hooks: &'a HookTable,
@@ -1034,6 +1110,18 @@ struct Active<'a> {
     /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。只在本层计时时累计。
     /// Nanoseconds spent in nested callbacks; accumulated only while this frame is timed.
     nested: Cell<u64>,
+    /// 最后一次没做成的宿主调用。 / The last host call that failed.
+    fault: Cell<Option<fault::Fault>>,
+    /// 正在跑 `retired` 时，任务没执行的原因。 / Why the task never ran, while in `retired`.
+    retired: Cell<Option<RetireReason>>,
+}
+
+impl Active<'_> {
+    /// 补全只看得到请求本身，连任务也不能排。 / A suggestion only sees its request and cannot
+    /// even schedule a task.
+    fn suggesting(&self) -> bool {
+        !self.world && self.callback == NAMES[SUGGESTION]
+    }
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -1065,6 +1153,12 @@ pub(super) extern "C" fn current_component() -> u32 {
     })
 }
 
+/// 当前 `retired` 回调的任务为什么没执行；别的回调里没有。
+/// Why the task of the current `retired` callback never ran; none in other callbacks.
+pub fn retire_reason() -> Option<RetireReason> {
+    frame(|f| f?.retired.get())
+}
+
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -1086,35 +1180,71 @@ pub(super) fn with_logger(write: impl FnOnce(&Plugin) -> Status) -> Option<Statu
         })
     })
 }
-fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
-    active(|s| {
-        let Some(s) = s else {
-            return Status::NO_CONTEXT;
-        };
-        if s.lease.is_some_and(Lease::revoked) {
-            return Status::NO_CONTEXT;
+/// 借出这次回调的上下文做一次宿主调用；没做成就记下是哪个函数。
+/// Run one host call with the context of this callback, recording the function if it fails.
+fn context<F: FnOnce(&mut dyn Context, usize) -> Status>(f: F) -> Status {
+    let status = borrow(f).unwrap_or_else(|status| status);
+    if status != Status::OK {
+        return failed(std::any::type_name::<F>(), status);
+    }
+    status
+}
+/// 借出这次回调的上下文，借不到时说明原因；记下是哪个函数归调用的那层管。
+/// Lend the context of this callback, or explain why not; recording the function is up to the caller.
+fn borrow<T>(f: impl FnOnce(&mut dyn Context, usize) -> T) -> Result<T, Status> {
+    frame(|s| {
+        let s = s.ok_or(Status::NO_CONTEXT)?;
+        if !s.world || s.lease.is_some_and(Lease::revoked) {
+            return Err(fault::no_context(s));
         }
-        let Ok(mut ctx) = s.context.try_borrow_mut() else {
-            return Status::NO_CONTEXT;
-        };
-        f(*ctx, s.index)
+        let mut ctx = s
+            .context
+            .try_borrow_mut()
+            .map_err(|_| fault::no_context(s))?;
+        Ok(f(*ctx, s.index))
     })
 }
+/// 先看给没给结果的位置，再做事：没给的话什么都不能动。
+/// Check for a place to put the result before doing anything: without one nothing may change.
+unsafe fn fill<T, F: FnOnce(&mut dyn Context, usize) -> Result<T, Status>>(
+    out: *mut T,
+    f: F,
+) -> Status {
+    context(|ctx, plugin| {
+        if out.is_null() {
+            return no_output();
+        }
+        unsafe { output(out, f(ctx, plugin)) }
+    })
+}
+#[cold]
+fn no_output() -> Status {
+    crate::fail!(INVALID, "the output pointer is null")
+}
+#[cold]
+fn no_task() -> Status {
+    crate::fail!(INVALID, "the task has no function to call")
+}
 pub(super) unsafe extern "C" fn network_reply(input: abi::Str) -> Status {
-    frame(|f| {
-        let Some(f) = f.filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked)) else {
-            return Status::NO_CONTEXT;
+    traced!(frame(|f| {
+        let Some(f) =
+            f.filter(|f| !f.world && !f.suggesting() && !f.lease.is_some_and(Lease::revoked))
+        else {
+            return crate::fail!(
+                NO_CONTEXT,
+                "only a login or server list callback that is still awaited can reply"
+            );
         };
         if input.len > 98301 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the reply is {} bytes, over 98301", input.len);
         }
         let Some(text) = (unsafe { input.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "text is not valid UTF-8");
         };
         f.context
             .try_borrow_mut()
             .map_or(Status::NO_CONTEXT, |mut c| c.network_reply(text))
-    })
+    }))
 }
 const COMMAND: usize = abi::EVENT_COUNT;
 const SUGGESTION: usize = COMMAND + 1;
@@ -1526,6 +1656,8 @@ impl HookTable {
             depth,
             timing,
             nested: Cell::new(0),
+            fault: Cell::new(None),
+            retired: Cell::new(None),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let start = timing.then(std::time::Instant::now);
@@ -1546,7 +1678,7 @@ impl HookTable {
                 });
             }
         }
-        plugin.settle(kind, label, result)
+        plugin.settle(kind, label, result, frame.fault.take())
     }
 
     /// 按冻结的顺序分发，每个监听器只可改取消位。 / Dispatch in frozen order, committing only cancellation.
@@ -1769,18 +1901,47 @@ impl HookTable {
             // 补全线程上没有外层回调，只看自己抽没抽中。
             // No outer callback on the suggestion worker; only this call's sample matters.
             let start = slot.count().then(std::time::Instant::now);
-            let status = anywhere::reading_as(self, tree.plugin, || {
-                input.call(call, node.suggest_user, values)
-            });
+            let (status, fault) =
+                self.suggesting(tree.plugin, || input.call(call, node.suggest_user, values));
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
             let name = tree.nodes.first().map(|root| root.name.as_str());
-            if plugin.settle(SUGGESTION, name, status) != Status::OK {
+            if plugin.settle(SUGGESTION, name, status, fault) != Status::OK {
                 values.clear();
             }
         }
         count.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// 在补全线程上替这个插件跑：世界碰不到，哪条线程都能问的照常，也说得出没做成的是哪个宿主函数。
+    /// Run for this plugin on a suggestion worker: the world stays out of reach, what any thread may
+    /// ask still works, and the host call that failed can be named.
+    fn suggesting(
+        &self,
+        index: usize,
+        call: impl FnOnce() -> Status,
+    ) -> (Status, Option<fault::Fault>) {
+        let mut nowhere = ();
+        let frame = Active {
+            hooks: self,
+            world: false,
+            context: RefCell::new(&mut nowhere),
+            items: RefCell::default(),
+            lease: None,
+            plugin: &self.frozen.plugins[index],
+            index,
+            callback: NAMES[SUGGESTION],
+            depth: 1,
+            timing: false,
+            nested: Cell::new(0),
+            fault: Cell::new(None),
+            retired: Cell::new(None),
+        };
+        let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let status = call();
+        drop(restore);
+        (status, frame.fault.take())
     }
 
     /// Allocate a bounded entity timer. The opaque token also distinguishes a
@@ -1808,6 +1969,7 @@ impl HookTable {
                 timer,
                 plugin,
                 goal: true,
+                counted: false,
                 target: Target::Entity(uuid),
                 delay: 1,
                 task,
@@ -1835,6 +1997,9 @@ impl HookTable {
         let Some(plugin) = self.frozen.plugins.get(task.plugin) else {
             return;
         };
+        if task.counted {
+            plugin.settled();
+        }
         let period = if task.timer == 0 {
             0
         } else {
@@ -1860,13 +2025,13 @@ impl HookTable {
         };
         // 周期任务这一次没做成也接着排下一次。 / A failed run does not end a repeating task.
         if run {
-            self.callback(
-                task.plugin,
-                if retired { RETIRED } else { TASK },
-                ctx,
-                lease,
-                || unsafe { call(player, task.task.user) },
-            );
+            let kind = if retired { RETIRED } else { TASK };
+            self.callback(task.plugin, kind, ctx, lease, || {
+                if retired {
+                    frame(|f| f.map(|f| f.retired.set(Some(task.target.retired()))));
+                }
+                unsafe { call(player, task.task.user) }
+            });
         }
         if period != 0 {
             let valid = !plugin.disabled()
@@ -2166,7 +2331,7 @@ BlockChanges:BLOCK_CHANGES);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return no_output();
     }
     match value {
         Ok(value) => {
@@ -2181,7 +2346,7 @@ unsafe fn text(out: *mut abi::TextBuffer, value: Result<&str, Status>) -> Status
 }
 unsafe fn bytes_out(out: *mut abi::TextBuffer, value: Result<&[u8], Status>) -> Status {
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return Status::INVALID;
+        return no_output();
     };
     let value = match value {
         Ok(v) => v,
@@ -2197,14 +2362,14 @@ unsafe fn copy_to_buffer(value: &[u8], ptr: *mut u8, capacity: usize, len: &mut 
     }
     if !value.is_empty() {
         if ptr.is_null() {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the buffer pointer is null");
         }
         unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), ptr, value.len()) };
     }
     Status::OK
 }
 pub(super) unsafe extern "C" fn player_info(p: Handle, out: *mut abi::PlayerInfo) -> Status {
-    context(|c, _| unsafe { output(out, c.player(p).map(|v| v.0)) })
+    unsafe { fill(out, |c, _| c.player(p).map(|v| v.0)) }
 }
 pub(super) unsafe extern "C" fn player_name(p: Handle, out: *mut abi::TextBuffer) -> Status {
     context(|c, _| unsafe { text(out, c.player(p).map(|v| v.1)) })
@@ -2212,13 +2377,19 @@ pub(super) unsafe extern "C" fn player_name(p: Handle, out: *mut abi::TextBuffer
 pub(super) unsafe extern "C" fn message(p: Handle, s: abi::Str, json: u8) -> Status {
     context(|c, _| match unsafe { s.as_str() } {
         Some(s) if json <= 1 => c.message(p, s, json == 1),
-        _ => Status::INVALID,
+        _ => crate::fail!(
+            INVALID,
+            "the text is not valid UTF-8, or json is not 0 or 1"
+        ),
     })
 }
 pub(super) unsafe extern "C" fn chat_replace(content: abi::Str, json: u8) -> Status {
     context(|ctx, _| match unsafe { content.as_str() } {
         Some(content) if json <= 1 => ctx.chat_replace(content, json == 1),
-        _ => Status::INVALID,
+        _ => crate::fail!(
+            INVALID,
+            "the text is not valid UTF-8, or json is not 0 or 1"
+        ),
     })
 }
 pub(super) unsafe extern "C" fn chat_decorate(
@@ -2231,12 +2402,12 @@ pub(super) unsafe extern "C" fn chat_decorate(
             (Some(chat_type), Some(sender), Some(target)) => {
                 ctx.chat_decorate(chat_type, sender, target)
             }
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
 pub(super) unsafe extern "C" fn read_block(d: Handle, p: abi::BlockPos, o: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(o, c.read_block(d, p)) })
+    unsafe { fill(o, |c, _| c.read_block(d, p)) }
 }
 pub(super) unsafe extern "C" fn write_block(d: Handle, p: abi::BlockPos, v: Handle) -> Status {
     context(|c, _| c.write_block(d, p, v))
@@ -2244,38 +2415,78 @@ pub(super) unsafe extern "C" fn write_block(d: Handle, p: abi::BlockPos, v: Hand
 pub(super) unsafe extern "C" fn find_block(n: abi::Str, o: *mut Handle) -> Status {
     context(|c, _| match unsafe { n.as_str() } {
         Some(n) => unsafe { output(o, c.find_block(n)) },
-        None => Status::INVALID,
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 pub(super) unsafe extern "C" fn block_name(v: Handle, o: *mut abi::TextBuffer) -> Status {
     context(|c, _| unsafe { text(o, c.block_name(v)) })
 }
 pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
-    context(|c, _| unsafe { output(o, Ok(c.tick())) })
+    unsafe { fill(o, |c, _| Ok(c.tick())) }
+}
+/// 关服以后排的任务没有机会执行了。 / Tasks submitted during shutdown would never run.
+#[cold]
+fn stopping() -> Status {
+    crate::fail!(
+        NO_CONTEXT,
+        "the server is stopping, so the task would never run"
+    )
+}
+/// 答应插件以后回头叫它一次，占一个名额；关服以后和名额用完时不答应。
+/// Promise the plugin one callback later, taking a place; refused on shutdown and at the limit.
+fn promise(f: &Active<'_>) -> Result<(), Status> {
+    if f.hooks.frozen.executor.closed() {
+        return Err(stopping());
+    }
+    if f.plugin.pending.fetch_add(1, Ordering::Relaxed) >= PENDING_TASKS {
+        f.plugin.settled();
+        return Err(crate::fail!(
+            REFUSED,
+            "this plugin already has {PENDING_TASKS} tasks waiting; does a task schedule more than one successor?"
+        ));
+    }
+    Ok(())
 }
 fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
     frame(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+        let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
-        if task.call.is_none() {
-            return Status::INVALID;
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
+            return fault::no_context(f);
         }
-        let pending = Scheduled {
+        if task.call.is_none() {
+            return no_task();
+        }
+        if !f.world && !matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
+            return crate::fail!(
+                NO_CONTEXT,
+                "outside the world only run_global, run_at and run_on_player can be used"
+            );
+        }
+        if let Err(status) = promise(f) {
+            return status;
+        }
+        let task = Scheduled {
             timer: 0,
             goal: false,
+            counted: true,
             plugin: f.index,
             target,
             delay: delay.max(1),
             task,
         };
-        if f.world {
-            context(|ctx, _| ctx.schedule(pending))
-        } else if matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
-            f.hooks.return_to_world(pending)
+        let status = if !f.world {
+            f.hooks.return_to_world(task)
+        } else if let Ok(mut ctx) = f.context.try_borrow_mut() {
+            ctx.schedule(task)
         } else {
-            Status::NO_CONTEXT
+            fault::no_context(f)
+        };
+        if status != Status::OK {
+            f.plugin.settled();
         }
+        status
     })
 }
 
@@ -2283,17 +2494,19 @@ fn channel_context(
     channel: abi::Str,
     work: impl FnOnce(&mut dyn Context, &str) -> Status,
 ) -> Status {
-    active(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
-            return Status::NO_CONTEXT;
-        };
+    context(|ctx, plugin| {
         let Some(channel) = (unsafe { channel.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the channel name is not valid UTF-8");
         };
-        if !f.hooks.channel_owners(channel).contains(&f.index) {
-            return Status::NOT_OWNED;
+        let registered =
+            active(|f| f.is_some_and(|f| f.hooks.channel_owners(channel).contains(&plugin)));
+        if !registered {
+            return crate::fail!(
+                NOT_OWNED,
+                "this plugin did not register channel {channel:?} in on_load"
+            );
         }
-        context(|ctx, _| work(ctx, channel))
+        work(ctx, channel)
     })
 }
 pub(super) unsafe extern "C" fn send_payload(
@@ -2306,7 +2519,7 @@ pub(super) unsafe extern "C" fn send_payload(
             return Status::INVALID;
         }
         let Some(bytes) = (unsafe { data.as_slice() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the data pointer is null");
         };
         ctx.send_payload(player, channel, bytes)
             .err()
@@ -2328,7 +2541,7 @@ pub(super) unsafe extern "C" fn event_blocks(
     count: *mut u32,
 ) -> Status {
     if count.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the count pointer is null");
     }
     context(|ctx, _| {
         let len = match ctx.event_block_count() {
@@ -2343,7 +2556,7 @@ pub(super) unsafe extern "C" fn event_blocks(
             return Status::TOO_OLD;
         }
         if len > 0 && out.is_null() {
-            return Status::INVALID;
+            return no_output();
         }
         for index in 0..len {
             let Some(pos) = ctx.event_block(index) else {
@@ -2365,7 +2578,10 @@ pub(super) unsafe extern "C" fn set_event_blocks(
         };
         let count = count as usize;
         if count > len || (count > 0 && blocks.is_null()) {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a null list, or {count} entries where the event has {len}"
+            );
         }
         let kept = if count == 0 {
             &[][..]
@@ -2376,7 +2592,7 @@ pub(super) unsafe extern "C" fn set_event_blocks(
     })
 }
 pub(super) unsafe extern "C" fn event_amount(out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.event_amount()) })
+    unsafe { fill(out, |ctx, _| ctx.event_amount()) }
 }
 pub(super) extern "C" fn set_event_amount(value: i32) -> Status {
     context(|ctx, _| ctx.set_event_amount(value))
@@ -2387,7 +2603,7 @@ pub(super) unsafe extern "C" fn event_items(
     count: *mut u32,
 ) -> Status {
     if count.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the count pointer is null");
     }
     context(|ctx, _| {
         let len = match ctx.event_item_count() {
@@ -2402,7 +2618,7 @@ pub(super) unsafe extern "C" fn event_items(
             return Status::TOO_OLD;
         }
         if len > 0 && out.is_null() {
-            return Status::INVALID;
+            return no_output();
         }
         for index in 0..len {
             let Some(item) = ctx.event_item(index) else {
@@ -2421,7 +2637,10 @@ pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: 
         };
         let count = count as usize;
         if count > len || (count > 0 && items.is_null()) {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a null list, or {count} entries where the event has {len}"
+            );
         }
         let next = if count == 0 {
             &[][..]
@@ -2432,24 +2651,27 @@ pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: 
     })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
-    frame(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+    traced!(frame(|f| {
+        let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
+            return fault::no_context(f);
+        }
         let Some(call) = task.call else {
-            return Status::INVALID;
+            return no_task();
         };
         let hooks = f.hooks.clone();
         let index = f.index;
         f.hooks
-            .submit_async(move || {
+            .submit_async(index, move || {
                 hooks.callback(index, ASYNC, &mut (), None, || unsafe {
                     call(0, task.user)
                 });
             })
             .err()
             .unwrap_or(Status::OK)
-    })
+    }))
 }
 
 pub(super) extern "C" fn request_teleport(
@@ -2461,7 +2683,13 @@ pub(super) extern "C" fn request_teleport(
 ) -> Status {
     context(|c, plugin| {
         if task.call.is_none() || task.retired.is_none() {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a teleport needs both a call and a retired function"
+            );
+        }
+        if active(|f| f.is_some_and(|f| f.hooks.frozen.executor.closed())) {
+            return stopping();
         }
         let uuid = match c.player(player) {
             Ok((info, _)) => info.uuid,
@@ -2475,6 +2703,7 @@ pub(super) extern "C" fn request_teleport(
             Scheduled {
                 timer: 0,
                 goal: false,
+                counted: false,
                 plugin,
                 target: Target::Arrival(uuid, player),
                 delay: 1,
@@ -2484,17 +2713,17 @@ pub(super) extern "C" fn request_teleport(
     })
 }
 pub(super) extern "C" fn run_global(d: u32, t: abi::Task) -> Status {
-    schedule(Target::Global, d, t)
+    traced!(schedule(Target::Global, d, t))
 }
 pub(super) extern "C" fn run_at(dim: Handle, x: i32, z: i32, d: u32, t: abi::Task) -> Status {
-    schedule(Target::At(dim, x, z), d, t)
+    traced!(schedule(Target::At(dim, x, z), d, t))
 }
 pub(super) extern "C" fn run_on_player(p: abi::Uuid, d: u32, t: abi::Task) -> Status {
-    schedule(Target::Player(p), d, t)
+    traced!(schedule(Target::Player(p), d, t))
 }
 
 pub(super) unsafe extern "C" fn health(player: abi::Handle, out: *mut f32) -> Status {
-    context(|c, _| unsafe { output(out, c.health(player)) })
+    unsafe { fill(out, |c, _| c.health(player)) }
 }
 pub(super) unsafe extern "C" fn set_health(player: abi::Handle, value: f32) -> Status {
     context(|c, _| {
@@ -2503,7 +2732,7 @@ pub(super) unsafe extern "C" fn set_health(player: abi::Handle, value: f32) -> S
     })
 }
 pub(super) unsafe extern "C" fn food(player: abi::Handle, out: *mut abi::Food) -> Status {
-    context(|c, _| unsafe { output(out, c.food(player)) })
+    unsafe { fill(out, |c, _| c.food(player)) }
 }
 pub(super) unsafe extern "C" fn set_food(player: abi::Handle, value: abi::Food) -> Status {
     context(|c, _| {
@@ -2515,7 +2744,7 @@ pub(super) unsafe extern "C" fn experience(
     player: abi::Handle,
     out: *mut abi::Experience,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.experience(player)) })
+    unsafe { fill(out, |c, _| c.experience(player)) }
 }
 pub(super) unsafe extern "C" fn set_experience(
     player: abi::Handle,
@@ -2537,7 +2766,7 @@ pub(super) unsafe extern "C" fn effect(
     effect: i32,
     out: *mut abi::MobEffect,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.effect(player, effect)) })
+    unsafe { fill(out, |c, _| c.effect(player, effect)) }
 }
 pub(super) unsafe extern "C" fn add_effect(player: abi::Handle, value: abi::MobEffect) -> Status {
     context(|c, _| {
@@ -2554,7 +2783,7 @@ pub(super) unsafe extern "C" fn remove_effect(player: abi::Handle, effect: i32) 
 pub(super) unsafe extern "C" fn kick(player: abi::Handle, reason: abi::Str) -> Status {
     context(|c, _| {
         let Some(reason) = (unsafe { reason.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the reason is not valid UTF-8");
         };
         c.kick(player, reason).map_or_else(|s| s, |()| Status::OK)
     })
@@ -2566,10 +2795,10 @@ pub(super) unsafe extern "C" fn title(
 ) -> Status {
     context(|c, _| {
         let Some(title) = (unsafe { title.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the title is not valid UTF-8");
         };
         let Some(subtitle) = (unsafe { subtitle.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the subtitle is not valid UTF-8");
         };
         c.title(player, title, subtitle)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2578,7 +2807,7 @@ pub(super) unsafe extern "C" fn title(
 pub(super) unsafe extern "C" fn action_bar(player: abi::Handle, message: abi::Str) -> Status {
     context(|c, _| {
         let Some(message) = (unsafe { message.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the message is not valid UTF-8");
         };
         c.action_bar(player, message)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2602,7 +2831,7 @@ pub(super) unsafe extern "C" fn particles(
 ) -> Status {
     context(|c, _| {
         let Some(options) = (unsafe { options.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the particle options is not valid UTF-8");
         };
         c.particles(player, options, count)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2613,7 +2842,7 @@ pub(super) unsafe extern "C" fn inventory_slot(
     slot: i32,
     out: *mut abi::Item,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.inventory_slot(player, slot)) })
+    unsafe { fill(out, |c, _| c.inventory_slot(player, slot)) }
 }
 pub(super) unsafe extern "C" fn set_inventory_slot(
     player: abi::Handle,
@@ -2626,22 +2855,22 @@ pub(super) unsafe extern "C" fn set_inventory_slot(
     })
 }
 pub(super) extern "C" fn run_on_entity(uuid: abi::Uuid, delay: u32, task: abi::Task) -> Status {
-    schedule(Target::Entity(uuid), delay, task)
+    traced!(schedule(Target::Entity(uuid), delay, task))
 }
 pub(super) unsafe extern "C" fn entity_by_uuid(uuid: abi::Uuid, out: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_by_uuid(uuid)) })
+    unsafe { fill(out, |c, _| c.entity_by_uuid(uuid)) }
 }
 pub(super) unsafe extern "C" fn entity_by_id(id: i32, out: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_by_id(id)) })
+    unsafe { fill(out, |c, _| c.entity_by_id(id)) }
 }
 pub(super) unsafe extern "C" fn entity_subject(
     entity: Handle,
     out: *mut abi::EntitySubject,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_subject(entity)) })
+    unsafe { fill(out, |c, _| c.entity_subject(entity)) }
 }
 pub(super) unsafe extern "C" fn entity_velocity(entity: Handle, out: *mut abi::Velocity) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_velocity(entity)) })
+    unsafe { fill(out, |c, _| c.entity_velocity(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_velocity(
     entity: Handle,
@@ -2672,7 +2901,7 @@ pub(super) unsafe extern "C" fn chest_user(
     container: i32,
     out: *mut u64,
 ) -> Status {
-    context(|c, index| unsafe { output(out, c.chest_user(index, player, container)) })
+    unsafe { fill(out, |c, index| c.chest_user(index, player, container)) }
 }
 pub(super) unsafe extern "C" fn finish_chest(
     player: Handle,
@@ -2681,7 +2910,7 @@ pub(super) unsafe extern "C" fn finish_chest(
 ) -> Status {
     context(|c, index| {
         let Some(cmd) = (unsafe { command.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the command is not valid UTF-8");
         };
         c.finish_chest(index, player, container, cmd)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2690,19 +2919,19 @@ pub(super) unsafe extern "C" fn finish_chest(
 pub(super) unsafe extern "C" fn show_dialog(player: Handle, json: abi::Str) -> Status {
     context(|c, _| {
         let Some(json) = (unsafe { json.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the JSON is not valid UTF-8");
         };
         c.show_dialog(player, json)
             .map_or_else(|s| s, |()| Status::OK)
     })
 }
 pub(super) unsafe extern "C" fn entity_ai(entity: Handle, enabled: *mut u8) -> Status {
-    context(|c, _| unsafe { output(enabled, c.entity_ai(entity).map(u8::from)) })
+    unsafe { fill(enabled, |c, _| c.entity_ai(entity).map(u8::from)) }
 }
 pub(super) unsafe extern "C" fn set_entity_ai(entity: Handle, enabled: u8) -> Status {
     context(|c, _| {
         if enabled > 1 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "enabled is {enabled}, not 0 or 1");
         }
         c.set_entity_ai(entity, enabled == 1)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2712,7 +2941,7 @@ pub(super) unsafe extern "C" fn entity_target(
     entity: Handle,
     out: *mut abi::AttackTarget,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_target(entity)) })
+    unsafe { fill(out, |c, _| c.entity_target(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_target(entity: Handle, target: abi::Uuid) -> Status {
     context(|c, _| {
@@ -2727,7 +2956,7 @@ pub(super) unsafe extern "C" fn clear_entity_target(entity: Handle) -> Status {
     })
 }
 pub(super) unsafe extern "C" fn entity_health(entity: Handle, out: *mut f32) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_health(entity)) })
+    unsafe { fill(out, |c, _| c.entity_health(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_health(entity: Handle, value: f32) -> Status {
     context(|c, _| {
@@ -2741,7 +2970,7 @@ pub(super) unsafe extern "C" fn entity_name(entity: Handle, out: *mut abi::TextB
 pub(super) unsafe extern "C" fn set_entity_name(entity: Handle, value: abi::Str) -> Status {
     context(|c, _| {
         let Some(value) = (unsafe { value.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the text is not valid UTF-8");
         };
         c.set_entity_name(entity, value)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2757,7 +2986,7 @@ pub(super) unsafe extern "C" fn set_entity_tag(
 ) -> Status {
     context(|c, _| {
         let Some(name) = (unsafe { name.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the name is not valid UTF-8");
         };
         c.set_entity_tag(entity, name, present)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2768,7 +2997,7 @@ pub(super) unsafe extern "C" fn spawn_entity(
     location: abi::Location,
     out: *mut Handle,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.spawn_entity(kind, location)) })
+    unsafe { fill(out, |c, _| c.spawn_entity(kind, location)) }
 }
 pub(super) unsafe extern "C" fn remove_entity(entity: Handle) -> Status {
     context(|c, _| c.remove_entity(entity).map_or_else(|s| s, |()| Status::OK))
@@ -2780,7 +3009,7 @@ pub(super) unsafe extern "C" fn ride_entity(entity: Handle, vehicle: Handle) -> 
     })
 }
 pub(super) unsafe extern "C" fn island_random(out: *mut u64) -> Status {
-    context(|c, plugin| unsafe { output(out, c.island_random(plugin)) })
+    unsafe { fill(out, |c, plugin| c.island_random(plugin)) }
 }
 pub(super) unsafe extern "C" fn island_value(slot: u64, out: *mut abi::TextBuffer) -> Status {
     context(|c, plugin| unsafe {
@@ -2790,7 +3019,7 @@ pub(super) unsafe extern "C" fn island_value(slot: u64, out: *mut abi::TextBuffe
 pub(super) unsafe extern "C" fn set_island_value(slot: u64, value: abi::Str) -> Status {
     context(|c, plugin| {
         let Some(value) = (unsafe { value.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the text is not valid UTF-8");
         };
         c.set_island_value(plugin, slot, value)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2804,7 +3033,7 @@ pub(super) unsafe extern "C" fn read_block_entity(
 ) -> Status {
     context(|c, _| {
         let Some(out) = (unsafe { out.as_mut() }) else {
-            return Status::INVALID;
+            return no_output();
         };
         match c.read_block_entity(dim, pos) {
             Ok(value) => unsafe { copy_to_buffer(&value, out.ptr, out.capacity, &mut out.len) },
@@ -2820,7 +3049,7 @@ pub(super) unsafe extern "C" fn write_block_entity(
 ) -> Status {
     context(|c, _| {
         let Some(bytes) = (unsafe { value.as_slice() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the data pointer is null");
         };
         c.write_block_entity(dim, pos, bytes)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2833,7 +3062,7 @@ pub(super) unsafe extern "C" fn container_slot(
     slot: i32,
     out: *mut abi::Item,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.container_slot(dim, pos, slot)) })
+    unsafe { fill(out, |c, _| c.container_slot(dim, pos, slot)) }
 }
 
 pub(super) unsafe extern "C" fn set_container_slot(
@@ -2849,7 +3078,7 @@ pub(super) unsafe extern "C" fn set_container_slot(
 }
 
 pub(super) unsafe extern "C" fn biome(dim: Handle, pos: abi::BlockPos, out: *mut u32) -> Status {
-    context(|c, _| unsafe { output(out, c.biome(dim, pos)) })
+    unsafe { fill(out, |c, _| c.biome(dim, pos)) }
 }
 
 pub(super) unsafe extern "C" fn heightmap(
@@ -2859,11 +3088,11 @@ pub(super) unsafe extern "C" fn heightmap(
     kind: u8,
     out: *mut i32,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.heightmap(dim, x, z, kind)) })
+    unsafe { fill(out, |c, _| c.heightmap(dim, x, z, kind)) }
 }
 
 pub(super) extern "C" fn run_exclusive(delay: u32, task: abi::Task) -> Status {
-    schedule(Target::Exclusive, delay, task)
+    traced!(schedule(Target::Exclusive, delay, task))
 }
 
 pub(super) unsafe extern "C" fn acquire_chunk_ticket(
@@ -2872,36 +3101,28 @@ pub(super) unsafe extern "C" fn acquire_chunk_ticket(
     z: i32,
     out: *mut Handle,
 ) -> Status {
-    if active(|frame| frame.is_none_or(|frame| frame.lease.is_some_and(Lease::revoked))) {
-        return Status::NO_CONTEXT;
-    }
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        return Status::INVALID;
-    };
-    if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
-        return Status::NOT_OWNED;
-    }
-    let ticket = active(|frame| {
-        let frame = frame?;
-        let owner = u32::try_from(frame.index).ok()?.checked_add(1)?;
-        let serial = frame.plugin.next_ticket.fetch_add(1, Ordering::Relaxed);
-        let serial = u32::try_from(serial).ok()?.checked_add(1)?;
-        Some((u64::from(owner) << 32) | u64::from(serial))
-    });
-    let Some(ticket) = ticket else {
-        return active(|frame| {
-            if frame.is_some() {
-                Status::REFUSED
-            } else {
-                Status::NO_CONTEXT
+    unsafe {
+        fill(out, |ctx, _| {
+            if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+                return Err(crate::fail!(
+                    NOT_OWNED,
+                    "chunk {x}, {z} is outside the world"
+                ));
             }
-        });
-    };
-    let status = context(|ctx, _| ctx.chunk_ticket(TicketChange::Acquire { ticket, dim, x, z }));
-    if status == Status::OK {
-        *out = ticket;
+            let ticket = active(|frame| {
+                let frame = frame?;
+                let owner = u32::try_from(frame.index).ok()?.checked_add(1)?;
+                let serial = frame.plugin.next_ticket.fetch_add(1, Ordering::Relaxed);
+                let serial = u32::try_from(serial).ok()?.checked_add(1)?;
+                Some((u64::from(owner) << 32) | u64::from(serial))
+            })
+            .ok_or(Status::REFUSED)?;
+            match ctx.chunk_ticket(TicketChange::Acquire { ticket, dim, x, z }) {
+                Status::OK => Ok(ticket),
+                failed => Err(failed),
+            }
+        })
     }
-    status
 }
 
 pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
@@ -2914,7 +3135,7 @@ pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
 }
 
 pub(super) unsafe extern "C" fn world_stats(out: *mut abi::WorldStats) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.world_stats()) })
+    unsafe { fill(out, |ctx, _| ctx.world_stats()) }
 }
 
 pub(super) unsafe extern "C" fn scoreboard_read(
@@ -2929,7 +3150,7 @@ pub(super) unsafe extern "C" fn scoreboard_read(
             let value = ctx.scoreboard_read(query, id, argument, slot);
             unsafe { text(out, value.as_deref().map_err(|status| *status)) }
         }
-        _ => Status::INVALID,
+        _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -2946,7 +3167,7 @@ pub(super) unsafe extern "C" fn scoreboard_write(
                 .scoreboard_write(operation, id, argument, number, component)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2962,7 +3183,7 @@ pub(super) unsafe extern "C" fn tab_header_footer(
                 .tab_header_footer(player, header, footer)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2973,7 +3194,7 @@ pub(super) unsafe extern "C" fn tab_display_name(player: Handle, name: abi::Str)
             .tab_display_name(player, name)
             .err()
             .unwrap_or(Status::OK),
-        None => Status::INVALID,
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -2983,7 +3204,7 @@ pub(super) unsafe extern "C" fn boss_bar_read(id: abi::Str, out: *mut abi::TextB
             let value = ctx.boss_bar_read(owner, id);
             unsafe { text(out, value.as_deref().map_err(|status| *status)) }
         }
-        None => Status::INVALID,
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -3000,7 +3221,7 @@ pub(super) unsafe extern "C" fn boss_bar_write(
                 .boss_bar_write(owner, operation, id, value, player, title)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -3015,7 +3236,7 @@ pub(super) unsafe extern "C" fn chat_decorate_inline(
             (Some(definition), Some(sender), Some(target)) => {
                 ctx.chat_decorate_inline(definition, sender, target)
             }
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -3027,10 +3248,10 @@ pub(super) unsafe extern "C" fn has_permission(
 ) -> Status {
     context(|ctx, _| {
         let Some(node) = (unsafe { node.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the permission node is not valid UTF-8");
         };
         if !super::valid_permission_key(node) {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "{node:?} is not a permission node");
         }
         unsafe { output(out, ctx.has_permission(player, node).map(u8::from)) }
     })

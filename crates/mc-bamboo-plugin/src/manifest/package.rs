@@ -28,7 +28,7 @@ impl Archive {
             let mut bytes = Vec::new();
             copy_checked(&mut entry, &mut bytes, size, crc)?;
             let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-            toml::from_str(text).map_err(io::Error::other)?
+            Manifest::parse(text, path)?
         };
         Ok((Self(archive), manifest))
     }

@@ -221,6 +221,7 @@ dependencies = [
  "mc-bamboo-protocol",
  "serde_json",
  "tempfile",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2422,6 +2423,10 @@ dependencies = [
 [[package]]
 name = "mc-bamboo-plugin-abi"
 version = "1.4.0"
+dependencies = [
+ "cc",
+ "tempfile",
+]
 
 [[package]]
 name = "mc-bamboo-plugin-example"

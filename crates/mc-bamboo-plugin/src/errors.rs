@@ -4,7 +4,11 @@
 //! Errors returned by callbacks. Only that call failed: its uncommitted edits are dropped and
 //! the plugin keeps receiving callbacks; a panic is what disables a plugin. Each kind of
 //! callback logs one line per interval, folding the suppressed ones into the next.
-use crate::{abi::Status, runtime, slow::now_millis};
+use crate::{
+    abi::Status,
+    runtime::{self, fault::Fault},
+    slow::now_millis,
+};
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicU32, AtomicU64, Ordering},
@@ -66,7 +70,14 @@ impl Default for Errors {
 }
 
 impl Errors {
-    pub(crate) fn note(&self, plugin: &str, kind: usize, label: Option<&str>, status: Status) {
+    pub(crate) fn note(
+        &self,
+        plugin: &str,
+        kind: usize,
+        label: Option<&str>,
+        status: Status,
+        fault: Option<Fault>,
+    ) {
         self.total.fetch_add(1, Ordering::Relaxed);
         let Some(suppressed) = self.quotas[kind].take(now_millis()) else {
             return;
@@ -75,14 +86,20 @@ impl Errors {
             Some(label) => format!("{} {label}", runtime::NAMES[kind]),
             None => runtime::NAMES[kind].to_owned(),
         };
+        let last = match &fault {
+            Some(fault) => format!("{callback}: {status}; {fault}"),
+            None => format!("{callback}: {status}"),
+        };
+        let cause = runtime::fault::cause(fault);
         tracing::warn!(
             plugin,
             callback,
             %status,
+            last_failed_call = cause,
             suppressed,
             "plugin callback returned an error; its pending edits were dropped"
         );
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = format!("{callback}: {status}");
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = last;
     }
 
     pub(crate) fn total(&self) -> u64 {

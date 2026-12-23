@@ -26,7 +26,10 @@ pub(super) fn key(prefix: &str, name: &str) -> Result<String, Status> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b))
     {
-        return Err(Status::INVALID);
+        return Err(fail!(
+            INVALID,
+            "{name:?} is not a key: 1-64 lowercase letters, digits, '.', '_', '-' or '/'"
+        ));
     }
     Ok(format!("{prefix}{name}"))
 }
@@ -36,7 +39,7 @@ pub(super) fn operation(code: u8) -> Result<Operation, Status> {
         abi::MODIFIER_ADD => Ok(Operation::AddValue),
         abi::MODIFIER_MULTIPLY_BASE => Ok(Operation::AddMultipliedBase),
         abi::MODIFIER_MULTIPLY_TOTAL => Ok(Operation::AddMultipliedTotal),
-        _ => Err(Status::INVALID),
+        _ => Err(fail!(INVALID, "there is no modifier operation {code}")),
     }
 }
 // Borrow the private state only while holding the island. A read must not clone a mob's AI,
@@ -85,7 +88,8 @@ pub(super) fn require_ai(kind: MobType) -> Result<(), Status> {
     Ok(())
 }
 pub(super) fn equipment_slot(id: i32) -> Result<EquipmentSlot, Status> {
-    crate::command::slots::equipment_slot_of_id(id).ok_or(Status::INVALID)
+    crate::command::slots::equipment_slot_of_id(id)
+        .ok_or_else(|| fail!(INVALID, "there is no equipment slot {id}"))
 }
 pub(super) fn flags(m: &MobPublic) -> u32 {
     (u32::from(m.persistence_required) * abi::MOB_PERSISTENT)

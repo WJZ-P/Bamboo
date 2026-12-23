@@ -34,6 +34,10 @@ impl DataTarget {
 
 /// 能存进持久数据的值，编码成一个无名的网络格式 NBT 标签。
 /// A value stored in persistent data, encoded as one nameless network NBT tag.
+///
+/// 列表是 `Vec<Tag>`，复合是 [`Compound`](crate::Compound)；自己的结构也可以实现这个 trait。
+/// Lists are `Vec<Tag>` and compounds are [`Compound`](crate::Compound); types of your own can
+/// implement this trait too.
 pub trait PersistentValue: Sized {
     /// NBT 类型编号。 / NBT type id.
     const KIND: u8;
@@ -60,9 +64,40 @@ macro_rules! number {
     };
 }
 number!(i8, 1);
+number!(i16, 2);
 number!(i32, 3);
 number!(i64, 4);
+number!(f32, 5);
 number!(f64, 6);
+
+macro_rules! array {
+    ($ty:ty, $kind:literal) => {
+        impl PersistentValue for Vec<$ty> {
+            const KIND: u8 = $kind;
+            fn encode(&self, out: &mut Vec<u8>) -> Result<(), Status> {
+                let len = i32::try_from(self.len()).map_err(|_| Status::INVALID)?;
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend(self.iter().flat_map(|value| value.to_be_bytes()));
+                Ok(())
+            }
+            fn decode(payload: &[u8]) -> Result<Self, Status> {
+                let (len, rest) = payload.split_first_chunk::<4>().ok_or(Status::INVALID)?;
+                let (values, extra) = rest.as_chunks::<{ size_of::<$ty>() }>();
+                if !extra.is_empty()
+                    || usize::try_from(i32::from_be_bytes(*len)) != Ok(values.len())
+                {
+                    return Err(Status::INVALID);
+                }
+                Ok(values
+                    .iter()
+                    .map(|value| <$ty>::from_be_bytes(*value))
+                    .collect())
+            }
+        }
+    };
+}
+array!(i32, 11);
+array!(i64, 12);
 
 impl PersistentValue for Vec<u8> {
     const KIND: u8 = 7;
@@ -285,7 +320,15 @@ mod tests {
         round(-2i8, &[0xFE]);
         round(0x0102_0304i32, &[1, 2, 3, 4]);
         round(-1i64, &[0xFF; 8]);
+        round(-2i16, &[0xFF, 0xFE]);
         round(1.5f64, &1.5f64.to_be_bytes());
+        round(0.1f32, &0.1f32.to_be_bytes());
+        round(
+            vec![1i32, -1],
+            &[0, 0, 0, 2, 0, 0, 0, 1, 255, 255, 255, 255],
+        );
+        round(vec![2i64], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]);
+        round(Vec::<i64>::new(), &[0; 4]);
         round(vec![7u8, 8], &[0, 0, 0, 2, 7, 8]);
         round("hé".to_owned(), &[0, 3, b'h', 0xC3, 0xA9]);
     }
@@ -297,5 +340,8 @@ mod tests {
         assert_eq!(String::decode(&[0, 1, 0xFF]), Err(Status::INVALID));
         assert_eq!(i32::decode(&[1, 2, 3]), Err(Status::INVALID));
         assert_eq!(Vec::<u8>::decode(&[0, 0, 0, 3, 1]), Err(Status::INVALID));
+        for wrong in [&[0, 0, 0, 1][..], &[0, 0, 0, 1, 0, 0, 0, 0, 9], &[0; 8]] {
+            assert_eq!(Vec::<i32>::decode(wrong), Err(Status::INVALID));
+        }
     }
 }

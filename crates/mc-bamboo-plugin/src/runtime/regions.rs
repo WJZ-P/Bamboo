@@ -4,6 +4,7 @@
 use super::{
     anywhere::anywhere,
     args::{self, Receipt, Result, act, bits, check, one, rows, run, sized},
+    fault::traced,
 };
 use crate::abi::{self, Handle, Status};
 
@@ -15,9 +16,8 @@ const PATIENCE: u32 = 72_000;
 const TOGETHER: u32 = 8;
 
 defaults! {
-    /// 契约七里维度、规则、区块票、区域那几个，和十里的 `run_together`、`retire_reason`。
-    /// The dimension, rule, ticket and region part of section 7, plus `run_together` and
-    /// `retire_reason` of section 10.
+    /// 契约七里维度、规则、区块票、区域那几个，和十里的 `run_together`。
+    /// The dimension, rule, ticket and region part of section 7, plus `run_together` of section 10.
     pub trait RegionsContext(&mut self) {
         /// 读主控快照，任何回调。名字不认识返回 `NOT_FOUND`。
         /// Reads the master's snapshot in any callback; `NOT_FOUND` for an unknown name.
@@ -43,8 +43,6 @@ defaults! {
         fn island_time_left() -> u32;
         /// 只等这几个人的岛。 / Waits for these players' islands only.
         fn run_together(players: &[abi::Uuid], delay: u32, receipt: Receipt) -> ();
-        /// `RETIRED_*`，只在 `retired` 回调里。 / `RETIRED_*`, inside a `retired` callback only.
-        fn retire_reason() -> u8;
     }
 }
 
@@ -121,13 +119,13 @@ pub(crate) unsafe extern "C" fn world_directory(out: *mut abi::TextBuffer) -> St
             // `on_load` 里还没有 `HookTable`，世界目录要由装载器带进来，和这一项一起接。
             // There is no `HookTable` during `on_load`; the loader has to carry the world directory,
             // wired up together with the rest.
-            match args::loading(|_| Err(Status::UNAVAILABLE)) {
-                Err(Status::NO_CONTEXT) => anywhere(|hooks, plugin| {
-                    let id = hooks.plugins()[plugin].id();
-                    hooks.regions().world_directory(id)
-                }),
-                answer => answer,
+            if crate::loading() {
+                return args::loading(|_| Err(Status::UNAVAILABLE));
             }
+            anywhere(|hooks, plugin| {
+                let id = hooks.plugins()[plugin].id();
+                hooks.regions().world_directory(id)
+            })
         })
     }
 }
@@ -163,7 +161,11 @@ pub(crate) extern "C" fn set_world_spawn(at: abi::SpawnPoint) -> Status {
 /// 一片区块。 / A square of chunks.
 fn square(x: i32, z: i32, radius: i32) -> Result<()> {
     args::chunk(x, z)?;
-    check((0..=RADIUS).contains(&radius), ())
+    check(
+        (0..=RADIUS).contains(&radius),
+        (),
+        "the radius is not between 0 and 32",
+    )
 }
 pub(crate) unsafe extern "C" fn when_loaded(
     dim: Handle,
@@ -178,10 +180,15 @@ pub(crate) unsafe extern "C" fn when_loaded(
 ) -> Status {
     act(|ctx, plugin| {
         square(x, z, radius)?;
-        check((1..=PATIENCE).contains(&timeout), ())?;
-        let receipt = Receipt::new(plugin, user, done, retired)?;
+        check(
+            (1..=PATIENCE).contains(&timeout),
+            (),
+            "the timeout is not between 1 and 72,000 ticks",
+        )?;
         let ticket = unsafe { ticket.as_mut() };
-        let held = ctx.when_loaded(dim, x, z, radius, timeout, ticket.is_some(), receipt)?;
+        let held = Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.when_loaded(dim, x, z, radius, timeout, ticket.is_some(), receipt)
+        })?;
         if let Some(ticket) = ticket {
             *ticket = held;
         }
@@ -200,7 +207,11 @@ pub(crate) unsafe extern "C" fn acquire_chunk_ticket_at(
     unsafe {
         one(out, || {
             square(x, z, radius)?;
-            check(level <= abi::TICKET_ENTITIES, ())?;
+            check(
+                level <= abi::TICKET_ENTITIES,
+                (),
+                "there is no such TICKET_* level",
+            )?;
             let persist = args::switch(persist)?;
             run(|ctx, plugin| {
                 ctx.acquire_chunk_ticket_at(plugin, dim, x, z, radius, level, persist)
@@ -237,6 +248,7 @@ pub(crate) unsafe extern "C" fn watch_region(
                 flags == abi::WATCH_LISTEN_ONLY
                     || flags != 0 && flags & abi::WATCH_LISTEN_ONLY == 0,
                 (),
+                "no WATCH_* flag, or WATCH_LISTEN_ONLY together with another",
             )?;
             run(|ctx, plugin| ctx.watch_region(plugin, area, flags, user))
         })
@@ -252,18 +264,19 @@ pub(crate) unsafe extern "C" fn listen_in(
     call: Option<abi::ListenerFn>,
     _user: u64,
 ) -> Status {
-    args::status(args::loading(|_| {
+    traced!(args::status(args::loading(|_| {
         check(
             call.is_some()
                 && usize::from(kind) < abi::EVENT_COUNT
                 && priority <= abi::MONITOR
                 && flags & !abi::IGNORE_CANCELLED == 0,
             (),
+            "no function to call, or an event, priority or flag that does not exist",
         )?;
         // 先不登记：没有按区域筛的分发，登记了就会收到全服的事件。
         // Not registered yet: without dispatch by region it would receive the whole server's events.
         Err(Status::UNAVAILABLE)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn island_time_left(micros: *mut u32) -> Status {
     unsafe { one(micros, || run(|ctx, _| ctx.island_time_left())) }
@@ -279,15 +292,19 @@ pub(crate) unsafe extern "C" fn run_together(
 ) -> Status {
     act(|ctx, plugin| {
         let players = unsafe { args::list(players, count, TOGETHER) }?;
-        check(!players.is_empty(), ())?;
-        let receipt = Receipt::new(plugin, user, call, retired)?;
-        ctx.run_together(players, delay, receipt)
+        check(!players.is_empty(), (), "there are no players")?;
+        Receipt::give(plugin, user, call, retired, |receipt| {
+            ctx.run_together(players, delay, receipt)
+        })
     })
 }
 pub(crate) unsafe extern "C" fn retire_reason(out: *mut u8) -> Status {
     unsafe {
         one(out, || {
-            args::inside(super::RETIRED, |ctx, _| ctx.retire_reason())
+            args::kind(super::RETIRED)?;
+            super::retire_reason()
+                .map(|reason| reason as u8)
+                .ok_or(Status::UNAVAILABLE)
         })
     }
 }
@@ -296,10 +313,10 @@ pub(crate) unsafe extern "C" fn on_islands_merged(
     call: Option<abi::MergeFn>,
     _user: u64,
 ) -> Status {
-    args::status(args::loading(|_| {
-        check(call.is_some(), ())?;
+    traced!(args::status(args::loading(|_| {
+        check(call.is_some(), (), "there is no function to call")?;
         Err(Status::UNAVAILABLE)
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -465,7 +482,7 @@ mod tests {
         // 后台任务、补全线程和普通回调都一样。 / Background tasks, suggestions and callbacks alike.
         table.callback(0, ASYNC, &mut (), None, ask);
         table.callback(0, TASK, &mut (), None, ask);
-        super::super::anywhere::reading_as(&table, 0, ask);
+        table.suggesting(0, ask);
         ask();
         let seen = seen.into_inner().unwrap();
         let none = [9; 3];

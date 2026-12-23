@@ -4,7 +4,8 @@
 use super::{
     CHUNK_VIEW, HookTable,
     anywhere::anywhere,
-    args::{self, Receipt, Result, act, bits, check, one, rows, run, sized},
+    args::{self, Receipt, Result, act, bits, check, counted, one, rows, run, sized},
+    fault::traced,
 };
 use crate::abi::{self, Handle, Status};
 
@@ -22,7 +23,10 @@ const MAP: u16 = 128;
 const MAP_COLOR: u8 = 247;
 
 /// `read_chunk` 的回调。拿着它读完以后交给 [`HookTable::chunk_view`]，恰好一次。
-/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] exactly once when done.
+/// 等着的时候占插件的一个名额，和回执一样。
+///
+/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] exactly once when done. It
+/// takes one of the plugin's places while waiting, like a receipt.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkReader {
     plugin: usize,
@@ -119,6 +123,7 @@ impl HookTable {
     /// # Safety
     /// 视图里的指针在调用期间有效。 / The view's pointers must stay valid for the call.
     pub unsafe fn chunk_view(&self, reader: ChunkReader, view: Option<&abi::ChunkView>) {
+        self.frozen.plugins[reader.plugin].settled();
         self.callback(reader.plugin, CHUNK_VIEW, &mut (), None, || unsafe {
             (reader.call)(
                 view.map_or(std::ptr::null(), std::ptr::from_ref),
@@ -131,9 +136,17 @@ impl HookTable {
 /// 空指针是不指定，长度为零的列表是一个都没有。 / Null leaves it open; an empty list means nobody.
 unsafe fn viewers<'a>(ptr: *const Handle, count: u32) -> Result<Option<&'a [Handle]>> {
     if ptr.is_null() {
-        return check(count == 0, None);
+        return check(count == 0, None, "the viewers are null with a count");
     }
     unsafe { args::list(ptr, count, args::ROWS) }.map(Some)
+}
+
+fn turn(rotation: u8, mirror: u8) -> Result<()> {
+    check(
+        rotation <= 3 && mirror <= 2,
+        (),
+        "rotations are 0 to 3, mirrors 0 to 2",
+    )
 }
 
 fn edits(flags: u32) -> Result<u32> {
@@ -151,6 +164,7 @@ unsafe fn cells<'a>(
             .iter()
             .all(|cell| args::state_or_unchanged(cell.state)),
         cells,
+        "a cell has no such block state",
     )
 }
 
@@ -158,7 +172,7 @@ unsafe fn cells<'a>(
 fn small_area(area: abi::Area) -> Result<(abi::Area, u64)> {
     let (area, count) = args::area(area)?;
     if count > FILL {
-        return Err(Status::REFUSED);
+        return Err(crate::fail!(REFUSED, "{count} cells, over {FILL} at once"));
     }
     Ok((area, count))
 }
@@ -185,12 +199,12 @@ pub(crate) unsafe extern "C" fn particles_at(
 ) -> Status {
     act(|ctx, _| {
         let options = unsafe { args::text(options, 4096) }?;
-        check(!options.is_empty(), ())?;
+        check(!options.is_empty(), (), "the particle is empty")?;
         let points = unsafe { args::list(points, count, args::ROWS) }?;
         for point in points {
             args::finite(&[point.x, point.y, point.z])?;
             args::finite(&[point.dx, point.dy, point.dz, point.speed].map(f64::from))?;
-            check(point.count >= 0, ())?;
+            check(point.count >= 0, (), "a particle count is negative")?;
         }
         let to = unsafe { viewers(to, to_count) }?;
         let force = bits(flags, abi::PARTICLE_FORCE)? != 0;
@@ -215,6 +229,7 @@ pub(crate) unsafe extern "C" fn sound_at(
                 && volume >= 0.
                 && (0. ..=2.).contains(&pitch),
             (),
+            "no such source, a negative volume, or a pitch outside 0 to 2",
         )?;
         let to = unsafe { viewers(to, to_count) }?;
         ctx.sound_at(at, sound, source, volume, pitch, to)
@@ -242,7 +257,7 @@ pub(crate) unsafe extern "C" fn turn_state(
     unsafe {
         one(out, || {
             let state = args::state(state)?;
-            check(rotation <= 3 && mirror <= 2, ())?;
+            turn(rotation, mirror)?;
             anywhere(|hooks, _| hooks.blocks().turn_state(state, rotation, mirror))
         })
     }
@@ -290,9 +305,18 @@ pub(crate) unsafe extern "C" fn write_area(
     unsafe {
         one(changed, || {
             let (area, cells) = small_area(area)?;
-            check(u64::from(count) == cells, ())?;
+            if u64::from(count) != cells {
+                return Err(crate::fail!(
+                    INVALID,
+                    "{count} states for a box of {cells} cells"
+                ));
+            }
             let states = args::list(states, count, FILL as u32)?;
-            check(states.iter().all(|&s| args::state_or_unchanged(s)), ())?;
+            check(
+                states.iter().all(|&s| args::state_or_unchanged(s)),
+                (),
+                "a cell has no such block state",
+            )?;
             let edit = edits(edit)?;
             run(|ctx, _| ctx.write_area(area, states, edit))
         })
@@ -331,7 +355,7 @@ pub(crate) unsafe extern "C" fn decode_structure(file: abi::Bytes, out: *mut Han
     unsafe {
         one(out, || {
             let file = args::bytes(file, STRUCTURE)?;
-            check(!file.is_empty(), ())?;
+            check(!file.is_empty(), (), "the file is empty")?;
             anywhere(|hooks, plugin| hooks.blocks().decode_structure(plugin, file))
         })
     }
@@ -358,9 +382,9 @@ pub(crate) unsafe extern "C" fn structure_info(
     }
 }
 pub(crate) extern "C" fn free_structure(structure: Handle) -> Status {
-    args::status(anywhere(|hooks, plugin| {
+    traced!(args::status(anywhere(|hooks, plugin| {
         hooks.blocks().free_structure(plugin, structure)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn place_structure(
     structure: Handle,
@@ -380,7 +404,7 @@ pub(crate) unsafe extern "C" fn place_structure(
                 | abi::PLACE_NOW
                 | abi::PLACE_CLIP,
         )?;
-        check(spec.rotation <= 3 && spec.mirror <= 2, ())?;
+        turn(spec.rotation, spec.mirror)?;
         if spec.flags & abi::PLACE_CLIP != 0 {
             args::area(abi::Area {
                 dimension: spec.dimension,
@@ -389,12 +413,12 @@ pub(crate) unsafe extern "C" fn place_structure(
             })?;
         }
         // 就地写完的没有回执，给了也不调。 / Placing now has no receipt; one given is never called.
-        let receipt = if spec.flags & abi::PLACE_NOW != 0 {
-            None
-        } else {
-            Some(Receipt::new(plugin, user, done, retired)?)
-        };
-        ctx.place_structure(plugin, structure, spec, receipt)
+        if spec.flags & abi::PLACE_NOW != 0 {
+            return ctx.place_structure(plugin, structure, spec, None);
+        }
+        Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.place_structure(plugin, structure, spec, Some(receipt))
+        })
     })
 }
 pub(crate) unsafe extern "C" fn set_biome(
@@ -417,11 +441,16 @@ unsafe fn picture<'a>(
 ) -> Result<(MapRect, &'a [u8])> {
     let size = usize::from(width) * usize::from(height);
     let fits = |start: u8, length: u8| u16::from(start) + u16::from(length) <= MAP;
-    check(size != 0 && fits(x, width) && fits(y, height), ())?;
+    check(
+        size != 0 && fits(x, width) && fits(y, height),
+        (),
+        "the rectangle is empty or leaves the 128x128 map",
+    )?;
     let colors = unsafe { args::bytes(colors, size) }?;
     check(
         colors.len() == size && colors.iter().all(|&color| color <= MAP_COLOR),
         (),
+        "the colors do not fill the rectangle, or one is over 247",
     )?;
     let rect = MapRect {
         x,
@@ -443,7 +472,7 @@ pub(crate) unsafe extern "C" fn paint_map(
     colors: abi::Bytes,
 ) -> Status {
     act(|ctx, _| {
-        check(id >= 0, ())?;
+        check(id >= 0, (), "the map number is negative")?;
         let (at, colors) = unsafe { picture([x, y, w, h], colors) }?;
         ctx.paint_map(id, at, colors)
     })
@@ -458,21 +487,21 @@ pub(crate) unsafe extern "C" fn send_map(
     colors: abi::Bytes,
 ) -> Status {
     act(|ctx, _| {
-        check(id >= 0, ())?;
+        check(id >= 0, (), "the map number is negative")?;
         let (at, colors) = unsafe { picture([x, y, w, h], colors) }?;
         ctx.send_map(player, id, at, colors)
     })
 }
 
 pub(crate) unsafe extern "C" fn watch_blocks(causes: u32) -> Status {
-    args::status(args::loading(|_| {
+    traced!(args::status(args::loading(|_| {
         // 每个 CAUSE_* 一位，第 0 位没有意思。 / One bit per CAUSE_*; bit 0 means nothing.
         let known = (2u32 << abi::CAUSE_COMMAND) - 2;
-        check(causes != 0, ())?;
+        check(causes != 0, (), "no cause is asked for")?;
         bits(causes, known)?;
         // 交给 `BlockChanges` 那一路接。 / Wired up together with `BlockChanges`.
         Err(Status::UNAVAILABLE)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn read_chunk(
     dim: Handle,
@@ -485,8 +514,9 @@ pub(crate) unsafe extern "C" fn read_chunk(
     act(|ctx, plugin| {
         args::chunk(x, z)?;
         let flags = bits(flags, abi::READ_FROM_DISK | abi::READ_GENERATE)?;
-        let call = call.ok_or(Status::INVALID)?;
-        ctx.read_chunk(dim, x, z, flags, ChunkReader { plugin, call, user })
+        let call =
+            call.ok_or_else(|| crate::fail!(INVALID, "there is no function to hand the chunk to"))?;
+        counted(|| ctx.read_chunk(dim, x, z, flags, ChunkReader { plugin, call, user }))
     })
 }
 pub(crate) extern "C" fn regenerate_chunk(
@@ -499,7 +529,9 @@ pub(crate) extern "C" fn regenerate_chunk(
 ) -> Status {
     act(|ctx, plugin| {
         args::chunk(x, z)?;
-        ctx.regenerate_chunk(dim, x, z, Receipt::new(plugin, user, done, retired)?)
+        Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.regenerate_chunk(dim, x, z, receipt)
+        })
     })
 }
 
@@ -514,7 +546,10 @@ mod tests {
         *,
     };
     use mc_bamboo_data::blocks::TOTAL_STATES;
-    use std::ptr::{null, null_mut};
+    use std::{
+        ptr::{null, null_mut},
+        sync::atomic::Ordering::SeqCst,
+    };
 
     unsafe extern "C" fn chunk(view: *const abi::ChunkView, user: u64) -> Status {
         let x = unsafe { view.as_ref() }.map(|view| view.x);
@@ -677,6 +712,8 @@ mod tests {
             user: 9,
         };
         let table = table();
+        let waiting = &table.plugins()[0].pending;
+        waiting.store(2, SeqCst);
         let view = abi::ChunkView {
             size: size_of::<abi::ChunkView>() as u32,
             x: -3,
@@ -686,5 +723,10 @@ mod tests {
         assert_eq!(SEEN.get(), (Some(-3), 9));
         unsafe { table.chunk_view(reader, None) };
         assert_eq!(SEEN.get(), (None, 9));
+        assert_eq!(
+            waiting.load(SeqCst),
+            0,
+            "each delivery gives its place back"
+        );
     }
 }

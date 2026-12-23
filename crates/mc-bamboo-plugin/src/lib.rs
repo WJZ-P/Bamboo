@@ -4,6 +4,7 @@ mod command;
 mod errors;
 mod executor;
 pub mod fields;
+mod lanes;
 mod logging;
 mod manifest;
 mod network;
@@ -12,6 +13,8 @@ mod report;
 mod runtime;
 mod slow;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
+pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
+pub use network::LoginCheck;
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
@@ -23,14 +26,20 @@ mod permissions;
 pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
 pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
+#[doc(hidden)]
+pub use runtime::fault::explain;
 pub use runtime::{
     BlocksAnywhere, BlocksContext, ChunkReader, EntitiesContext, MapRect, NameTagLayer,
     PlayersAnywhere, PlayersContext, Receipt, RegionsAnywhere, RegionsContext, ResourcePack,
     ServerAnywhere, ServerContext, StacksContext, Trade, Window, WindowCell,
 };
-pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target, addressed};
+pub use runtime::{
+    Command, Context, Event, Lease, PENDING_TASKS, RetireReason, Scheduled, SlotChange, Target,
+    addressed, retire_reason,
+};
 
 pub use mc_bamboo_plugin_abi as abi;
+use runtime::fault::traced;
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
@@ -76,6 +85,10 @@ pub struct Plugin {
     /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
     started: AtomicBool,
     timers: runtime::timers::Timers,
+    /// 还在等的 `run_global` 一类任务和回执。岛被判死时丢掉的那几件不减，那时服务器已经在收场。
+    /// Waiting tasks from `run_global` and its kin, and receipts. Those lost with an island declared dead stay
+    /// counted; the server is already winding down by then.
+    pending: AtomicUsize,
     next_ticket: std::sync::atomic::AtomicU64,
     meters: Meters,
     abi_minor: u16,
@@ -247,6 +260,11 @@ impl Plugin {
         self.disabled.load(Ordering::Acquire)
     }
 
+    /// 等着的少了一件。 / One fewer is waiting.
+    fn settled(&self) {
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
     /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
     pub fn abi_minor(&self) -> u16 {
         self.abi_minor
@@ -332,7 +350,13 @@ impl Plugin {
     /// 记下一次回调的结果：panic、没能启用、组件自己停了才停用，别的错误只算这一次没做成。
     /// Settle one callback: a panic, a failed `on_enable` or a stopped component disables the
     /// plugin; any other error only fails that call.
-    fn settle(&self, kind: usize, label: Option<&str>, status: abi::Status) -> abi::Status {
+    fn settle(
+        &self,
+        kind: usize,
+        label: Option<&str>,
+        status: abi::Status,
+        fault: Option<runtime::fault::Fault>,
+    ) -> abi::Status {
         let callback = runtime::NAMES[kind];
         if self.component.is_some_and(|c| (c.failed)(c.index) != 0) {
             if !self.disabled() {
@@ -348,12 +372,16 @@ impl Plugin {
             abi::Status::OK => {}
             abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
             _ if kind == runtime::ENABLE => {
-                self.stop(callback, format!("{callback} returned {status}"));
+                let cause = runtime::fault::cause(fault);
+                self.stop(
+                    callback,
+                    format!("{callback} returned {status} (last failed host call: {cause})"),
+                );
             }
             _ => self
                 .errors
                 .get_or_init(Default::default)
-                .note(&self.id, kind, label, status),
+                .note(&self.id, kind, label, status, fault),
         }
         status
     }
@@ -371,9 +399,25 @@ struct Frame {
     permissions: std::collections::BTreeMap<String, u8>,
     providing: Option<permissions::Provider>,
     provider_taken: bool,
+    /// 装载时最后一次没做成的宿主调用。 / The last host call that failed while loading.
+    fault: Option<runtime::fault::Fault>,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
+
+/// 本线程正在装载插件。 / Whether this thread is loading a plugin.
+fn loading() -> bool {
+    CURRENT.with(|current| current.try_borrow().map_or(true, |frame| frame.is_some()))
+}
+
+#[cold]
+fn note_loading(call: &'static str, status: abi::Status, reason: Option<Box<str>>) {
+    CURRENT.with_borrow_mut(|frame| {
+        if let Some(frame) = frame {
+            frame.fault = Some(runtime::fault::Fault::loading(call, status, reason));
+        }
+    });
+}
 
 /// 崩溃报告可读取本线程的插件和回调。 / Current plugin and callback for thread diagnostics.
 pub fn current_callback() -> Option<(String, &'static str)> {
@@ -395,25 +439,39 @@ pub fn running_callbacks() -> Vec<(String, &'static str, usize)> {
         live.retain(|table| table.strong_count() != 0);
         live.iter().filter_map(std::sync::Weak::upgrade).collect()
     };
-    tables
-        .iter()
-        .flat_map(|table| table.plugins.iter())
-        .flat_map(|plugin| {
+    tables.iter().flat_map(|table| table.running()).collect()
+}
+
+impl Frozen {
+    fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.plugins.iter().flat_map(|plugin| {
             runtime::active_callbacks(plugin)
                 .map(|(callback, count)| (plugin.id.clone(), callback, count))
         })
-        .collect()
+    }
+}
+
+/// 写成日志里的一行：`插件 回调 ×个数`。 / One log line: `plugin callback xN`.
+pub fn describe(running: impl IntoIterator<Item = (String, &'static str, usize)>) -> String {
+    let list: Vec<_> = running
+        .into_iter()
+        .map(|(plugin, callback, count)| match count {
+            1 => format!("{plugin} {callback}"),
+            count => format!("{plugin} {callback} x{count}"),
+        })
+        .collect();
+    list.join(", ")
 }
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
     runtime::assert_callback_thread();
     let previous = CURRENT.replace(Some(frame));
     let status = call();
-    let completed = CURRENT
+    let mut completed = CURRENT
         .replace(previous)
         .expect("回调上下文 / active callback");
     if status != abi::Status::OK {
-        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, "plugin failed to load");
+        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, last_failed_call = runtime::fault::cause(completed.fault.take()), "plugin failed to load");
     }
     (status, completed)
 }
@@ -441,6 +499,7 @@ fn load_frame(
         errors: OnceLock::new(),
         started: AtomicBool::new(false),
         timers: Default::default(),
+        pending: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
         meters: Meters::default(),
         abi_minor: minor,
@@ -461,6 +520,7 @@ fn load_frame(
         permissions: Default::default(),
         providing: None,
         provider_taken,
+        fault: None,
     }
 }
 
@@ -516,37 +576,44 @@ unsafe extern "C" fn register_component(
 unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
     let write = |plugin: &Plugin| {
         let Some(message) = (unsafe { text.as_str() }) else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "the message is not valid UTF-8");
         };
         plugin.logs.write(level, message);
         abi::Status::OK
     };
-    runtime::with_logger(write).unwrap_or_else(|| {
+    traced!(runtime::with_logger(write).unwrap_or_else(|| {
         CURRENT.with_borrow(|frame| {
             frame
                 .as_ref()
                 .map_or(abi::Status::NO_CONTEXT, |f| write(&f.plugin))
         })
-    })
+    }))
 }
-unsafe extern "C" fn register_command(
+unsafe extern "C" fn command(
     name: abi::Str,
     level: u8,
     call: Option<abi::CommandFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
         let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "the name is not valid UTF-8, or there is no function to call");
         };
         let taken = frame.commands.iter().any(|cmd| cmd.name == name)
             || frame.trees.iter().any(|tree| tree.nodes[0].name == name);
         if !command::valid_name(name) || level > 4 || taken {
             error!(plugin = %frame.plugin.id, name, level, taken, "command refused");
-            return abi::Status::INVALID;
+            return if taken {
+                fail!(INVALID, "/{name} is already registered")
+            } else {
+                fail!(
+                    INVALID,
+                    "/{name} with level {level}: names are 1-64 bytes without spaces, ':' or '/', levels 0-4"
+                )
+            };
         }
         frame.commands.push(Command {
             name: name.to_owned(),
@@ -556,7 +623,7 @@ unsafe extern "C" fn register_command(
             plugin: frame.index,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 unsafe extern "C" fn listen(
@@ -566,7 +633,7 @@ unsafe extern "C" fn listen(
     call: Option<abi::ListenerFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
@@ -574,13 +641,16 @@ unsafe extern "C" fn listen(
             return abi::Status::NO_CONTEXT;
         };
         let Some(call) = call else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "there is no function to call");
         };
         if usize::from(kind) >= abi::EVENT_COUNT
             || priority > abi::MONITOR
             || flags & !abi::IGNORE_CANCELLED != 0
         {
-            return abi::Status::INVALID;
+            return fail!(
+                INVALID,
+                "event {kind}, priority {priority} or flags {flags} do not exist in this version"
+            );
         }
         pending.push(Registration {
             plugin: frame.index,
@@ -591,7 +661,7 @@ unsafe extern "C" fn listen(
             user,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 static HOST: abi::HostTable = abi::HostTable {
@@ -599,7 +669,7 @@ static HOST: abi::HostTable = abi::HostTable {
     abi_minor: abi::ABI_MINOR,
     log: Some(log),
     listen: Some(listen),
-    command: Some(register_command),
+    command: Some(command),
     player_info: Some(runtime::player_info),
     player_name: Some(runtime::player_name),
     message: Some(runtime::message),
@@ -608,7 +678,7 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
-    register_channel: Some(channels::register),
+    register_channel: Some(channels::register_channel),
     player_channel: Some(runtime::player_channel),
     send_payload: Some(runtime::send_payload),
     run_async: Some(runtime::run_async),
@@ -671,7 +741,7 @@ static HOST: abi::HostTable = abi::HostTable {
     set_container_slot: Some(runtime::set_container_slot),
     biome: Some(runtime::biome),
     heightmap: Some(runtime::heightmap),
-    command_tree: Some(command::register_tree),
+    command_tree: Some(command::command_tree),
     run_exclusive: Some(runtime::run_exclusive),
     acquire_chunk_ticket: Some(runtime::acquire_chunk_ticket),
     release_chunk_ticket: Some(runtime::release_chunk_ticket),
@@ -687,10 +757,10 @@ static HOST: abi::HostTable = abi::HostTable {
     boss_bar_read: Some(runtime::boss_bar_read),
     boss_bar_write: Some(runtime::boss_bar_write),
     chat_decorate_inline: Some(runtime::chat_decorate_inline),
-    permission_node: Some(permissions::register_node),
-    permission_provider: Some(permissions::register_provider),
+    permission_node: Some(permissions::permission_node),
+    permission_provider: Some(permissions::permission_provider),
     has_permission: Some(runtime::has_permission),
-    permission_tree: Some(command::register_permission_tree),
+    permission_tree: Some(command::permission_tree),
     event_blocks: Some(runtime::event_blocks),
     set_event_blocks: Some(runtime::set_event_blocks),
     event_amount: Some(runtime::event_amount),
@@ -709,7 +779,7 @@ static HOST: abi::HostTable = abi::HostTable {
     item_matches: Some(runtime::items::item_matches),
     commit_slots: Some(runtime::items::commit_slots),
     schedule: Some(runtime::timers::schedule),
-    cancel_task: Some(runtime::timers::cancel),
+    cancel_task: Some(runtime::timers::cancel_task),
     show_dialog: Some(runtime::show_dialog),
     entity_ai: Some(runtime::entity_ai),
     set_entity_ai: Some(runtime::set_entity_ai),
@@ -1426,6 +1496,12 @@ impl HookTable {
     /// 所有启用回调均已返回。 / All enable callbacks have returned.
     pub fn ready(&self) -> bool {
         self.frozen.ready.load(Ordering::Acquire)
+    }
+
+    /// 这张表里已经进去、还没回来的回调：插件、回调、个数。
+    /// Callbacks of this table entered and not yet returned: plugin, callback and count.
+    pub fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.frozen.running()
     }
 
     /// 对拍表不发布命令。 / Parity tables do not publish commands.

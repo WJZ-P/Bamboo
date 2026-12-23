@@ -5,22 +5,35 @@ use mc_bamboo_worldgen::feature::state::with_property;
 
 pub(super) fn parse(input: &str) -> Result<Handle, Status> {
     let (name, properties) = match input.split_once('[') {
-        Some((name, tail)) => (name, Some(tail.strip_suffix(']').ok_or(Status::INVALID)?)),
+        Some((name, tail)) => (
+            name,
+            Some(
+                tail.strip_suffix(']')
+                    .ok_or_else(|| fail!(INVALID, "{input:?} has no closing bracket"))?,
+            ),
+        ),
         None => (input, None),
     };
     if name.is_empty() || name.contains(['{', '}', ']']) {
-        return Err(Status::INVALID);
+        return Err(fail!(
+            INVALID,
+            "{input:?} is not a block state such as minecraft:oak_log[axis=x]"
+        ));
     }
-    let block = mc_bamboo_data::block_by_name(name).ok_or(Status::NOT_FOUND)?;
+    let block = mc_bamboo_data::block_by_name(name)
+        .ok_or_else(|| fail!(NOT_FOUND, "there is no block {name}"))?;
     let mut state = block.default_state;
     if let Some(properties) = properties {
         let mut seen = std::collections::BTreeSet::new();
         for pair in properties.split(',') {
-            let (key, value) = pair.split_once('=').ok_or(Status::INVALID)?;
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| fail!(INVALID, "{pair:?} is not property=value"))?;
             if !seen.insert(key) {
-                return Err(Status::INVALID);
+                return Err(fail!(INVALID, "{key} is given twice"));
             }
-            state = with_property(state, key, value).ok_or(Status::INVALID)?;
+            state = with_property(state, key, value)
+                .ok_or_else(|| fail!(INVALID, "{name} has no property {key}={value}"))?;
         }
     }
     Ok(state.into())
@@ -64,6 +77,58 @@ fn inside(area: abi::Area, at: mc_bamboo_core::Vec3) -> bool {
 }
 
 impl Call<'_, '_> {
+    /// 按列、按段抄，每列只查一次归属和加载。 / Copies by column and section, checking ownership
+    /// and loading once per column.
+    pub(super) fn copy_area(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let (region, whole) = match &self.access {
+            Access::Island(r) => (
+                (r.dim.index() as u64 == area.dimension).then_some(&**r),
+                false,
+            ),
+            Access::World(world) => {
+                let dim = dimension(area.dimension).ok();
+                (world.shares().find(|r| Some(r.dim) == dim), true)
+            }
+            _ => return Err(Status::UNAVAILABLE),
+        };
+        let row = (hi.x - lo.x) as usize;
+        let layer = row * (hi.z - lo.z) as usize;
+        for column in columns(area) {
+            let corner = [column.x * 16, column.z * 16];
+            let span = |lo: i32, hi: i32, corner: i32| {
+                (lo - corner).max(0) as usize..(hi - corner).min(16) as usize
+            };
+            let sides = [span(lo.x, hi.x, corner[0]), span(lo.z, hi.z, corner[1])];
+            let at = (corner[1] + sides[1].start as i32 - lo.z) as usize * row
+                + (corner[0] + sides[0].start as i32 - lo.x) as usize;
+            let out = &mut out[at..];
+            match region.filter(|r| world_api::owns_chunk(r, column, whole)) {
+                Some(r) => r.chunks.chunk(column).copy_blocks(
+                    sides,
+                    lo.y..hi.y,
+                    out,
+                    [row, layer],
+                    Handle::MAX,
+                ),
+                None => {
+                    for y in 0..(hi.y - lo.y) as usize {
+                        for z in 0..sides[1].len() {
+                            let at = y * layer + z * row;
+                            out[at..at + sides[0].len()]
+                                .fill(std::mem::MaybeUninit::new(Handle::MAX));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn query_region(&mut self, area: abi::Area, whole: bool) -> Result<&Region, Status> {
         let region = self.dimension_region(area.dimension)?;
         // A negative answer is meaningful only if the entire area is owned.

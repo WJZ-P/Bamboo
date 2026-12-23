@@ -205,7 +205,7 @@ pub fn owns_chunk(dim: u64, x: i32, z: i32) -> Result<bool, Status> {
 pub fn players_in(bounds: crate::Area) -> Result<Vec<u64>, Status> {
     ok(bindings::players_in(bounds))
 }
-/// A copy in y,z,x order (x fastest). Missing cells are None.
+/// A copy in y,z,x order (x fastest) of at most 32768 cells in 16 chunks. Missing cells are None.
 pub fn snapshot_blocks(bounds: crate::Area) -> Result<Vec<Option<u64>>, Status> {
     ok(bindings::snapshot_blocks(bounds))
 }

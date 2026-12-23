@@ -6,7 +6,10 @@ use mc_bamboo_blocks::entity::mob::{attributes::Attributes, effects::EffectMap, 
 use mc_bamboo_core::DimId;
 use mc_bamboo_data::{registries::attribute, version::DATA_VERSION};
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_plugin::abi::{self, Status};
+use mc_bamboo_plugin::{
+    abi::{self, Status},
+    fail,
+};
 use mc_bamboo_protocol::{
     components::archive::slots::SlottedItem, item::ItemStack, packet::play::RemoveMobEffect,
 };
@@ -131,7 +134,7 @@ fn close_window(r: &mut Region, id: PlayerId) {
 fn alive(r: &Region, id: PlayerId) -> Result<&Player, Status> {
     let player = r.players.get(&id).ok_or(Status::NOT_OWNED)?;
     if player.dead || player.health.is_dead_or_dying() {
-        return Err(Status::REFUSED);
+        return Err(fail!(REFUSED, "the player is dead"));
     }
     Ok(player)
 }
@@ -196,7 +199,7 @@ pub(super) fn capture(r: &mut Region, id: PlayerId, parts: u32) -> Result<Tag, S
     if parts & ITEM_PARTS != 0 {
         let back = PlayerData::decode(&tag).map_err(|_| Status::REFUSED)?;
         if !back.problems.is_empty() || contents(&back, parts) != contents(&source, parts) {
-            return Err(Status::REFUSED);
+            return Err(fail!(REFUSED, "an item cannot be written to a save"));
         }
     }
     Ok(tag)
@@ -216,9 +219,14 @@ impl Save {
     /// `INVALID`.
     pub(super) fn read(tag: &Tag, parts: u32) -> Result<Self, Status> {
         match field(tag, "DataVersion") {
-            Some(&Tag::Int(version)) if version > DATA_VERSION => return Err(Status::TOO_OLD),
+            Some(&Tag::Int(version)) if version > DATA_VERSION => {
+                return Err(fail!(
+                    TOO_OLD,
+                    "the data is of version {version}, newer than {DATA_VERSION}"
+                ));
+            }
             Some(Tag::Int(_)) => {}
-            _ => return Err(Status::INVALID),
+            _ => return Err(fail!(INVALID, "the data has no DataVersion")),
         }
         // 整份玩家存档带着 UUID，里面没有效果就是真的没有。
         // A whole player file carries the UUID; without effects there, there are none.
@@ -226,10 +234,11 @@ impl Save {
         for (part, keys) in PARTS {
             let missing = field(tag, keys[0]).is_none();
             if parts & part != 0 && missing && !(whole && part == abi::PART_EFFECTS) {
-                return Err(Status::INVALID);
+                return Err(fail!(INVALID, "{} was never captured", keys[0]));
             }
         }
-        let data = PlayerData::decode(tag).map_err(|_| Status::INVALID)?;
+        let data = PlayerData::decode(tag)
+            .map_err(|e| fail!(INVALID, "the player data cannot be read: {e}"))?;
         let listed = |key| match field(tag, key) {
             Some(Tag::List(list)) => list.len(),
             _ => usize::MAX,
@@ -287,9 +296,20 @@ impl Save {
                 Some(Tag::List(list)) => list.iter().all(whole_effect),
                 other => other.is_none(),
             };
-        let plain = numbers && experience && health && mode && location;
-        if !(items_readable && inventory && ender && modifiers && effects && plain) {
-            return Err(Status::INVALID);
+        let checks = [
+            (items_readable, "an item"),
+            (inventory, "the inventory or equipment"),
+            (ender, "the ender chest"),
+            (modifiers, "an attribute"),
+            (effects, "an effect"),
+            (numbers, "a number"),
+            (experience, "the experience"),
+            (health, "the health or food"),
+            (mode, "the game mode"),
+            (location, "the location"),
+        ];
+        if let Some((_, what)) = checks.iter().find(|(whole, _)| !whole) {
+            return Err(fail!(INVALID, "{what} could only be restored in part"));
         }
         let mut attributes = Attributes::player();
         if let Some(tag) = &data.attributes {
@@ -304,7 +324,7 @@ impl Save {
             && let Some(Tag::List(list)) = &data.active_effects
             && list.len() != effects.entries().len()
         {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "an effect could only be restored in part"));
         }
         Ok(Self {
             data,

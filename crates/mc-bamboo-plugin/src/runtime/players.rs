@@ -3,6 +3,7 @@
 use super::{
     anywhere::anywhere,
     args::{self, Receipt, Result, act, check, one, rows, run, sized},
+    fault::early,
 };
 use crate::abi::{self, DataTarget, Handle, Status, Uuid};
 use mc_bamboo_nbt::Tag;
@@ -108,6 +109,7 @@ pub(crate) unsafe extern "C" fn player_text(
             check(
                 (abi::PLAYER_TEXT_LANGUAGE..=abi::PLAYER_TEXT_BRAND).contains(&what),
                 (),
+                "there is no such PLAYER_TEXT_*",
             )?;
             anywhere(|hooks, _| hooks.players().player_text(player, what))
         })
@@ -148,7 +150,7 @@ pub(crate) unsafe extern "C" fn known_name(uuid: Uuid, out: *mut abi::TextBuffer
 }
 pub(crate) extern "C" fn set_held_slot(player: Handle, slot: i32) -> Status {
     if !(0..9).contains(&slot) {
-        return Status::INVALID;
+        return early!(INVALID, "slot {slot} is not in the hotbar, 0 to 8");
     }
     act(|ctx, _| ctx.set_held_slot(player, slot))
 }
@@ -156,7 +158,7 @@ pub(crate) extern "C" fn set_flight(player: Handle, allowed: u8, flying: u8, spe
     act(|ctx, plugin| {
         let (allowed, flying) = (args::switch(allowed)?, args::switch(flying)?);
         // 不许飞却在飞说不通。 / Flying without permission makes no sense.
-        check(allowed || !flying, ())?;
+        check(allowed || !flying, (), "flying without being allowed to")?;
         let speed = args::keep_or_finite(speed)?;
         ctx.set_flight(plugin, player, allowed, flying, speed)
     })
@@ -177,7 +179,7 @@ pub(crate) unsafe extern "C" fn effects(
 }
 
 fn parts(value: u32) -> Result<u32> {
-    check(value != 0, ())?;
+    check(value != 0, (), "no PART_* is asked for")?;
     args::bits(value, abi::PART_ALL)
 }
 pub(crate) unsafe extern "C" fn capture_player(
@@ -202,10 +204,11 @@ pub(crate) unsafe extern "C" fn restore_player(
 ) -> Status {
     act(|ctx, plugin| {
         let what = parts(what)?;
-        check(data.len != 0, ())?;
+        check(data.len != 0, (), "the data is empty")?;
         let data = unsafe { args::compound(data) }?;
-        let receipt = Receipt::new(plugin, user, done, retired)?;
-        ctx.restore_player(player, &data, what, receipt)
+        Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.restore_player(player, &data, what, receipt)
+        })
     })
 }
 pub(crate) unsafe extern "C" fn player_spawn(player: Handle, out: *mut abi::SpawnPoint) -> Status {
@@ -230,7 +233,11 @@ pub(crate) extern "C" fn open_player(
     done: Option<abi::TaskFn>,
     retired: Option<abi::TaskFn>,
 ) -> Status {
-    act(|ctx, plugin| ctx.open_player(uuid, Receipt::new(plugin, user, done, retired)?))
+    act(|ctx, plugin| {
+        Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.open_player(uuid, receipt)
+        })
+    })
 }
 pub(crate) extern "C" fn close_player(data: Handle, save: u8) -> Status {
     act(|ctx, plugin| ctx.close_player(plugin, data, args::switch(save)?))
@@ -246,7 +253,8 @@ pub(crate) unsafe extern "C" fn title_json(
 ) -> Status {
     act(|ctx, _| {
         let times = [fade_in, stay, fade_out];
-        check(times.iter().all(|&time| time >= -1), ())?;
+        let known = times.iter().all(|&time| time >= -1);
+        check(known, (), "a time is below -1, which keeps it")?;
         let title = unsafe { args::optional_component(title) }?;
         let subtitle = unsafe { args::optional_component(subtitle) }?;
         ctx.title_json(player, title, subtitle, times)
@@ -270,18 +278,26 @@ pub(crate) unsafe extern "C" fn set_sidebar(
     act(|ctx, plugin| {
         let title = unsafe { args::optional_component(title) }?;
         let lines = unsafe { args::list(lines, count, SIDEBAR_LINES) }?;
-        check(title.is_some() || lines.is_empty(), ())?;
+        check(
+            title.is_some() || lines.is_empty(),
+            (),
+            "lines without a title",
+        )?;
         let lines = unsafe { args::components(lines) }?;
         ctx.set_sidebar(plugin, player, title, lines)
     })
 }
 pub(crate) extern "C" fn show_experience(player: Handle, level: i32, progress: f32) -> Status {
     act(|ctx, _| {
-        check(level >= -1, ())?;
+        check(level >= -1, (), "the level is below -1, which restores it")?;
         // -1 是恢复，别的要在 0 到 1 之间；NaN 两样都不是。 / -1 restores; NaN fits neither.
         let progress = match progress {
             -1. => None,
-            value => check((0. ..=1.).contains(&value), Some(value))?,
+            value => check(
+                (0. ..=1.).contains(&value),
+                Some(value),
+                "the progress is not between 0 and 1, nor -1 to restore it",
+            )?,
         };
         ctx.show_experience(player, (level >= 0).then_some(level), progress)
     })
@@ -303,6 +319,7 @@ pub(crate) unsafe extern "C" fn send_resource_pack(
                 && (sha1.is_empty() || sha1.len() == 40)
                 && sha1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             (),
+            "a pack needs an id, an http or https address, and no SHA-1 or 40 lowercase hex digits",
         )?;
         let pack = ResourcePack {
             id,

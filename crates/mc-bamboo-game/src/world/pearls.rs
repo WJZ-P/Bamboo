@@ -222,7 +222,10 @@ impl World {
                         .insert(uid, (owner, island));
                 }
                 PearlEvent::Landed { owner, position } => {
-                    self.master.cancel_player_transit(PlayerId(owner));
+                    self.master.cancel_player_transit(
+                        PlayerId(owner),
+                        mc_bamboo_plugin::RetireReason::Replaced,
+                    );
                     self.pearl_sound(dim, position, island);
                 }
                 PearlEvent::Impact { owner, landing } => {
@@ -673,7 +676,8 @@ impl World {
         else {
             return true;
         };
-        self.master.cancel_player_transit(id);
+        self.master
+            .cancel_player_transit(id, mc_bamboo_plugin::RetireReason::Replaced);
         if hit.endermite
             && let Some(target) = self.usable_island_for(dim, old_chunk)
         {

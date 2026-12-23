@@ -27,11 +27,7 @@ pub(super) async fn serve(
                 {
                     let original = cached.clone();
                     match net
-                        .response(
-                            "ServerListPing",
-                            std::time::Duration::from_millis(150),
-                            move |hooks, lease| edit_listing(original, hooks, lease),
-                        )
+                        .edit_listing(move |hooks, lease| edit_listing(original, hooks, lease))
                         .await
                     {
                         Some(Some(frame)) => frame,

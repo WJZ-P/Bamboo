@@ -113,7 +113,11 @@ pub(crate) unsafe extern "C" fn damage(
 ) -> Status {
     unsafe {
         one(dealt, || {
-            check(amount.is_finite() && amount >= 0., ())?;
+            check(
+                amount.is_finite() && amount >= 0.,
+                (),
+                "the damage is negative, NaN or infinite",
+            )?;
             let spec = args::sized_input(spec, DAMAGE_SPEC_1_4)?;
             bits(
                 spec.flags,
@@ -140,7 +144,11 @@ pub(crate) unsafe extern "C" fn raycast_block(
         one(out, || {
             let (from, to) = (args::place(from)?, args::place(to)?);
             bits(flags, abi::RAY_OUTLINE | abi::RAY_FLUIDS)?;
-            check(from.dimension == to.dimension, ())?;
+            check(
+                from.dimension == to.dimension,
+                (),
+                "the ray ends in another dimension",
+            )?;
             run(|ctx, _| ctx.raycast_block(from, to, flags))
         })
     }
@@ -174,8 +182,9 @@ pub(crate) extern "C" fn teleport(
             flags,
             abi::TELEPORT_VEHICLE | abi::TELEPORT_LEASHED | abi::TELEPORT_SAFE,
         )?;
-        let receipt = Receipt::new(plugin, user, done, retired)?;
-        ctx.teleport(who, to, yaw, pitch, flags, receipt)
+        Receipt::give(plugin, user, done, retired, |receipt| {
+            ctx.teleport(who, to, yaw, pitch, flags, receipt)
+        })
     })
 }
 pub(crate) extern "C" fn mount(rider: DataTarget, vehicle: Handle) -> Status {
@@ -219,7 +228,11 @@ pub(crate) unsafe extern "C" fn event_weapon(item: *mut Handle) -> Status {
 pub(crate) extern "C" fn set_event_vector(x: f64, y: f64, z: f64) -> Status {
     act(|ctx, _| {
         // NaN 也过不了。 / Also refuses NaN.
-        check([x, y, z].iter().all(|v| v.abs() <= 10.), ())?;
+        check(
+            [x, y, z].iter().all(|v| v.abs() <= 10.),
+            (),
+            "a vector is at most 10 along each axis",
+        )?;
         ctx.set_event_vector(abi::Velocity { x, y, z })
     })
 }
@@ -234,7 +247,11 @@ pub(crate) extern "C" fn set_death_outcome(flags: u32) -> Status {
         )?;
         // 又留着又消失说不通。 / Keeping and vanishing contradict each other.
         let both = abi::DEATH_KEEP_ITEMS | abi::DEATH_VANISH_ITEMS;
-        check(flags & both != both, ())?;
+        check(
+            flags & both != both,
+            (),
+            "items cannot both stay and vanish",
+        )?;
         ctx.set_death_outcome(flags)
     })
 }

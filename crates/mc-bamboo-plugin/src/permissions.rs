@@ -1,6 +1,6 @@
 //! 装载期间登记的权限策略。 / Permission policy registered during plugin loading.
 
-use super::{CURRENT, abi};
+use super::{CURRENT, abi, runtime::fault::traced};
 use abi::Status;
 
 pub(super) struct Provider {
@@ -19,16 +19,19 @@ pub fn valid_permission_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
 }
 
-pub(super) unsafe extern "C" fn register_node(node: abi::Str, level: u8) -> Status {
-    CURRENT.with_borrow_mut(|frame| {
+pub(super) unsafe extern "C" fn permission_node(node: abi::Str, level: u8) -> Status {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame.as_mut().filter(|frame| frame.registrations.is_some()) else {
             return Status::NO_CONTEXT;
         };
         let Some(node) = (unsafe { node.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the node is not valid UTF-8");
         };
         if !valid_permission_key(node) || level > 4 {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "node {node:?} with level {level}: nodes are 1-255 ASCII letters, digits, '_', '-', '.' or ':', levels 0-4"
+            );
         }
         match frame.permissions.entry(node.to_owned()) {
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -43,26 +46,26 @@ pub(super) unsafe extern "C" fn register_node(node: abi::Str, level: u8) -> Stat
             }
         }
         Status::OK
-    })
+    }))
 }
 
-pub(super) unsafe extern "C" fn register_provider(
+pub(super) unsafe extern "C" fn permission_provider(
     provider: Option<abi::PermissionProviderFn>,
     user: u64,
 ) -> Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame.as_mut().filter(|frame| frame.registrations.is_some()) else {
             return Status::NO_CONTEXT;
         };
         let Some(call) = provider else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "there is no function to call");
         };
         if frame.provider_taken || frame.providing.is_some() {
             tracing::warn!(
                 plugin = frame.plugin.id(),
                 "permission provider already registered"
             );
-            return Status::REFUSED;
+            return crate::fail!(REFUSED, "another permission provider is already registered");
         }
         frame.providing = Some(Provider {
             owner: frame.index,
@@ -70,5 +73,5 @@ pub(super) unsafe extern "C" fn register_provider(
             user,
         });
         Status::OK
-    })
+    }))
 }

@@ -17,7 +17,28 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.4。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)、[1.3](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_3.h)（随 0.1.0-beta.2 发布）。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时写回所需字节数并返回 `TOO_OLD`，1.4 加的函数返回 `TOO_SMALL`。1.4 从 `currency_supply` 之后追加 125 个入口，64 位的表共 2,792 字节。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.4。清单填 `abi = 1`，描述符声明插件需要的最低小版本（Rust 用 `export_plugin!(P, min_abi = 2)`，不写就是编译时的 SDK 版本，见[装到更老的服务端](#装到更老的服务端)）。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)、[1.3](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_3.h)（随 0.1.0-beta.2 发布）。更新头文件时逐份核对快照前缀。1.1 在 1.0 的 `world_stats` 之后追加 17 个函数，以 `player_channel` 结尾；1.2 在 1.1 的 `player_channel` 之后追加 6 个函数，以 `set_event_items` 结尾；1.3 在 1.2 的 `set_event_items` 之后追加 124 个函数，以 `currency_supply` 结尾；1.4 在 1.3 的 `currency_supply` 之后追加 125 个函数，以 `world_directory` 结尾，64 位的表共 2,800 字节。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时写回所需字节数并返回 `TOO_OLD`，1.4 加的函数返回 `TOO_SMALL`。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+
+### 装到更老的服务端
+
+用新 SDK 编的插件缺省只能装在同样新的服务端上。插件用到的新函数有别的办法可以代替时，声明低一些的版本，再在运行时问一下：
+
+```rust,ignore
+bamboo_plugin::export_plugin!(MyPlugin, min_abi = 2);
+
+fn look_at(api: Api, player: u64) -> Result<(), Status> {
+    if !api.supports(3) {
+        return api.message(player, "这台服务端太旧，看不了");
+    }
+    // 1.3 才有的函数
+    api.show_dialog(player, DIALOG)
+}
+```
+
+- 宿主的版本低于 `min_abi` 时拒绝装载，日志写明两边的版本。
+- 宿主没有的函数返回 `TOO_OLD`，不会崩，也不会停用插件。`api.supports(minor)` 为真时，这个小版本为止的函数都在。
+- 宿主没有的事件监听不上：`on_load` 里登记前同样先问 `supports`。
+- 以后的版本会加新事件，`match event.data` 时要留一条 `_ =>`，升级 SDK 才不用改代码。
 
 改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
 
@@ -33,6 +54,16 @@ cargo test --locked -p mc-bamboo-plugin-abi --test header
 | `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行，这时没有别的回调在跑。在线的玩家在这之前各发一次 `PlayerQuit`，「进服时读、离服时写」的插件照常存得上；`on_disable` 自己碰不到玩家。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。运行中 panic 过的插件也会收到，用来把攒着的数据写出去；`on_enable` 没成功的不会。 |
 
 **回调返回错误只算这一次没做成。** 事件、命令、任务里可以放心用 `?`：宿主丢掉这次回调还没提交的修改（改过的数值和列表），出错之前已经设好的取消照算，记一条日志（同一种回调隔一阵才记下一条，中间压下的条数写在后面），累计次数放进插件快照，插件照常收下一次回调，周期任务照常排下一次。已经写进世界的改动和发出去的消息不撤回。命令返回错误时，执行的人看到的和官方命令内部出错一样（`command.failed`）。权限提供者返回错误，那一次查询按节点的缺省等级算。
+
+那条日志的 `last_failed_call` 写明这次回调里最后一次没做成的宿主函数和原因，不用逐行加打印去找：
+
+```text
+WARN plugin callback returned an error; its pending edits were dropped plugin="demo" callback="command hello" status=INVALID last_failed_call="message returned INVALID: bad text component JSON: trailing comma at line 1 column 13" suppressed=0
+WARN … status=INVALID last_failed_call="parse_state returned INVALID: minecraft:oak_log has no property axis=w"
+WARN … status=REFUSED last_failed_call="none, the plugin returned this error itself"
+```
+
+`on_load`、`on_enable` 失败时的日志同样带这一项。自己处理掉的失败不写日志。问长度时缓冲不够大（`TOO_OLD`）不算失败，除非回调最后返回的就是它。
 
 只有 panic（C 插件返回 `PANICKED`）和 `on_enable` 返回错误才停用插件，停用后要重启服务端，或者在桌面端停服再开。
 
@@ -145,7 +176,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 `CommandScope::Sender` 借发起人的岛，控制台使用家岛。`CommandScope::World` 等全部岛停放，在主控按维度临时合并各岛，执行期间全服等待。控制台来源句柄为 0。原生插件类型实现 `Send + Sync`，它的全局状态可以同时被多个岛、主控和补全线程访问。
 
-主控用玩家名字、UUID、权限、完整输入、UTF-16 光标和已解析参数生成快照。登记补全的插件第一次被请求时启动一条线程，一次跑一件活。同一玩家新请求会替换尚未开始的旧请求，旧结果也会被丢弃。主控继续处理本刻，在后续处理点按原事务号投递结果。250 ms 后的结果丢弃并记告警，超时包含排队时间。原生线程可自行继续返回。关服不会等待仍在运行的补全，对应插件的停用回调跳过。`on_suggestion` 只使用快照和插件自有线程安全状态，全部宿主上下文函数返回 `NO_CONTEXT`。最多回传 1000 项。
+主控用玩家名字、UUID、权限、完整输入、UTF-16 光标和已解析参数生成快照。登记补全的插件第一次被请求时启动一条线程，一次跑一件活。同一玩家新请求会替换尚未开始的旧请求，旧结果也会被丢弃。主控继续处理本刻，在后续处理点按原事务号投递结果。250 ms 后的结果丢弃并记告警，超时包含排队时间。原生线程可自行继续返回。关服不会等待仍在运行的补全，对应插件的停用回调跳过。`on_suggestion` 只使用快照和插件自有线程安全状态，能调的宿主函数只有写日志和标着「任何线程」的那些（在线名单、方块资料等，见[接口速查](plugin-reference.md)），别的返回 `NO_CONTEXT`，排任务也一样。最多回传 1000 项。
 
 ### 实体事件和岛线程
 
@@ -1054,7 +1085,15 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 ### 持久数据
 
-`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i32`、`i64`、`f64`、`String`、`Vec<u8>` 和 `Compound`；复合可以嵌套，子值同样检查类型。读现有键要求 NBT 类型完全一致，类型错误返回 `INVALID`，缺键返回 `Ok(None)`。`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
+`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i16`、`i32`、`i64`、`f32`、`f64`、`String`、`Vec<u8>`、`Vec<i32>`、`Vec<i64>`、`Vec<Tag>`（列表）和 `Compound`。列表和复合里面可以放官方的任何一种标签，包括空列表和元素种类混着的列表，嵌套最多 448 层。读写要求最外面一层的 NBT 种类和声明的完全一致，不一致返回 `INVALID`，缺键返回 `Ok(None)`。存不成时日志说出是哪一项：
+
+```text
+ERROR plugin::demo: saved.effects[2].id cannot be stored: a string or a key takes at most 65535 bytes
+WARN  … last_failed_call="persistent_set returned INVALID: saved.effects[2].id is bad NBT, after 97 bytes: …"
+WARN  … last_failed_call="persistent_get returned INVALID: kills is of the kind list, not int"
+```
+
+`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
 
 | 目标 | 存档位置 |
 | --- | --- |
@@ -1084,9 +1123,11 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 - 慢岛在实际交回时落地。
 - 岛被判死后，其未交回的效果丢弃。
 
-`run_async(cookie)` 首次使用时启动两条插件工作线程，队列最多等待 256 项，满时返回 `REFUSED`。异步任务没有世界上下文，计分板、Boss 栏、Tab、聊天和权限入口同样返回 `NO_CONTEXT`。异步任务可继续提交异步工作，或用 `run_global`、`run_at`、`run_on_player` 回到世界，延时自主控接收该任务起算。关服先停止接新工作并丢弃等待项，再等已开始的工作，最多 5 秒，没有就不等。到期还没做完的记一条警告，这个插件收不到 `on_disable`，资源留着。
+`run_async(cookie)` 用一组专门的后台线程：排上活才起线程，最多 16 条，闲满 30 秒收掉，没有插件用时一条都没有。一个插件最多同时占 15 条，再多的排队，排满 256 件后返回 `REFUSED`，别的插件不受影响。这些线程可以等网络、等磁盘；登录检查和服务器列表另有自己的线程，后台任务占不到它们。异步任务没有世界上下文，计分板、Boss 栏、Tab、聊天和权限入口同样返回 `NO_CONTEXT`。异步任务可继续提交异步工作，或用 `run_global`、`run_at`、`run_on_player` 回到世界，延时自主控接收该任务起算。关服先停止接新工作并丢弃等待项，再等已开始的工作，最多 5 秒，没有就不等。到期还没做完的记一条警告，这个插件收不到 `on_disable`，资源留着。
 
 `run_global(delay, cookie)` 在主控执行。`run_at(dim, chunk_x, chunk_z, delay, cookie)` 在到期时拥有区块的岛执行。`run_on_player(uuid, delay, cookie)` 在到期时重新解析玩家的位置，传送和换维度后仍跟随。延时以全局游戏刻计，最短一刻。主控在数据包函数阶段后按到期刻和提交序取出本刻的任务，先运行全局任务。收包后、派出岛之前，主控解析岛任务的目标；每个岛在自己的数据包函数后按序运行任务。慢岛交回后继续派发，跨岛回调的实际先后可能变化。区块未加载或玩家离线时，宿主在主控调用 `on_retired(cookie)`。任务不会主动加载区块。齐步驱动中，相同入站序列和确定性的插件会产生相同的事件及任务序列。混合驱动中，插件自己的跨岛共享状态仍需同步；需要固定顺序的全局改动可以放进全局任务。
+
+`run_global`、`run_at`、`run_on_player`、`run_on_entity`、`run_exclusive`，加上 1.4 里做完才回头叫你的那些（`restore_player`、`teleport`、`when_loaded` 等），合起来一个插件最多有 65536 件在等，再排返回 `REFUSED`，等着的执行完就又能排。正常插件远远用不到这么多，碰到了多半是任务里又排了不止一件后续。`schedule` 的定时器另算，每个插件 4096 个。关服开始以后排任务一律返回 `NO_CONTEXT`，因为已经没有机会执行；要在关服时保存的东西直接写在 `on_disable` 里。
 
 | 结果 | 插件的处理 |
 | --- | --- |
@@ -1162,7 +1203,7 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 `run_on_entity(uuid, delay, user)` 到期时逐岛查 UUID，执行时向 `on_task` 传目标的当前句柄。在途实体和暂未交回的岛留待下一批解析，确认消失后在主控调用 `on_retired`。受限回调可用此入口延后读写。
 
-`IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。
+`IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。哪种回调在哪条线程、合岛时该怎么写，见[教程](plugin-guide.md#你的代码会在哪条线程上跑)。
 
 `island_random()` 每次返回一个 64 位值。派生输入是世界种子、含维度的岛编号，以及插件清单 ID 的 UTF-8 字节。ID 使用 64 位 FNV-1a，世界种子和岛号分别经 SplitMix64 的终结函数混合，与 ID 散列异或后再混合作为初态；每次按 SplitMix64 步进。各插件和各岛各有游标，调用不会推进世界或实体的随机源。示例 `entity_rules` 禁止幻翼生成、按岛累计玩家击杀数，并在击杀者所在岛给一颗带描述及自定义数据的绿宝石。玩家的 `entity_rules:kills` 随存档保留，`/islandkills` 同时显示玩家和岛内计数。
 
@@ -1226,9 +1267,25 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 
 ### 登录前和服务器列表
 
-登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。启用后从提交到工作池开始计时，2 秒内未完成或队列已满则告警、放行，原有封禁和白名单照常检查。
+登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。插件拒绝之外，原有的封禁和白名单照常检查。
 
-服务器列表事件 `ServerListPing` 只影响本次请求。在 `event.server_list()?` 返回的副本上修改 `motd`、`online` 和 `sample`，用 `event.set_server_list(&value)?` 写回。连接等待监听器顺序执行，150 毫秒超时返回原缓存，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
+检查在专门的线程上跑，同时最多 32 个人，多出来的连接自己等着，最多等 15 秒；轮到以后插件有 10 秒，够查一次远端数据库。两段加起来仍在登录原有的 30 秒之内。组件的检查要等空闲实例时最多等 5 秒，等不到算没查成。监听器会在几条线程上同时运行，共用的数据要自己上锁。
+
+| 普通监听器的情况 | 结果 |
+| --- | --- |
+| 都按时返回，没有拒绝 | 放行 |
+| 有一个拒绝 | 拒绝，显示它给的原因 |
+| 超时，或者一直没轮到 | 拒绝 |
+| 返回错误或 panic | 拒绝 |
+| 插件因为 panic 已被停用 | 拒绝，直到修好重启 |
+| 都答了，观察者还没回来 | 按普通监听器的结论 |
+| 一个都没有，只有观察者 | 放行 |
+
+观察者（`MONITOR`）在有了结论以后另外排队跑，登录不等它，它慢、出错或停用都不影响谁进服；所以它可能比这个人的 `PlayerJoin` 还晚。要在进服之前把数据备好，用普通优先级并返回 `Ok(())`。一个插件的观察者积压超过 271 次时，再来的登录不告诉它，日志每分钟最多提醒一次。
+
+没查成一律不放行，被挡下的人看到「登录检查没有及时完成，请稍后再试」。装着封禁插件的服不能因为数据库慢一下就放人进来。出错时想放行，就在监听器里处理掉这个错误并返回 `Ok(())`。超时的警告写明占着线程的是哪个插件的哪个回调。
+
+服务器列表事件 `ServerListPing` 只影响本次请求。在 `event.server_list()?` 返回的副本上修改 `motd`、`online` 和 `sample`，用 `event.set_server_list(&value)?` 写回。连接等待监听器顺序执行，同时最多问 8 份，150 毫秒内没有答复就用服务端自己的那一份，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
 
 ### Play 插件消息
 
@@ -1296,7 +1353,7 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 取实例的规则对两种模式相同：
 
 1. 顶层回调先取本线程固定的那个实例；它正忙就找任何空闲实例；全都忙时等本线程的实例，最多 5 ms。
-2. 等不到就跳过这一次回调：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
+2. 等不到就跳过这一次回调（`PreLogin` 例外：最多等 5 秒，还等不到或组件已停用时算没查成，不放行）：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
 3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
 
 宿主借出实例期间不持有任何全局锁。

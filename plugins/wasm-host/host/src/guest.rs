@@ -14,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use wasmtime::{
     Engine, Store, Trap,
@@ -162,6 +162,8 @@ pub(crate) struct Guest {
     config: String,
     pre: wit::PluginPre<State>,
     slots: Box<[Slot]>,
+    /// 等得久的调用在这里排队。 / Where calls with a long wait queue.
+    patient: Mutex<()>,
 }
 
 /// 缺省的池大小：逻辑核数加一（各岛线程加主控）。
@@ -280,6 +282,7 @@ impl Guest {
             config,
             pre,
             slots,
+            patient: Mutex::new(()),
         })
     }
 
@@ -291,7 +294,12 @@ impl Guest {
     /// slot, then waits a bounded time for its own; `None` when that times out. A nested
     /// call (this thread is already inside a guest) only takes free slots and never waits.
     /// An empty slot gets its instance created and `load` replayed on the spot.
-    pub(crate) fn acquire(&self, engine: &Engine) -> Result<Lease<'_>, Skip> {
+    ///
+    /// `wait` 超过 [`limits::ACQUIRE_WAIT`] 的一次只放一个去等实例，其余的在后面排队，各岛的
+    /// 回调最多和一个这样的抢。
+    /// Calls with a `wait` beyond [`limits::ACQUIRE_WAIT`] send one at a time to wait for an
+    /// instance and queue behind it, so island callbacks compete with at most one of them.
+    pub(crate) fn acquire(&self, engine: &Engine, wait: Duration) -> Result<Lease<'_>, Skip> {
         let count = self.slots.len();
         let home = home() % count;
         let depth = DEPTH.get();
@@ -306,10 +314,7 @@ impl Guest {
             .try_lock()
             .map(|guard| (home, guard));
         if taken.is_none() {
-            taken = (1..count).find_map(|step| {
-                let at = (home + step) % count;
-                self.slots[at].instance.try_lock().map(|guard| (at, guard))
-            });
+            taken = self.free(home);
             if taken.is_some() {
                 self.slots[home].other_slot.fetch_add(1, Ordering::Relaxed);
             }
@@ -322,21 +327,31 @@ impl Guest {
                 return Err(Skip::Nested);
             }
             let started = Instant::now();
-            let guard = self.slots[home].instance.try_lock_for(limits::ACQUIRE_WAIT);
+            if wait <= limits::ACQUIRE_WAIT {
+                taken = self.slots[home]
+                    .instance
+                    .try_lock_for(wait)
+                    .map(|guard| (home, guard));
+            } else if let Some(_turn) = self.patient.try_lock_for(wait) {
+                // 本线程的位置可能正巧最慢，隔一会儿就看看别的。
+                // This thread's slot may be the slowest, so look at the others now and then.
+                while taken.is_none() && started.elapsed() < wait {
+                    taken = self.slots[home]
+                        .instance
+                        .try_lock_for(limits::ACQUIRE_WAIT)
+                        .map(|guard| (home, guard))
+                        .or_else(|| self.free(home));
+                }
+            }
             let nanos = started.elapsed().as_nanos() as u64;
             let slot = &self.slots[home];
             slot.wait_nanos.fetch_add(nanos, Ordering::Relaxed);
             slot.wait_max.fetch_max(nanos, Ordering::Relaxed);
-            match guard {
-                Some(guard) => {
-                    slot.waited.fetch_add(1, Ordering::Relaxed);
-                    taken = Some((home, guard));
-                }
-                None => {
-                    slot.timeouts.fetch_add(1, Ordering::Relaxed);
-                    return Err(Skip::Busy);
-                }
+            if taken.is_none() {
+                slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                return Err(Skip::Busy);
             }
+            slot.waited.fetch_add(1, Ordering::Relaxed);
         }
         let (at, guard) = taken.expect("a slot was taken");
         let slot = &self.slots[at];
@@ -354,6 +369,15 @@ impl Guest {
             }
         }
         Ok(lease)
+    }
+
+    /// 除 `home` 以外的任何空位。 / Any free slot other than `home`.
+    fn free(&self, home: usize) -> Option<(usize, MutexGuard<'_, Option<Box<Instance>>>)> {
+        let count = self.slots.len();
+        (1..count).find_map(|step| {
+            let at = (home + step) % count;
+            self.slots[at].instance.try_lock().map(|guard| (at, guard))
+        })
     }
 
     fn replay(&self, engine: &Engine) -> Result<Box<Instance>, String> {

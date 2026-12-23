@@ -295,6 +295,45 @@ fn test_scene(threads: usize) -> (Harness, Client, Client) {
     (h, guest, remote)
 }
 
+/// 命令把别的岛拼进来时，区块在手边也还是别人的：逐格读和成批读都读不到。
+/// While a command has other islands joined, their chunks are at hand yet still foreign:
+/// neither single nor bulk reads see them.
+#[test]
+fn chunks_joined_for_a_command_stay_foreign_to_both_kinds_of_reads() {
+    let _scene = SCENES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut h, guest, remote) = test_scene(0);
+    let elsewhere = crate::plugin::Ownership::of(h.player_region(&remote));
+    let region = h.player_region(&guest);
+    let max = abi::BlockPos {
+        x: CHEST.x + 1,
+        y: CHEST.y + 1,
+        z: CHEST.z + 1,
+    };
+    let cell = abi::Area {
+        dimension: 0,
+        min: CHEST,
+        max,
+    };
+    let read = |region: &mut crate::region::Region| {
+        crate::plugin::scoped(region, |_, call, _| {
+            let mut out = [std::mem::MaybeUninit::uninit()];
+            mc_bamboo_plugin::Context::read_blocks(call, cell, &mut out).unwrap();
+            let bulk = unsafe { out[0].assume_init() };
+            let single = mc_bamboo_plugin::Context::read_block(call, 0, CHEST);
+            ((bulk != u64::MAX).then_some(bulk), single.ok())
+        })
+        .unwrap()
+    };
+    let air = Some(u64::from(blocks::AIR));
+    assert_eq!(read(region), (air, air));
+    region.plugins.as_mut().unwrap().owner = Some(elsewhere);
+    assert_eq!(read(region), (None, None));
+    region.plugins.as_mut().unwrap().owner = None;
+    h.shut_down();
+}
+
 fn item_fields() -> Vec<(String, Tag)> {
     vec![("from".into(), Tag::String("世界".into()))]
 }

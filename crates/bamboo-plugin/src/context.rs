@@ -117,6 +117,15 @@ pub(crate) fn optional<T>(value: &Option<T>) -> *const T {
     value.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)
 }
 impl Api {
+    /// 宿主有没有 1.`minor` 为止的全部函数和事件。插件用 `export_plugin!(P, min_abi = …)`
+    /// 声明了更低的版本时，先问这个再用新函数；直接调也行，没有的返回 [`Status::TOO_OLD`]。
+    ///
+    /// Whether the host has every function and event up to 1.`minor`. A plugin that declares a
+    /// lower version with `export_plugin!(P, min_abi = …)` asks this before using newer ones.
+    /// Calling anyway is safe: a missing function returns [`Status::TOO_OLD`].
+    pub fn supports(self, minor: u16) -> bool {
+        abi::supports_minor(self.0.abi_minor, minor)
+    }
     /// 查询在线玩家的命名权限。 / Check an online player's named permission.
     pub fn has_permission(self, player: Handle, node: &str) -> Result<bool, Status> {
         let f = self.0.has_permission.ok_or(Status::TOO_OLD)?;
@@ -675,8 +684,10 @@ impl<'a> BookPages<'a> {
     }
 }
 
-/// 事件的只读载荷。 / Read-only event payload.
+/// 事件的只读载荷。以后的版本会加新的事件，`match` 时留一条 `_ =>`。
+/// Read-only event payload. Later versions add events, so keep a `_ =>` arm when matching.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum EventData<'a> {
     /// 通道名和原始字节 / Channel and raw payload.
     PluginMessage(&'a str, &'a [u8]),
@@ -2160,15 +2171,107 @@ impl Api {
         let hit: abi::EntityHit = read(|out| unsafe { f(from, to, exclude, out) })?;
         Ok((hit.subject.entity != 0).then_some(hit))
     }
-    /// Owned copy in y,z,x order (x fastest). None means unavailable, never air.
+    /// 读一整块方块，排法是 y、z、x，x 变化最快；读不到的格子是 `None`，空气照样是有效状态。
+    /// 一次最多 32768 格、16 个区块。经常读就用 [`Self::read_blocks`]，不用每次分配。
+    ///
+    /// The blocks of a box in y, z, x order with x fastest. `None` could not be read; air is a
+    /// state like any other. At most 32768 cells and 16 chunks. Use [`Self::read_blocks`] for
+    /// frequent reads to avoid allocating every time.
     pub fn snapshot_blocks(self, area: abi::Area) -> Result<Vec<Option<Handle>>, Status> {
+        let mut blocks = Blocks::default();
+        self.read_blocks(area, &mut blocks)?;
+        Ok(blocks.iter().map(|(_, state)| state).collect())
+    }
+    /// 读一整块方块放进 `blocks`，原来的内容被换掉，内存接着用。读不成时 `blocks` 变成空的。
+    ///
+    /// Reads the blocks of a box into `blocks`, replacing its contents and reusing its memory.
+    /// `blocks` ends up empty when the read fails.
+    ///
+    /// ```
+    /// # use bamboo_plugin::{Api, Blocks, Status, abi};
+    /// fn count_ore(api: Api, area: abi::Area, ore: u64, blocks: &mut Blocks) -> Result<usize, Status> {
+    ///     api.read_blocks(area, blocks)?;
+    ///     Ok(blocks.iter().filter(|(_, state)| *state == Some(ore)).count())
+    /// }
+    /// ```
+    pub fn read_blocks(self, area: abi::Area, blocks: &mut Blocks) -> Result<(), Status> {
         let f = self.0.snapshot_blocks.ok_or(Status::TOO_OLD)?;
-        Ok(
-            query_rows(4096, |out, n, count| unsafe { f(area, out, n, count) })?
-                .into_iter()
-                .map(|v| (v != Handle::MAX).then_some(v))
-                .collect(),
-        )
+        blocks.cells.clear();
+        // 选区不像样时不分配，交给宿主说哪里不对。
+        // Allocates nothing for an odd box and lets the host say what is wrong with it.
+        let cells = Blocks::volume(area).filter(|cells| *cells <= 1 << 20);
+        let cells = cells.unwrap_or_default();
+        blocks.cells.reserve(cells);
+        let mut count = 0;
+        result(unsafe { f(area, blocks.cells.as_mut_ptr(), cells as u32, &mut count) })?;
+        if count as usize != cells {
+            return Err(Status::INVALID);
+        }
+        // 宿主返回成功时把每一格都写过了。 / On success the host has written every cell.
+        unsafe { blocks.cells.set_len(cells) };
+        blocks.area = area;
+        Ok(())
+    }
+}
+/// [`Api::read_blocks`] 读出来的一块方块，可以反复用。
+/// A box of blocks from [`Api::read_blocks`], reusable for the next read.
+#[derive(Clone, Debug, Default)]
+pub struct Blocks {
+    area: abi::Area,
+    cells: Vec<Handle>,
+}
+impl Blocks {
+    fn volume(area: abi::Area) -> Option<usize> {
+        let side = |lo: i32, hi: i32| usize::try_from(i64::from(hi) - i64::from(lo)).ok();
+        side(area.min.x, area.max.x)?
+            .checked_mul(side(area.min.y, area.max.y)?)?
+            .checked_mul(side(area.min.z, area.max.z)?)
+    }
+    /// 这一格的方块状态；读不到或不在选区里是 `None`。
+    /// The state of a cell; `None` when it could not be read or lies outside the box.
+    pub fn get(&self, pos: abi::BlockPos) -> Option<Handle> {
+        let (lo, hi) = (self.area.min, self.area.max);
+        let inside = (lo.x..hi.x).contains(&pos.x)
+            && (lo.y..hi.y).contains(&pos.y)
+            && (lo.z..hi.z).contains(&pos.z);
+        if !inside {
+            return None;
+        }
+        let step = |at: i32, lo: i32| (at - lo) as usize;
+        let row = step(hi.x, lo.x);
+        let layer = row * step(hi.z, lo.z);
+        let at = step(pos.y, lo.y) * layer + step(pos.z, lo.z) * row + step(pos.x, lo.x);
+        self.cells
+            .get(at)
+            .copied()
+            .filter(|state| *state != Handle::MAX)
+    }
+    /// 每一格的坐标和状态，x 变化最快，再 z，再 y。
+    /// Every cell with its position, x fastest, then z, then y.
+    pub fn iter(&self) -> impl Iterator<Item = (abi::BlockPos, Option<Handle>)> + '_ {
+        let (lo, hi) = (self.area.min, self.area.max);
+        let mut pos = lo;
+        self.cells.iter().map(move |state| {
+            let here = pos;
+            pos.x += 1;
+            if pos.x == hi.x {
+                pos.x = lo.x;
+                pos.z += 1;
+                if pos.z == hi.z {
+                    pos.z = lo.z;
+                    pos.y += 1;
+                }
+            }
+            (here, (*state != Handle::MAX).then_some(*state))
+        })
+    }
+    /// 格子数，还没读过是 0。 / Number of cells, 0 before the first read.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+    /// 还没读过。 / Nothing has been read yet.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
     }
 }
 fn query_rows<T: Default + Copy>(

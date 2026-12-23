@@ -15,6 +15,7 @@ use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_plugin::{
     Context, Event, HookTable, Lease, Scheduled,
     abi::{self, Handle, Status},
+    fail,
 };
 use mc_bamboo_protocol::text::Component;
 use std::{
@@ -115,6 +116,21 @@ pub(crate) fn handle(id: PlayerId) -> Handle {
 fn player_id(handle: Handle) -> Option<PlayerId> {
     i32::try_from(handle.checked_sub(1)?).ok().map(PlayerId)
 }
+/// 这次回调里找不到这名玩家。 / This callback does not reach that player.
+#[cold]
+fn absent(player: Handle) -> Status {
+    if player == 0 {
+        fail!(
+            NOT_OWNED,
+            "handle 0 is no player; commands from the console come with it"
+        )
+    } else {
+        fail!(
+            NOT_OWNED,
+            "player {player} is not on this island; use run_on_player"
+        )
+    }
+}
 fn player_info(p: &Player, dim: DimId) -> abi::PlayerInfo {
     let (high, low) = p.uuid.as_u64_pair();
     let pos = p.position();
@@ -162,6 +178,8 @@ pub(crate) mod permissions;
 
 #[derive(Default)]
 pub(crate) struct GlobalSnapshot {
+    /// 只有不在岛上的上下文带着：岛上的都从自己的会话里拿。
+    /// Only contexts away from an island carry it; those of an island have their session's.
     roster: Option<Arc<Roster>>,
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
@@ -245,8 +263,19 @@ impl Call<'_, '_> {
         Ok((r, Target::World(id)))
     }
 
+    /// 句柄是不是此刻在线的玩家，不管在哪座岛。编造的编号和已经离开的人都不算。
+    /// Whether the handle is a player online right now, on any island. Made-up handles and
+    /// players who left are not.
+    fn online(&self, player: Handle) -> Result<PlayerId, Status> {
+        player_id(player)
+            // 问不到名单时当作在线，照旧交给送信的那边。
+            // Without a roster assume so and leave it to the delivery, as before.
+            .filter(|&id| self.roster().is_none_or(|roster| roster.is_online(id)))
+            .ok_or_else(|| fail!(NOT_OWNED, "player {player} is not online"))
+    }
+
     fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {
-        let id = player_id(player).ok_or(Status::NOT_OWNED)?;
+        let id = player_id(player).ok_or_else(|| absent(player))?;
         match &mut self.access {
             Access::Island(r)
                 if r.players.contains_key(&id)
