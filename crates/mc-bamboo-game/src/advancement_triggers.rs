@@ -646,15 +646,19 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     else {
         return;
     };
+    let player = &region.players[&id];
     let source = region.global.data.advancements.clone();
     let tree = source.tree();
     // 先只判事件这一半，记下哪些还要判 `player` 谓词。
     // The event half first, noting which still need the `player` predicate.
     let tool = block_use_tool(trigger);
     let concerned = source.conditions().concerned(trigger, payload);
-    let candidates: Vec<_> = listeners
+    let candidates: Vec<_> = concerned
+        .unwrap_or(listeners)
         .iter()
-        .filter(|listener| concerned.is_none_or(|concerned| concerned.contains(listener)))
+        // 点名来的还要看这名玩家做完没有；监听表里的都没做完。
+        // The ones looked up by name may be done already; the listeners never are.
+        .filter(|&&listener| concerned.is_none() || player.advancements.listens_to(tree, listener))
         .filter_map(|listener| {
             let (criterion, definition) = listener.criterion(tree);
             let conditions = &definition.conditions;

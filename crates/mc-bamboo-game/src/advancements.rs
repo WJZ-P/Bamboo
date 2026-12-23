@@ -179,8 +179,13 @@ pub(crate) struct PlayerAdvancements {
     pub visible: BTreeSet<usize>,
     /// 进度发生变化、下次 flush 要发给客户端的进度。
     pub progress_changed: BTreeSet<usize>,
-    /// 要重新算可见性的根。
+    /// 要整棵重新算可见性的根。
     pub roots_to_update: BTreeSet<usize>,
+    /// 上次 flush 以来做完的进度，只影响它附近几个节点能不能看见（[`Self::show_around`]）。
+    ///
+    /// Advancements done since the last flush; each affects only the visibility of a few nodes
+    /// around it ([`Self::show_around`]).
+    completed: Vec<usize>,
     pub listeners: Listeners,
     /// 官方 `isFirstPacket`：进服时第一包带 `reset=true`。
     pub first_packet: bool,
@@ -214,6 +219,7 @@ impl Default for PlayerAdvancements {
             visible: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             roots_to_update: BTreeSet::new(),
+            completed: Vec::new(),
             listeners: Listeners::default(),
             first_packet: true,
             selected_tab: None,
@@ -308,7 +314,7 @@ impl PlayerAdvancements {
             self.unregister_listeners(tree, index);
             self.progress_changed.insert(index);
             if !was_done && done {
-                self.roots_to_update.insert(tree.root_of(index));
+                self.completed.push(index);
             }
         }
         changed
@@ -424,16 +430,8 @@ impl PlayerAdvancements {
         while let Some(step) = steps.pop() {
             match step {
                 Step::Visit(node) => {
-                    let done = self
-                        .progress
-                        .get(&node)
-                        .is_some_and(AdvancementProgress::is_done);
-                    let rule = match tree.nodes[node].advancement.display.as_ref() {
-                        None => VisibilityRule::Hide,
-                        Some(_) if done => VisibilityRule::Show,
-                        Some(display) if display.hidden => VisibilityRule::Hide,
-                        Some(_) => VisibilityRule::NoChange,
-                    };
+                    let done = self.is_done(node);
+                    let rule = self.visibility_rule(tree, node);
                     stack.push(rule);
                     subtree.push(done);
                     steps.push(Step::Finish(node));
@@ -465,30 +463,94 @@ impl PlayerAdvancements {
         }
     }
 
-    /// 官方 `flushDirty`：把这一刻的变化编成一个 `UpdateAdvancements` 包。
-    /// 返回要发给这名玩家的包内容；没有变化时不发包。
-    pub(crate) fn flush(&mut self, tree: &AdvancementTree, links: &mut Links, id: PlayerId) {
-        if !self.first_packet && self.roots_to_update.is_empty() && self.progress_changed.is_empty()
-        {
-            self.first_packet = false;
-            return;
+    /// 这个节点自己给可见性定的规则。 / The rule this node itself sets for visibility.
+    fn visibility_rule(&self, tree: &AdvancementTree, node: usize) -> VisibilityRule {
+        match tree.nodes[node].advancement.display.as_ref() {
+            None => VisibilityRule::Hide,
+            Some(_) if self.is_done(node) => VisibilityRule::Show,
+            Some(display) if display.hidden => VisibilityRule::Hide,
+            Some(_) => VisibilityRule::NoChange,
         }
+    }
+
+    fn is_done(&self, node: usize) -> bool {
+        self.progress
+            .get(&node)
+            .is_some_and(AdvancementProgress::is_done)
+    }
+
+    /// 刚做完一个进度以后重算可见性，结果和 [`Self::evaluate_visibility`] 从根走一遍一样：
+    /// 做完只会让东西出现，能受影响的只有它自己、它的祖先，和它下面两层（没做完的节点往上
+    /// 最多看两级）。全部配方的进度挂在同一个根下，有一千四百多个，解锁一个就走一遍太慢。
+    ///
+    /// Re-evaluate visibility right after `node` was done, with the result of walking from the
+    /// root in [`Self::evaluate_visibility`]: being done only reveals, and only the node, its
+    /// ancestors and the two levels below it can be affected (an unfinished node looks at most
+    /// two levels up). All recipe advancements hang under one root, over fourteen hundred of them,
+    /// too many to walk per recipe unlocked.
+    fn show_around(&mut self, tree: &AdvancementTree, node: usize, added: &mut BTreeSet<usize>) {
+        let mut shown = vec![node];
+        while let Some(parent) = tree.nodes[shown[shown.len() - 1]].parent {
+            shown.push(parent);
+        }
+        if self.visibility_rule(tree, node) == VisibilityRule::Show {
+            let open =
+                |&&child: &&usize| self.visibility_rule(tree, child) == VisibilityRule::NoChange;
+            for &child in tree.nodes[node].children.iter().filter(open) {
+                shown.push(child);
+                shown.extend(tree.nodes[child].children.iter().filter(open));
+            }
+        }
+        for node in shown {
+            if self.visible.insert(node) {
+                added.insert(node);
+                self.progress_changed.insert(node);
+            }
+        }
+    }
+
+    /// 自上次以来新出现的和不再可见的进度。
+    ///
+    /// The advancements that appeared and disappeared since the last call.
+    fn update_visibility(&mut self, tree: &AdvancementTree) -> (BTreeSet<usize>, BTreeSet<usize>) {
         let mut added = BTreeSet::new();
         let mut removed = BTreeSet::new();
-        let roots: Vec<usize> = self.roots_to_update.iter().copied().collect();
-        self.roots_to_update.clear();
-        for root in roots {
-            if !tree.nodes[root].mounted {
-                continue;
+        let roots: BTreeSet<usize> = std::mem::take(&mut self.roots_to_update)
+            .into_iter()
+            .filter(|&root| tree.nodes[root].mounted)
+            .map(|root| tree.root_of(root))
+            .collect();
+        for node in std::mem::take(&mut self.completed) {
+            let root = tree.root_of(node);
+            // 做完以后又撤掉的，撤的时候已经要求整棵重算。
+            // One revoked again after being done has asked for the whole tree.
+            if tree.nodes[root].mounted && !roots.contains(&root) {
+                self.show_around(tree, node, &mut added);
             }
+        }
+        for root in roots {
             let mut stack = vec![
                 VisibilityRule::NoChange,
                 VisibilityRule::NoChange,
                 VisibilityRule::NoChange,
             ];
-            let root = tree.root_of(root);
             self.evaluate_visibility(tree, root, &mut stack, &mut added, &mut removed);
         }
+        (added, removed)
+    }
+
+    /// 官方 `flushDirty`：把这一刻的变化编成一个 `UpdateAdvancements` 包。
+    /// 返回要发给这名玩家的包内容；没有变化时不发包。
+    pub(crate) fn flush(&mut self, tree: &AdvancementTree, links: &mut Links, id: PlayerId) {
+        if !self.first_packet
+            && self.roots_to_update.is_empty()
+            && self.completed.is_empty()
+            && self.progress_changed.is_empty()
+        {
+            self.first_packet = false;
+            return;
+        }
+        let (added, removed) = self.update_visibility(tree);
         let changed = std::mem::take(&mut self.progress_changed);
         // 全部定义和进度各写进一块缓冲再切开，不逐条分配：老玩家的首包有上千条。
         // Definitions and progress each go into one buffer that is then cut up, instead of one
@@ -808,6 +870,52 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
 mod tests {
     use super::*;
     use crate::datapack::advancements::AdvancementSource;
+
+    /// 按随机的先后做完全部进度（中间撤掉一些），每一步只看附近几个节点得到的可见进度，
+    /// 和从根整棵算一遍的一样。
+    ///
+    /// Completing every advancement in random order, revoking some on the way: at each step
+    /// looking only around the completed ones shows the same advancements as evaluating the whole
+    /// tree.
+    #[test]
+    fn completing_shows_what_evaluating_the_whole_tree_shows() {
+        let source = AdvancementSource::default();
+        let tree = source.tree();
+        let mut state = PlayerAdvancements::from_progress(&source, ProgressFile::new());
+        state.update_visibility(tree);
+        let mut seed = 1_u64;
+        let mut random = |bound: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % bound
+        };
+        let (mut appeared, mut vanished) = (0, 0);
+        for step in 0..tree.nodes.len() * 2 {
+            for _ in 0..=random(3) {
+                let node = random(tree.nodes.len());
+                let undo = random(8) == 0;
+                for (name, _) in &tree.nodes[node].advancement.criteria {
+                    if undo {
+                        state.revoke(tree, node, name);
+                    } else {
+                        state.award(tree, node, name);
+                    }
+                }
+            }
+            let mut whole = state.clone();
+            whole.roots_to_update = (0..tree.nodes.len())
+                .map(|node| tree.root_of(node))
+                .collect();
+            // 整棵算很慢，隔几步比一次。 / Evaluating everything is slow; compare now and then.
+            let (added, removed) = state.update_visibility(tree);
+            appeared += added.len();
+            vanished += removed.len();
+            if step % 16 == 0 {
+                assert_eq!(whole.update_visibility(tree), (added, removed));
+                assert_eq!(whole.visible, state.visible);
+            }
+        }
+        assert!(appeared > tree.nodes.len() && vanished > 100);
+    }
 
     /// 从共用的监听表抄出来的，和官方那样逐个进度登记的逐条相同：没有进度的新玩家、
     /// 有的进度整个完成有的只完成几条的老玩家、存档里没见过的进度，都一样。
