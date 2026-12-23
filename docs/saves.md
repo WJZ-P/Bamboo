@@ -245,9 +245,9 @@ Bamboo 只打开 Minecraft Java **26.3** 的存档。更旧的存档（世界文
   按「这一列最高的段」新建（开了光照全亮，否则全暗），和官方在不变量成立时走的分支相同。
 - 结构刷怪覆盖（官方 `ChunkGenerator.getMobsAt` :473-498 → `StructureManager.getAllStructuresAt`
   :180-184 / `fillStartsForStructure` :71-79）读区块自带的 `structures` 标签里的引用和起点，
-  不再从种子重算 17×17 个区块，也不在岛的 tick 线程上首次构建全进程的结构状态（要塞环等，
-  debug 构建十几秒到一分钟）。开服时同步装好世界生成数据，结构状态由后台线程预热
-  （官方 `ChunkGeneratorStructureState.ensureStructuresGenerated` 也是交给后台）。和官方有三处
+  不再从种子重算 17×17 个区块，也不在岛的 tick 线程上首次构建全进程的结构状态。开服时
+  同步装好世界生成数据，结构状态由后台线程预热；要塞往群系靠最贵，官方放在后台一次算完
+  （`ChunkGeneratorStructureState.ensureStructuresGenerated`），这里用到哪个才算哪个。和官方有三处
   故意差异：① 位置所在区块没加载时官方同步加载它，Bamboo 回退群系刷怪表（不记进索引）；
   ② 被引用区块没加载时官方同步加载到 `STRUCTURE_STARTS`，Bamboo 按种子重算那一个区块的
   起点（和写标签用的是同一个纯函数）；③ ②需要的结构状态还在预热时，这一次查询回退群系表

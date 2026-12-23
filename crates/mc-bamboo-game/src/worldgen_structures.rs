@@ -42,6 +42,7 @@ use mc_bamboo_worldgen::{
             create_structures,
         },
         placement::Placement,
+        rings::NoiseBiomeLookup,
         save::{self, load_start},
         selection_sequence,
         start::references_from_boxes,
@@ -398,11 +399,18 @@ impl StructureBiomes {
     }
 }
 
-impl mc_bamboo_worldgen::structure::rings::NoiseBiomeLookup for StructureBiomes {
+impl NoiseBiomeLookup for StructureBiomes {
     fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
         match self {
             Self::MultiNoise(source) => source.noise_biome(router, quart),
             Self::End(source) => source.noise_biome(router, quart),
+        }
+    }
+
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync> {
+        match self {
+            Self::MultiNoise(source) => NoiseBiomeLookup::fork(source),
+            Self::End(source) => NoiseBiomeLookup::fork(source),
         }
     }
 }
@@ -480,16 +488,15 @@ fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<Arc<SharedStruct
     cell.get()?.clone().ok()
 }
 
-/// 真正建一份共享结构状态：解析结构集和结构定义、过滤可能的结构集、算要塞环位置、
-/// 装模板池。要塞环要做上百次群系搜索，是整个世界生成里最贵的一次性工作（调试构建要
-/// 十几秒到一分钟），所以只能在后台预热线程或者计算线程上付，不能落在 tick 线程上。
+/// 真正建一份共享结构状态：解析结构集和结构定义、过滤可能的结构集、定下要塞环的几何、装模板池。
+/// 在后台预热线程或者计算线程上做，不落在 tick 线程上。要塞往群系靠很贵，用到哪个才算哪个，
+/// 不在这里（见 [`Rings`](mc_bamboo_worldgen::structure::rings::Rings)）。
 ///
 /// Really build a shared structure state: parse the structure sets and
-/// definitions, filter the possible sets, place the stronghold rings and load the
-/// template pools. The rings take over a hundred biome searches, the most
-/// expensive one-off job in world generation (ten seconds to a minute in a debug
-/// build), so it must be paid on the warm-up thread or a compute thread, never on
-/// a tick thread.
+/// definitions, filter the possible sets, lay out the stronghold rings and load the
+/// template pools. It is paid on the warm-up thread or a compute thread, never on a tick
+/// thread. Snapping strongholds to biomes is expensive and happens on first use, not here
+/// (see [`Rings`](mc_bamboo_worldgen::structure::rings::Rings)).
 fn build_shared_structure(
     config: &WorldGenConfig,
     settings: &mc_bamboo_worldgen::settings::Settings,
@@ -598,17 +605,12 @@ pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// 在后台线程上跑 [`warm_up`]，开服时调用一次。官方也是在建世界时把要塞环位置交给
-/// 后台线程算（`ChunkGeneratorStructureState.ensureStructuresGenerated`），不让第一个
-/// 用到它的人等。预热没做完时：计算线程第一次生成会等它（和以前一样，只是不再重复
-/// 算）；tick 线程不等（见 [`structure_starts_if_ready`]）。
+/// 在后台线程上跑 [`warm_up`]，开服时调用一次。预热没做完时：计算线程第一次生成会等它，
+/// tick 线程不等（见 [`structure_starts_if_ready`]）。
 ///
-/// Run [`warm_up`] on a background thread, once at server start. Vanilla also
-/// hands the stronghold ring positions to a background thread when the level is
-/// created (`ChunkGeneratorStructureState.ensureStructuresGenerated`) instead of
-/// making the first user wait. Until it finishes, a compute thread's first
-/// generation waits for it (as before, but nothing is computed twice) and tick
-/// threads do not wait (see [`structure_starts_if_ready`]).
+/// Run [`warm_up`] on a background thread, once at server start. Until it finishes, a
+/// compute thread's first generation waits for it and tick threads do not (see
+/// [`structure_starts_if_ready`]).
 pub fn warm_up_in_background(config: &WorldGenConfig) {
     start_warm_up(config, None);
 }
@@ -643,13 +645,13 @@ pub(crate) fn start_warm_up(config: &WorldGenConfig, owner: Option<Arc<CacheOwne
     }
 }
 
-/// 测试用：拦住后台预热线程的闸门，模拟「要塞环还在算」。闸门关着时预热线程停在
+/// 测试用：拦住后台预热线程的闸门，模拟「预热还没做完」。闸门关着时预热线程停在
 /// 开头等；放开以后被拦过的线程直接结束，不再做真正的预热（测试不为它烧 CPU）。
 ///
 /// For tests: a gate that holds the background warm-up thread, standing in for
-/// "the stronghold rings are still being placed". While it is held the warm-up
-/// thread waits at its start; once released, a thread that was held ends
-/// without doing the real warm-up (tests do not burn CPU on it).
+/// "still warming up". While it is held the warm-up thread waits at its start; once
+/// released, a thread that was held ends without doing the real warm-up (tests do not
+/// burn CPU on it).
 #[cfg(test)]
 pub(crate) mod warm_up_gate {
     use std::sync::{Condvar, Mutex};
@@ -963,14 +965,13 @@ fn sparse_fallback(
 /// 26.3 里 `#minecraft:eye_of_ender_located` 只含 `minecraft:stronghold`，走
 /// `ChunkGenerator.getNearestGeneratedStructure(..., ConcentricRingsStructurePlacement)`。
 ///
-/// 复用全进程共享的 [`WorldStructureState`] 与要塞环候选表，按官方顺序逐个比较
-/// `(cx * 16 + 8, 32, cz * 16 + 8)` 到 `origin` 的 3D 距离平方，只在距离更近时校验
-/// 该区块能否生成有效要塞起点；`generate-structures=false` 或无要塞结构集时返回 `None`。
+/// 从全进程共享的 [`WorldStructureState`] 里挑离 `origin` 最近、真能生成要塞的那个环位置；
+/// `generate-structures=false` 或无要塞结构集时返回 `None`。
 ///
 /// `ServerLevel.findNearestMapStructure(StructureTags.EYE_OF_ENDER_LOCATED, origin, 100, false)`:
 /// `#minecraft:eye_of_ender_located` contains only `minecraft:stronghold` in 26.3.
-/// Walks the shared ring list, comparing 3D squared distance from `(cx*16+8, 32, cz*16+8)`
-/// to `origin`, verifying start validity only for closer candidates.
+/// Picks the ring position of the shared [`WorldStructureState`] nearest to `origin` that
+/// really generates a stronghold.
 pub fn find_nearest_eye_of_ender_structure(
     config: &WorldGenConfig,
     origin: mc_bamboo_core::BlockPos,
@@ -982,7 +983,7 @@ pub fn find_nearest_eye_of_ender_structure(
         let Some(set) = thread.state.sets.sets().get("minecraft:strongholds") else {
             return Ok(None);
         };
-        let Some(positions) = thread.state.sets.ring_positions("minecraft:strongholds") else {
+        let Some(rings) = thread.state.sets.rings("minecraft:strongholds").cloned() else {
             return Ok(None);
         };
         let locate_offset = match &set.placement {
@@ -994,19 +995,7 @@ pub fn find_nearest_eye_of_ender_structure(
             }
         };
         let dims = structure_dimensions(config, thread);
-        let mut best: Option<mc_bamboo_core::BlockPos> = None;
-        let mut best_dist = f64::MAX;
-        for &(cx, cz) in positions {
-            let probe_x = (cx << 4) + 8;
-            let probe_y = 32;
-            let probe_z = (cz << 4) + 8;
-            let dx = f64::from(probe_x - origin.x);
-            let dy = f64::from(probe_y - origin.y);
-            let dz = f64::from(probe_z - origin.z);
-            let dist_sqr = dx * dx + dy * dy + dz * dz;
-            if best.is_some() && dist_sqr >= best_dist {
-                continue;
-            }
+        rings.nearest((origin.x, origin.y, origin.z), |(cx, cz)| {
             thread.preset.reset();
             thread.router.reset_context();
             thread.generator.reset_biome_state();
@@ -1022,16 +1011,14 @@ pub fn find_nearest_eye_of_ender_structure(
             let valid = context
                 .generate_start(&mut resolver, "minecraft:stronghold", (cx, cz))?
                 .is_some_and(|start| !start.pieces.is_empty());
-            if valid {
-                best = Some(mc_bamboo_core::BlockPos::new(
+            Ok(valid.then(|| {
+                mc_bamboo_core::BlockPos::new(
                     (cx << 4) + locate_offset[0],
                     locate_offset[1],
                     (cz << 4) + locate_offset[2],
-                ));
-                best_dist = dist_sqr;
-            }
-        }
-        Ok(best)
+                )
+            }))
+        })
     });
     result.ok().flatten()
 }
@@ -1225,36 +1212,20 @@ pub(crate) fn locate_structure_search<'a>(
             )
         }
 
-        // 1. 同心环放置：`getNearestGeneratedStructure(rings)` 按官方环顺序逐个比较
-        // `(cx*16+8, 32, cz*16+8)` 的距离平方，只对更近的候选校验起点。
-        // 1. Concentric rings: walk the ring list in vanilla order, comparing probe
-        // squared distances and validating starts only for closer candidates.
+        // 1. 同心环放置，见 [`Rings::nearest`](mc_bamboo_worldgen::structure::rings::Rings::nearest)。
+        // 1. Concentric rings, see `Rings::nearest`.
         for (index, set, structures) in &scans {
-            let Placement::ConcentricRings(rings) = &set.placement else {
+            let Placement::ConcentricRings(placement) = &set.placement else {
                 continue;
             };
-            let Some(positions) = state.sets.ring_positions(&set.name) else {
+            let Some(rings) = state.sets.rings(&set.name) else {
                 continue;
             };
-            // 拷成自有列表再借用 `thread`，避开和 `thread.state` 的借用冲突。
-            // Copy the ring list out before taking `&mut thread` in `valid_start`.
-            let positions: Vec<(i32, i32)> = positions.to_vec();
-            let offset = rings.common.locate_offset;
-            let mut local = None;
-            let mut local_dist = f64::MAX;
-            for &(cx, cz) in &positions {
-                let dx = f64::from((cx << 4) + 8) - f64::from(origin.x);
-                let dy = 32.0 - f64::from(origin.y);
-                let dz = f64::from((cz << 4) + 8) - f64::from(origin.z);
-                let dist = dx * dx + dy * dy + dz * dz;
-                if local.is_some() && dist >= local_dist {
-                    continue;
-                }
-                if let Some((x, z, name)) = find_start(thread, *index, set, structures, (cx, cz))? {
-                    local = Some((locate(x, z, offset), name));
-                    local_dist = dist;
-                }
-            }
+            let offset = placement.common.locate_offset;
+            let local = rings.nearest((origin.x, origin.y, origin.z), |chunk| {
+                let start = find_start(thread, *index, set, structures, chunk)?;
+                Ok::<_, String>(start.map(|(x, z, name)| (locate(x, z, offset), name)))
+            })?;
             if let Some((pos, name)) = local {
                 let dist = dist_sqr(pos, origin);
                 if dist < best_dist {

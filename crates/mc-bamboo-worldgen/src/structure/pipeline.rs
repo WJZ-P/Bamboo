@@ -31,7 +31,7 @@ use crate::{
         BoundingBox, StructureDef, StructureStart, StructureStarts, Structures,
         jigsaw::{self, JigsawStructures, TemplatePools},
         pieces::{self, Piece},
-        rings::{BiomeResolver, resolve_allowed},
+        rings::{BiomeResolver, Rings, resolve_allowed},
         single,
         start::StructurePiece,
         start_point::{self, PointKind, Site},
@@ -238,13 +238,13 @@ impl WorldStructureStarts {
 
 /// `ChunkGeneratorStructureState` 里「全世界一份」的只读部分。
 ///
-/// `possibleStructureSets` 的过滤、要塞环位置、结构/jigsaw 注册表、模板池都按种子一次算好；
-/// `BiomeResolver` 的可变 `SeededRouter` 不能跨线程共享，仍由调用方按线程建。
+/// `possibleStructureSets` 的过滤、结构/jigsaw 注册表、模板池都按种子一次算好，要塞环位置
+/// 用到哪个算哪个；`BiomeResolver` 的可变 `SeededRouter` 不能跨线程共享，仍由调用方按线程建。
 ///
 /// The per-world read-only part of `ChunkGeneratorStructureState`: the possible-set
-/// filter, stronghold ring positions, structure/jigsaw registries and template pools are
-/// computed once per seed. The mutable `SeededRouter` behind `BiomeResolver` is not
-/// `Sync`, so callers keep it per-thread.
+/// filter, structure/jigsaw registries and template pools are computed once per seed,
+/// stronghold ring positions on first use. The mutable `SeededRouter` behind
+/// `BiomeResolver` is not `Sync`, so callers keep it per-thread.
 #[derive(Debug, Clone)]
 pub struct WorldStructureState {
     /// `possibleStructureSets()` 过滤后的结构集，按注册名排序。
@@ -373,18 +373,13 @@ impl WorldStructureState {
                 _ => (32, 3, 128, "#minecraft:stronghold_biased_to".to_owned()),
             };
             let allowed = resolve_allowed(&tag, registry)?;
-            let positions = if let Some((biome, _)) = flat {
-                crate::structure::rings::flat_ring_positions(
-                    biome,
-                    &allowed,
-                    (distance, spread, count),
-                )
+            let dimensions = (distance, spread, count);
+            let rings = if let Some((biome, _)) = flat {
+                Rings::flat(biome, &allowed, dimensions)
             } else {
-                crate::structure::rings::ring_positions(
-                    seed, resolver, &allowed, distance, spread, count,
-                )
+                Rings::new(seed, resolver, allowed, dimensions)
             };
-            sets.set_ring_positions("minecraft:strongholds", positions);
+            sets.set_rings("minecraft:strongholds", rings);
         }
         Ok(Self {
             sets,

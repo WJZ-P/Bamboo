@@ -4,7 +4,7 @@
 //!
 //! Java 侧 `StructureRingsOracle.java` 读官方注册表、造 `NoiseBasedChunkGenerator` 和
 //! `RandomState`，输出每个种子的 128 个环位置和若干 `findBiomeHorizontal` 结果；这里用
-//! 生产代码 `ring_positions` / `find_biome_horizontal` 在同一批种子上复算，逐项比较。
+//! 生产代码 `Rings` / `find_biome_horizontal` 在同一批种子上复算，逐项比较。
 //!
 //! Oracle for stronghold ring positions / `findBiomeHorizontal`: compare
 //! `mc-bamboo-worldgen::structure::rings` against vanilla
@@ -22,8 +22,7 @@ use mc_bamboo_worldgen::{
     structure::{
         StructureSets, StructureState,
         rings::{
-            BiomeResolver, FindBiomeParams, find_biome_horizontal, resolve_allowed_biomes,
-            ring_positions,
+            BiomeResolver, FindBiomeParams, Rings, find_biome_horizontal, resolve_allowed_biomes,
         },
     },
 };
@@ -92,11 +91,11 @@ pub fn run(mut command: Command, _options: &[&str]) -> Result<(), String> {
             // A fresh router per seed: the climate sampler depends on the seed.
             let mut fresh = SeededRouter::new(settings, seed);
             source.reset();
-            let mut resolver = BiomeResolver {
+            let resolver = BiomeResolver {
                 router: &mut fresh,
                 source,
             };
-            let ours = ring_positions(seed, &mut resolver, &allowed, 32, 3, 128);
+            let ours = Rings::new(seed, &resolver, allowed.clone(), (32, 3, 128)).all();
             ring_seeds += 1;
             if ours.len() != official.len() {
                 return Err(format!(
@@ -130,7 +129,10 @@ pub fn run(mut command: Command, _options: &[&str]) -> Result<(), String> {
                 .get(&seed)
                 .ok_or_else(|| format!("ISC before RINGS for seed {seed}"))?;
             let mut state = StructureState::new(sets.clone());
-            state.set_ring_positions("minecraft:strongholds", positions.iter().copied());
+            state.set_rings(
+                "minecraft:strongholds",
+                Rings::settled(positions.iter().copied()),
+            );
             for _ in 0..count {
                 let check = lines.next().ok_or("missing ISC entry")?;
                 let fields: Vec<&str> = check.split_whitespace().collect();

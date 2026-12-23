@@ -11,7 +11,11 @@
 //! `Climate.Sampler.sample` -> `TargetPoint` -> parameter-list R-tree. The search order,
 //! `random.nextInt(found + 1)` draws and the `fork()` `nextLong()` consumption follow vanilla.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use crate::biome_registry::{self, BiomeRegistry};
 use mc_bamboo_blocks::LegacyRandom;
@@ -29,6 +33,10 @@ use crate::{
 pub trait NoiseBiomeLookup {
     /// 一个 quart 格的群系名。 The biome name of one quart cell.
     fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str;
+
+    /// 另建一份可以留着用的：表共用，查询状态从头开始。
+    /// A second one to keep: the tables are shared, the lookup state starts afresh.
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync>;
 }
 
 impl NoiseBiomeLookup for MultiNoiseBiomeSource {
@@ -36,11 +44,19 @@ impl NoiseBiomeLookup for MultiNoiseBiomeSource {
         let target = router.climate(quart.0, quart.1, quart.2);
         self.biome(target)
     }
+
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync> {
+        Arc::new(self.fork())
+    }
 }
 
 impl NoiseBiomeLookup for crate::biome::TheEndBiomeSource {
     fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
         self.biome_at(router, quart)
+    }
+
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync> {
+        Arc::new(self.clone())
     }
 }
 
@@ -51,11 +67,22 @@ impl NoiseBiomeLookup for crate::biome::BiomeSource<'_> {
             Self::TheEnd(source) => source.noise_biome(router, quart),
         }
     }
+
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync> {
+        match self {
+            Self::MultiNoise(source) => NoiseBiomeLookup::fork(*source),
+            Self::TheEnd(source) => NoiseBiomeLookup::fork(*source),
+        }
+    }
 }
 
-impl<T: NoiseBiomeLookup + ?Sized> NoiseBiomeLookup for std::sync::Arc<T> {
+impl<T: NoiseBiomeLookup + ?Sized> NoiseBiomeLookup for Arc<T> {
     fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
         (**self).noise_biome(router, quart)
+    }
+
+    fn fork(&self) -> Arc<dyn NoiseBiomeLookup + Send + Sync> {
+        (**self).fork()
     }
 }
 
@@ -166,59 +193,219 @@ pub fn find_biome_horizontal(
     result
 }
 
-/// `ChunkGeneratorStructureState.generateRingPositions`：算出 `count` 个要塞候选区块。
+/// 吸附最多挪几个区块：搜索半径 112 格，`(8 ± 112) >> 4` 落在 -7..=7。
+/// How many chunks snapping can move a spot: the radius is 112 blocks and `(8 ± 112) >> 4`
+/// lies in -7..=7.
+const SNAP_CHUNKS: u32 = 7;
+const SEARCH_RADIUS: i32 = 112;
+
+/// 环上的一个候选点。
+struct RingSpot {
+    /// 只用随机数定下的区块，还没往合适的群系靠。 / The chunk before biome snapping.
+    initial: (i32, i32),
+    /// `random.fork()` 给群系搜索的种子。 / The biome search's seed from `random.fork()`.
+    search_seed: i64,
+    settled: OnceLock<(i32, i32)>,
+}
+
+/// 往群系靠要用的东西。 / What biome snapping needs.
+struct Snapping {
+    router: SeededRouter,
+    source: Arc<dyn NoiseBiomeLookup + Send + Sync>,
+    allowed: HashSet<String>,
+}
+
+/// `ChunkGeneratorStructureState.generateRingPositions`：一个 `concentric_rings` 结构集的全部
+/// 位置（要塞 128 个）。
 ///
 /// 主随机源是 `RandomSource.create().setSeed(concentricRingsSeed)`（普通世界 =
-/// levelSeed，LegacyRandomSource）。每个候选点先算确定性几何 `(initialX, initialZ)`，
-/// 再 `random.fork()`（消费一次 `nextLong`）当 `findBiomeHorizontal` 的搜索随机源；
-/// 命中群系则把结果坐标换回区块坐标，否则用未吸附的初始区块坐标。
+/// levelSeed，LegacyRandomSource）。每个候选点先算确定性几何，再 `random.fork()`（消费一次
+/// `nextLong`）当 `findBiomeHorizontal` 的搜索随机源；命中群系则把结果坐标换回区块坐标，
+/// 否则用原来的区块坐标。
 ///
-/// `ChunkGeneratorStructureState.generateRingPositions`: the `count` stronghold chunks.
-/// Main source is `RandomSource.create().setSeed(concentricRingsSeed)` (levelSeed for
-/// normal worlds). Each point gets deterministic geometry, then `random.fork()` (one
-/// `nextLong`) seeds the biome search; a hit is converted back to chunk coords, a miss
-/// keeps the unsnapped initial chunk coords.
-pub fn ring_positions(
-    seed: i64,
-    resolver: &mut BiomeResolver<'_>,
-    allowed: &HashSet<String>,
-    distance: i32,
-    spread: i32,
-    count: i32,
-) -> Vec<(i32, i32)> {
-    rings(seed, (distance, spread, count), |params, search| {
-        find_biome_horizontal(resolver, params, allowed, search).map(|(x, z, _)| (x, z))
-    })
+/// 往群系靠一次要查三千多个群系格，全部算完是世界生成里最贵的一次性计算，官方也放在后台线程。
+/// 靠最多挪 [`SNAP_CHUNKS`] 个区块，所以离得远的不用算就能排除：这里用到哪个才算哪个，
+/// 出生点附近的地形一个都用不到。每个点从同样的初始状态算起，结果和先后次序无关。
+///
+/// `ChunkGeneratorStructureState.generateRingPositions`: every position of a
+/// `concentric_rings` set (128 strongholds). The main source is
+/// `RandomSource.create().setSeed(concentricRingsSeed)` (levelSeed for normal worlds). Each
+/// spot gets deterministic geometry, then `random.fork()` (one `nextLong`) seeds the biome
+/// search; a hit is converted back to chunk coords, a miss keeps the initial chunk.
+///
+/// Snapping one spot looks up over three thousand biome cells, and all of them together are the
+/// most expensive one-off job in world generation, which vanilla also moves to a background
+/// thread. Snapping moves a spot by at most [`SNAP_CHUNKS`] chunks, so far ones are ruled out
+/// without it: each is settled on first use, and terrain around spawn uses none. Every spot
+/// starts from the same state, so the order does not matter.
+pub struct Rings {
+    spots: Box<[RingSpot]>,
+    snapping: Option<Snapping>,
 }
 
-/// 固定群系用零种子，`FixedBiomeSource.findBiomeHorizontal` 直接抽取两个坐标。
-///
-/// Fixed biomes use ring seed zero and draw two coordinates in FixedBiomeSource.findBiomeHorizontal.
-pub(super) fn flat_ring_positions(
-    biome: &str,
-    allowed: &HashSet<String>,
-    dimensions: (i32, i32, i32),
-) -> Vec<(i32, i32)> {
-    let matches = allowed.contains(biome);
-    rings(0, dimensions, |params, search| {
-        matches.then(|| {
-            let r = params.search_radius;
-            (
-                params.origin_x - r + search.next_int(r * 2 + 1),
-                params.origin_z - r + search.next_int(r * 2 + 1),
-            )
+impl fmt::Debug for Rings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let settled = self
+            .spots
+            .iter()
+            .filter(|spot| spot.settled.get().is_some());
+        f.debug_struct("Rings")
+            .field("spots", &self.spots.len())
+            .field("settled", &settled.count())
+            .finish()
+    }
+}
+
+impl Rings {
+    pub fn new(
+        seed: i64,
+        resolver: &BiomeResolver<'_>,
+        allowed: HashSet<String>,
+        dimensions: (i32, i32, i32),
+    ) -> Self {
+        Self {
+            spots: spots(seed, dimensions),
+            snapping: Some(Snapping {
+                router: resolver.router.fork(),
+                source: resolver.source.fork(),
+                allowed,
+            }),
+        }
+    }
+
+    /// 位置已经知道的（平坦世界、对拍）。 / Positions already known (flat worlds, oracles).
+    pub fn settled(positions: impl IntoIterator<Item = (i32, i32)>) -> Self {
+        let spots = positions.into_iter().map(|initial| RingSpot {
+            initial,
+            search_seed: 0,
+            settled: OnceLock::from(initial),
+        });
+        Self {
+            spots: spots.collect(),
+            snapping: None,
+        }
+    }
+
+    /// 固定群系用零种子，`FixedBiomeSource.findBiomeHorizontal` 直接抽取两个坐标。
+    ///
+    /// Fixed biomes use ring seed zero and draw two coordinates in
+    /// `FixedBiomeSource.findBiomeHorizontal`.
+    pub(super) fn flat(
+        biome: &str,
+        allowed: &HashSet<String>,
+        dimensions: (i32, i32, i32),
+    ) -> Self {
+        let matches = allowed.contains(biome);
+        Self::settled(spots(0, dimensions).iter().map(|spot| {
+            if !matches {
+                return spot.initial;
+            }
+            let search = LegacyRandom::new(spot.search_seed);
+            let near = |chunk: i32| {
+                let block = (chunk << 4) + 8 - SEARCH_RADIUS;
+                (block + search.next_int(SEARCH_RADIUS * 2 + 1)) >> 4
+            };
+            (near(spot.initial.0), near(spot.initial.1))
+        }))
+    }
+
+    /// `ringPositions.contains(chunkPos)`。
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        self.spots.iter().any(|spot| {
+            spot.initial.0.abs_diff(x) <= SNAP_CHUNKS
+                && spot.initial.1.abs_diff(z) <= SNAP_CHUNKS
+                && self.settle(spot) == (x, z)
         })
-    })
+    }
+
+    /// 全部位置，照 `getRingPositionsFor` 的次序；没算过的都算出来。
+    /// Every position in `getRingPositionsFor` order, settling those not used yet.
+    pub fn all(&self) -> Vec<(i32, i32)> {
+        self.spots.iter().map(|spot| self.settle(spot)).collect()
+    }
+
+    /// `ChunkGenerator.getNearestGeneratedStructure(…, ConcentricRingsStructurePlacement)`：
+    /// 离 `origin` 最近、`start` 又认可的那一个，距离量到 `(x * 16 + 8, 32, z * 16 + 8)`，
+    /// 一样近的取次序在前的。官方从头比到尾；这里从可能最近的查起，剩下的不可能更近就停，
+    /// 结果一样，通常只要算一两个点。
+    ///
+    /// The nearest position to `origin` that `start` accepts, measured to
+    /// `(x * 16 + 8, 32, z * 16 + 8)`; ties go to the earlier one. Vanilla compares them all in
+    /// order; starting from the ones that could be nearest and stopping once the rest cannot be
+    /// nearer gives the same answer after settling only one or two.
+    pub fn nearest<T, E>(
+        &self,
+        origin: (i32, i32, i32),
+        mut start: impl FnMut((i32, i32)) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let apart = |chunk: i32, block: i32| (f64::from((chunk << 4) + 8) - f64::from(block)).abs();
+        let down = 32.0 - f64::from(origin.1);
+        let square = |x: f64, z: f64| x * x + down * down + z * z;
+        let mut order: Vec<(f64, usize)> = self
+            .spots
+            .iter()
+            .enumerate()
+            .map(|(index, spot)| {
+                let least =
+                    |chunk, block| (apart(chunk, block) - f64::from(SNAP_CHUNKS * 16)).max(0.0);
+                let (x, z) = spot.initial;
+                (square(least(x, origin.0), least(z, origin.2)), index)
+            })
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<(f64, usize, T)> = None;
+        for (least, index) in order {
+            if best
+                .as_ref()
+                .is_some_and(|&(distance, ..)| least > distance)
+            {
+                break;
+            }
+            let position = self.settle(&self.spots[index]);
+            let distance = square(apart(position.0, origin.0), apart(position.1, origin.2));
+            if best
+                .as_ref()
+                .is_some_and(|&(least, first, _)| (least, first) < (distance, index))
+            {
+                continue;
+            }
+            if let Some(found) = start(position)? {
+                best = Some((distance, index, found));
+            }
+        }
+        Ok(best.map(|(.., found)| found))
+    }
+
+    fn settle(&self, spot: &RingSpot) -> (i32, i32) {
+        *spot.settled.get_or_init(|| {
+            let Some(snapping) = &self.snapping else {
+                return spot.initial;
+            };
+            let source = snapping.source.fork();
+            let mut resolver = BiomeResolver {
+                router: &mut snapping.router.fork(),
+                source: &*source,
+            };
+            let params = FindBiomeParams {
+                origin_x: (spot.initial.0 << 4) + 8,
+                origin_y: 0,
+                origin_z: (spot.initial.1 << 4) + 8,
+                search_radius: SEARCH_RADIUS,
+                skip_steps: 1,
+                find_closest: false,
+            };
+            let mut search = LegacyRandom::new(spot.search_seed);
+            find_biome_horizontal(&mut resolver, params, &snapping.allowed, &mut search)
+                .map_or(spot.initial, |(x, z, _)| (x >> 4, z >> 4))
+        })
+    }
 }
 
-fn rings(
-    seed: i64,
-    (distance, spread, count): (i32, i32, i32),
-    mut find: impl FnMut(FindBiomeParams, &mut LegacyRandom) -> Option<(i32, i32)>,
-) -> Vec<(i32, i32)> {
+/// 环的几何，不查群系。 / The rings' geometry, without any biome lookup.
+fn spots(seed: i64, (distance, spread, count): (i32, i32, i32)) -> Box<[RingSpot]> {
     let main = LegacyRandom::new(seed);
     let mut angle = main.next_double() * std::f64::consts::PI * 2.0;
-    let mut positions = Vec::with_capacity(count.max(0) as usize);
+    let mut spots = Vec::with_capacity(count.max(0) as usize);
     let mut circle = 0_i32;
     let mut position_in_circle = 0_i32;
     let mut spread = spread.max(1);
@@ -230,24 +417,12 @@ fn rings(
         // `Math.round(double)` = `floor(a + 0.5)`, not Rust's round.
         let initial_x = (angle.cos() * dist + 0.5).floor() as i32;
         let initial_z = (angle.sin() * dist + 0.5).floor() as i32;
-        // `random.fork()` 消费一次 nextLong()；即便本轮不跑吸附也要推进主随机源。
-        // `random.fork()` consumes one nextLong(); advance the main source regardless.
-        let fork_seed = main.next_long();
-        let origin_x = (initial_x << 4) + 8;
-        let origin_z = (initial_z << 4) + 8;
-        let mut search = LegacyRandom::new(fork_seed);
-        let params = FindBiomeParams {
-            origin_x,
-            origin_y: 0,
-            origin_z,
-            search_radius: 112,
-            skip_steps: 1,
-            find_closest: false,
-        };
-        match find(params, &mut search) {
-            Some((block_x, block_z)) => positions.push((block_x >> 4, block_z >> 4)),
-            None => positions.push((initial_x, initial_z)),
-        }
+        spots.push(RingSpot {
+            initial: (initial_x, initial_z),
+            // `random.fork()` 消费一次 nextLong()。 / `random.fork()` consumes one nextLong().
+            search_seed: main.next_long(),
+            settled: OnceLock::new(),
+        });
         angle += (std::f64::consts::PI * 2.0) / f64::from(spread);
         position_in_circle += 1;
         if position_in_circle == spread {
@@ -258,7 +433,7 @@ fn rings(
             angle += main.next_double() * std::f64::consts::PI * 2.0;
         }
     }
-    positions
+    spots.into()
 }
 
 #[cfg(test)]
@@ -272,33 +447,89 @@ mod tests {
         assert!(allowed.contains("minecraft:plains"));
     }
 
-    #[test]
-    fn ring_positions_are_deterministic_and_counted() {
+    fn overworld(seed: i64) -> Rings {
         let worldgen = crate::Worldgen::load().expect("worldgen data loads");
-        let allowed = resolve_allowed_biomes("#minecraft:stronghold_biased_to").unwrap();
         let settings = worldgen.settings("minecraft:overworld").unwrap();
-        let source = worldgen.preset("minecraft:overworld").unwrap();
-
-        let mut router = SeededRouter::new(settings, 42);
-        let mut resolver = BiomeResolver {
-            router: &mut router,
-            source,
+        let resolver = BiomeResolver {
+            router: &mut SeededRouter::new(settings, seed),
+            source: worldgen.preset("minecraft:overworld").unwrap(),
         };
-        let first = ring_positions(42, &mut resolver, &allowed, 32, 3, 128);
-        assert_eq!(first.len(), 128);
+        let allowed = resolve_allowed_biomes("#minecraft:stronghold_biased_to").unwrap();
+        Rings::new(seed, &resolver, allowed, (32, 3, 12))
+    }
 
-        // 换一个全新的 router 重算，结果必须一致。
-        // A fresh router must give the same result.
-        source.reset();
-        let mut router2 = SeededRouter::new(settings, 42);
-        let mut resolver2 = BiomeResolver {
-            router: &mut router2,
-            source,
-        };
-        assert_eq!(
-            first,
-            ring_positions(42, &mut resolver2, &allowed, 32, 3, 128)
-        );
+    fn used(rings: &Rings) -> usize {
+        let settled = rings
+            .spots
+            .iter()
+            .filter(|spot| spot.settled.get().is_some());
+        settled.count()
+    }
+
+    /// 用到哪个算哪个：出生点附近一个都不算，结果和一口气全算出来的一样。
+    /// Only spots in use are settled, none of them around spawn, with the same results as
+    /// settling everything in order.
+    #[test]
+    fn spots_are_settled_on_first_use_and_in_any_order() {
+        let in_order = overworld(42).all();
+        assert_eq!(in_order.len(), 12);
+
+        let rings = overworld(42);
+        for x in -40..=40 {
+            for z in -40..=40 {
+                assert!(!rings.contains(x, z));
+            }
+        }
+        assert_eq!(used(&rings), 0);
+
+        for (index, &(x, z)) in in_order.iter().enumerate().rev() {
+            assert!(rings.contains(x, z), "{index}");
+            let (first_x, first_z) = rings.spots[index].initial;
+            assert!(first_x.abs_diff(x) <= SNAP_CHUNKS && first_z.abs_diff(z) <= SNAP_CHUNKS);
+            for (near_x, near_z) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                let listed = in_order.contains(&(near_x, near_z));
+                assert_eq!(rings.contains(near_x, near_z), listed);
+            }
+        }
+        assert_eq!(rings.all(), in_order);
+    }
+
+    /// 从近的查起，和官方从头比到尾选中的是同一个，只算其中几个。
+    /// Starting from the near ones picks the same position as vanilla's walk of the whole list
+    /// and settles only a few.
+    #[test]
+    fn the_nearest_position_is_the_one_a_full_walk_picks() {
+        let all = overworld(7).all();
+        for (round, origin) in [
+            (0, 64, 0),
+            (-1800, 12, 900),
+            (2500, -40, -2500),
+            (90, 200, 1700),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // 有的位置生成不了要塞，跳到下一近的。 / Some positions hold no stronghold.
+            for refused in 0..3 {
+                let start = |(x, z): (i32, i32)| (x + z * 3).rem_euclid(5) >= refused;
+                let mut walked: Option<(f64, (i32, i32))> = None;
+                for &(x, z) in &all {
+                    let dx = f64::from((x << 4) + 8 - origin.0);
+                    let dy = f64::from(32 - origin.1);
+                    let dz = f64::from((z << 4) + 8 - origin.2);
+                    let distance = dx * dx + dy * dy + dz * dz;
+                    if walked.is_none_or(|(best, _)| distance < best) && start((x, z)) {
+                        walked = Some((distance, (x, z)));
+                    }
+                }
+                let rings = overworld(7);
+                let found = rings.nearest(origin, |at| Ok::<_, ()>(start(at).then_some(at)));
+                assert_eq!(found, Ok(walked.map(|(_, at)| at)), "{round} {refused}");
+                if refused == 0 {
+                    assert!(used(&rings) <= 3, "{} settled", used(&rings));
+                }
+            }
+        }
     }
 
     #[test]

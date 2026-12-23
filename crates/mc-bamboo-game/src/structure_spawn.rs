@@ -1602,16 +1602,15 @@ mod tests {
 
     /// 回归（岛被判死的卡顿），照用户存档的样子摆：一个试炼密室的起点区块，旁边的区块
     /// 引用它，另外还引用一个没有刷怪覆盖的矿井。自然刷怪第一次问到这些区块时不能进世界
-    /// 生成：既不生成结构起点，也不去建全进程一份的结构状态（建它要算要塞环，调试构建
-    /// 要十几秒到一分钟）。修之前每个区块第一次被问到都要重算 17×17 个区块的起点，第一刻
-    /// 还要在岛的 tick 线程上把结构状态建出来，岛因此被判死。
+    /// 生成：既不生成结构起点，也不去建全进程一份的结构状态。修之前每个区块第一次被问到
+    /// 都要重算 17×17 个区块的起点，第一刻还要在岛的 tick 线程上把结构状态建出来，岛因此
+    /// 被判死。
     ///
     /// Regression (the stall that got an island declared dead), laid out like the
     /// user's save: the start chunk of a trial chamber, a neighbour referencing it
     /// and also a mineshaft, which has no spawn override. The first natural-spawn
     /// queries of these chunks must not enter world generation: no structure start
-    /// is generated and the process-wide structure state is not built (building it
-    /// places the stronghold rings, ten seconds to a minute in a debug build).
+    /// is generated and the process-wide structure state is not built.
     /// Before the fix the first query of every chunk recomputed the starts of 17x17
     /// chunks, and the first tick also built the structure state on the island's
     /// tick thread, which got the island declared dead.

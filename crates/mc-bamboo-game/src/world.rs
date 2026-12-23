@@ -323,11 +323,11 @@ pub struct WorldConfig {
     /// 新世界在启动表里选择的预设。嵌入用法缺省按 world_gen 选。
     /// Preset to resolve at creation. Embedded worlds default to world_gen.
     pub world_preset: Option<crate::world_options::PresetSelection>,
-    /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
+    /// 开服时在后台线程上把世界生成的一次性状态（结构表、模板池等）先建好，见
     /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
     /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
     ///
-    /// Build world generation's one-off state (stronghold rings and so on) on a
+    /// Build world generation's one-off state (structure tables, template pools) on a
     /// background thread at start, see
     /// [`crate::worldgen_structures::warm_up_in_background`]. Only for noise
     /// worlds that generate structures. The real server turns it on; the default
@@ -1123,12 +1123,11 @@ impl World {
         if config.warm_up_worldgen {
             mc_bamboo_worldgen::feature::live::warm_up();
         }
-        // 官方建世界时也把要塞环位置交给后台线程算；这里一并把解析好的世界生成数据和
-        // 共享生成器建好，第一个用到它们的线程（尤其是岛的 tick 线程）不用再付这笔钱。
-        // Vanilla also hands the stronghold rings to a background thread when the
-        // level is created; the parsed worldgen data and the shared generator are
-        // built along with them so the first thread to need them (an island's tick
-        // thread above all) no longer pays for it.
+        // 解析好的世界生成数据、共享生成器和结构状态先建好，第一个用到它们的线程（尤其是
+        // 岛的 tick 线程）不用再付这笔钱。
+        // Build the parsed worldgen data, the shared generator and the structure state up
+        // front so the first thread to need them (an island's tick thread above all) no
+        // longer pays for it.
         if config.warm_up_worldgen && !infinite_flat && !world_gen.level_type.is_flat() {
             // 解析好的世界生成数据当场装好（官方也是开服时同步装完注册表）：海平面、
             // 落脚点搜索都读它，放到后台的话头一个读它的 tick 线程会等在这把锁上

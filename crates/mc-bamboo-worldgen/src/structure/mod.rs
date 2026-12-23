@@ -43,7 +43,7 @@ pub mod templated;
 pub mod validity;
 pub mod world;
 
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, sync::Arc};
 
 pub use placement::{
     Common, ConcentricRings, ExclusionZone, FrequencyReductionMethod, Placement, RandomSpread,
@@ -53,6 +53,7 @@ pub use registry::{
     SelectionEntry, StructureDef, StructureSetEntry, StructureSets, Structures,
     possible_structure_sets, resolve_biome_holders,
 };
+use rings::Rings;
 pub use save::{SavePiece, SaveStart, encode_structures, structures_tag};
 pub use start::{
     BoundingBox, References, StartPlan, StructurePiece, StructureStart, StructureStarts,
@@ -86,16 +87,9 @@ const MAX_EXCLUSION_DEPTH: u32 = 8;
 #[derive(Debug, Clone)]
 pub struct StructureState {
     sets: StructureSets,
-    /// `concentric_rings` 结构集算好的环位置（`ChunkGeneratorStructureState.ringPositions`）。
-    /// `ConcentricRingsStructurePlacement.isPlacementChunk` 用它做 `contains`。
-    ///
-    /// Precomputed ring positions for `concentric_rings` sets
-    /// (`ChunkGeneratorStructureState.ringPositions`), used by `isPlacementChunk`.
-    rings: HashMap<String, HashSet<(i32, i32)>>,
-    /// 同上，保留官方 `ChunkGeneratorStructureState.getRingPositionsFor` 的生成顺序。
-    ///
-    /// Same ring positions in vanilla's `getRingPositionsFor` list order.
-    ring_lists: HashMap<String, Vec<(i32, i32)>>,
+    /// `concentric_rings` 结构集的环位置（`ChunkGeneratorStructureState.ringPositions`）。
+    /// Ring positions of `concentric_rings` sets (`ChunkGeneratorStructureState.ringPositions`).
+    rings: HashMap<String, Arc<Rings>>,
 }
 
 impl StructureState {
@@ -103,29 +97,18 @@ impl StructureState {
         Self {
             sets,
             rings: HashMap::new(),
-            ring_lists: HashMap::new(),
         }
     }
 
-    /// 把 `rings::ring_positions` 的结果注入某个 `concentric_rings` 结构集。
-    ///
-    /// Feed `rings::ring_positions` output into a `concentric_rings` set.
-    pub fn set_ring_positions(
-        &mut self,
-        set_name: &str,
-        positions: impl IntoIterator<Item = (i32, i32)>,
-    ) {
-        let list: Vec<(i32, i32)> = positions.into_iter().collect();
-        let set: HashSet<(i32, i32)> = list.iter().copied().collect();
-        self.rings.insert(set_name.to_owned(), set);
-        self.ring_lists.insert(set_name.to_owned(), list);
+    /// 给某个 `concentric_rings` 结构集配上环位置。
+    /// Attach the ring positions of a `concentric_rings` set.
+    pub fn set_rings(&mut self, set_name: &str, rings: Rings) {
+        self.rings.insert(set_name.to_owned(), Arc::new(rings));
     }
 
-    /// `ChunkGeneratorStructureState.getRingPositionsFor`：按生成顺序返回同心环候选区块。
-    ///
-    /// `ChunkGeneratorStructureState.getRingPositionsFor`: ring chunk positions in generation order.
-    pub fn ring_positions(&self, set_name: &str) -> Option<&[(i32, i32)]> {
-        self.ring_lists.get(set_name).map(Vec::as_slice)
+    /// `ChunkGeneratorStructureState.getRingPositionsFor`。
+    pub fn rings(&self, set_name: &str) -> Option<&Arc<Rings>> {
+        self.rings.get(set_name)
     }
 
     pub fn sets(&self) -> &StructureSets {
@@ -152,16 +135,14 @@ impl StructureState {
         let Some(set) = self.sets.get(set_name) else {
             return false;
         };
-        // `concentric_rings` 的 isPlacementChunk 是 `ringPositions.contains(chunkPos)`；
-        // 没注入环位置时和之前一样返回 false（还不支持）。
-        // `concentric_rings` isPlacementChunk is `ringPositions.contains(chunkPos)`;
-        // without injected positions it stays false (unsupported), as before.
+        // `concentric_rings` 的 isPlacementChunk 是 `ringPositions.contains(chunkPos)`。
+        // `concentric_rings` isPlacementChunk is `ringPositions.contains(chunkPos)`.
         let placement_hit = match &set.placement {
             Placement::RandomSpread(p) => p.is_placement_chunk(seed, x, z),
             Placement::ConcentricRings(_) => self
                 .rings
                 .get(set_name)
-                .is_some_and(|positions| positions.contains(&(x, z))),
+                .is_some_and(|rings| rings.contains(x, z)),
         };
         // 三项都是与运算，顺序照搬官方（虽然都是纯函数，但决定了语义）。
         // All three terms are ANDed in vanilla order (pure, but the order defines semantics).

@@ -959,12 +959,12 @@ fn promotion_to_block_ticking_post_processes_the_swamp_hut() {
     assert!(delivered.iter().chain(&reloaded).all(Vec::is_empty));
 }
 
-/// 开服时起的世界生成预热线程还没做完（这里用闸门拦住，相当于要塞环还在算）时关服：
+/// 开服时起的世界生成预热线程还没做完（这里用闸门拦住）时关服：
 /// 世界线程照常存完、结束，不等预热线程。预热只填全进程只读缓存，不在关服路径上。
 ///
 /// Shutdown while the world generation warm-up started at startup is still
-/// running (held at the gate here, as if the stronghold rings were still being
-/// placed): the world thread saves and ends as usual without waiting for it.
+/// running (held at the gate here): the world thread saves and ends as usual without
+/// waiting for it.
 /// The warm-up only fills process-wide read-only caches and is not on the
 /// shutdown path.
 #[test]
