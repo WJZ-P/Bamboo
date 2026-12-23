@@ -29,8 +29,9 @@ export const onCloseAsked = (handler: (question: CloseQuestion) => void) =>
 /** `away` 收起来，服务器接着开；`leave` 停服存盘，退出整个程序，存完之前窗口还在。 */
 export const closeWindow = (how: "away" | "leave") => native<void>("close_window", { how });
 
-function zoomed(zoom: number) {
-  document.documentElement.style.setProperty("--window-zoom", String(zoom));
+/** 浏览器里预览时后端是假的，不知道放大几倍。 / The preview's fake backend knows of no zoom. */
+function zoomed(zoom: number | null) {
+  document.documentElement.style.setProperty("--window-zoom", String(zoom ?? 1));
 }
 
 /**
@@ -44,7 +45,7 @@ function zoomed(zoom: number) {
  */
 export async function tellWindow(unsaved: boolean) {
   const english = !document.documentElement.lang.startsWith("zh");
-  zoomed(await native<number>("page_state", { unsaved, english }));
+  zoomed(await native<number | null>("page_state", { unsaved, english }));
 }
 
 /** `Ctrl/⌘` 加 `+`、`-`、`0`，和浏览器一样。后端记住放大了几倍。 / Remembered by the backend. */
@@ -54,6 +55,6 @@ export function watchZoomKeys() {
     const step = { "+": 1, "=": 1, "-": -1, _: -1, "0": 0 }[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    void native<number>("zoom", { step }).then(zoomed, () => {});
+    void native<number | null>("zoom", { step }).then(zoomed, () => {});
   });
 }
