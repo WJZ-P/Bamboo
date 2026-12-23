@@ -94,10 +94,19 @@ pub(super) fn stage(
     kinds: &[u16],
     handler: impl Fn(Api, usize, &mut Event<'_>) -> Result<(), Status> + Send + Sync + 'static,
 ) -> Stage {
+    stage_on(|| Harness::new_islands(2, threads), kinds, handler)
+}
+
+/// 同上，世界由 `harness` 建，要存盘的用。 / The same on a world built by `harness`, for saving.
+pub(super) fn stage_on(
+    harness: impl FnOnce() -> Harness,
+    kinds: &[u16],
+    handler: impl Fn(Api, usize, &mut Event<'_>) -> Result<(), Status> + Send + Sync + 'static,
+) -> Stage {
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     *KINDS.lock().unwrap() = kinds.to_vec();
     *HANDLER.lock().unwrap() = Some(Arc::new(handler));
-    let mut h = Harness::new_islands(2, threads);
+    let mut h = harness();
     if let Some(session) = h.world.plugins.take() {
         session.hooks.disable();
         h.world.master.global.plugin_timers = Default::default();

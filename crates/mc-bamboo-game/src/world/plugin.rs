@@ -681,3 +681,7 @@ mod window_tests;
 #[cfg(test)]
 #[path = "plugin/stacks_tests.rs"]
 mod stacks_tests;
+
+#[cfg(test)]
+#[path = "plugin/item_fuzz_tests.rs"]
+mod item_fuzz_tests;

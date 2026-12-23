@@ -47,8 +47,8 @@ use crate::{
     player::shows_hat,
     player_files::PlayerFile,
     player_save::{
-        fill_unread_for_join, game_mode_from_id, restore_all_but_recipes, restore_experience_seed,
-        snapshot_without_recipes,
+        fill_unread_for_join, game_mode_from_id, keep_outside_items, restore_all_but_recipes,
+        restore_experience_seed, snapshot_without_recipes,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
@@ -5025,7 +5025,9 @@ impl World {
         let Some(player) = player else {
             return;
         };
-        let files = player_files_of(player, root_vehicle);
+        // 走之前窗口已经关了，菜单里没有要记的。
+        // The windows closed on the way out, so no menu holds anything to record.
+        let files = player_files_of(player, root_vehicle, Vec::new());
         self.submit_player_files(*player.uuid.as_bytes(), files, true);
     }
 
@@ -5088,7 +5090,7 @@ impl World {
         // Every island's players by id, the same order as with one island.
         // 骑乘的整棵树要在玩家所在的岛上取：和玩家一趟遍历取完。
         // The ridden tree is read on the player's own island, in the same pass.
-        let mut players: Vec<(&crate::player::Player, Option<mc_bamboo_nbt::Tag>)> = self
+        let mut players: Vec<(&crate::player::Player, _, _)> = self
             .islands
             .parked()
             .flat_map(|island| {
@@ -5100,18 +5102,19 @@ impl World {
                         (
                             player.as_ref(),
                             crate::riding::root_vehicle_save(&island.region, player.id),
+                            menu::window::outside_items(&island.region, player.id),
                         )
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        players.sort_unstable_by_key(|(player, _)| player.id);
+        players.sort_unstable_by_key(|(player, ..)| player.id);
         let files: Vec<_> = players
             .into_iter()
-            .map(|(player, root_vehicle)| {
+            .map(|(player, root_vehicle, outside)| {
                 (
                     *player.uuid.as_bytes(),
-                    player_files_of(player, root_vehicle),
+                    player_files_of(player, root_vehicle, outside),
                 )
             })
             .collect();
@@ -6906,9 +6909,17 @@ fn island_access(drive: IslandDrive, islands: &mut Islands) -> IslandAccess<'_> 
 fn player_files_of(
     player: &crate::player::Player,
     root_vehicle: Option<mc_bamboo_nbt::Tag>,
+    outside: Vec<mc_bamboo_protocol::item::ItemStack>,
 ) -> [(PlayerFile, FileBytes); 3] {
     let mut data = snapshot_without_recipes(player);
     data.root_vehicle = root_vehicle;
+    let falling = player.pending_given_drops.iter().filter(|drop| !drop.fake);
+    keep_outside_items(
+        &mut data,
+        outside
+            .into_iter()
+            .chain(falling.map(|drop| drop.stack.clone())),
+    );
     encode_files_later(player, data)
 }
 

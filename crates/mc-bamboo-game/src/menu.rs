@@ -1740,7 +1740,6 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
 /// with no other menu open that is the inventory menu, whose `removed` puts the carried
 /// stack and the 2×2 crafting ingredients back into the inventory.
 pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
-    window::because(region, id, mc_bamboo_plugin::abi::CLOSED_BY_PLAYER);
     let Some(mut menu) = region.menus.remove(&id) else {
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0
             && !crate::lectern::menu_open(region, id)
@@ -1750,6 +1749,7 @@ pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
         station::return_player_grid(region, id, GiveBack::Inventory);
         return;
     };
+    menu.close_because(mc_bamboo_plugin::abi::CLOSED_BY_PLAYER);
     finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
@@ -1789,9 +1789,9 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
 /// save: none of these stacks are part of `Inventory`, so they are not in the save
 /// and dropping first or saving first writes the same file.
 pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
-    window::because(region, id, mc_bamboo_plugin::abi::CLOSED_GONE);
     station::return_player_grid(region, id, GiveBack::Ground);
     if let Some(mut menu) = region.menus.remove(&id) {
+        menu.close_because(mc_bamboo_plugin::abi::CLOSED_GONE);
         finish_menu(region, id, &mut menu, GiveBack::Ground);
     }
 }
@@ -2362,10 +2362,12 @@ pub(crate) fn on_click_with_maps(
         if refuse_click(region, id, &packet) {
             return;
         }
-        // 回调里关掉或换掉了菜单，这一下就不做了；客户端已经照预测动过，发一遍真的。
-        // The callback closed or replaced the menu, so the click is void; the client already
-        // moved items by prediction and needs the real contents.
-        if open(region) != before {
+        // 回调里关掉或换掉了菜单，或者人死了，这一下就不做了：死人的背包已经掉过一次，再放进去的
+        // 重生时会清掉。客户端已经照预测动过，发一遍真的。
+        // The callback closed or replaced the menu, or killed the player, so the click is void: a
+        // dead player's inventory has dropped already and respawning wipes whatever goes in now.
+        // The client already moved items by prediction and needs the real contents.
+        if open(region) != before || window::dead(region, id) {
             resend_current_menu(region, id);
             return;
         }

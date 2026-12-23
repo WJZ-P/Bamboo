@@ -936,3 +936,162 @@ fn closing_inside_an_inventory_click_voids_it() {
         );
     }
 }
+
+/// 开着窗口时自动存盘，接着服务器崩了：玩家重进拿回自己放的和光标上的，插件放进来的和它读过的
+/// 不给，插件那边可能有记录，再给就是两份。
+///
+/// An autosave with the window open, then a crash: on rejoining the player gets back what he put in
+/// and what was on his cursor, but nothing the plugin put in or has read, since the plugin may have
+/// it on record and that would make two.
+#[test]
+fn a_crash_with_a_window_open_returns_the_players_items_once() {
+    use super::super::tests::{D6TempDir, Harness};
+    let tmp = D6TempDir::new("crash-with-a-window-open");
+    let world = || {
+        super::stage::stage_on(
+            || Harness::new_islands_with_save(2, &tmp.0, 2),
+            &OPEN,
+            |_, _, _| Ok(()),
+        )
+    };
+    let save = |s: &mut Stage, c: &Client| {
+        let uuid = s.player(c).uuid;
+        s.world.save_all_players();
+        // 开头等写盘写完。 / Starts by waiting for the write.
+        s.tick();
+        let file = crate::save_session::load_player_bytes(&tmp.0, uuid.as_bytes());
+        (uuid, file.unwrap())
+    };
+    let gold = items::GOLD_INGOT;
+    for (read, full) in [(false, false), (false, true), (true, false)] {
+        let mut s = world();
+        let c = s.guest("Guest");
+        s.give(&c, 36, items::DIAMOND, 20);
+        s.give(&c, 37, items::DIRT, 64);
+        s.give(&c, 38, gold, 6);
+        let id = open(&mut s, &c, 0, mixed());
+        // 6 号格是插件给的 11 颗，玩家再放 3 颗；土放进空格 40 块，光标上留 24 块。
+        // Slot six holds eleven of the plugin's diamonds and three more go on top; forty dirt go
+        // into an empty slot and twenty-four stay on the cursor.
+        click(&mut s, &c, 36, 0, PICK);
+        for _ in 0..3 {
+            click(&mut s, &c, 6, 1, PICK);
+        }
+        click(&mut s, &c, 36, 0, PICK);
+        click(&mut s, &c, 38, 0, ContainerInput::QuickMove);
+        click(&mut s, &c, 37, 0, PICK);
+        for _ in 0..40 {
+            click(&mut s, &c, 7, 1, PICK);
+        }
+        assert_eq!(contents(&mut s, &c), [5, 0, 7, 0, 9, 6, 14, 40, 0]);
+        if read {
+            let item = s.call(&c, |api, p| api.window_item(0, p, id, 7)).unwrap();
+            assert_eq!(item.count, 40);
+        }
+        if full {
+            for slot in (9..46).filter(|slot| *slot != 36) {
+                s.give(&c, slot, items::STONE, 64);
+            }
+        }
+        let (uuid, file) = save(&mut s, &c);
+        // 没崩：照常关窗，各还各的，再存就没有这一项了。
+        // Without a crash the window closes as usual and the next save has no such entry.
+        s.call(&c, |api, p| api.close_window(0, p, None)).unwrap();
+        assert_eq!(s.total(items::DIRT), 64);
+        assert!(crate::menu::window::outside_items(s.player_region(&c), c.id).is_empty());
+        drop(s);
+
+        let mut s = world();
+        let c = s.join_uuid_with_files("Guest", uuid, Some(file), None);
+        for _ in 0..4 {
+            s.tick();
+        }
+        let dirt = if read { 24 } else { 64 };
+        assert_eq!(s.total(items::DIRT), dirt, "read {read} full {full}");
+        assert_eq!(s.total(items::DIAMOND), 20, "read {read} full {full}");
+        assert_eq!(s.total(gold), 6, "read {read} full {full}");
+        let held = s
+            .player(&c)
+            .inventory
+            .slots
+            .iter()
+            .filter(|stack| stack.item == items::DIRT)
+            .map(|stack| stack.count)
+            .sum::<i32>();
+        assert_eq!(i64::from(held), if full { 0 } else { dirt });
+        // 还过以后再存再进，不会再来一份。 / Saving and joining again brings no second copy.
+        let (uuid, file) = save(&mut s, &c);
+        drop(s);
+        let mut s = world();
+        s.join_uuid_with_files("Guest", uuid, Some(file), None);
+        s.tick();
+        assert_eq!(s.total(items::DIRT), i64::from(held));
+    }
+}
+
+/// 插件收走、换掉、再放进来以后，算玩家的件数还是对的。
+/// The player's share stays right after the plugin takes, swaps and adds items.
+#[test]
+fn edits_keep_the_players_share_apart() {
+    let mut s = stage(0, &OPEN, |_, _, _| Ok(()));
+    let c = s.guest("Guest");
+    s.give(&c, 36, items::DIRT, 30);
+    let id = open(&mut s, &c, 0, vec![cell(0, 0, abi::SLOT_FREE); 9]);
+    let share = |s: &mut Stage| -> i32 {
+        crate::menu::window::outside_items(s.player_region(&c), c.id)
+            .iter()
+            .map(|stack| stack.count)
+            .sum()
+    };
+    let edit = |s: &mut Stage, slot, count, rule| {
+        s.call(&c, |api, p| {
+            api.set_window_slots(0, p, id, vec![(slot, cell(items::DIRT, count, rule))])
+        })
+        .unwrap();
+    };
+    click(&mut s, &c, 36, 0, ContainerInput::QuickMove);
+    assert_eq!(share(&mut s), 30);
+    // 插件加 12 块，再收走 10 块：先算收玩家的。 / Twelve added, then ten taken off the player's.
+    edit(&mut s, 1, 12, abi::SLOT_FREE);
+    assert_eq!(share(&mut s), 30);
+    edit(&mut s, 0, 20, abi::SLOT_FREE);
+    assert_eq!(share(&mut s), 20);
+    // 锁上的归插件。 / A locked slot belongs to the plugin.
+    edit(&mut s, 0, 20, abi::SLOT_LOCKED);
+    assert_eq!(share(&mut s), 0);
+    edit(&mut s, 1, 0, abi::SLOT_FREE);
+    // 收干净以后重新算。 / Once cleared, counting starts afresh.
+    s.give(&c, 36, items::DIRT, 5);
+    click(&mut s, &c, 36, 0, ContainerInput::QuickMove);
+    assert_eq!(share(&mut s), 5);
+}
+
+/// `InventoryClick` 里弄死了人：背包已经掉过了，手里的东西不能再放进去，不然重生时就没了。
+/// Killed inside `InventoryClick`: the inventory has dropped already, so the cursor must not go
+/// into it, where respawning would wipe it.
+#[test]
+fn dying_inside_an_inventory_click_loses_nothing() {
+    static KILL: AtomicBool = AtomicBool::new(false);
+    for threads in [0, 2] {
+        KILL.store(false, SeqCst);
+        let mut s = stage(threads, &[abi::INVENTORY_CLICK], |api, plugin, e| {
+            if plugin == 0 && KILL.load(SeqCst) {
+                api.set_health(e.player, 0.0)?;
+            }
+            Ok(())
+        });
+        let c = s.guest("Guest");
+        s.give(&c, 9, items::DIAMOND, 20);
+        click(&mut s, &c, 9, 0, PICK);
+        KILL.store(true, SeqCst);
+        click(&mut s, &c, 20, 0, PICK);
+        KILL.store(false, SeqCst);
+        let action = ClientCommandKind::PerformRespawn;
+        s.request(&c, PlayRequest::ClientCommand { action });
+        for _ in 0..8 {
+            s.tick();
+        }
+        assert!(!s.player(&c).health.is_dead_or_dying());
+        assert_eq!(s.total(items::DIAMOND), 20);
+    }
+}

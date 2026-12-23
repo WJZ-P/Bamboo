@@ -431,7 +431,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `give_item` | 往里放东西 | `api.give_item(target, item, 16, abi::GIVE_DROP_REST)?` | 返回放不下的个数。`GIVE_ALL_OR_NOTHING` 放不全就一件不放，`GIVE_DROP_REST` 掉在脚边，容器的掉在上方；两个一起用是放不全就全掉。人死着 `REFUSED`。 |
 | `take_items` | 按样品拿走 | `api.take_items(target, sample, 8, abi::TAKE_ALL_OR_NOTHING)?` | 返回拿到的个数。加上 `TAKE_ALL_OR_NOTHING` 不够就一件不拿。 |
 | `count_items` | 数有多少、还放得下多少 | `api.count_items(target, sample)?` | 返回 `(有, 还放得下)`。 |
-| `drop_item` | 掉一件物品 | `api.drop_item(at, item, None, Some(uuid))?` | 依次是位置、物品、速度、只许谁捡，返回掉落物句柄。 |
+| `drop_item` | 掉一件物品 | `api.drop_item(at, item, None, Some(uuid))?` | 依次是位置、物品、速度、只许谁捡，返回掉落物句柄。速度每轴不超过 10，超了 `INVALID`。 |
 | `set_cooldown` | 设置冷却 | `api.set_cooldown(player, "minecraft:ender_pearl", 100)?` | 冷却组和刻数，0 清掉。 |
 | `cooldown` | 读剩余冷却 | `api.cooldown(player, "minecraft:ender_pearl")?` | 返回刻数，没有冷却是 0。 |
 | `give_experience` | 给经验点 | `api.give_experience(player, 50)?` | 走官方公式，负数是扣。照发 `ExperienceChange`，被拦下 `REFUSED`。 |
@@ -464,6 +464,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 > 组件插件暂时没有这些函数。
 
 `Slot { item, rule }` 说明一格放什么、能不能动：`SLOT_LOCKED`、`SLOT_TAKE`、`SLOT_PLACE` 或 `SLOT_FREE`。点击来 `WindowClick`，关掉来 `WindowClose`，两者都带着打开时的 `user`。每件东西只有一个主人：`SLOT_LOCKED`、`SLOT_TAKE` 格里的归插件，关窗时丢掉；`SLOT_PLACE`、`SLOT_FREE` 格里的归玩家，关窗时宿主还给他，只有 `WindowClose` 回调用 `window_item` 读过、并且正常返回的才归插件。
+
+开着窗口时服务器崩了，玩家放进格子、付款格和光标上的东西按最近一次自动存盘还给他。插件自己放进格子的、开着时用 `window_item` 读过的那种不还：插件那边可能已经记下了，再还就成了两份。边放边记账的窗口照常读就行；只想在关窗时收的，平时别去读。
 
 ```rust
 let mut slots = [Slot::EMPTY; 27];

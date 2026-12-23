@@ -49,6 +49,117 @@ pub(crate) struct Window {
     report_inventory: bool,
     /// 铁砧窗口改名框里的字。 / The text field of an anvil window.
     text: Option<String>,
+    /// 能放的格子里，插件自己可能另有记录的有几件，每种一堆：它放进来的，和它读过的。自动存盘时
+    /// 这些不跟着玩家存，不然服务器崩了以后插件那边有一份，玩家又拿回一份。
+    ///
+    /// How many items in placeable slots the plugin may have on record itself, one stack per kind:
+    /// those it put in and those it has read. An autosave leaves them out, or a crash would give
+    /// the player a second copy of what the plugin still has.
+    known: Vec<ItemStack>,
+}
+
+/// 每种有几件。 / Totals per kind.
+fn totals<'a>(stacks: impl IntoIterator<Item = &'a ItemStack>) -> Vec<ItemStack> {
+    let mut all: Vec<ItemStack> = Vec::new();
+    for stack in stacks {
+        add(&mut all, stack, stack.count);
+    }
+    all
+}
+
+fn add(all: &mut Vec<ItemStack>, kind: &ItemStack, count: i32) {
+    if kind.is_empty() || count <= 0 {
+        return;
+    }
+    match all
+        .iter_mut()
+        .find(|have| have.is_same_item_same_components(kind))
+    {
+        Some(have) => have.count += count,
+        None => all.push(copy_with_count(kind, count)),
+    }
+}
+
+fn count_of(all: &[ItemStack], kind: &ItemStack) -> i32 {
+    all.iter()
+        .find(|have| have.is_same_item_same_components(kind))
+        .map_or(0, |have| have.count)
+}
+
+impl Window {
+    /// 归玩家的格子里的东西。 / What lies in the slots that belong to the player.
+    fn placed(&self) -> impl Iterator<Item = &ItemStack> {
+        self.items
+            .iter()
+            .zip(&self.rules)
+            .filter(|(_, rule)| *rule & abi::SLOT_PLACE != 0)
+            .map(|(stack, _)| stack)
+    }
+
+    /// 插件改过格子：多出来的是它的；少了的先算玩家的被收走，最多只剩现在这么多还是它的。
+    /// After an edit by the plugin: whatever was added is its own. What disappeared counts as the
+    /// player's first, so at most what is left can still be the plugin's.
+    fn note_edit(&mut self, before: &[ItemStack], carried: &ItemStack) {
+        let after = totals(self.placed().chain([carried]));
+        for now in &after {
+            add(&mut self.known, now, now.count - count_of(before, now));
+        }
+        for own in &mut self.known {
+            let now = count_of(&after, own);
+            if now < count_of(before, own) {
+                own.count = own.count.min(now);
+            }
+        }
+        self.known.retain(|own| own.count > 0);
+    }
+
+    /// 插件读了一格，这一种就当它全知道了。 / The plugin read a slot: assume it recorded that kind.
+    fn note_read(&mut self, slot: usize) {
+        if self.rules[slot] & abi::SLOT_PLACE == 0 || self.items[slot].is_empty() {
+            return;
+        }
+        let kind = self.items[slot].clone();
+        let here = count_of(&totals(self.placed()), &kind);
+        let more = here - count_of(&self.known, &kind);
+        add(&mut self.known, &kind, more);
+    }
+}
+
+/// 自动存盘时玩家开着插件的窗口：光标、付款格和他放进格子里的东西跟着他存一份，服务器崩了也不丢。
+/// 官方的菜单不管，和官方一样。
+///
+/// An autosave with a plugin's window open: the cursor, the payments and what the player put into
+/// slots are saved along with him, so a crash loses nothing. Vanilla menus stay as in vanilla.
+pub(crate) fn outside_items(r: &Region, id: PlayerId) -> Vec<ItemStack> {
+    let Some(menu) = r.menus.get(&id) else {
+        return Vec::new();
+    };
+    let (all, known) = match &menu.target {
+        Target::Window(window) => (
+            totals(window.placed().chain([&menu.carried])),
+            &window.known[..],
+        ),
+        Target::Merchant(_) => (
+            totals(
+                menu.merchant
+                    .iter()
+                    .flat_map(|state| &state.payment)
+                    .chain([&menu.carried]),
+            ),
+            &[][..],
+        ),
+        _ => return Vec::new(),
+    };
+    let mut owed = Vec::new();
+    for kind in all {
+        let mut left = kind.count - count_of(known, &kind);
+        while left > 0 {
+            let part = left.min(item_max(&kind));
+            owed.push(copy_with_count(&kind, part));
+            left -= part;
+        }
+    }
+    owed
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +226,7 @@ impl Target {
 }
 
 impl Menu {
-    fn close_because(&mut self, why: u32) {
+    pub(super) fn close_because(&mut self, why: u32) {
         match &mut self.target {
             Target::Window(window) => window.opener.reason = why,
             Target::Merchant(merchant) => merchant.opener.reason = why,
@@ -124,7 +235,7 @@ impl Menu {
     }
 }
 
-fn dead(r: &Region, id: PlayerId) -> bool {
+pub(super) fn dead(r: &Region, id: PlayerId) -> bool {
     r.players
         .get(&id)
         .is_none_or(|p| p.health.is_dead_or_dying())
@@ -220,16 +331,20 @@ pub(crate) fn open(
         .into_iter()
         .map(|cell| (cell.item, cell.rule))
         .unzip();
-    let target = Target::Window(Box::new(Window {
+    let title = window.title;
+    let mut window = Window {
         opener: Opener::new(owner, window.user),
         items,
         rules,
         lock_inventory: window.lock_inventory,
         report_inventory: window.report_inventory,
         text: (menu_type == menu::ANVIL).then(String::new),
-    }));
+        known: Vec::new(),
+    };
+    window.known = totals(window.placed());
+    let target = Target::Window(Box::new(window));
     let menu = Menu::new(0, ContainerKind::Chest, target, size);
-    offer(r, id, menu, menu_type, window.title)
+    offer(r, id, menu, menu_type, title)
 }
 
 pub(crate) fn open_merchant(
@@ -470,11 +585,10 @@ pub(crate) fn item(
         shut.seen |= 1 << slot;
         stack.clone()
     } else {
-        own_window(r, id, owner, container)?
-            .items
-            .get(slot)
-            .ok_or(Status::INVALID)?
-            .clone()
+        let window = own_window(r, id, owner, container)?;
+        let stack = window.items.get(slot).ok_or(Status::INVALID)?.clone();
+        window.note_read(slot);
+        stack
     };
     (!stack.is_empty())
         .then_some(stack)
@@ -508,7 +622,10 @@ pub(crate) fn edit(
     container: i32,
     edits: Vec<(i32, WindowCell)>,
 ) -> Result<(), Status> {
-    let window = own_window(r, id, owner, container)?;
+    let menu = own(r, id, owner, container)?;
+    let Target::Window(window) = &mut menu.target else {
+        return Err(Status::NOT_FOUND);
+    };
     let mut weights: Vec<_> = window.items.iter().map(weight).collect();
     for (slot, cell) in &edits {
         *weights.get_mut(*slot as usize).ok_or(Status::INVALID)? = weight(&cell.item);
@@ -517,6 +634,12 @@ pub(crate) fn edit(
         return Err(Status::INVALID);
     }
     let mut changed = Vec::new();
+    // 只改看的和拿的那几格不用记，动画菜单都是这样。
+    // Edits of display and take-only slots, such as animations, need no bookkeeping.
+    let before = edits
+        .iter()
+        .any(|(slot, cell)| (window.rules[*slot as usize] | cell.rule) & abi::SLOT_PLACE != 0)
+        .then(|| totals(window.placed().chain([&menu.carried])));
     for (slot, cell) in edits {
         let slot = slot as usize;
         window.rules[slot] = cell.rule;
@@ -524,6 +647,9 @@ pub(crate) fn edit(
             window.items[slot] = cell.item;
             changed.push(slot);
         }
+    }
+    if let Some(before) = before {
+        window.note_edit(&before, &menu.carried);
     }
     // 还没换上去的窗口等换的时候一起发。 / A waiting window is sent when it is shown.
     let Some(menu) = r
@@ -955,11 +1081,23 @@ pub(super) fn traded(
     crate::merchant::send_offers(r, id, menu);
 }
 
+#[cfg(test)]
+impl Menu {
+    pub(crate) fn slot_count(&self) -> usize {
+        self.station.as_ref().map_or(self.slots_len(), |station| {
+            (0..).take_while(|&at| station.has_slot(at)).count()
+        })
+    }
+}
+
 /// 这份菜单（连同排在后面的）里真有主的东西，数总数用。成品预览不算。
 /// Everything really held by a menu and any waiting one, for totals; result previews do not count.
 #[cfg(test)]
 pub(crate) fn held(menu: &Menu) -> Vec<ItemStack> {
-    let mut all = vec![menu.carried.clone()];
+    let mut all = vec![menu.carried().clone()];
+    if let Some(station) = &menu.station {
+        all.extend(station.clone().grids_to_return());
+    }
     if let Target::Window(window) = &menu.target {
         all.extend(window.items.iter().cloned());
     }
