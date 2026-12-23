@@ -400,22 +400,38 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 实体与伤害（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
 
-`DataTarget` 用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)` 得到。目标不在当前岛是 `NOT_OWNED`，已经没了是 `NOT_FOUND`。
+`DataTarget` 用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)` 得到。目标不在当前岛、或者已经没了，都是 `NOT_OWNED`。在命令、任务和借着整座岛的事件里能用；只借到一个玩家或一个实体的事件（伤害、死亡这些）里是 `UNAVAILABLE`，用 `run_on_player` 或 `run_on_entity` 晚一刻再做。
+
+```rust
+// 骑着马、牵着羊一起回家；有一个去不了就谁都不动。
+let me = abi::DataTarget::player(player);
+let all = abi::TELEPORT_VEHICLE | abi::TELEPORT_LEASHED | abi::TELEPORT_SAFE;
+api.teleport(me, home, 0.0, 0.0, all, GO_HOME)?;
+
+// 雷法术：从施法者那边打过来，不看无敌帧。
+let spec = abi::DamageSpec {
+    damage_type: api.registry_id(abi::REGISTRY_DAMAGE_TYPE, "minecraft:magic")?,
+    attacker: player,
+    flags: abi::DAMAGE_IGNORE_COOLDOWN,
+    ..Default::default()
+};
+let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
+```
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `spawn_entity_data` | 按 NBT 生成实体 | `api.spawn_entity_data(kind, at, 0.0, 0.0, &data)?` | 和 `/summon` 同一条路，乘客也行，返回句柄。照发 `EntitySpawn`，被拦下 `REFUSED`。 |
+| `spawn_entity_data` | 按 NBT 生成实体 | `api.spawn_entity_data(kind, at, 0.0, 0.0, &data)?` | 和 `/summon` 同一条路，乘客也行，返回句柄。朝向以参数为准。照发 `EntitySpawn`，被拦下、不能召唤的种类、UUID 已经有主都是 `REFUSED`；数据里有 NaN 或无穷大 `INVALID`。 |
 | `entity_data` | 读实体的完整 NBT | `api.entity_data(entity)?` | 返回 `Tag`，最大 100 MiB。玩家是 `INVALID`。 |
-| `merge_entity_data` | 合并实体 NBT | `api.merge_entity_data(entity, &data)?` | 和 `/data merge` 同一条路。不许改 UUID、位置和乘客，改了是 `INVALID`。 |
-| `set_entity_rotation` | 设置朝向 | `api.set_entity_rotation(entity, Some(90.0), None, None)?` | 依次是偏航、俯仰、头部，`None` 不改。玩家用 `teleport`。 |
-| `damage` | 造成伤害 | `api.damage(target, 4.0, spec)?` | `DamageSpec` 填伤害类型、攻击者和 `DAMAGE_*`，返回扣掉的血。和 `/damage` 同一条路，照发受伤事件，被拦下、无敌或同一插件嵌套超过 4 层 `REFUSED`。 |
-| `push` | 在现有速度上加 | `api.push(target, velocity)?` | `set_entity_velocity` 是设成多少，这个是加多少。 |
-| `raycast_block` | 找线段上第一个方块 | `api.raycast_block(from, to, abi::RAY_OUTLINE)?` | 返回 `Option<BlockHit>`：位置、面、命中点、状态和距离。加上 `RAY_FLUIDS` 连液体也算。两头要在同一维度。 |
+| `merge_entity_data` | 合并实体 NBT | `api.merge_entity_data(entity, &data)?` | 和 `/data merge` 同一条路。不许改 UUID、位置和乘客，改了是 `INVALID`，整份不生效；NaN 和无穷大也是。 |
+| `set_entity_rotation` | 设置朝向 | `api.set_entity_rotation(entity, Some(90.0), None, None)?` | 依次是偏航、俯仰、头部，`None` 不改。玩家是 `INVALID`，用 `teleport`。 |
+| `damage` | 造成伤害 | `api.damage(target, 4.0, spec)?` | `DamageSpec` 填伤害类型、攻击者和 `DAMAGE_*`，攻击者要在同一座岛上。返回扣掉的血，只打掉吸收时是 0。和 `/damage` 同一条路，照发 19、29、145、206、205 和死亡事件；被拦下、还在无敌帧里或同一插件嵌套超过 4 层 `REFUSED`。`DAMAGE_FROM` 用 `x`、`y`、`z` 定方向，`DAMAGE_NO_KNOCKBACK` 不击退，`DAMAGE_IGNORE_COOLDOWN` 不看无敌帧。 |
+| `push` | 在现有速度上加 | `api.push(target, velocity)?` | `set_entity_velocity` 是设成多少，这个是加多少，每轴不超过 ±10。推玩家照发 `PlayerVelocity`，被拦下 `REFUSED`。 |
+| `raycast_block` | 找线段上第一个方块 | `api.raycast_block(from, to, abi::RAY_OUTLINE)?` | 返回 `Option<BlockHit>`：位置、面、命中点、状态和距离。加上 `RAY_FLUIDS` 连液体也算。两头要在同一维度，超过 64 格 `REFUSED`，线上有一格不在本岛就是 `NOT_OWNED`。 |
 | `is_free` | 问这个身位站不站得下 | `api.is_free(target, at)?` | 返回布尔值，不看脚下有没有地。 |
-| `teleport` | 传送玩家或实体 | `api.teleport(target, to, 0.0, 0.0, abi::TELEPORT_SAFE, 1)?` | 跨岛跨维度都行，落地后在 `on_task` 收到 `1`，没办成进 `on_retired`。`TELEPORT_VEHICLE` 连坐骑，`TELEPORT_LEASHED` 连牵着的，搬不全就整件取消。 |
-| `mount` | 骑上去或下来 | `api.mount(target, Some(entity))?` | `None` 是下来。被 `EntityRide` 拦下 `REFUSED`。 |
+| `teleport` | 传送玩家或实体 | `api.teleport(target, to, 0.0, 0.0, abi::TELEPORT_SAFE, 1)?` | 跨岛跨维度都行，落地后在 `on_task` 收到 `1`，没办成进 `on_retired`，两者恰好来一个。不带 `TELEPORT_VEHICLE` 时先从坐骑上下来，带上就整棵骑乘树一起；`TELEPORT_LEASHED` 连 10 格内他牵着的。`TELEPORT_SAFE` 在目标周围 8 格里找最近能站的地方，规则同 `/spreadplayers`。照给每个玩家发 `PlayerTeleport`（`cause` 是 `TELEPORT_BY_PLUGIN`），有一个被拦下、找不到地方、死了或者 10 秒还没等到区块，就整件取消，谁都不动。同一个目标再传一次，前一件算没办成。 |
+| `mount` | 骑上去或下来 | `api.mount(target, Some(entity))?` | `None` 是下来。被 `EntityRide` 拦下、已经骑着别的、本来就没骑，都是 `REFUSED`。 |
 | `vehicle_of` | 问骑着什么 | `api.vehicle_of(target)?` | 返回句柄，没骑 `NOT_FOUND`。 |
 | `passengers_of` | 列出乘客 | `api.passengers_of(entity)?` | 返回 `DataTarget` 列表，玩家和实体都在里面。 |
 | `leashed_by` | 列出牵着的生物 | `api.leashed_by(target)?` | 返回实体句柄列表。 |
@@ -440,20 +456,20 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 事件里的物品、聊天和死亡（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `event_weapon`、`set_event_vector`、`set_death_outcome` 能用了，其余的还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 只在对应的事件回调里能用，别的事件里是 `UNAVAILABLE`，不在回调里是 `NO_CONTEXT`。普通监听器能改，`on_monitor` 只能读。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `event_weapon` | 复制攻击用的物品 | `api.event_weapon()?` | `PlayerHurt`、`EntityHurt`、`EntityDeath`、`ProjectileHit`、`EntityDamaged`。弹射物给发射时那件，空手 `NOT_FOUND`。 |
+| `event_weapon` | 复制攻击用的物品 | `api.event_weapon()?` | `PlayerHurt`、`EntityHurt`、`EntityDeath`、`ProjectileHit`、`EntityDamaged`。弹射物给发射时那件，三叉戟给它自己；空手、环境伤害 `NOT_FOUND`。攻击者下线或不在本岛时也是。 |
 | `event_item_copy` | 复制事件里的一件物品 | `api.event_item_copy(0)?` | 下标和 `event_items` 一样，带完整组件。越界 `NOT_FOUND`。 |
 | `set_event_item_copies` | 换掉事件的物品 | `api.set_event_item_copies(&items)?` | 可以比原来多，最多 64 件，空列表清空。 |
 | `event_grid` | 复制合成材料格 | `api.event_grid(0)?` | `PrepareResult`、`CraftResult`。空格 `NOT_FOUND`。 |
 | `set_event_result` | 换掉成品 | `api.set_event_result(None)?` | `PrepareResult`、`CraftResult`。`None` 是没有成品。 |
 | `set_event_sign_lines` | 换掉告示牌的四行 | `api.set_event_sign_lines(["\"a\"", "\"\"", "\"\"", "\"\""])?` | `SignEdit`，四行都是 JSON。 |
-| `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。 |
-| `set_death_outcome` | 决定死亡以后怎么办 | `api.set_death_outcome(abi::DEATH_KEEP_ITEMS)?` | `PlayerDeath`。保留物品、保留经验、物品直接消失、立刻重生可以相加，前者和第三者不能一起用。 |
+| `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。前者换掉的是击退那一份，原来的惯性照留；后者换掉的是整个速度。 |
+| `set_death_outcome` | 决定死亡以后怎么办 | `api.set_death_outcome(abi::DEATH_KEEP_ITEMS)?` | `PlayerDeath`。保留物品、保留经验、物品直接消失、立刻重生可以相加，前者和第三者不能一起用。只管这一次死亡，玩家没重生就下线也记得。 |
 | `chat_recipients` | 这句话只发给这些人 | `api.chat_recipients(&players)?` | `PlayerChat`。发送者总收得到，签名照走。 |
 | `chat_content` | 只换显示的正文 | `api.chat_content(r#"{"text":"hi"}"#)?` | `PlayerChat`。签名照走，客户端会标成改过。 |
 | `set_event_text` | 把广播换成别的话 | `api.set_event_text(r#"{"text":"Welcome"}"#)?` | `Announcement`。 |

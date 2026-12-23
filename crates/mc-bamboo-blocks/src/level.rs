@@ -2481,6 +2481,11 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// 玩家主手的物品，空手和不在本岛是 `None`。 / A player's main-hand item; `None` when empty or absent.
+    fn player_weapon(&self, _uid: EntityUid) -> Option<mc_bamboo_protocol::item::ItemStack> {
+        None
+    }
+
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和
     /// [`PlayerView::team`](crate::entity::ctx::PlayerView::team) 用同一套下标。默认谁都不在队伍里。
     ///
@@ -4156,6 +4161,14 @@ pub struct PlayerDeathDrops {
     pub items: Vec<(mc_bamboo_protocol::item::ItemStack, mc_bamboo_core::Vec3)>,
     /// 经验值，0 表示不掉。
     pub experience: i32,
+    /// 有人听掉落时记下死者和致命伤害，生成之前问一次。
+    /// The victim and the killing blow, kept when drops are listened for and asked about first.
+    pub heard: Option<
+        Box<(
+            crate::entity::hooks::Subject,
+            crate::entity::mob::DamageSource,
+        )>,
+    >,
 }
 
 /// [`Level::monster_prevents_rest`] 的缺省实现，单独拿出来让覆盖它的假世界也能调到。

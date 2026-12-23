@@ -444,6 +444,9 @@ mod inventory_tests;
 #[path = "plugin/book_tests.rs"]
 mod book_tests;
 #[cfg(test)]
+#[path = "plugin/combat14_tests.rs"]
+mod combat14_tests;
+#[cfg(test)]
 #[path = "plugin/connection_tests.rs"]
 mod connection_tests;
 #[cfg(test)]

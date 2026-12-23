@@ -1504,7 +1504,9 @@ fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bo
         return false;
     }
     super::throwable_hit::redirect(me, world, hit.uid);
+    let lent = super::hooks::lend_weapon(world, me.id, || super::weapon_of(me));
     let goes_on = on_hit_entity(me, world, hit);
+    drop(lent);
     let owner = match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,
         _ => None,

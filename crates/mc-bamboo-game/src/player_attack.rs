@@ -2304,7 +2304,9 @@ fn finish_hit(
             y: SMASH_IMPULSE_Y,
             ..player.motion.delta
         };
-        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+        if let Some(movement) =
+            crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+        {
             player.carried_save.start_impulse(player.position(), true);
             player.motion.delta = movement;
             player.motion.travel_active = true;
@@ -3839,9 +3841,11 @@ fn apply_self_effect(
             };
             let movement = player.motion.delta.add(impulse);
             // 插件的速度事件可以拒绝这次冲量。 / The plugin's velocity event may veto the impulse.
-            if crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            let Some(movement) =
+                crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+            else {
                 return;
-            }
+            };
             player.motion.delta = movement;
             player.carried_save.apply_lunge_grace();
             // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.

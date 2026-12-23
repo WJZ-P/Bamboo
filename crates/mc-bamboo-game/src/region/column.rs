@@ -1157,8 +1157,12 @@ impl Region {
         // `Raider.readAdditionalSaveData`）。
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
+        let with_data = entities.arrives_with_data();
         for raider in self.entities.insert_chunk(entities) {
             crate::raid::rejoin_loaded_raider(self, raider);
+        }
+        if with_data {
+            crate::plugin::entities::note_loaded(self, pos);
         }
         drop(entities_scope);
 

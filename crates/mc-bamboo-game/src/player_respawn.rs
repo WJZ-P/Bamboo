@@ -36,13 +36,14 @@ use crate::{
 /// `restoreFrom` transfers inventory / XP / score only with `keepInventory`
 /// or when the dead player is a spectator. The enchantment seed and ender chest
 /// are always kept.
-fn transfer_inventory_xp_and_score(player: &mut Player, keep: bool) {
-    if keep {
-        return;
+fn transfer_inventory_xp_and_score(player: &mut Player, keep_items: bool, keep_experience: bool) {
+    if !keep_items {
+        player.inventory = crate::inventory::Inventory::default();
     }
-    player.inventory = crate::inventory::Inventory::default();
-    player.experience = crate::experience::Experience::default();
-    player.score = 0;
+    if !keep_experience {
+        player.experience = crate::experience::Experience::default();
+        player.score = 0;
+    }
 }
 
 /// 官方 `ServerPlayer.<init>` + `restoreFrom(old, keepEverything=false)` 的等价物。
@@ -77,6 +78,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
         .get(&id)
         .is_some_and(|p| p.game_mode == GameMode::Spectator);
     let keep = keep_inventory || spectator;
+    let asked = crate::plugin::entities::DeathOutcome::take(&mut region.players, id);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -119,7 +121,11 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.location_effects = Default::default();
     player.location_modifiers.clear();
     player.last_location_pos = None;
-    transfer_inventory_xp_and_score(player, keep);
+    transfer_inventory_xp_and_score(
+        player,
+        keep || asked.keeps_items(),
+        keep || asked.keeps_experience(),
+    );
     for (index, slot) in mc_bamboo_blocks::entity::mob::equipment::SLOTS
         .into_iter()
         .enumerate()

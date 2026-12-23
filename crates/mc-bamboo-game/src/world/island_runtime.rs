@@ -515,24 +515,7 @@ impl World {
                     player = id.0,
                     from, to, "a crossing player was not cleared in time; clearing forcibly"
                 );
-                let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                // 视野先跟到新位置（发中心和 forget），再把配对、菜单清掉。
-                // Move the view first (centre and forgets), then drop pairings and menus.
-                let view_distance = region.view_distance;
-                if let Some(player) = region.players.get_mut(&id) {
-                    crate::chunk_tracking::update_player_view(
-                        player,
-                        &mut region.links,
-                        &mut region.chunk_observers,
-                        &mut region.chunk_cache,
-                        view_distance,
-                    );
-                }
-                crate::entity_sync::on_leave(region, id);
-                crate::entity_tracking::on_leave(region, id);
-                crate::menu::on_leave(region, id);
-                crate::lectern::on_leave(region, id);
-                crate::player_fishing::remove_on_leave(region, id);
+                clear_crossing(&mut self.islands.get_mut(from).expect("在表里").region, id);
             }
             self.move_player(from, to, id, chunk);
             self.master.transit.remove(&id);
@@ -652,7 +635,7 @@ impl World {
         }
     }
 
-    fn handoff_stray_chunks(
+    pub(super) fn handoff_stray_chunks(
         &mut self,
         from: RegionId,
         to: RegionId,
@@ -681,7 +664,13 @@ impl World {
     ///
     /// Move one player (and the tables that follow players) from island
     /// `from` to island `to`: a departure and an arrival.
-    fn move_player(&mut self, from: RegionId, to: RegionId, id: PlayerId, chunk: ChunkPos) {
+    pub(super) fn move_player(
+        &mut self,
+        from: RegionId,
+        to: RegionId,
+        id: PlayerId,
+        chunk: ChunkPos,
+    ) {
         let origin = self.master.host.of(to).island_origin(to, chunk);
         let source = self.islands.get_mut(from).expect("在表里");
         // 只装这名玩家的小岛：随机源用不上（合进目标岛时丢掉）。
@@ -977,6 +966,45 @@ pub(crate) fn split_ready(
         }
     }
     !region.entity_tracking.straddles(players)
+}
+
+/// 人已经站到别的岛上，当场把他在原来的岛上清干净，不等平常那几刻。
+/// Clear a player who already stands on another island off the old one at once, without the
+/// usual few ticks.
+pub(super) fn clear_crossing(region: &mut crate::region::Region, id: PlayerId) {
+    // 视野先跟到新位置（发中心和 forget），再把配对、菜单清掉。
+    // Move the view first (centre and forgets), then drop pairings and menus.
+    let view_distance = region.view_distance;
+    if let Some(player) = region.players.get_mut(&id) {
+        crate::chunk_tracking::update_player_view(
+            player,
+            &mut region.links,
+            &mut region.chunk_observers,
+            &mut region.chunk_cache,
+            view_distance,
+        );
+    }
+    // 他眼前的人和东西留在这座岛上，不收走就一直停在他的画面里。
+    // Whoever and whatever he sees stays on this island; unremoved, they would freeze on his
+    // screen.
+    let seen: Vec<i32> = region
+        .players
+        .values()
+        .filter(|other| other.sync.seen_by().contains(&id))
+        .map(|other| other.id.0)
+        .chain(region.entity_tracking.watched(id))
+        .collect();
+    if !seen.is_empty() {
+        region.links.send(
+            id,
+            &mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &seen },
+        );
+    }
+    crate::entity_sync::on_change_dimension(region, id);
+    crate::entity_tracking::on_leave(region, id);
+    crate::menu::on_leave(region, id);
+    crate::lectern::on_leave(region, id);
+    crate::player_fishing::remove_on_leave(region, id);
 }
 
 /// 跨岛的玩家在原来的岛上已经清干净：视野跟到了新位置（原来的岛没有那里的区块，什么都

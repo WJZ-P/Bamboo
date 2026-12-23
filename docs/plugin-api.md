@@ -713,7 +713,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PrePlayerAttackEntityEvent` | 31 `PlayerAttackEntity` |
 | `PlayerBucketFillEvent`、`PlayerBucketEmptyEvent`、`PlayerBucketEntityEvent` | 6 `BucketFill`、7 `BucketEmpty`（含生物装桶） |
 | `PlayerMoveEvent` | 129 `PlayerMove`，只关心跨格可用 12 `MoveBlock` 或 13 `MoveChunk` |
-| `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，载荷里没有传送原因） |
+| `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，1.4 起 `cause` 说明原因） |
 | `PlayerRespawnEvent`、`PlayerPostRespawnEvent` | 16 `PlayerRespawn`（只通知，落点不能改） |
 | `PlayerGameModeChangeEvent` | 17 `ChangeGameMode` |
 | `PlayerDeathEvent` | 18 `PlayerDeath` |
@@ -862,6 +862,16 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
 
+205 在一次死亡的战利品、装备和经验全算好之后问一次，这时一件都还没掉出来。物品用 `event_items`、`set_event_items`（带组件的用 `event_item_copy`、`set_event_item_copies`），经验最多改到 1,000,000。换掉的物品接着用原来那几件的位置和速度，多出来的掉在脚下。玩家死亡也问，`keepInventory` 开着时列表是空的。盔甲架被打掉也问；船和矿车不是死亡，只有 146。放行以后每件物品照旧再走 146。监听方借到的是方块写入阶段，能用的函数和 75 一样。
+
+206 在护甲、附魔、吸收和击退之后，不死图腾和 211 裁定之后、死亡流程之前通知。`dealt` 是这一下打掉的血，被图腾或 211 救回来的不减回去；血和吸收都没少的那一下不来。取消的伤害没有 206。
+
+207 只发给在那个实体上存过持久数据（键以自己的插件 ID 开头）的插件，在区块并进岛以后的那一刻、能读写整座岛时来。`spawn_entity` 新生成的、从别的岛走过来的不算载入。
+
+211 排在不死图腾后面：有图腾先用图腾。取消后留 1 点血，物品、经验、状态效果和位置都不动，客户端也不会看到死亡画面。虚空里取消的，下一次虚空伤害照样再问。它和 19、18 一样在玩家自己的岛上同步问，不参与实体并行。
+
+`PlayerTeleport.cause` 按 `TELEPORT_BY_*` 说明原因：插件、命令、末影珍珠、紫颂果、传送门、旁观者。重生走 `PlayerRespawn`，所以 `TELEPORT_BY_RESPAWN_POINT` 目前不会出现；从末地出来睡过床的算传送门。`PlayerDeath.attacker` 是造成者的句柄，没有是 0；他可能已经走远或下线，拿去用之前照样会收到 `NOT_OWNED`，要记人用 `attacker_uuid`。
+
 ### 玩家状态事件
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
@@ -902,7 +912,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 `PlayerTeleport` 和 `ChangeDimension` 分别携带出发及目的维度和坐标。在实际处理传送的线程上借主体玩家触发。跨维度先发传送事件，放行后再发换维度事件。两者都可取消，玩家保留原位置。位置校正包和重生定位有各自的流程。
 
-`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，原生插件可[读取来源和调整本次伤害](plugin-api-1.3.md#属性与战斗)，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前只读通知。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
+`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，原生插件可[读取来源和调整本次伤害](plugin-api-1.3.md#属性与战斗)，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前通知，不能取消，原生插件可以用 `set_death_outcome` 决定留不留东西。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
 
 监听器按优先级、插件装载序、插件内登记序执行。普通登记使用 `Registrar::event`。参数 `ignore_cancelled = true` 时跳过已经取消的事件。最后的 `Registrar::monitor` 在 SDK 层只收到只读事件。宿主给每个监听器一份独立的事件记录。只有可取消事件才采纳普通监听器写回的取消位，监听器随后返回错误也算数，panic 不算。另有三组[可编辑数据](#可编辑的事件数据)通过宿主入口提交。嵌套最多八层。
 

@@ -2244,6 +2244,12 @@ impl Island {
                     .chunk_events
                     .extract_if(.., |event| event.delivered && chunks.contains(&event.pos)),
             );
+            let moved = &out.region.entities;
+            target.loaded.extend(
+                source
+                    .loaded
+                    .extract_if(.., |uid| moved.public_at(*uid).is_some()),
+            );
         }
         out.mailbox = self.mailbox.split_off(chunks);
         out.save_plan = self.save_plan.split_off(chunks);

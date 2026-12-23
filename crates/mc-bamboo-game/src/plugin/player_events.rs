@@ -130,13 +130,13 @@ pub(super) fn dispatch_subject<E: Event>(
 ) -> bool {
     dispatch_player(local, now, player, event, amount, None)
 }
-fn dispatch_player<E: Event>(
+pub(super) fn dispatch_player<E: Event>(
     local: &IslandPlugins,
     now: i64,
     player: &Player,
     mut event: E,
     amount: Option<block_events::Amount<'_>>,
-    damage: Option<&mut combat::DamageEdit>,
+    damage: Option<combat::Fight<'_>>,
 ) -> bool {
     let listed = amount.is_some();
     let mut call = Call {
@@ -258,29 +258,10 @@ pub(crate) fn hurt(
             amount: *amount,
         },
         None,
-        Some(&mut damage),
+        Some(combat::Fight::damage(&mut damage, &|| {
+            entities::attacking_item(parts.players, parts.entities, source)
+        })),
     ) || damage.apply(amount)
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn death(
-    local: &mut Option<Box<IslandPlugins>>,
-    now: i64,
-    p: &Player,
-    source: &mc_bamboo_blocks::entity::mob::DamageSource,
-) {
-    subject_event(
-        local,
-        now,
-        p,
-        abi::PlayerDeath {
-            header: header::<abi::PlayerDeath>(),
-            player: handle(p.id),
-            damage_type: source.kind.registry_id().unwrap_or(0),
-            ..Default::default()
-        },
-    );
 }
 
 fn location(dim: DimId, pos: Vec3) -> abi::Location {
@@ -474,14 +455,20 @@ pub(crate) fn experience_change(
 }
 
 #[inline]
-pub(crate) fn refuses_teleport(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+pub(crate) fn refuses_teleport(
+    r: &mut Region,
+    id: PlayerId,
+    to_dim: DimId,
+    to: Vec3,
+    cause: u32,
+) -> bool {
     r.hook_mask & ((1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION)) != 0
-        && teleport_events(r, id, to_dim, to)
+        && teleport_events(r, id, to_dim, to, cause)
 }
 
 #[cold]
 #[inline(never)]
-fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3, cause: u32) -> bool {
     let Some(p) = r.players.get(&id) else {
         return false;
     };
@@ -498,6 +485,7 @@ fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> boo
                 player,
                 from,
                 to,
+                cause,
                 ..Default::default()
             },
         )
@@ -525,6 +513,7 @@ pub(crate) fn refuses_passenger_teleport(
     r: &mut Region,
     root: i32,
     shift: Vec3,
+    cause: u32,
     depth: u8,
 ) -> bool {
     if depth > 64 {
@@ -532,13 +521,13 @@ pub(crate) fn refuses_passenger_teleport(
     }
     crate::riding::passengers(r, root).into_iter().any(|rider| {
         if rider >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
-            return refuses_passenger_teleport(r, rider, shift, depth + 1);
+            return refuses_passenger_teleport(r, rider, shift, cause, depth + 1);
         }
         let id = PlayerId(rider);
         let Some(pos) = r.players.get(&id).map(|player| player.position()) else {
             return false;
         };
-        teleport_events(r, id, r.dim, pos.add(shift))
+        teleport_events(r, id, r.dim, pos.add(shift), cause)
     })
 }
 

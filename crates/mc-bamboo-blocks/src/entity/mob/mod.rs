@@ -3535,6 +3535,11 @@ pub enum PostAttack {
     /// Never (environment damage, commands, Thorns' own retaliation).
     #[default]
     No,
+    /// 不跑，也不击退：插件要的。和「不跑」并在一处，伤害源就不变大（大脑记忆内联它）。
+    ///
+    /// Never, and no knockback either: a plugin asked for it. Kept here so the damage source
+    /// does not grow (brain memories inline it).
+    Still,
     /// `hurtServer` 返回真才跑：绝大多数攻击。
     ///
     /// Only when `hurtServer` returns true: almost every attack.
@@ -3552,7 +3557,7 @@ impl PostAttack {
     /// Whether it runs given the hurt result `hurt`.
     pub const fn runs(self, hurt: bool) -> bool {
         match self {
-            Self::No => false,
+            Self::No | Self::Still => false,
             Self::OnHurt => hurt,
             Self::Always => true,
         }

@@ -39,7 +39,7 @@ mod class;
 mod clone;
 pub(crate) mod command_world;
 pub(crate) mod console;
-mod damage;
+pub(crate) mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
@@ -106,7 +106,7 @@ pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
 pub(crate) mod structure_predicate;
-mod summon;
+pub(crate) mod summon;
 mod swing;
 pub(crate) mod tag;
 mod team;
@@ -114,8 +114,9 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    PlacedTransition, place_player, place_player_at_respawn, send_teleport_entity, snap_player,
-    spectator_teleport, teleport_keeping_rotation, teleport_keeping_rotation_into,
+    PlacedTransition, place_accepted, place_player, place_player_at_respawn, rotation_of,
+    send_teleport_entity, snap_player, spectator_teleport, teleport_keeping_rotation,
+    teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]

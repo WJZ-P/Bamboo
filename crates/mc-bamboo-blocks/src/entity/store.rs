@@ -1591,6 +1591,11 @@ impl ChunkEntities {
         &self.preserved
     }
 
+    /// 刚从存档读出来，而且有实体带着插件数据。 / Just read from a save, with plugin data on some entity.
+    pub fn arrives_with_data(&self) -> bool {
+        self.from_disk && !self.persistent_data.is_empty()
+    }
+
     /// 盒中各实体的持久数据。 / Persistent data traveling with the boxed rows.
     pub fn persistent_data(&self) -> &EntityPersistentData {
         &self.persistent_data

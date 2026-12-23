@@ -619,7 +619,14 @@ impl World {
             // teleport; a landing on another island moves through
             // `relocate_players` as before.
             let region = &mut self.islands.get_mut(from).expect("在表里").region;
-            return if crate::command::snap_player(region, id, position, yaw, pitch) {
+            return if crate::command::snap_player(
+                region,
+                id,
+                position,
+                yaw,
+                pitch,
+                mc_bamboo_plugin::abi::TELEPORT_BY_PORTAL,
+            ) {
                 Landing::Done
             } else {
                 Landing::Refused
@@ -629,7 +636,8 @@ impl World {
             from,
             id,
             dim,
-            crate::dimension_change::DimensionTransition::absolute(position, yaw, pitch),
+            crate::dimension_change::DimensionTransition::absolute(position, yaw, pitch)
+                .caused_by(mc_bamboo_plugin::abi::TELEPORT_BY_PORTAL),
         )
     }
 
