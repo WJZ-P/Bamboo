@@ -64,7 +64,7 @@ impl Api {
         });
         result(unsafe { f(player, crate::context::optional(&tag)) })
     }
-    /// 玩家列表里的次序，小的在前，缺省是 0。 / Order in the tab list, lower first, zero by default.
+    /// 玩家列表里的次序，大的在前，缺省是 0。 / Order in the tab list, higher first, zero by default.
     pub fn set_tab_order(self, player: Handle, order: i32) -> Result<(), Status> {
         let f = self.0.set_tab_order.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, order) })

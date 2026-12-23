@@ -32,7 +32,7 @@ cargo test --locked -p mc-bamboo-plugin-abi --test header
 | `on_enable()` | 世界已打开，主控尚未开始第一刻。可以解析方块名、排任务、发消息。 |
 | `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行，这时没有别的回调在跑。在线的玩家在这之前各发一次 `PlayerQuit`，「进服时读、离服时写」的插件照常存得上；`on_disable` 自己碰不到玩家。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。运行中 panic 过的插件也会收到，用来把攒着的数据写出去；`on_enable` 没成功的不会。 |
 
-**回调返回错误只算这一次没做成。** 事件、命令、任务里可以放心用 `?`：宿主丢掉这次回调还没提交的修改（改过的数值和列表），出错之前已经设好的取消照算，记一条日志（同一种回调隔一阵才记下一条，中间压下的条数写在后面），累计次数放进插件快照，插件照常收下一次回调，周期任务照常排下一次。已经写进世界的改动和发出去的消息不撤回。命令返回错误时，执行的人看到的和官方命令内部出错一样（`command.failed`）。权限提供者返回错误，那一次查询按「不允许」算。
+**回调返回错误只算这一次没做成。** 事件、命令、任务里可以放心用 `?`：宿主丢掉这次回调还没提交的修改（改过的数值和列表），出错之前已经设好的取消照算，记一条日志（同一种回调隔一阵才记下一条，中间压下的条数写在后面），累计次数放进插件快照，插件照常收下一次回调，周期任务照常排下一次。已经写进世界的改动和发出去的消息不撤回。命令返回错误时，执行的人看到的和官方命令内部出错一样（`command.failed`）。权限提供者返回错误，那一次查询按节点的缺省等级算。
 
 只有 panic（C 插件返回 `PANICKED`）和 `on_enable` 返回错误才停用插件，停用后要重启服务端，或者在桌面端停服再开。
 
@@ -851,16 +851,16 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 | 206 | `EntityDamaged` | 玩家或生物扣完血之后 | 只读。给出扣掉多少、吸收多少、有没有打死 |
 | 207 | `EntityLoaded` | 带着本插件持久键的实体随区块载入 | 只读，给重启后找回自己的实体用 |
 | 208 | `CustomClick` | 玩家点了对话框或聊天里的自定义点击 | 只读，只发给命名空间等于插件 ID 的插件 |
-| 209 | `WindowClick` | 点了插件开的窗口，应用之前 | 可取消。`region` 说明点在窗口、自己背包还是窗外 |
-| 210 | `WindowClose` | 插件开的窗口关掉了 | 只读，回调里还能用 `window_item` |
+| 209 | `WindowClick` | 点了插件开的窗口，应用之前 | 可取消，只发给开窗的插件。`region` 说明点在窗口、自己背包还是窗外 |
+| 210 | `WindowClose` | 插件开的窗口关掉了 | 只读，只发给开窗的插件，回调里还能用 `window_item` |
 | 211 | `PlayerDying` | 血量归零、进入死亡流程之前，虚空和 `/kill` 也问 | 可取消，取消后停在 1 点血 |
 | 212 | `Announcement` | 进服、离服、死亡、进度广播之前 | 可取消，用 `set_event_text` 换文字 |
 | 213 | `LoginVerdict` | 原版的封禁、白名单、满员检查做完之后 | 取消位先按原版结论置好，清掉就放行，置上就拒绝，用 `deny_login_json` 写原因 |
 | 214 | `ContainerChange` | 点击以后容器里真变了一格 | 只读，完整物品用 `event_item_copy(0)` 和 `(1)` |
-| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因 |
-| 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
+| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因，没说的插件收不到 |
+| 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 只发给圈这片区域的插件。区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
 
-1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
+1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
 
 ### 玩家状态事件
 
@@ -1181,7 +1181,7 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 
 `Registrar::permission_node` 登记节点及缺省最低 OP 等级（0–4），例如 `guard.bypass`。`Api::has_permission` 查询在线玩家。没有提供者时，已登记节点比较玩家等级，未知节点返回 false。跨岛查询读取在线名单快照。
 
-`Registrar::permission_provider` 登记唯一提供者。后到的登记返回 `REFUSED` 并记录告警。提供者接收玩家姓名、UUID、句柄与 OP 等级，回答每次玩家节点查询，包括未登记的节点。回调可以并发执行，宿主提供本次查询的资料。提供者返回错误时，那一次查询按不允许算；提供者 panic 停用后，它接管的查询一律不允许。
+`Registrar::permission_provider` 登记唯一提供者。后到的登记返回 `REFUSED` 并记录告警。提供者接收玩家姓名、UUID、句柄与 OP 等级，回答每次玩家节点查询，包括未登记的节点。回调可以并发执行，宿主提供本次查询的资料。提供者答 `PERMISSION_DEFAULT`（SDK 里是 `on_permission_query` 返回 `None`）表示没有意见，按节点登记的缺省等级算，没登记过的节点不允许。提供者返回错误，或 panic 停用以后，也按缺省等级算，所以要拒绝就明确答 0。
 
 参数树用 `Registrar::command_tree_with_permissions` 随节点提供同样长度的权限名单。`None` 沿用该节点的 OP 等级。指定节点名时填写等级 0。宿主用同一权限策略过滤客户端命令树和补全，并在执行时检查从根到执行节点的权限。控制台及其它无在线玩家的来源按已登记的最低等级检查。
 

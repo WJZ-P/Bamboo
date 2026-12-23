@@ -230,8 +230,9 @@ impl DataTarget {
             ..Self::default()
         }
     }
-    /// 只知道 UUID 的玩家或实体，给 `hide_from`、`show_to` 用。
-    /// A player or entity known by UUID only, for `hide_from` and `show_to`.
+    /// 只知道 UUID 的玩家或实体，给 `hide_from`、`show_to` 用。1.4 还在接，现在哪个函数都不认。
+    /// A player or entity known by UUID only, for `hide_from` and `show_to`. Not wired up yet in
+    /// 1.4: no function accepts it for now.
     pub fn uuid(uuid: Uuid) -> Self {
         Self {
             kind: DATA_UUID,

@@ -42,7 +42,8 @@ defaults! {
         fn set_sees_hidden(plugin: usize, viewer: Handle, sees: bool) -> ();
         /// `None` 撤掉自己这一层。 / `None` removes this plugin's layer.
         fn set_name_tag(plugin: usize, player: Handle, tag: Option<NameTagLayer>) -> ();
-        /// 列表里的次序。 / Order in the tab list.
+        /// 列表里的次序，大的在前，原样写进 `UPDATE_LIST_ORDER`。
+        /// Order in the tab list, higher first; sent as is in `UPDATE_LIST_ORDER`.
         fn set_tab_order(plugin: usize, player: Handle, order: i32) -> ();
         /// 发送者总收得到。由 [`Self::finish_server_edits`] 采纳。
         /// The sender always receives it. Settled by [`Self::finish_server_edits`].

@@ -72,9 +72,11 @@ pub enum ScoreboardEdit<'a> {
     FriendlyFire(&'a str, bool),
     /// 设置名牌可见性。 / Set name tag visibility.
     Visibility(&'a str, u8),
-    /// 设置碰撞规则，`NAME_TAG_*`。 / Set the collision rule, `NAME_TAG_*`.
+    /// 设置碰撞规则，`NAME_TAG_*`。1.4 还在接，现在是 `INVALID`。
+    /// Set the collision rule, `NAME_TAG_*`. Not wired up yet in 1.4: answers `INVALID`.
     Collision(&'a str, u8),
-    /// 设置能否看见隐身的队友。 / Set whether invisible teammates are visible.
+    /// 设置能否看见隐身的队友。1.4 还在接，现在是 `INVALID`。
+    /// Set whether invisible teammates are visible. Not wired up yet in 1.4: answers `INVALID`.
     SeeInvisible(&'a str, bool),
 }
 

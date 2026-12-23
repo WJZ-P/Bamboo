@@ -74,11 +74,12 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     fn on_permission(&self, _: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
         Ok(false)
     }
-    /// 同 [`Self::on_permission`]，能答 `None` 表示没有意见，按登记的缺省等级算。写了它就不用再写
-    /// 上面那个。
+    /// 同 [`Self::on_permission`]，能答 `None` 表示没有意见，按登记的缺省等级算，没登记过的节点就是
+    /// 不允许。写了它就不用再写上面那个。返回错误也按缺省等级算，要拒绝就答 `Some(false)`。
     ///
-    /// As [`Self::on_permission`], but `None` abstains and leaves it to the registered default level.
-    /// Implement this one instead of the above, not both.
+    /// As [`Self::on_permission`], but `None` abstains and leaves it to the registered default level,
+    /// which denies nodes nobody registered. Implement this one instead of the above, not both. An
+    /// error also falls back to the default level, so answer `Some(false)` to deny.
     fn on_permission_query(
         &self,
         player: PermissionPlayer<'_>,
