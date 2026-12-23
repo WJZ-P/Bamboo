@@ -856,7 +856,18 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) -> usize {
         let Some((dx, dz)) = entity::mob::living::push_amount(target.position(), end) else {
             continue;
         };
+        // `LivingEntity.isPushable`：抓着梯子的人推不动，也不会因为别人被推开而挪动自己。
+        // `LivingEntity.isPushable`: a player on a ladder cannot be pushed, not even by the
+        // player they push away.
+        let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+        if crate::player_glide::on_climbable_for_push(target, &blocks) {
+            continue;
+        }
+        let climbing = crate::player_glide::on_climbable_for_push(player, &blocks);
         for (who, sign) in [(id, 1.0), (other, -1.0)] {
+            if who == id && climbing {
+                continue;
+            }
             if let Some(player) = region.players.get_mut(&who) {
                 let (v, grounded) = melee_motion(&region.chunks, player);
                 player.on_ground = grounded;

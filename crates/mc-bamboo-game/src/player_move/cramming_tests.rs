@@ -116,3 +116,39 @@ fn the_push_cap_does_not_hide_the_crowd() {
     region.max_entity_collisions = 8;
     assert!(!hurt(&mut region));
 }
+
+/// 官方 `LivingEntity.isPushable`：抓着梯子的人不会被别人挤走，自己推别人时也不动。
+///
+/// Vanilla `LivingEntity.isPushable`: nobody shoves a player off a ladder, and pushing others
+/// does not move them either.
+#[test]
+fn players_on_ladders_are_not_pushed() {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    // 1 号推 2 号。返回两人的水平速度变没变。
+    // Player 1 pushes player 2. Returns whether each one's horizontal motion changed.
+    let push = |ladders: &[i32]| {
+        let (mut region, _) = pit(2, 0);
+        // 两人相距 0.4 格，脚在相邻的两格里。
+        // The two are 0.4 blocks apart with their feet in neighbouring blocks.
+        let spots = [
+            SPOT.add(Vec3::new(-0.2, 0.0, 0.5)),
+            SPOT.add(Vec3::new(0.2, 0.0, 0.5)),
+        ];
+        for (id, spot) in (1..).zip(spots) {
+            super::place_player(&mut region, PlayerId(id), spot);
+            if ladders.contains(&id) {
+                region
+                    .chunks
+                    .set_block(BlockPos::containing(spot), blocks::LADDER);
+            }
+        }
+        super::push_entities(&mut region, PlayerId(1), spots[0], true);
+        [1, 2].map(|id| region.players[&PlayerId(id)].motion.delta.x != 0.0)
+    };
+    assert_eq!(push(&[]), [true, true]);
+    assert_eq!(push(&[1]), [false, true]);
+    assert_eq!(push(&[2]), [false, false]);
+    assert_eq!(push(&[1, 2]), [false, false]);
+}
