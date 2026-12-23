@@ -240,7 +240,13 @@ impl Panel {
         serde_json::to_writer(&mut frames, &("bamboo://lag", self.backend.metrics.lag()))?;
         frames.push(b'\n');
         let live = self.backend.watchers.catch_up().into_iter();
-        for event in live.chain(self.backend.world.catch_up()) {
+        // 停了以后，最后推过的那份还写着「运行中」，不能再发。
+        // Once stopped, what was pushed last still says "running" and must not go out again.
+        let world = &self.backend.world;
+        let world = world
+            .catch_up()
+            .filter(|_| self.backend.server.is_running());
+        for event in live.chain(world) {
             serde_json::to_writer(&mut frames, &event)?;
             frames.push(b'\n');
         }
@@ -483,6 +489,7 @@ mod tests {
     #[tokio::test]
     async fn slow_tab_catches_up_without_disconnecting_or_replaying_obsolete_state() {
         let panel = test_panel();
+        panel.backend.world.pretend_pushed();
         let mut slow = events(State(panel.clone()))
             .await
             .into_body()

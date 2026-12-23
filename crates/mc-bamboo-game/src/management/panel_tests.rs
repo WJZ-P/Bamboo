@@ -381,6 +381,96 @@ fn a_ban_takes_the_reason_the_time_and_the_address_along() {
     assert_eq!(view.bans[0].ban, view.ip_bans[0].ban);
 }
 
+/// 大号小号在同一个 IP 上，一起连 IP 封：两个号都要封上，不能因为前一个的 IP 封禁先把后一个断开
+/// 就漏掉他。
+///
+/// Two accounts on one IP banned together with it: both end up banned, although the ban on the IP
+/// disconnects the second one too.
+#[test]
+fn everyone_named_is_banned_even_on_one_address() {
+    let mut scene = scene(&[("Alex", 0), ("Steve", 0)]);
+    for id in [scene.id(0), scene.id(1)] {
+        scene.region.peer_ips.insert(id, "192.0.2.1".into());
+    }
+    let ban = PlayerAction::Ban {
+        reason: String::new(),
+        until_ms: None,
+        with_ip: true,
+    };
+    let outcome = act(&mut scene, &[0, 1], ban);
+    assert_eq!((outcome.done.len(), outcome.failed), (2, vec![]));
+    let (view, _) = asked(&mut scene, |reply| rosters(None, reply)).unwrap();
+    assert_eq!((view.bans.len(), view.ip_bans.len()), (2, 1));
+}
+
+/// 极限模式的难度改不动，也不能拿「困难」盖掉文件里存的。
+/// A hardcore world keeps its difficulty and leaves the saved one in the file alone.
+#[test]
+fn a_hardcore_world_does_not_write_its_difficulty_over_the_saved_one() {
+    let mut scene = scene(&[("Alex", 0)]);
+    scene.global.state_mut().hardcore = true;
+    scene.global.set_difficulty(Difficulty::Hard);
+    let messages = written(&mut scene);
+    let values = vec![("difficulty", "easy".into())];
+    let applied = asked(&mut scene, |reply| apply_settings(values, reply));
+    assert_eq!(applied, [("difficulty", "hard".into())]);
+    let after = world(&mut scene, WorldChange::Difficulty(Difficulty::Easy)).after;
+    assert_eq!(after.difficulty, Difficulty::Hard);
+    assert_eq!(messages.try_iter().count(), 0);
+}
+
+#[test]
+fn a_frozen_world_does_not_claim_that_time_runs() {
+    let mut scene = scene(&[("Alex", 4)]);
+    assert!(asked(&mut scene, look).time_running);
+    scene.run("tick freeze");
+    scene.global.tick_rate.tick();
+    assert!(!asked(&mut scene, look).time_running);
+    scene.run("tick unfreeze");
+    scene.global.tick_rate.tick();
+    assert!(asked(&mut scene, look).time_running);
+}
+
+/// 坏掉的存档不能说成还没有世界。 / A damaged save must not pass for no world at all.
+#[test]
+fn a_damaged_save_is_not_taken_for_no_world() {
+    let root = std::env::temp_dir().join(format!("bamboo-panel-save-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    assert_eq!(saved(&root), Ok(None));
+    std::fs::write(root.join("level.dat"), b"broken").unwrap();
+    let damaged = saved(&root);
+    std::fs::remove_file(root.join("level.dat")).unwrap();
+    std::fs::create_dir(root.join("region")).unwrap();
+    let old = saved(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!((damaged, old), (Err(Unreadable), Err(Unreadable)));
+}
+
+/// `/execute in` 换到别的维度去改，照样写明是谁。
+/// Changing another dimension through `/execute in` still says who did it.
+#[test]
+fn a_change_in_another_dimension_is_noted_too() {
+    let mut scene = scene(&[("Alex", 4)]);
+    let messages = written(&mut scene);
+    let id = scene.id(0);
+    let mut end = Region::new(2, 1, false);
+    end.dim = DimId::End;
+    let mut world = CommandWorld::lent([&mut scene.region, &mut end], DimId::Overworld);
+    let line = "execute in minecraft:the_end run worldborder set 500";
+    crate::command::console::on_console_command_in(&mut scene.global, &mut world, line);
+    let mut port = crate::global_port::GlobalPort::Direct(&mut scene.global);
+    let line = "execute in minecraft:the_end run worldborder set 400";
+    crate::command::run_prefixed(&mut port, &mut world, id, line);
+    let by: Vec<_> = messages
+        .try_iter()
+        .filter_map(|message| match message {
+            AdminMessage::Noted(note) => Some(note.by.map(|player| player.name)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(by, [None, Some("Alex".to_owned())]);
+}
+
 #[test]
 fn words_reach_everyone_or_only_those_asked_for() {
     let mut scene = scene(&[("Alex", 0), ("Steve", 0)]);

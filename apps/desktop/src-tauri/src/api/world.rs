@@ -476,6 +476,24 @@ fn measure(cx: Context<'_>, directory: &Path) {
     });
 }
 
+/// 读停着的存档。读不出来时要说清楚：这时开服会在同一个文件夹里另建一个世界。
+/// Read the stopped save. One that cannot be read has to be said: a start would make another world
+/// in the same folder.
+async fn read_save(directory: PathBuf) -> Answer<Option<panel::Saved>> {
+    let name = folder_name(&directory);
+    task::spawn_blocking(move || panel::saved(&directory))
+        .await
+        .map_err(|error| text!("读存档中断：{error}", "Reading the save failed: {error}"))?
+        .map_err(|panel::Unreadable| {
+            text!(
+                "世界「{name}」的存档读不出来：level.dat 坏了，或者是旧版本的存档。先别开服，\
+                 从备份恢复。",
+                "The save of the world \"{name}\" cannot be read: level.dat is damaged, or it is \
+                 from an old version. Do not start the server yet; restore a backup first."
+            )
+        })
+}
+
 fn not_running() -> Text {
     text!(
         "服务器没有在运行，启动之后才能做这件事。",
@@ -536,20 +554,11 @@ async fn fill(cx: Context<'_>, server: &ServerHandle, view: View) -> WorldInfo {
 async fn stopped(cx: Context<'_>) -> Answer<WorldInfo> {
     let settings = settings::current(cx.host)?;
     let directory = host::server_directory(cx.host)?.join(&settings.level_name);
-    let found = {
-        let directory = directory.clone();
-        task::spawn_blocking(move || {
-            let saved = panel::saved(&directory)?;
-            let mut info = WorldInfo::new(Source::Saved, folder_name(&directory), saved.view);
-            info.last_saved_ms = last_saved(&directory);
-            Some(info)
-        })
-        .await
-        .map_err(|error| text!("读存档中断：{error}", "Reading the save failed: {error}"))?
-    };
-    let Some(mut info) = found else {
+    let Some(saved) = read_save(directory.clone()).await? else {
         return Ok(unmade(&settings));
     };
+    let mut info = WorldInfo::new(Source::Saved, folder_name(&directory), saved.view);
+    info.last_saved_ms = last_saved(&directory);
     info.size = cx.backend.world.size(&directory);
     measure(cx, &directory);
     Ok(info)
@@ -878,11 +887,7 @@ pub async fn rules(cx: Context<'_>) -> Answer<Vec<GameRule>> {
         None => {
             let settings = settings::current(cx.host)?;
             let directory = host::server_directory(cx.host)?.join(&settings.level_name);
-            let saved = task::spawn_blocking(move || panel::saved(&directory)).await;
-            let saved = saved.map_err(|error| {
-                text!("读存档中断：{error}", "Reading the save failed: {error}")
-            })?;
-            saved.map(|saved| saved.rules)
+            read_save(directory).await?.map(|saved| saved.rules)
         }
     };
     let shown = |(index, rule): (usize, &'static panel::GameRuleDef)| {
@@ -970,6 +975,15 @@ pub async fn save(cx: Context<'_>) -> Answer<Value> {
             "十分钟还没存完，它还在后台继续存。",
             "Saving has taken over ten minutes and still goes on in the background."
         )),
+    }
+}
+
+#[cfg(test)]
+impl WorldHub {
+    /// 上一次运行推过的。 / Something a run pushed.
+    #[cfg_attr(not(feature = "panel"), allow(dead_code))]
+    pub fn pretend_pushed(&self) {
+        self.seen().pushed = Some(unmade(&ServerSettings::default()));
     }
 }
 

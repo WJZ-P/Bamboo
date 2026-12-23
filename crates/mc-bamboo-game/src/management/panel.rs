@@ -189,7 +189,11 @@ impl View {
             seed: state.seed,
             hardcore: state.hardcore,
             time: clock.total_ticks,
-            time_running: rules.bool(gamerules::ADVANCE_TIME) && !clock.paused && clock.rate > 0.0,
+            // `/tick freeze` 时钟也不走。 / `/tick freeze` holds the clock too.
+            time_running: rules.bool(gamerules::ADVANCE_TIME)
+                && !clock.paused
+                && clock.rate > 0.0
+                && global.tick_rate.snapshot.runs_normally,
             weather,
             weather_left,
             difficulty: state.difficulty,
@@ -227,17 +231,29 @@ pub struct Saved {
     pub rules: Vec<SettingValue>,
 }
 
+/// 有存档，但是读不出来：`level.dat` 和它的备份都坏了，或者是旧版本的布局。
+/// There is a save that cannot be read: `level.dat` and its backup are both damaged, or the layout
+/// is an old one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreadable;
+
 /// 只读地看一眼存档，读法和开服时一样；还没有世界时是空的。
 /// Look at a save without touching it, read as at a start. `None` when there is no world yet.
-pub fn saved(root: &std::path::Path) -> Option<Saved> {
+pub fn saved(root: &std::path::Path) -> Result<Option<Saved>, Unreadable> {
     use crate::save_data::{DimensionStartup, StartupData, apply_level_data};
     use mc_bamboo_storage::world_dir::{
         LevelSource, WorldDir, load_level_data, read_saved_data, read_saved_data_at,
     };
     let dir = WorldDir::new(root);
     let level = load_level_data(&dir);
-    if !matches!(level.source, LevelSource::Primary | LevelSource::Fallback) {
-        return None;
+    match level.source {
+        LevelSource::Primary | LevelSource::Fallback => {}
+        // 读坏的 `level.dat` 也算 `Fresh`，不能说成还没有世界。
+        // A damaged `level.dat` is `Fresh` too, which must not pass for "no world yet".
+        LevelSource::Fresh if !dir.level_dat().exists() && !dir.level_dat_old().exists() => {
+            return Ok(None);
+        }
+        LevelSource::Fresh | LevelSource::Legacy => return Err(Unreadable),
     }
     let mut global = Global::default();
     apply_level_data(global.state_mut(), &level.data);
@@ -261,10 +277,10 @@ pub fn saved(root: &std::path::Path) -> Option<Saved> {
         .unwrap_or_default();
     let packs = level.data.data_packs.unwrap_or_default();
     view.packs = (packs.enabled, packs.disabled);
-    Some(Saved {
+    Ok(Some(Saved {
         rules: rule_values(&global),
         view,
-    })
+    }))
 }
 
 /// 看一眼世界。不等岛，也不叫醒世界线程：赶在下一刻开头答。
@@ -352,7 +368,9 @@ fn apply(
         // not survive a restart. They go the way of settings.
         WorldChange::Difficulty(to) => {
             let before = global.state().difficulty;
-            if before != to && settings::set(global, world, "difficulty", &to.name().into()).is_ok()
+            if before != to
+                && settings::set(global, world, "difficulty", &to.name().into()).is_ok()
+                && global.state().difficulty == to
             {
                 let name = Component::translate(global.state().difficulty.display_name(), []);
                 let done = Component::translate("commands.difficulty.success", [name.into()]);
@@ -514,23 +532,36 @@ pub fn player_action(
     let everywhere = matches!(action, PlayerAction::Teleport(_));
     work(everywhere, move |global, world| {
         let mut outcome = Outcome::default();
+        let mut addresses = Vec::new();
         for uuid in to {
             let found = global.player_with_uuid(uuid);
-            let result = found.map_or(Err(Why::Offline), |id| act(global, world, id, &action));
+            let result = found.map_or(Err(Why::Offline), |id| {
+                act(global, world, id, &action, &mut addresses)
+            });
             match result {
                 Ok(name) => outcome.done.push(NameAndId { uuid, name }),
                 Err(why) => outcome.failed.push((uuid, why)),
             }
         }
+        for address in addresses {
+            lists::add(global, world, address);
+        }
         reply(outcome);
     })
 }
 
+/// `addresses`：要一起封的 IP。封 IP 会断开同一个 IP 上的所有人，所以等点到名的都封完再封，不然
+/// 排在后面的小号先掉线，就算不在线、没封上。
+///
+/// `addresses` collects the IPs to ban along. Banning one disconnects everyone on it, so that waits
+/// until all those named are banned; otherwise an alt further down the list would be gone already
+/// and count as offline instead of being banned.
 fn act(
     global: &mut Global,
     world: &mut CommandWorld<'_>,
     id: PlayerId,
     action: &PlayerAction,
+    addresses: &mut Vec<lists::Addition>,
 ) -> Result<String, Why> {
     let target = crate::command::select::Target::Player(id);
     let region = world.region_of(target);
@@ -578,7 +609,7 @@ fn act(
             feedback::success(region, SOURCE, done, true);
             if let Some(ip) = ip {
                 let entry = roster::ban_entry(region, ip, Some(reason.clone()), *until_ms);
-                lists::add(global, region, lists::Addition::Banned(None, entry));
+                addresses.push(lists::Addition::Banned(None, entry));
             }
         }
         PlayerAction::Mode(mode) => {
@@ -602,11 +633,11 @@ fn act(
     Ok(name)
 }
 
-/// 改几项开着服就能用上的设置，回答用上了哪几项、现在是多少（极限模式的难度改不动）。名字是管理
-/// 协议 `serversettings/` 后面那段。
+/// 改几项开着服就能用上的设置，回答用上了哪几项、现在是多少（极限模式的难度改不动，也就不写回）。
+/// 名字是管理协议 `serversettings/` 后面那段。
 ///
 /// Set several settings that a running server can take up, and answer which ones it did and what
-/// they are now: a hardcore world keeps its difficulty. Names are what follows `serversettings/`
+/// they are now: a hardcore world keeps its difficulty and then writes nothing back. Names are what follows `serversettings/`
 /// in the management protocol.
 pub fn apply_settings(
     values: Vec<(&'static str, SettingValue)>,

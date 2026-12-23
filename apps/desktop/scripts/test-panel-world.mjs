@@ -1,7 +1,7 @@
 // The world, its players and its settings, changed from the web panel while the server runs.
 // Run against a freshly built headless binary; see lib/panel.mjs.
 import assert from "node:assert/strict";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -314,6 +314,29 @@ test("players are acted on by uuid, and nothing said becomes a command", async (
   });
   await Promise.all([alex.leave(), steve.leave(), back.leave()]);
   await rpc("stop_server", {});
+});
+
+test("a hardcore world leaves the saved difficulty for the next one", async (t) => {
+  const { rpc, rejected, dir } = await startPanel(t, ["hardcore=true", "difficulty=normal"]);
+  const settings = await rpc("load_settings");
+  await rpc("start_server", { settings });
+  const begun = Date.now();
+  const next = { ...settings, levelName: "second", difficulty: "easy", motd: "x" };
+  const saved = await rpc("save_settings", { settings: next, expected: settings });
+  assert.ok(Date.now() - begun < 5000);
+  assert.deepEqual([saved.settings, saved.applied, saved.waiting.sort()], [next, ["motd"], ["difficulty", "levelName"]]);
+  assert.match(await rejected("change_world", { change: { kind: "difficulty", to: "easy" } }), /极限模式/);
+  assert.equal((await rpc("world_info")).difficulty, "hard");
+  assert.equal(await property(dir, "difficulty"), "easy");
+  await rpc("stop_server", {});
+  assert.equal(await property(dir, "difficulty"), "easy");
+
+  // A save that cannot be read is not the same as no world.
+  assert.equal((await rpc("world_info")).source, "none");
+  await mkdir(join(dir, "second"));
+  await writeFile(join(dir, "second", "level.dat"), "broken");
+  assert.match(await rejected("world_info"), /读不出来/);
+  assert.match(await rejected("game_rules"), /读不出来/);
 });
 
 test("settings a running server can take up are in use at once", async (t) => {

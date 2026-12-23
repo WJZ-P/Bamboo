@@ -14,7 +14,10 @@ export interface WorldInfo {
   day: number;
   /** 0–23999，6000 是正午。 */
   dayTime: number;
-  /** 规则让时间停着，或者没人在线、服务器歇着时是 false。 / False while a rule or an empty, paused server holds time. */
+  /**
+   * 规则或者 `/tick freeze` 让时间停着，没人在线、服务器歇着时是 false。
+   * False while a rule, `/tick freeze` or an empty, paused server holds time.
+   */
   timeRunning: boolean;
   weather: Weather;
   /** 还有多少刻自己变天；不会自己变时是空的。 */
@@ -34,6 +37,10 @@ export interface WorldInfo {
   size: { bytes: number; atMs: number; diskFree: number } | null;
 }
 
+/**
+ * 停着、存档又读不出来（level.dat 坏了，或者是旧版本的存档）时报错，不说成还没有世界。
+ * Fails when a stopped save cannot be read, instead of calling it no world.
+ */
 export const getWorld = () => invoke<WorldInfo>("world_info");
 /**
  * 开着服时变了就推整份；时间自己往前走，每 10 秒对一次表，岛上的区块和实体数也只在那时更新。

@@ -190,6 +190,12 @@ fn run(
                 let d = parse_difficulty(&text)
                     .filter(|d| difficulty_name(*d) == text)
                     .ok_or_else(|| format!("Unknown element name:{text}"))?;
+                // 极限模式的世界改不动。界面存的难度留在文件里给下一个世界，不拿「困难」盖掉它。
+                // A hardcore world will not change. What the UI saved stays in the file for the
+                // next world instead of being overwritten with "hard".
+                if matches!(v, Given::Typed(_)) && global.state().hardcore {
+                    return Ok(difficulty_name(global.state().difficulty).into());
+                }
                 global.properties.difficulty = Some(d);
                 global.set_difficulty(d);
                 region.links.broadcast(&global.difficulty_frames());

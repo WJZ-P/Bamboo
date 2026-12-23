@@ -271,10 +271,14 @@ impl ServerController {
         snapshot
     }
 
+    pub fn is_running(&self) -> bool {
+        self.status().state == State::Running
+    }
+
     /// 正在运行的服务端；停着、正在启动或停止时是空的，不等。
     /// The running server, or nothing (without waiting) while stopped, starting or stopping.
     pub async fn handle(&self) -> Option<ServerHandle> {
-        if self.status().state != State::Running {
+        if !self.is_running() {
             return None;
         }
         alive(&*self.running.lock().await).map(|server| server.handle.clone())
@@ -521,9 +525,9 @@ impl ServerController {
         if let (Some((server, _)), Some(used)) = (running, used) {
             let changes = used.live_changes(&settings);
             take_up(&server, &changes).await;
-            // 写盘那边可能改过写法，例如极限模式的难度；以文件现在的样子为准。
-            // The writer may have changed a value, such as the difficulty of a hardcore world.
-            // What the files hold now is what counts.
+            // 等的时候可能又有命令改过；以文件现在的样子为准。
+            // A command may have changed something meanwhile. What the files hold now is what
+            // counts.
             settings = settings::current(cx.host).unwrap_or(settings);
             waiting = self.show_waiting(cx, &settings).await;
             let before = result.before.differing(&settings);
@@ -762,15 +766,19 @@ async fn take_up(server: &ServerHandle, changes: &[Live]) {
         let Ok(applied) = server.apply_settings(values.collect()).await else {
             return;
         };
-        // 紧跟着又有命令改了同一项时，看到的已经是命令的值：不一样了就算写过。
+        // 紧跟着又有命令改了同一项时，看到的已经是命令的值：不一样了就算写过。世界没照办的（极限
+        // 模式的难度）不写回，没有什么好等。
         // Right after this a command may change the same one, and its value is what shows: any
-        // difference counts as written.
+        // difference counts as written. What the world did not follow, the difficulty of a hardcore
+        // one, is not written back, so there is nothing to wait for.
         let written = |used: &SettingsInUse| {
             applied.iter().all(|(name, value)| {
                 let change = changes.iter().find(|change| change.name == *name);
                 change.is_none_or(|change| {
                     let now = used.get(change.key);
-                    now == Some(&value.property()) || now != before.get(change.key)
+                    change.value != *value
+                        || now == Some(&value.property())
+                        || now != before.get(change.key)
                 })
             })
         };
