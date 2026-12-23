@@ -57,7 +57,7 @@ pub(crate) struct SleepCounts {
 
 impl SleepCounts {
     fn count(&mut self, player: &crate::player::Player) {
-        if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
+        if player.absent() {
             return;
         }
         self.active += 1;

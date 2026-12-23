@@ -780,7 +780,7 @@ fn cramming_damage(
         };
         if other != id
             && !target.dead
-            && target.game_mode != GameMode::Spectator
+            && !target.absent()
             && !target.riding.is_passenger()
             && bounds.intersects(movement_box(target))
             && region
@@ -796,7 +796,7 @@ fn cramming_damage(
         }
     }
     let crowd = if crowd.capped && on_foot < limit {
-        let team = region.global.scoreboard.team_index_of(&player.name);
+        let team = region.global.scoreboard.push_team_of(&player.name);
         let (mut level, ticks) = region.entity_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         PushCrowd::count(&mut world, id.0, bounds, team)
@@ -821,12 +821,12 @@ fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) -> PushCrowd {
     let Some(player) = region.players.get(&id) else {
         return PushCrowd::default();
     };
-    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+    if player.dead || player.absent() || player.motion.no_physics {
         return PushCrowd::default();
     }
     let bounds = box_at(player, end);
     let vehicle = player.riding.vehicle;
-    let team = region.global.scoreboard.team_index_of(&player.name);
+    let team = region.global.scoreboard.push_team_of(&player.name);
     let pushable = !crate::player_glide::on_climbable_for_push(
         player,
         &PlayerBlocks::new(&region.chunks, &region.block_entities),
@@ -847,7 +847,7 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) -> usize {
     let Some(player) = region.players.get(&id) else {
         return near;
     };
-    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+    if player.dead || player.absent() || player.motion.no_physics {
         return near;
     }
     let bounds = box_at(player, end);
@@ -863,7 +863,7 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) -> usize {
         };
         let player = &region.players[&id];
         if target.dead
-            || target.game_mode == GameMode::Spectator
+            || target.absent()
             || target.motion.no_physics
             || (player.riding.vehicle.is_some() && player.riding.vehicle == target.riding.vehicle)
             || !bounds.intersects(movement_box(target))
@@ -1832,12 +1832,13 @@ fn inside_entity(
         y: player.position().y,
         on_ground: player.on_ground,
         living: true,
-        ignores_triggers: false,
+        ignores_triggers: player.absent(),
         arrow: false,
         falling_block: false,
         boat: false,
         context: mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.shift_key_down,
+            spectator: player.absent(),
             source_player: Some(id.0),
             source_entity: Some(id.0),
             ..Default::default()

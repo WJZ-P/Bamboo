@@ -277,15 +277,67 @@ pub(crate) fn candidates(
 pub(crate) struct Reach {
     /// 能不能写选择器。 / Whether selectors may be used at all.
     pub selectors: bool,
+    pub sight: Sight,
+}
+
+/// 从名单里隐掉的人，敲命令的看不看得见。
+/// Whether the command's source sees players hidden from lists.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Sight {
+    /// 控制台、RCON、让他看得见的玩家；或者根本没人隐身。
+    /// The console, RCON and players allowed to; or nobody is hidden at all.
+    Everyone,
+    /// 只看得见没隐的人和自己。 / Only those not hidden, and himself.
+    Unhidden(Option<PlayerId>),
+}
+
+impl Sight {
+    pub(crate) fn of(world: &impl Dims, id: PlayerId) -> Self {
+        if world.here().global.hiding.is_none() {
+            return Self::Everyone;
+        }
+        let typist = world.holder(Target::Player(id)).players.get(&id);
+        let trusted = match typist {
+            Some(player) => player.sees_hidden(),
+            None => super::console::is_console(id) && !crate::datapack::exec::in_function(),
+        };
+        if trusted {
+            Self::Everyone
+        } else {
+            Self::Unhidden(typist.map(|_| id))
+        }
+    }
+
+    pub(crate) fn sees(self, player: &crate::player::Player) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Unhidden(own) => !player.unlisted() || own == Some(player.id),
+        }
+    }
+
+    fn admits(self, region: &Region, id: PlayerId) -> bool {
+        matches!(self, Self::Everyone) || region.players.get(&id).is_none_or(|p| self.sees(p))
+    }
 }
 
 impl Reach {
     /// 没有人在敲命令，结果谁都看得到。 / Nobody typed it and everyone sees the outcome.
-    pub(crate) const PUBLIC: Self = Self { selectors: true };
+    pub(crate) fn public(world: &impl Dims) -> Self {
+        let blind = world.here().global.hiding.is_some();
+        Self {
+            selectors: true,
+            sight: if blind {
+                Sight::Unhidden(None)
+            } else {
+                Sight::Everyone
+            },
+        }
+    }
 
     pub(crate) fn of(world: &impl Dims, id: PlayerId, level: u8) -> Self {
         Self {
             selectors: super::rights::may_select(world, id, level),
+            sight: Sight::of(world, id),
         }
     }
 
@@ -348,6 +400,11 @@ fn find_with_source(
     if selector.uses_selectors && !reach.selectors {
         return Err(fail("argument.entity.selector.not_allowed"));
     }
+    let sight = reach.sight;
+    let seen = |target: &Target| match target {
+        Target::Player(id) => sight.admits(world.holder(*target), *id),
+        Target::World(_) => true,
+    };
     let origin = selector.position(source.position);
     let volume = volume_box(origin, selector);
     // 官方 `findEntities` / `findPlayers`：名字走 `PlayerList.getPlayerByName`，UUID 遍历
@@ -355,10 +412,16 @@ fn find_with_source(
     // Official `findEntities` / `findPlayers`: a name goes through
     // `PlayerList.getPlayerByName` and a UUID walks `getAllLevels()`, both server-wide.
     if let Some(name) = &selector.player_name {
-        return Ok(player_by_name(world, name).into_iter().collect());
+        return Ok(player_by_name(world, name)
+            .filter(seen)
+            .into_iter()
+            .collect());
     }
     if let Some(uuid) = selector.uuid {
-        return Ok(entity_by_uuid(world, uuid).into_iter().collect());
+        return Ok(entity_by_uuid(world, uuid)
+            .filter(seen)
+            .into_iter()
+            .collect());
     }
     if selector.current_entity {
         let Some(entity) = source.entity else {
@@ -427,7 +490,9 @@ fn find_with_source(
             }
             for (player, region) in players {
                 let target = Target::Player(player);
-                if matches::<false>(region, target, selector, origin, volume, board) {
+                if sight.admits(region, player)
+                    && matches::<false>(region, target, selector, origin, volume, board)
+                {
                     found.push(target);
                     if found.len() >= limit {
                         return Ok(found);
@@ -466,7 +531,9 @@ fn find_with_source(
                     continue;
                 }
                 let target = Target::Player(*player);
-                if matches::<false>(region, target, selector, origin, volume, board) {
+                if sight.admits(region, *player)
+                    && matches::<false>(region, target, selector, origin, volume, board)
+                {
                     found.push(target);
                     if found.len() >= limit {
                         continue 'dims;
@@ -1235,7 +1302,7 @@ mod predicate_tests {
                 targets_with(
                     &region,
                     source,
-                    Reach { selectors: true },
+                    Reach::public(&region),
                     parse(text).as_entity().unwrap()
                 )
                 .is_ok_and(|found| found.is_empty())
@@ -1247,7 +1314,7 @@ mod predicate_tests {
         let _ = candidates(&region, source, selector, source.position);
         assert_eq!(region.random.source().seed(), before);
         assert!(
-            targets_with(&region, source, Reach { selectors: true }, selector)
+            targets_with(&region, source, Reach::public(&region), selector)
                 .is_ok_and(|found| found.is_empty())
         );
         assert_ne!(region.random.source().seed(), before);
@@ -1256,7 +1323,7 @@ mod predicate_tests {
             targets_with(
                 &region,
                 source,
-                Reach { selectors: true },
+                Reach::public(&region),
                 parse("@s[predicate=!test:roll]").as_entity().unwrap()
             )
             .is_ok_and(|found| found.is_empty())

@@ -77,7 +77,12 @@ fn send_to_audience(
     }
 }
 
-fn sees(board: &Scoreboard, audience: &DeathAudience, is_victim: bool, name: &str) -> bool {
+pub(crate) fn sees(
+    board: &Scoreboard,
+    audience: &DeathAudience,
+    is_victim: bool,
+    name: &str,
+) -> bool {
     match audience {
         DeathAudience::Everyone => true,
         DeathAudience::Team(team) => !is_victim && board.team_of(name) == Some(team),

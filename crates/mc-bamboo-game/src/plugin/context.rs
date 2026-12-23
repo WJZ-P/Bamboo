@@ -2070,5 +2070,5 @@ fn write_region_block(region: &mut Region, pos: BlockPos, state: u32) {
     let mut world = BlockWorld::new(&mut level, ticks);
     world.set_block(pos, BlockState(state), UPDATE_ALL);
     let effects = world.into_effects();
-    crate::interaction::send_effects(region, None, &effects);
+    crate::plugin::hiding::send_openly(region, &effects);
 }

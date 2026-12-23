@@ -399,7 +399,7 @@ impl HurtParts<'_> {
         };
         mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.is_crouching(),
-            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            spectator: player.absent(),
             source_player: Some(id.0),
             source_entity: Some(id.0),
             ..Default::default()

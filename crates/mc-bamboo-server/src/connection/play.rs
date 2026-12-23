@@ -619,8 +619,20 @@ impl RequestReader<'_> {
                 })
             }
             PlayRequest::CustomClickAction(action) => {
-                super::custom_click_action(action);
-                Ok(())
+                let network = self.shared.network_plugins.get();
+                if !network
+                    .is_some_and(|net| net.hooks.listens(mc_bamboo_plugin::abi::CUSTOM_CLICK))
+                {
+                    super::custom_click_action(action);
+                    return Ok(());
+                }
+                let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                    .ok_or(ConnectionError::TooManyRequests)?;
+                self.send_request(Inbound::Request {
+                    player: self.player,
+                    request: PlayRequest::CustomClickAction(action),
+                    in_flight,
+                })
             }
             PlayRequest::ChunkBatchReceived {
                 desired_chunks_per_tick,

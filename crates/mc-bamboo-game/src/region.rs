@@ -647,6 +647,7 @@ impl Region {
         if player.push_order == 0 {
             player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
+        self.mark_vanish(&mut player);
         player.publish_anger_target(&self.entities);
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
@@ -658,6 +659,7 @@ impl Region {
         // coming back within one tick is invisible to the pairing records).
         player.sync.invalidate_pairing();
         self.players.insert(player.id, Box::new(player));
+        self.refresh_cloak();
         self.sleep.mark_stale();
     }
 

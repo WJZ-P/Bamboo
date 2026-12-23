@@ -63,11 +63,15 @@ pub(crate) use changes::observe;
 pub(crate) mod combat;
 mod entities;
 mod entity_events;
+pub(crate) mod hiding;
 mod persistent;
 mod players;
 mod regions;
 mod server;
-pub(crate) use server::{Desk, Errand, Nodes, ServerChange, during_command, typist};
+pub(crate) use server::{
+    Desk, Draft, Errand, Nodes, Notice, ServerChange, during_command, screens_notices, submit,
+    typist,
+};
 mod stacks;
 pub(crate) use entity_events::{
     EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
@@ -188,6 +192,7 @@ pub(crate) struct Call<'a, 'w> {
     now: i64,
     chat: Option<&'a mut chat_format::Changes>,
     damage: Option<&'a mut combat::DamageEdit>,
+    server: Option<Box<server::Edits>>,
     pub effects: Vec<GlobalEffect>,
 }
 impl Call<'_, '_> {
@@ -197,6 +202,7 @@ impl Call<'_, '_> {
             access: Access::Global(snapshot),
             now,
             chat: None,
+            server: None,
             damage: None,
             effects: Vec::new(),
         }
@@ -289,6 +295,7 @@ pub(crate) fn with_world(
         now: world.global.time.0,
         access: Access::World(world),
         chat: None,
+        server: None,
         damage: None,
         effects: Vec::new(),
     };
@@ -343,6 +350,7 @@ fn scoped_with_chat<R>(
         now: region.global.time.0,
         access: Access::Island(region),
         chat,
+        server: None,
         damage: None,
         effects: Vec::new(),
     };
@@ -531,6 +539,7 @@ impl BlockUseDispatch<'_> {
             access: Access::Placing(world, self.dim, &names),
             now: self.now,
             chat: None,
+            server: None,
             damage: None,
             effects: Vec::new(),
         };

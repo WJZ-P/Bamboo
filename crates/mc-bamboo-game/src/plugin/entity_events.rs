@@ -201,6 +201,7 @@ impl EntityBridge {
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
             chat: None,
+            server: None,
             damage,
             effects: Vec::new(),
         };

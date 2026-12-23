@@ -637,7 +637,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::PluginTabName { player, name } => {
             if let Some(frames) = global.set_tab_name(player, name) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::PluginBoss {
@@ -757,17 +757,17 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::GameMode { player, mode } => {
             if let Some(frames) = global.set_game_mode(player, mode) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::Hat { player, show } => {
             if let Some(frames) = global.set_hat(player, show) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::ChatSession { player, update } => {
             if let Some(frames) = global.initialize_chat(player, &update) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::Criteria { name, changes } => {
@@ -853,7 +853,9 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::LeaveMessage { player } => {
-            if let Some(frames) = global.left_message(player) {
+            if !global.screen_notice(player, mc_bamboo_plugin::abi::ANNOUNCE_QUIT)
+                && let Some(frames) = global.left_message(player)
+            {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player.
@@ -900,7 +902,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // everyone's locator bar.
             global.remove_waypoint(player);
             if let Some(frames) = global.remove_player(player) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
     }

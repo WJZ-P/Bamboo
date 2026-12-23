@@ -551,7 +551,7 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         );
         let player_above = region.players.values().any(|other| {
             other.id != id
-                && other.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+                && !other.absent()
                 && other.riding.vehicle != Some(vehicle)
                 && mc_bamboo_blocks::entity::mob::happy_ghast::is_above(other.position(), min, max)
         });
@@ -1258,16 +1258,11 @@ fn vehicle_event(
 /// mounts, this is emitted after [`mount`] (the block layer's `World::interact_mob` leaves it
 /// out for a `ride` outcome), so `ENTITY_MOUNT` comes first as in vanilla. Nothing is emitted
 /// once the mob is gone from the entity table.
-pub(crate) fn interacted_event(
-    region: &mut Region,
-    id: PlayerId,
-    mob: EntityUid,
-    sneaking: bool,
-    spectator: bool,
-) {
+pub(crate) fn interacted_event(region: &mut Region, id: PlayerId, mob: EntityUid, sneaking: bool) {
     let Some(at) = region.entities.public_at(mob).map(|public| public.position) else {
         return;
     };
+    let spectator = region.players.get(&id).is_some_and(|p| p.absent());
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -2111,7 +2106,7 @@ fn vehicle_colliders(
         for id in region.player_grid.near(x, z, radius) {
             if let Some(player) = region.players.get(&id)
                 && !player.dead
-                && player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+                && !player.absent()
                 && player
                     .riding
                     .vehicle

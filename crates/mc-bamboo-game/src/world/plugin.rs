@@ -152,7 +152,7 @@ impl World {
                 }
                 GlobalEffect::GameMode { player, mode } => {
                     if let Some(frames) = self.master.global.set_game_mode(player, mode) {
-                        self.broadcast_all(&frames);
+                        self.broadcast_list(frames);
                     }
                 }
                 GlobalEffect::PluginMessage { target, content } => {
@@ -531,6 +531,9 @@ pub(super) struct Tickets {
 impl World {
     /// 停用时移除插件拥有的所有 Boss 栏。 / Remove all boss bars owned by disabled plugins.
     pub(super) fn purge_plugin_boss_bars(&mut self, shutdown: bool) {
+        if !shutdown {
+            self.purge_plugin_server();
+        }
         let Some(session) = &self.plugins else { return };
         let frames = self.master.global.boss_bars_mut().purge(|owner| {
             shutdown
@@ -641,6 +644,10 @@ mod tab_tests;
 #[cfg(test)]
 #[path = "plugin/boss_tests.rs"]
 mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/hiding_tests.rs"]
+mod hiding_tests;
 
 #[cfg(test)]
 #[path = "plugin/command_tests.rs"]

@@ -604,7 +604,7 @@ pub(crate) fn die_in(
         );
         let context = mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.is_crouching(),
-            spectator,
+            spectator: player.absent(),
             source_player: Some(id.0),
             source_entity: Some(id.0),
             dying,
@@ -648,7 +648,22 @@ pub(crate) fn die_in(
             message: &death_message,
         },
     );
-    if show_messages {
+    let player = &parts.players[&id];
+    if show_messages && crate::plugin::screens_notices(parts.plugins.as_deref(), player) {
+        let killer = killer.as_ref().map_or(0, |credit| match credit {
+            KillCredit::Player { id, .. } => crate::plugin::handle(*id),
+            KillCredit::Mob { id, .. } => crate::plugin::handle(PlayerId(*id)),
+        });
+        let notice = crate::plugin::Notice {
+            kind: mc_bamboo_plugin::abi::ANNOUNCE_DEATH,
+            player: id,
+            uuid: uuid::Uuid::from_bytes(uuid),
+            name: name.clone(),
+            killer,
+            text: death_message.clone(),
+        };
+        crate::plugin::submit(parts.plugins.as_deref(), notice.into_effect());
+    } else if show_messages {
         let frames = crate::chat::system_frames(&death_message);
         // 死者所在队伍的 `deathMessageVisibility` 决定发给谁。
         //

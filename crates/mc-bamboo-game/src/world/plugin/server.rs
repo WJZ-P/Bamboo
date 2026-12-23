@@ -3,8 +3,12 @@
 use super::*;
 use crate::{
     command::{console, source},
-    plugin::{Errand, ServerChange},
+    plugin::{
+        Errand, Notice, ServerChange,
+        hiding::{Hiding, ListFrames, send_veiled},
+    },
 };
+use mc_bamboo_plugin::abi::{ANNOUNCE_DEATH, ANNOUNCE_JOIN, HIDE_ANNOUNCED};
 use mc_bamboo_world::director::RegionId;
 
 impl World {
@@ -16,7 +20,157 @@ impl World {
                 desk.players.insert(player);
             }
             ServerChange::Run(errand) => desk.errands.push(errand),
+            ServerChange::Announce(notice) => self.announce(notice),
+            ServerChange::Hidden {
+                plugin,
+                player,
+                what,
+            } => self.change_hiding(plugin, player, |hiding, who| {
+                hiding.set_hidden(plugin, who, what)
+            }),
+            ServerChange::SeesHidden {
+                plugin,
+                viewer,
+                sees,
+            } => self.change_hiding(plugin, viewer, |hiding, who| {
+                hiding.set_sees(plugin, who, sees)
+            }),
+            ServerChange::NameTag {
+                plugin,
+                player,
+                tag,
+            } => {
+                let global = &mut self.master.global;
+                let name = global.roster_name(player).map(str::to_owned);
+                if let (false, Some(name)) = (self.plugin_gone(plugin), name) {
+                    let board = self.master.global.scoreboard_mut();
+                    board.set_name_tag(plugin, &name, tag);
+                }
+            }
+            ServerChange::TabOrder {
+                plugin,
+                player,
+                order,
+            } => {
+                if !self.plugin_gone(plugin)
+                    && let Some(frames) =
+                        self.master
+                            .global
+                            .set_tab_order(plugin, player, Some(order))
+                {
+                    self.broadcast_list(frames);
+                }
+            }
         }
+    }
+
+    fn show_name_tags(&mut self) {
+        if self.master.global.scoreboard().name_tags_stale() {
+            let frames = self.master.global.scoreboard_mut().compose_name_tags();
+            self.broadcast_all(&frames);
+        }
+    }
+
+    fn plugin_gone(&self, plugin: usize) -> bool {
+        let session = self.plugins.as_ref();
+        session.is_none_or(|session| session.hooks.plugins()[plugin].disabled())
+    }
+
+    fn change_hiding(
+        &mut self,
+        plugin: usize,
+        who: PlayerId,
+        edit: impl FnOnce(&mut Hiding, uuid::Uuid) -> bool,
+    ) {
+        if self.plugin_gone(plugin) {
+            return;
+        }
+        if let Some(who) = self.master.global.roster_uuid(who) {
+            self.spread_hiding(|hiding| edit(hiding, who));
+        }
+    }
+
+    /// 改了隐身就让每个岛和服务器列表都换上新的。
+    /// Let every island and the server list take a change to who is hidden.
+    fn spread_hiding(&mut self, edit: impl FnOnce(&mut Hiding) -> bool) {
+        let Some(change) = self.master.global.change_hiding(edit) else {
+            return;
+        };
+        if let Some(publish) = &self.unlisted_listener {
+            publish(change.new.unlisted().copied().collect());
+        }
+        self.route_plugin_delivery(Arc::new(move |region| region.take_hiding(&change)));
+    }
+
+    /// 收回停用了的插件的隐身、名牌和列表次序。
+    /// Take back the hiding, name tags and list orders of plugins that stopped.
+    pub(super) fn purge_plugin_server(&mut self) {
+        let global = &mut self.master.global;
+        let tagged = global.scoreboard().has_name_tags();
+        if global.hiding.is_none() && !global.has_tab_orders() && !tagged {
+            return;
+        }
+        let Some(session) = self.plugins.clone() else {
+            return;
+        };
+        let gone = |plugin: usize| session.hooks.plugins()[plugin].disabled();
+        if !(0..session.hooks.plugins().len()).any(gone) {
+            return;
+        }
+        for frames in self.master.global.release_tab_orders(gone) {
+            self.broadcast_list(frames);
+        }
+        if tagged {
+            let board = self.master.global.scoreboard_mut();
+            board.drop_name_tags(|_, plugin| gone(plugin));
+        }
+        self.spread_hiding(|hiding| hiding.release(gone));
+    }
+
+    /// 给全服发一份名单更新。 / Send a player list update to the whole server.
+    pub(in crate::world) fn broadcast_list(&mut self, frames: ListFrames) {
+        let ListFrames { all, veil } = frames;
+        match veil {
+            None => self.broadcast_all(&all),
+            Some(veil) => {
+                self.route_plugin_delivery(Arc::new(move |region| send_veiled(region, &all, &veil)))
+            }
+        }
+    }
+
+    /// 问过插件再发一条广播，隐了「广播」那一位的只告诉看得见他的人。
+    /// Ask plugins, then send the message; one hidden from announcements reaches only those who
+    /// see him.
+    fn announce(&mut self, notice: Notice) {
+        let Some(session) = self.plugins.clone() else {
+            return;
+        };
+        let mut text = None;
+        self.with_global_plugin(|ctx| text = notice.settle(&session, ctx));
+        let Some(text) = text else {
+            return;
+        };
+        let frames = crate::chat::system_frames(&text);
+        self.route_plugin_delivery(Arc::new(move |region| {
+            let board = &region.global.scoreboard;
+            let audience =
+                (notice.kind == ANNOUNCE_DEATH).then(|| board.death_audience(&notice.name));
+            let hiding = region.global.hiding.as_ref();
+            for (&id, player) in &region.players {
+                let him = id == notice.player;
+                let told = hiding
+                    .is_none_or(|hiding| !hiding.hides(&notice.uuid, &player.uuid, HIDE_ANNOUNCED))
+                    && audience.as_ref().is_none_or(|audience| {
+                        crate::scoreboard::hears_death(board, audience, him, &player.name)
+                    })
+                    && !(him && notice.kind == ANNOUNCE_JOIN);
+                if told
+                    && crate::chat::accepts_system_messages(player.client.chat_visibility, false)
+                {
+                    region.links.send_frames(id, &frames);
+                }
+            }
+        }));
     }
 
     /// 每刻开头一次：先重发命令树，再跑排着的命令。
@@ -30,6 +184,7 @@ impl World {
                 refresh_commands(region, (!everyone).then_some(&players))
             }));
         }
+        self.show_name_tags();
         for errand in std::mem::take(&mut self.master.global.plugin_desk.errands) {
             // 和玩家的命令一样等全部岛停好，先来先跑。
             // Like a player's command it waits for every island to park, first come first served.

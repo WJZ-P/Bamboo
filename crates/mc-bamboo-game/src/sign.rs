@@ -80,7 +80,7 @@ pub(crate) fn on_sign_update(
         return;
     }
 
-    let cancelled = if region.hook_mask & (1 << mc_bamboo_plugin::abi::SIGN_EDIT) != 0 {
+    let (cancelled, replaced) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::SIGN_EDIT) != 0 {
         let veto = crate::plugin::sign_edit(region, player, pos, slot, &lines);
         let Some(current) = region.chunks.sign(pos) else {
             return;
@@ -91,7 +91,7 @@ pub(crate) fn on_sign_update(
         content = current;
         veto
     } else {
-        false
+        (false, None)
     };
     if !cancelled {
         let filtering = region
@@ -108,7 +108,10 @@ pub(crate) fn on_sign_update(
         let raw = text.messages.clone();
         *text = text.clone().with_filtered(raw);
         for ((index, new), style) in lines.iter().enumerate().zip(styles) {
-            let line = styled_literal(strip_formatting(new), style);
+            let line = match &replaced {
+                Some(lines) => lines[index].tag().clone(),
+                None => styled_literal(strip_formatting(new), style),
+            };
             text.set_line(index, line.clone(), line);
         }
     }

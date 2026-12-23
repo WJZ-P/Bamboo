@@ -474,7 +474,7 @@ fn queued_commands_run_as_asked_and_answer_with_their_result() {
         let before = h.global().time().0;
         h.request(
             &alice,
-            PlayRequest::unsigned_command(&format!("errand run 4 console {} time set 5", base + 8)),
+            PlayRequest::unsigned_command(format!("errand run 4 console {} time set 5", base + 8)),
         );
         h.tick();
         h.world.plugins.as_ref().unwrap().hooks.disable();

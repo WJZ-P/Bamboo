@@ -1195,9 +1195,11 @@ pub(crate) fn prepare_suggestions(
         .unwrap_or((command, 0));
     let cursor = body.chars().count();
     let list = {
+        let sight = select::Sight::of(region, id);
         let names: Vec<&str> = region
             .players
             .values()
+            .filter(|player| sight.sees(player))
             .map(|player| player.name.as_str())
             .collect();
         // 官方 `TriggerCommand.suggestObjectives` 要读来源玩家的分数。

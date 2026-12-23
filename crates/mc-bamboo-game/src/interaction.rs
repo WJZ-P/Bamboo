@@ -2197,6 +2197,16 @@ fn send_level_event(
     pos: BlockPos,
     event: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
+    if let Some(few) = region.links.few(&region.players, except, None) {
+        let frames = encode_frames(event);
+        for id in few {
+            let player = region.players.get(&id);
+            if Some(id) != except && player.is_some_and(|player| hears_level_event(player, pos)) {
+                region.links.send_frames(id, &frames);
+            }
+        }
+        return;
+    }
     let frames = encode_frames(event);
     // 先从网格挑出附近的候选，再做和官方一样的距离判断。
     // Pick nearby candidates from the grid, then apply the same distance check as vanilla.
@@ -2250,6 +2260,8 @@ pub(crate) fn send_sound_in_range(
     send_nearby(
         region,
         except,
+        except,
+        voice(sound),
         origin,
         sound_range(sound, inline_range),
         &sound.at_range(inline_range),
@@ -2283,19 +2295,36 @@ pub(crate) fn send_entity_sound(
     send_nearby(
         region,
         event.except.map(PlayerId),
+        Some(PlayerId(event.entity)),
+        None,
         event.origin,
         range,
         &entity_sound_packet(event, seed),
     );
 }
 
+/// 人发出的声音。 / A sound a person makes.
+fn voice(sound: &Sound) -> crate::plugin::hiding::Voice {
+    (sound.source == sounds::PLAYERS).then(|| Vec3::new(sound.x, sound.y, sound.z))
+}
+
+/// `by` 是弄出动静的人。 / `by` is who caused it.
 fn send_nearby(
     region: &mut Region,
     except: Option<PlayerId>,
+    by: Option<PlayerId>,
+    voice: crate::plugin::hiding::Voice,
     origin: Vec3,
     range: f64,
     packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
+    if let Some(few) = region.links.few(&region.players, by, voice) {
+        let few = few
+            .iter()
+            .filter_map(|id| region.players.get(id).map(Box::as_ref));
+        send_audible(few, &mut region.links, except, origin, range, packet);
+        return;
+    }
     if range <= CLOSE_SOUND_RADIUS && region.player_grid.crowded(origin.x, origin.z, range) {
         let mut listeners = Vec::new();
         region.player_grid.within(origin, range, |id| {
@@ -2350,8 +2379,10 @@ pub(crate) fn send_ranged_sound(
     sound: &Sound,
     inline_range: Option<f32>,
 ) {
+    let few = links.few(players, except, voice(sound));
+    let kept = |player: &&Player| few.as_ref().is_none_or(|few| few.contains(&player.id));
     send_audible(
-        players.values().map(Box::as_ref),
+        players.values().map(Box::as_ref).filter(kept),
         links,
         except,
         Vec3::new(sound.x, sound.y, sound.z),
@@ -3854,13 +3885,7 @@ pub(crate) fn on_interact_entity_at(
         // `Mob.interact`: a consumed `mobInteract` emits `gameEvent(ENTITY_INTERACT,
         // player)`, for a baby's head shake and for trading alike.
         if result.consumes_action() {
-            crate::riding::interacted_event(
-                region,
-                id,
-                entity_id,
-                using_secondary_action,
-                game_mode == GameMode::Spectator,
-            );
+            crate::riding::interacted_event(region, id, entity_id, using_secondary_action);
             // 村民的 SUCCESS / CONSUME 保留交互前本手的物品，空手就是空堆。
             // Villager SUCCESS / CONSUME keep the stack from the packet's hand before interaction.
             let item = crate::advancement_triggers::item_stack_json(&request.held);
@@ -3950,13 +3975,7 @@ pub(crate) fn on_interact_entity_at(
         // 所以排在 `startRiding` 的 `ENTITY_MOUNT` 后面；上没上成都发。
         // `Mob.interact` emits `gameEvent(ENTITY_INTERACT, player)` once `mobInteract`
         // has returned, hence after `startRiding`'s `ENTITY_MOUNT`, mounted or not.
-        crate::riding::interacted_event(
-            region,
-            id,
-            entity_id,
-            using_secondary_action,
-            game_mode == GameMode::Spectator,
-        );
+        crate::riding::interacted_event(region, id, entity_id, using_secondary_action);
     }
     // 生物事件（爱心、挤奶音效）留在实体表里，同步阶段按官方收件人发出去。
     swing(region, id, hand, outcome.result);

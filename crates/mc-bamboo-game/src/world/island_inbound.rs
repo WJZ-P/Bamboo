@@ -152,7 +152,9 @@ pub(crate) fn run(region: &mut Region) -> usize {
         // A kicked player stays until `Leave`; their requests are ignored meanwhile.
         if region.links.is_open(player) {
             crate::command::admin::note_action(region, player, &request);
+            region.links.act_for(player);
             on_region_request(region, player, request);
+            region.links.act_openly();
             handled += 1;
         }
         drop(in_flight);
@@ -508,9 +510,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::ResourcePack { id, action } => {
             crate::plugin::resource_pack_status(region, player, id, action)
         }
-        PlayRequest::KeepAlive(_)
-        | PlayRequest::PingRequest(_)
-        | PlayRequest::CustomClickAction(_)
-        | PlayRequest::Other(_) => {}
+        PlayRequest::CustomClickAction(action) => {
+            crate::plugin::custom_click(region, player, &action)
+        }
+        PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
     }
 }

@@ -533,6 +533,8 @@ pub struct World {
     plugins: Option<Arc<crate::plugin::Session>>,
     plugin_suggestions: Option<crate::plugin::suggestions::Suggestions>,
     plugin_tickets: plugin::Tickets,
+    /// 名单里隐掉的人变了时告诉服务器列表。 / Tells the server list who is hidden from lists.
+    unlisted_listener: Option<Box<dyn Fn(std::collections::HashSet<uuid::Uuid>) + Send>>,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -1168,6 +1170,7 @@ impl World {
             plugins: None,
             plugin_suggestions: None,
             plugin_tickets: Default::default(),
+            unlisted_listener: None,
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -3835,7 +3838,7 @@ impl World {
             // the island's sync phase; detached sends it after the hand-back, in
             // the same flush as the island's frames; to every island with several.
             if let Some(frames) = self.master.global.tick_latency_broadcast() {
-                self.broadcast_all(&frames);
+                self.broadcast_list(frames);
             }
         }
         // 跨维度的在途表在全部岛交回之后、刷出之前处理（多维度设计稿 3.2 / 3.4：官方玩家换维度
@@ -4478,18 +4481,22 @@ impl World {
         // hybrid drive players on islands that are away get the list entry and
         // the join message later (deferred delivery).
         self.on_master(target, Borrow::Nobody, |global, region| {
-            if let Some(frames) = global.tab_list() {
+            if let Some(frames) = global.tab_list(uuid) {
                 region.links.send_frames(id, &frames);
             }
-            let frames = global.add_player(id, entry);
-            region.links.broadcast(&frames);
+            global.add_player(id, entry).broadcast(region);
+            if let Some(view) = global.permission_view() {
+                view.entered(id, region.dim);
+            }
 
             region.send_own_entity_data(id);
 
-            if let Some(frames) = global.joined_message(id) {
-                if let Some(name) = global.roster_name(id) {
-                    info!("{name} joined the game");
-                }
+            if let Some(name) = global.roster_name(id) {
+                info!("{name} joined the game");
+            }
+            if !global.screen_notice(id, mc_bamboo_plugin::abi::ANNOUNCE_JOIN)
+                && let Some(frames) = global.joined_message(id)
+            {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;
@@ -5388,6 +5395,7 @@ impl World {
             }
             _ => {}
         }
+        self.region_of(island).links.act_for(player);
         if island_inbound::needs_master(self.region_of(island), player, &request) {
             self.on_master_request(island, player, request);
         } else {
@@ -5405,6 +5413,9 @@ impl World {
                     |region| island_inbound::on_region_request(region, player, request),
                 );
             }
+        }
+        if let Some(island) = self.islands.get_mut(island) {
+            island.region.links.act_openly();
         }
     }
 
@@ -6400,6 +6411,7 @@ fn run_island_world(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
+    island.region.refresh_cloak();
     if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
         crate::plugin::world_events::run_chunk_events(&mut island.region);
     }
@@ -6749,7 +6761,7 @@ fn run_island_players(
     if let Some(global) = global
         && let Some(frames) = global.tick_latency_broadcast()
     {
-        region.links.broadcast(&frames);
+        frames.broadcast(region);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);

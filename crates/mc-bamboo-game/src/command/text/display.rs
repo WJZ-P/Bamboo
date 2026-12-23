@@ -127,9 +127,14 @@ impl<D: Dims> Context<'_, D> {
             let found = select::matches_self(self.world.here(), self.row, selector);
             return Some(found.then_some(Selected::Source).into_iter().collect());
         }
-        select::targets_with(self.world, self.source, select::Reach::PUBLIC, selector)
-            .ok()
-            .map(|targets| targets.into_iter().map(Selected::Live).collect())
+        select::targets_with(
+            self.world,
+            self.source,
+            select::Reach::public(self.world),
+            selector,
+        )
+        .ok()
+        .map(|targets| targets.into_iter().map(Selected::Live).collect())
     }
 
     fn holder(&self, target: Selected) -> Option<String> {

@@ -55,6 +55,26 @@ pub(crate) struct Frame {
     pub(crate) body: Vec<u8>,
 }
 
+/// 一段出站字节里的帧。 / The frames in a stretch of outbound bytes.
+pub(crate) fn split_frames(bytes: &[u8]) -> Vec<Frame> {
+    let mut rest = bytes;
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let bounds = find_frame(rest, MAX_FRAME_LEN)
+            .expect("服务端只发合法的帧")
+            .expect("flush 的都是完整的帧");
+        let end = bounds.header_len + bounds.payload_len;
+        let mut reader = Reader::new(&rest[bounds.header_len..end]);
+        let id = reader.varint().unwrap();
+        frames.push(Frame {
+            id,
+            body: reader.rest().to_vec(),
+        });
+        rest = &rest[end..];
+    }
+    frames
+}
+
 /// 假客户端。收到的字节按帧拆开，不解释内容。克隆出来的是同一个连接的另一个把手。
 #[derive(Clone)]
 pub(crate) struct Client {
@@ -69,22 +89,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn take_frames(&self) -> Vec<Frame> {
         let bytes = std::mem::take(&mut self.sink.0.lock().unwrap().bytes);
-        let mut rest = bytes.as_slice();
-        let mut frames = Vec::new();
-        while !rest.is_empty() {
-            let bounds = find_frame(rest, MAX_FRAME_LEN)
-                .expect("服务端只发合法的帧")
-                .expect("flush 的都是完整的帧");
-            let end = bounds.header_len + bounds.payload_len;
-            let mut reader = Reader::new(&rest[bounds.header_len..end]);
-            let id = reader.varint().unwrap();
-            frames.push(Frame {
-                id,
-                body: reader.rest().to_vec(),
-            });
-            rest = &rest[end..];
-        }
-        frames
+        split_frames(&bytes)
     }
 
     #[cfg(test)]

@@ -19,6 +19,15 @@ impl World {
         self.master.lag = Some(Box::new(LagWatch::new(Box::new(send))));
     }
 
+    /// 插件把谁从名单里隐掉了，每次变化交给 `send` 一份全的。
+    /// Hand `send` everyone plugins hide from lists, in full, on every change.
+    pub fn watch_unlisted(
+        &mut self,
+        send: impl Fn(std::collections::HashSet<uuid::Uuid>) + Send + 'static,
+    ) {
+        self.unlisted_listener = Some(Box::new(send));
+    }
+
     /// 主控刚跑完一刻。 / The master has just finished a tick.
     pub(super) fn watch_tick(&mut self, expected: Instant, started: Instant, finished: Instant) {
         let functions = crate::datapack::take_functions_spent();

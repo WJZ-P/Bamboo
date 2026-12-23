@@ -19,6 +19,115 @@ pub(crate) enum ServerChange {
     /// 重发命令树，`None` 是所有人。 / Resend command trees; `None` is everyone.
     Refresh(Option<PlayerId>),
     Run(Errand),
+    /// 广播之前先问过插件、按隐身挑人。 / Ask plugins and pick who may hear it before broadcasting.
+    Announce(Notice),
+    Hidden {
+        plugin: usize,
+        player: PlayerId,
+        what: u32,
+    },
+    SeesHidden {
+        plugin: usize,
+        viewer: PlayerId,
+        sees: bool,
+    },
+    NameTag {
+        plugin: usize,
+        player: PlayerId,
+        tag: Option<mc_bamboo_plugin::NameTagLayer>,
+    },
+    TabOrder {
+        plugin: usize,
+        player: PlayerId,
+        order: i32,
+    },
+}
+
+/// 一条进出、死亡、进度的广播。 / A join, quit, death or advancement message.
+pub(crate) struct Notice {
+    /// `ANNOUNCE_*`。
+    pub kind: u32,
+    pub player: PlayerId,
+    pub uuid: uuid::Uuid,
+    pub name: String,
+    pub killer: Handle,
+    pub text: Component,
+}
+
+impl Notice {
+    pub(crate) fn into_effect(self) -> GlobalEffect {
+        GlobalEffect::PluginServer(Box::new(ServerChange::Announce(self)))
+    }
+
+    /// 问过监听器以后要发的话，`None` 是取消了。 / What to send after the listeners, `None` if cancelled.
+    pub(crate) fn settle(&self, session: &Session, ctx: &mut Call<'_, '_>) -> Option<Component> {
+        let text = mc_bamboo_nbt::json::tag_to_json(self.text.tag()).to_string();
+        let (high, low) = self.uuid.as_u64_pair();
+        let mut event = abi::Announcement {
+            header: header::<abi::Announcement>(),
+            player: handle(self.player),
+            uuid: abi::Uuid { high, low },
+            kind: self.kind,
+            reserved: 0,
+            killer: self.killer,
+            text: abi::Str::borrowed(&text),
+        };
+        let draft = ctx.editing(abi::ANNOUNCEMENT, |ctx| unsafe {
+            session.hooks.dispatch(&mut event, ctx, None);
+        });
+        (event.header.flags & abi::CANCELLED == 0)
+            .then(|| draft.text.unwrap_or_else(|| self.text.clone()))
+    }
+}
+
+/// 这名玩家的公告要不要先交给主控问插件、挑人；都不用时照原来的路直接广播。
+/// Whether this player's messages go through the master first, to ask plugins and pick who hears
+/// them. Otherwise they are broadcast the usual way.
+pub(crate) fn screens_notices(local: Option<&IslandPlugins>, player: &Player) -> bool {
+    local
+        .is_some_and(|local| player.unannounced() || local.session.hooks.listens(abi::ANNOUNCEMENT))
+}
+
+/// 岛上的一件事交给主控办。 / Hand something from an island to the master.
+pub(crate) fn submit(local: Option<&IslandPlugins>, effect: GlobalEffect) {
+    if let Some(local) = local {
+        local.bridge.append(vec![effect]);
+    }
+}
+
+/// 监听器对一次事件的修改。 / What listeners change about one event.
+#[derive(Default)]
+pub(crate) struct Draft {
+    /// `None` 是所有人。 / `None` is everyone.
+    pub recipients: Option<BTreeSet<PlayerId>>,
+    pub content: Option<Component>,
+    pub text: Option<Component>,
+    pub lines: Option<[Component; 4]>,
+}
+
+pub(super) struct Edits {
+    kind: u16,
+    pending: Draft,
+    kept: Draft,
+}
+
+impl Edits {
+    fn finish(&mut self, accept: bool) {
+        let pending = std::mem::take(&mut self.pending);
+        if !accept {
+            return;
+        }
+        let kept = &mut self.kept;
+        // 几个监听器都挑了人时，都挑中的才收得到。
+        // When several listeners picked recipients, only those picked by all of them receive it.
+        kept.recipients = match (kept.recipients.take(), pending.recipients) {
+            (Some(before), Some(now)) => Some(&before & &now),
+            (before, now) => before.or(now),
+        };
+        kept.content = pending.content.or(kept.content.take());
+        kept.text = pending.text.or(kept.text.take());
+        kept.lines = pending.lines.or(kept.lines.take());
+    }
 }
 
 /// 插件排的一条命令。 / A command queued by a plugin.
@@ -99,22 +208,128 @@ fn describe(world: &impl Dims, id: PlayerId) -> abi::SenderInfo {
 }
 
 impl Call<'_, '_> {
+    /// 分发一个能改的事件，交出采纳了的修改。 / Dispatch an editable event and return the accepted edits.
+    pub(crate) fn editing(&mut self, kind: u16, dispatch: impl FnOnce(&mut Self)) -> Draft {
+        self.server = Some(Box::new(Edits {
+            kind,
+            pending: Draft::default(),
+            kept: Draft::default(),
+        }));
+        dispatch(self);
+        self.server
+            .take()
+            .map_or_else(Draft::default, |edits| edits.kept)
+    }
+
+    fn draft(&mut self, kind: u16) -> Result<&mut Draft, Status> {
+        let edits = self
+            .server
+            .as_deref_mut()
+            .filter(|edits| edits.kind == kind);
+        edits
+            .map(|edits| &mut edits.pending)
+            .ok_or(Status::UNAVAILABLE)
+    }
+
+    /// 这一刻的在线名单上有他。 / He is on this tick's roster.
+    fn online(&self, player: Handle) -> Result<PlayerId, Status> {
+        let id = player_id(player).ok_or(Status::GONE)?;
+        let view = match &self.access {
+            Access::Island(region) if region.players.contains_key(&id) => return Ok(id),
+            Access::Island(region) => region.global.plugin_permissions.as_ref(),
+            Access::Global(snapshot) => snapshot.permissions.as_ref(),
+            _ => None,
+        };
+        let gone = view.is_some_and(|view| !view.players.contains_key(&id));
+        if gone { Err(Status::GONE) } else { Ok(id) }
+    }
+
     fn ask_master(&mut self, change: ServerChange) {
         self.effects
             .push(GlobalEffect::PluginServer(Box::new(change)));
     }
 }
 
-/// 0 之外的句柄要像样。 / A handle other than zero has to look like one.
-fn known(player: Handle) -> Result<PlayerId, Status> {
-    player_id(player).ok_or(Status::GONE)
-}
-
 impl ServerContext for Call<'_, '_> {
     fn refresh_commands(&mut self, player: Option<Handle>) -> Result<(), Status> {
-        let player = player.map(known).transpose()?;
+        let player = player.map(|player| self.online(player)).transpose()?;
         self.ask_master(ServerChange::Refresh(player));
         Ok(())
+    }
+
+    fn set_hidden(&mut self, plugin: usize, player: Handle, what: u32) -> Result<(), Status> {
+        let player = self.online(player)?;
+        self.ask_master(ServerChange::Hidden {
+            plugin,
+            player,
+            what,
+        });
+        Ok(())
+    }
+
+    fn set_sees_hidden(&mut self, plugin: usize, viewer: Handle, sees: bool) -> Result<(), Status> {
+        let viewer = self.online(viewer)?;
+        self.ask_master(ServerChange::SeesHidden {
+            plugin,
+            viewer,
+            sees,
+        });
+        Ok(())
+    }
+
+    fn set_name_tag(
+        &mut self,
+        plugin: usize,
+        player: Handle,
+        tag: Option<mc_bamboo_plugin::NameTagLayer>,
+    ) -> Result<(), Status> {
+        let player = self.online(player)?;
+        self.ask_master(ServerChange::NameTag {
+            plugin,
+            player,
+            tag,
+        });
+        Ok(())
+    }
+
+    fn set_tab_order(&mut self, plugin: usize, player: Handle, order: i32) -> Result<(), Status> {
+        let player = self.online(player)?;
+        self.ask_master(ServerChange::TabOrder {
+            plugin,
+            player,
+            order,
+        });
+        Ok(())
+    }
+
+    fn chat_recipients(&mut self, players: &[Handle]) -> Result<(), Status> {
+        let draft = self.draft(abi::PLAYER_CHAT)?;
+        let players = players
+            .iter()
+            .map(|&player| player_id(player).ok_or(Status::GONE));
+        draft.recipients = Some(players.collect::<Result<_, _>>()?);
+        Ok(())
+    }
+
+    fn chat_content(&mut self, text: Component) -> Result<(), Status> {
+        self.draft(abi::PLAYER_CHAT)?.content = Some(text);
+        Ok(())
+    }
+
+    fn set_event_text(&mut self, text: Component) -> Result<(), Status> {
+        self.draft(abi::ANNOUNCEMENT)?.text = Some(text);
+        Ok(())
+    }
+
+    fn set_event_sign_lines(&mut self, lines: [Component; 4]) -> Result<(), Status> {
+        self.draft(abi::SIGN_EDIT)?.lines = Some(lines);
+        Ok(())
+    }
+
+    fn finish_server_edits(&mut self, _kind: u16, accept: bool) {
+        if let Some(edits) = &mut self.server {
+            edits.finish(accept);
+        }
     }
 
     fn reply(&mut self, text: Component) -> Result<(), Status> {
@@ -149,7 +364,9 @@ impl ServerContext for Call<'_, '_> {
         line: &str,
         done: Option<Scheduled>,
     ) -> Result<(), Status> {
-        let player = (as_player != 0).then(|| known(as_player)).transpose()?;
+        let player = (as_player != 0)
+            .then(|| self.online(as_player))
+            .transpose()?;
         self.ask_master(ServerChange::Run(Errand {
             plugin,
             player,

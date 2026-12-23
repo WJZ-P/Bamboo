@@ -1,6 +1,6 @@
 //! 聊天监听器对单条消息的替换与装饰。 / Replacement and decoration of a single chat message.
 
-use super::{abi, context::text_component, handle, header, scoped_with_chat};
+use super::{Draft, abi, context::text_component, handle, header, scoped_with_chat};
 use crate::{inbound::PlayerId, region::Region};
 use mc_bamboo_data::world_registries::{self, CORE_CHAT_DECORATIONS, ChatParameter};
 use mc_bamboo_plugin::abi::Status;
@@ -152,24 +152,34 @@ pub(crate) enum Outcome {
     Decorate(Decoration),
 }
 
+/// 监听器的决定，连同给谁看、显示成什么。 / The listeners' decision, who receives it and what is shown.
 #[cold]
 #[inline(never)]
-pub(crate) fn event(region: &mut Region, player: PlayerId, text: &str) -> Outcome {
+pub(crate) fn event(region: &mut Region, player: PlayerId, text: &str) -> (Outcome, Draft) {
     let mut changes = Changes::default();
     let mut event = abi::PlayerChat {
         header: header::<abi::PlayerChat>(),
         player: handle(player),
         text: abi::Str::borrowed(text),
     };
-    scoped_with_chat(region, Some(&mut changes), |session, ctx, lease| unsafe {
-        session.hooks.dispatch_chat(&mut event, ctx, lease)
+    let draft = scoped_with_chat(region, Some(&mut changes), |session, ctx, lease| {
+        ctx.editing(abi::PLAYER_CHAT, |ctx| unsafe {
+            session.hooks.dispatch_chat(&mut event, ctx, lease);
+        })
     });
-    if event.header.flags & abi::CANCELLED != 0 {
-        return changes
+    let outcome = if event.header.flags & abi::CANCELLED != 0 {
+        changes
             .replacement
-            .map_or(Outcome::Cancelled, Outcome::Replace);
+            .map_or(Outcome::Cancelled, Outcome::Replace)
+    } else {
+        changes
+            .decoration
+            .map_or(Outcome::Original, Outcome::Decorate)
+    };
+    let mut draft = draft.unwrap_or_default();
+    // 说话的人总收得到。 / The speaker always receives it.
+    if let Some(recipients) = &mut draft.recipients {
+        recipients.insert(player);
     }
-    changes
-        .decoration
-        .map_or(Outcome::Original, Outcome::Decorate)
+    (outcome, draft)
 }
