@@ -427,7 +427,7 @@ WARN mc_bamboo_server::lag: Lagging: the area of Steve in minecraft:overworld ru
 | 写着 | 意思 |
 |---|---|
 | `mobs and other entities`、`redstone …`、`hoppers …` 等 | 这类东西太多，去 `Heaviest spot` 的坐标看看 |
-| `the plugin 名字`、`data pack functions, mostly 名字` | 这个插件或数据包函数太慢 |
+| `the plugin 名字`、`data pack functions, mostly 名字` | 这个插件或数据包函数太慢。插件的耗时是抽样估的，头一条日志可能先写成玩家操作，十几秒后改口点出插件名 |
 | `other programs use 88% of this machine's CPU (名字 80%)` | 机器的 CPU 被别的程序占着，百分比按整机算 |
 | `generating new terrain keeps the CPU busy` | 玩家在跑没去过的地方，生成地形占满了 CPU |
 | `the server does not get the CPU time it needs …` | 别的程序不忙，服务端却轮不到 CPU：主机商限制了 CPU，或者内存不够在用硬盘顶替 |
@@ -435,6 +435,7 @@ WARN mc_bamboo_server::lag: Lagging: the area of Steve in minecraft:overworld ru
 
 单独一刻超过 250 ms 会写 `One tick took … ms`，每分钟最多一行。`The disk is slow` 单独出现时表示只影响新区块出来的快慢，不影响刻率。
 判断在另一条线程上做，读整机的进程列表只发生在卡的时候。
+
 ### 日志和崩溃报告已知限制
 
 - **崩溃报告里的玩家位置**随移动更新，即使岛正在执行也能读最后一次完整的三维坐标。
