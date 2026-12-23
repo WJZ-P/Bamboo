@@ -343,6 +343,18 @@ impl RegionReader {
         })
     }
 
+    /// 这个区块的数据是不是放在旁边的 `.mcc` 里。读不到的算是。
+    /// Whether the data of this chunk is in a `.mcc` of its own. Unreadable counts as yes.
+    pub fn is_external(&mut self, pos: ChunkPos) -> bool {
+        let Ok(index) = offset_index(pos) else {
+            return true;
+        };
+        let start = sector_number(self.0.offsets[index]) as u64 * SECTOR_BYTES as u64;
+        let mut head = [0; CHUNK_HEADER];
+        let read = read_at(&mut self.0.file, start, &mut head);
+        read != Ok(CHUNK_HEADER) || head[4] & EXTERNAL_FLAG != 0
+    }
+
     /// 有表项的区块，按数据在文件里的先后；要全读一遍时这样最快。`at` 是这个文件的坐标。
     ///
     /// The chunks with a header entry in the order of their data, the fastest way to read them
@@ -396,9 +408,12 @@ impl RegionFile {
         compression: RegionCompression,
         writable: bool,
     ) -> Result<Self, AnvilError> {
-        let size = file.metadata()?.len() as usize;
         let mut header = [0u8; HEADER_BYTES];
         let read = read_at(&mut file, 0, &mut header)?;
+        // 先读头再看多长：别人正在写时，载荷总比指着它的头先写，反过来会把刚加的区块当成坏表项。
+        // Header first, then the length. A writer puts a payload down before the header that points
+        // to it, so the other way round takes chunks added in between for damaged entries.
+        let size = file.metadata()?.len() as usize;
         let short_header = read < HEADER_BYTES;
         let mut offsets = [0i32; ENTRIES];
         let mut timestamps = [0i32; ENTRIES];
@@ -895,6 +910,40 @@ mod tests {
             reader.read(pos, 1024).unwrap().as_deref(),
             Some(b"test".as_slice())
         );
+    }
+
+    /// 一边不停往文件后面加区块一边打开来读：表项都是好的，一个都不能当成坏的丢掉。
+    /// Opened while chunks keep being added at the end: every entry is good, and none may be dropped
+    /// as damaged.
+    #[test]
+    fn chunks_being_added_are_not_taken_for_damaged() {
+        let dir = TempDir::new("adding");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let order = std::sync::atomic::Ordering::Relaxed;
+        // 读的比核多，好让它们在最不巧的地方被打断。
+        // More readers than cores, so that they get interrupted at the worst moments.
+        let readers = std::thread::available_parallelism().map_or(8, |cores| cores.get() * 2);
+        std::thread::scope(|scope| {
+            for _ in 0..readers {
+                scope.spawn(|| {
+                    while !done.load(order) {
+                        for x in 0..8 {
+                            if let Ok(region) = RegionReader::open(&dir.0, RegionPos { x, z: 0 }) {
+                                assert_eq!(region.0.repaired, 0);
+                            }
+                        }
+                    }
+                });
+            }
+            for x in 0..8 {
+                let at = RegionPos { x, z: 0 };
+                let mut region = open_region(&dir.0, at, RegionCompression::None).expect("打开");
+                for index in 0..ENTRIES {
+                    region.write(at.chunk(index), Some(b"x"), 1).expect("写");
+                }
+            }
+            done.store(true, order);
+        });
     }
 
     fn sample(seed: u64) -> Vec<u8> {
