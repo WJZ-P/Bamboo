@@ -283,6 +283,7 @@ impl Watch {
         during("set_game_mode", || api.set_game_mode(player, 1))?;
         during("set_game_mode", || api.set_game_mode(player, 0))?;
         self.stacks(player, dim, at(0, 0, 5), spot(4.))?;
+        self.edits(dim, at(4, 0, -3), spot(4.))?;
         let up = abi::Velocity {
             y: 0.1,
             ..Default::default()
@@ -349,6 +350,84 @@ impl Watch {
         api.open_chest(player, "close", &[None; 9], 1)?;
         during("close_window", || api.close_window(player, None))
     }
+    /// 批量写方块和当场放结构。 / Bulk block writes and structures placed at once.
+    fn edits(&self, dim: u64, base: abi::BlockPos, cow: abi::Location) -> Result<(), Status> {
+        let api = self.0;
+        let at = |dx: i32, dy: i32| abi::BlockPos {
+            x: base.x + dx,
+            y: base.y + dy,
+            z: base.z,
+        };
+        let cell = |pos: abi::BlockPos| abi::Area {
+            dimension: dim,
+            min: pos,
+            max: abi::BlockPos {
+                x: pos.x + 1,
+                y: pos.y + 1,
+                z: pos.z + 1,
+            },
+        };
+        let all = abi::EDIT_ALL;
+        let write = |name, pos, state| match name {
+            "fill_blocks" => api.fill_blocks(cell(pos), state, &[], all),
+            "write_area" => api.write_area(cell(pos), &[state], all),
+            _ => {
+                let cells = [abi::BlockWrite {
+                    pos,
+                    state,
+                    ..Default::default()
+                }];
+                api.write_blocks(dim, &cells, all)
+            }
+        };
+        for name in ["fill_blocks", "write_area", "write_blocks"] {
+            // 火把掉下来，岩浆碰水变石头。 / A torch falls, then lava meets water.
+            for (pos, state) in [
+                (at(0, 0), "stone"),
+                (at(0, 1), "torch"),
+                (at(0, 0), "air"),
+                (at(2, 0), "water"),
+                (at(1, 0), "lava"),
+                (at(2, 0), "air"),
+                (at(1, 0), "air"),
+            ] {
+                let state = api.parse_state(state)?;
+                during(name, || write(name, pos, state))?;
+            }
+        }
+        // 模板里有一头牛和一支火把，放第二次时清掉第一次放的牛。
+        // The structure holds a cow and a torch; the second placement clears the first one's cow.
+        let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:cow")?;
+        api.spawn_entity(kind, cow)?;
+        let (x, y, z) = (
+            cow.x.floor() as i32,
+            cow.y.floor() as i32,
+            cow.z.floor() as i32,
+        );
+        let area = abi::Area {
+            dimension: dim,
+            min: abi::BlockPos { x, y, z },
+            max: abi::BlockPos {
+                x: x + 1,
+                y: y + 2,
+                z: z + 1,
+            },
+        };
+        let structure = api.capture_structure(area, true)?;
+        let spec = abi::PlaceSpec {
+            dimension: dim,
+            at: area.min,
+            edit: all,
+            flags: abi::PLACE_NOW | abi::PLACE_ENTITIES | abi::PLACE_CLEAR_ENTITIES,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            during("place_structure", || {
+                api.place_structure(structure, spec, 0)
+            })?;
+        }
+        api.free_structure(structure)
+    }
     fn tasks(&self, player: u64) -> Result<(), Status> {
         let api = self.0;
         let me = api.player(player)?;
@@ -367,6 +446,26 @@ impl Watch {
             z: me.z,
         };
         let cow = api.spawn_entity(zombie, here)?;
+        let corner = abi::BlockPos {
+            x: here.x as i32,
+            y: here.y as i32 + 3,
+            z: here.z as i32,
+        };
+        let one = abi::Area {
+            dimension: me.dimension,
+            min: corner,
+            max: abi::BlockPos {
+                x: corner.x + 1,
+                y: corner.y + 1,
+                z: corner.z + 1,
+            },
+        };
+        let spec = abi::PlaceSpec {
+            dimension: me.dimension,
+            at: corner,
+            ..Default::default()
+        };
+        api.place_structure(api.capture_structure(one, false)?, spec, 12)?;
         api.run_on_entity(api.entity_subject(cow)?.uuid, 1, 7)?;
         api.teleport(abi::DataTarget::entity(cow), here, 0., 0., 0, 11)?;
         api.run_async(6)
@@ -473,6 +572,7 @@ impl Plugin for Watch {
             7 => "run_on_entity",
             10 => "request_teleport",
             11 => "teleport",
+            12 => "place_structure",
             30 => "restore_player",
             31 => "run_on_player",
             20 | 21 => "schedule",

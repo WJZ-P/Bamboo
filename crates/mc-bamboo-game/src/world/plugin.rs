@@ -2,6 +2,8 @@ use super::*;
 use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target};
 use std::collections::BTreeMap;
+#[path = "plugin/placing.rs"]
+pub(super) mod placing;
 type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
@@ -15,11 +17,18 @@ impl World {
         }
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
+        let roster = crate::plugin::Roster::new();
+        let blocks = Arc::new(crate::plugin::blocks::Shared::new(
+            self.master.global.maps().index.clone(),
+            roster.clone(),
+        ));
+        hooks.serve_blocks(blocks.clone());
         let session = Arc::new(Session {
             controls_used: Default::default(),
             extras_used: Default::default(),
+            blocks,
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
-            roster: crate::plugin::Roster::new(),
+            roster,
             hooks,
         });
         session
@@ -727,3 +736,15 @@ mod stacks_tests;
 #[cfg(test)]
 #[path = "plugin/item_fuzz_tests.rs"]
 mod item_fuzz_tests;
+
+#[cfg(test)]
+#[path = "plugin/block_api_tests.rs"]
+mod block_api_tests;
+
+#[cfg(test)]
+#[path = "plugin/placing_tests.rs"]
+mod placing_tests;
+
+#[cfg(test)]
+#[path = "plugin/bulk_tests.rs"]
+mod bulk_tests;

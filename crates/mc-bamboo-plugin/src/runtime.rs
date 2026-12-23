@@ -71,6 +71,8 @@ pub enum RetireReason {
     TimedOut = 5,
     /// 实体没了。 / The entity was gone.
     Gone = 6,
+    /// 服务器正在关。 / The server is stopping.
+    Stopping = 7,
 }
 
 const _: () = {
@@ -80,6 +82,7 @@ const _: () = {
     assert!(RetireReason::Replaced as u8 == abi::RETIRED_REPLACED);
     assert!(RetireReason::TimedOut as u8 == abi::RETIRED_TIMEOUT);
     assert!(RetireReason::Gone as u8 == abi::RETIRED_GONE);
+    assert!(RetireReason::Stopping as u8 == abi::RETIRED_STOPPING);
 };
 
 impl Target {

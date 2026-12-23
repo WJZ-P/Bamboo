@@ -447,6 +447,40 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
         }
     }
 
+    /// 丢掉 `inside` 里排着的刻，在途的也算，每丢一条报一次位置。
+    /// Drop the ticks inside `inside`, those already due this tick included, reporting each.
+    fn clear(&mut self, inside: &dyn Fn(BlockPos) -> bool, dropped: &mut dyn FnMut(BlockPos)) {
+        let scheduled = &mut self.scheduled;
+        self.queue.retain(|_, &mut (pos, kind)| {
+            let gone = inside(pos);
+            if gone {
+                scheduled.remove(&(pos, kind));
+                dropped(pos);
+            }
+            !gone
+        });
+        self.deferred.retain(|_, entries| {
+            entries.retain(|&(_, pos, kind)| {
+                let gone = inside(pos);
+                if gone {
+                    scheduled.remove(&(pos, kind));
+                    dropped(pos);
+                }
+                !gone
+            });
+            !entries.is_empty()
+        });
+        let due = &mut self.running_set;
+        self.running.retain(|&(pos, kind)| {
+            let gone = inside(pos);
+            if gone {
+                due.remove(&(pos, kind));
+                dropped(pos);
+            }
+            !gone
+        });
+    }
+
     fn has_scheduled(&self, pos: BlockPos, kind: T) -> bool {
         self.scheduled.contains(&(pos, kind))
     }
@@ -748,6 +782,25 @@ impl BlockTicks {
         let order = self.order(pos, delay, priority);
         self.fluids.schedule(pos, fluid, order);
         self.mark_scheduled(pos.chunk());
+    }
+
+    /// 丢掉 `inside` 里排着的方块刻和流体刻，返回丢了几条。要从头到尾看一遍队列。
+    /// Drop scheduled block and fluid ticks inside `inside` and return how many; scans the queues.
+    pub fn clear(&mut self, inside: impl Fn(BlockPos) -> bool) -> usize {
+        let marks = &mut self.activity.marks;
+        let mut count = 0;
+        let mut dropped = |pos: BlockPos| {
+            count += 1;
+            marks.entry(pos.chunk()).or_default().dirty = true;
+        };
+        self.blocks.clear(&inside, &mut dropped);
+        self.fluids.clear(&inside, &mut dropped);
+        count
+    }
+
+    /// 排着的刻有几条。 / How many ticks are scheduled.
+    pub fn scheduled_len(&self) -> usize {
+        self.blocks.scheduled.len() + self.fluids.scheduled.len()
     }
 
     /// 这一格这种流体是不是已经排着一条流体刻。
@@ -1319,6 +1372,29 @@ mod tests {
         fn check(&self) -> impl Fn(ChunkPos) -> bool + '_ {
             |chunk| (self.0.get() & (1_u32 << chunk.x.rem_euclid(32) as u32)) == 0
         }
+    }
+
+    /// 清掉一片里的刻，在途的、冻结攒着的都算，外面的不动，清完还能再排。
+    /// Clearing a box drops waiting, due and frozen ticks in it, leaves the rest, and the cells can
+    /// be scheduled again.
+    #[test]
+    fn clearing_a_box_forgets_its_ticks_only() {
+        let far = BlockPos::new(40, 5, 6);
+        let mut ticks = BlockTicks::default();
+        for pos in [POS, OTHER, far] {
+            ticks.schedule(pos, 7, 1, TickPriority::Normal);
+            ticks.schedule(pos, 8, 5, TickPriority::Normal);
+        }
+        // 远处那块冻着，它的刻到期了也攒着。 / The far chunk is frozen, so its due tick is held.
+        ticks.collect_due(1, &|chunk: ChunkPos| chunk.x == 0);
+        assert_eq!(ticks.clear(|pos| pos == POS || pos == far), 4);
+        assert_eq!(
+            std::iter::from_fn(|| ticks.next_due()).collect::<Vec<_>>(),
+            [(OTHER, 7)]
+        );
+        ticks.schedule(POS, 8, 3, TickPriority::Normal);
+        assert_eq!(drain(&mut ticks, 6), [(POS, 8), (OTHER, 8)]);
+        assert_eq!(ticks.scheduled_len(), 0);
     }
 
     fn drain(ticks: &mut BlockTicks, now: i64) -> Vec<(BlockPos, usize)> {

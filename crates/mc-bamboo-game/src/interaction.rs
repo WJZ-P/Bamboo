@@ -92,6 +92,8 @@ pub(crate) struct BlockChanges {
     pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
+    /// 群系改过、刻末要重发的区块。 / Chunks whose biomes changed and go out again this tick.
+    pub(crate) biomes: std::collections::BTreeSet<ChunkPos>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -2673,6 +2675,9 @@ fn cursor_is_valid((x, y, z): (f32, f32, f32)) -> bool {
 fn send_current_block(region: &mut Region, id: PlayerId, pos: BlockPos) {
     if let Some(state) = region.chunks.block(pos) {
         region.links.send(id, &block_update(pos, state));
+        if let Some(player) = region.players.get_mut(&id) {
+            crate::plugin::ghosts::reveal(player, region.dim, pos);
+        }
     }
 }
 

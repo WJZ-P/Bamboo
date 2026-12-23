@@ -533,6 +533,7 @@ pub struct World {
     plugins: Option<Arc<crate::plugin::Session>>,
     plugin_suggestions: Option<crate::plugin::suggestions::Suggestions>,
     plugin_tickets: plugin::Tickets,
+    placings: plugin::placing::Placings,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -1168,6 +1169,7 @@ impl World {
             plugins: None,
             plugin_suggestions: None,
             plugin_tickets: Default::default(),
+            placings: Default::default(),
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -2733,6 +2735,11 @@ impl World {
         }
         if self.plugin_suggestions.is_some() {
             self.poll_plugin_suggestions();
+        }
+        // 它会放票、建岛，要赶在有事排到岛上以前。 / It issues tickets and may create islands, so it comes
+        // before anything is queued on islands.
+        if self.plugins.is_some() {
+            self.run_plugin_blocks();
         }
         if let Some(due) = due
             && !due.is_empty()
@@ -6094,7 +6101,9 @@ impl World {
                 true,
             );
             self.drain_plugin_world_events();
+            self.stop_placings();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            self.stop_placings();
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);
                 crate::plugin::players::sweep(&mut island.region, true);

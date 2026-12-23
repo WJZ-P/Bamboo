@@ -327,6 +327,7 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
             old_view = player.chunks.forget_level();
             player.debug_values = None;
         }
+        player.ghosts = None;
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
         player.awake_sleep_counter = 0;

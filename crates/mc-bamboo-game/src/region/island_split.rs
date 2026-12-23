@@ -609,6 +609,9 @@ impl Region {
                 .partition(|pos| inside(pos));
             self.block_changes.changed = kept;
             block_changes.changed = moved;
+            let biomes = std::mem::take(&mut self.block_changes.biomes);
+            (block_changes.biomes, self.block_changes.biomes) =
+                biomes.into_iter().partition(|chunk| chunks.contains(chunk));
         }
         lap("BlockChanges");
         if moves(IslandPart::ChunkCache) {
@@ -802,6 +805,7 @@ impl Region {
         self.profiler.merge(&identity.profiler);
         if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
             local.due.append(&mut donor.due);
+            local.placing.append(&mut donor.placing);
             local.chunk_events.append(&mut donor.chunk_events);
             local.loaded.append(&mut donor.loaded);
             local.convoys.append(&mut donor.convoys);
@@ -1126,6 +1130,7 @@ impl Region {
         self.dirty.absorb(dirty);
         self.light_changes.extend(light_changes);
         self.block_changes.changed.extend(block_changes.changed);
+        self.block_changes.biomes.extend(block_changes.biomes);
         lap("merge Dirty/Light/BlockChanges");
         self.sleep.mark_stale();
         for (id, player) in players {

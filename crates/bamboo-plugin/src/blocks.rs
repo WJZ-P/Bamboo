@@ -244,8 +244,9 @@ impl Api {
         let f = self.0.block_info.ok_or(Status::TOO_OLD)?;
         sized(|out, size| unsafe { f(state, out, size) })
     }
-    /// 顺时针转 `rotation` 个 90°，再按 `mirror` 镜像（0 不、1 左右、2 前后）。
-    /// Turn a state clockwise by `rotation` quarters with `mirror` (0 none, 1 left-right, 2 front-back).
+    /// 先按 `mirror` 镜像（0 不、1 左右、2 前后），再顺时针转 `rotation` 个 90°，和放模板同序。
+    /// Mirror a state (0 none, 1 left-right, 2 front-back), then turn it clockwise by `rotation`
+    /// quarters, in the order structures use.
     pub fn turn_state(self, state: Handle, rotation: u8, mirror: u8) -> Result<Handle, Status> {
         let f = self.0.turn_state.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(state, rotation, mirror, out) })

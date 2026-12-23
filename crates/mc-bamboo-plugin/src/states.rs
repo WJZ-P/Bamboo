@@ -38,7 +38,7 @@ pub(crate) fn name(state: Handle) -> Result<&'static str, Status> {
 /// 官方 `BlockStateParser` 的写法：`oak_log[axis=x]`，没写的属性是默认值。
 /// The notation of vanilla `BlockStateParser`: `oak_log[axis=x]`; properties left out keep their
 /// default.
-pub(crate) fn parse(text: &str) -> Result<Handle, Status> {
+pub fn parse(text: &str) -> Result<Handle, Status> {
     let (name, properties) = match text.split_once('[') {
         Some((name, tail)) => (
             name,

@@ -71,6 +71,7 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
         region.tick.game_time(),
         super::GlobalSnapshot {
             roster: Some(local.session.roster.clone()),
+            blocks: Some(local.session.blocks.clone()),
             ..super::GlobalSnapshot::from_view(&region.global)
         },
     );

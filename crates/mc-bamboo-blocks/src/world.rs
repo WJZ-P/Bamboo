@@ -5244,7 +5244,7 @@ impl<'a> World<'a> {
 
     /// 导航在放置回调完成、邻居更新之前收到碰撞变化。重放也在这个时点通知。
     /// Notify after placement and before neighbour updates, including during replay.
-    pub(crate) fn notify_navigation(&mut self, pos: BlockPos, old: BlockState, new: BlockState) {
+    pub fn notify_navigation(&mut self, pos: BlockPos, old: BlockState, new: BlockState) {
         if self.level.begin_navigation_update(pos, old, new) {
             crate::entity::mob::navigation::block_changed(self, pos, old, new);
             self.level.end_navigation_update();

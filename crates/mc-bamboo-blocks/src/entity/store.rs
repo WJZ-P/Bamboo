@@ -3057,7 +3057,7 @@ impl EntityStore {
 
     /// 没有候选路径时，方块更新也无需比较碰撞形状。
     /// Skip collider comparisons when no path is eligible.
-    pub(crate) fn has_navigators(&self) -> bool {
+    pub fn has_navigators(&self) -> bool {
         self.navigating.count != 0
     }
 
@@ -5506,18 +5506,24 @@ impl EntityStore {
 
     /// 放置模板时加入新实体树。 / Admit a newly placed template tree and its riders.
     pub fn insert_template_tree(&mut self, rows: Vec<EntityRow>) {
+        self.insert_template_tree_with_data(rows, EntityPersistentData::new());
+    }
+
+    /// 同 [`Self::insert_template_tree`]，带上各成员的持久复合标签。
+    /// As [`Self::insert_template_tree`], with each member's persistent compound.
+    pub fn insert_template_tree_with_data(
+        &mut self,
+        rows: Vec<EntityRow>,
+        data: EntityPersistentData,
+    ) {
         use super::hooks::{SPAWN, SpawnReason};
         if self.hooks.mask & SPAWN == 0 {
-            self.insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
+            let entities = ChunkEntities::from_parts(rows, Vec::new()).with_persistent_data(data);
+            self.insert_chunk(entities);
             return;
         }
         let mut orders = SectionOrders::new(rows.len());
-        for row in self.load_rows(
-            rows,
-            true,
-            Some((0, SpawnReason::Command)),
-            EntityPersistentData::new(),
-        ) {
+        for row in self.load_rows(rows, true, Some((0, SpawnReason::Command)), data) {
             self.insert_row(row, orders.take());
         }
     }

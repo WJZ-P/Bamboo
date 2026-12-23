@@ -1073,6 +1073,10 @@ mod label_tests {
             roster: super::super::Roster::new(),
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
+            blocks: Arc::new(super::super::blocks::Shared::new(
+                Default::default(),
+                super::super::Roster::new(),
+            )),
         }));
         let first = Arc::new(Lease::default());
         let second = Arc::new(Lease::default());

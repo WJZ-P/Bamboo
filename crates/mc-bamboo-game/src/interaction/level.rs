@@ -33,7 +33,7 @@ use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_le
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
 /// Bump the block-change stamp (`wrapping_add` can never panic on overflow).
-fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
+pub(crate) fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
     stamp.set(stamp.get().wrapping_add(1));
 }
 
