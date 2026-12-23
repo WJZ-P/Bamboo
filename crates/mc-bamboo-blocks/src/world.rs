@@ -4335,8 +4335,11 @@ impl<'a> World<'a> {
             | KindPublic::ItemFrame(_)
             | KindPublic::LeashKnot { .. } => self.hurt_hanging(
                 uid,
-                crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
-                    .with_source(source.attacker),
+                crate::entity::hanging::HangingHurt {
+                    creative_player: false,
+                    attacker_is_mob: true,
+                    ..crate::entity::hanging::HangingHurt::new(&source, amount)
+                },
             ),
             KindPublic::EndCrystal(_) => self.hurt_mob(uid, source, amount),
             // 载具走和爆炸、投射物同一个 `VehicleEntity.hurtServer`。
@@ -7289,8 +7292,8 @@ impl<'a> World<'a> {
     /// `BlockAttachedEntity.push` 的一次非零推动，见 [`crate::entity::hanging::push`]。
     ///
     /// One nonzero `BlockAttachedEntity.push`; see [`crate::entity::hanging::push`].
-    pub fn push_attached(&mut self, id: i32) {
-        crate::entity::hanging::push(self, id);
+    pub fn push_attached(&mut self, id: i32, by: &crate::entity::mob::DamageSource) {
+        crate::entity::hanging::push(self, id, by);
     }
 
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。
@@ -7508,26 +7511,26 @@ impl<'a> World<'a> {
         source: Option<EntityUid>,
         ticks: i32,
     ) -> bool {
-        self.level.entity_hooks().rejects_combust(
-            || {
-                if target < crate::entity::FIRST_ENTITY_ID {
-                    self.level.player_view(target).map(|player| Subject {
-                        uid: target,
-                        uuid: player.uuid.unwrap_or_default(),
-                        kind: mc_bamboo_data::registries::entity_type::PLAYER,
-                        position: player.position,
-                    })
-                } else {
-                    self.level
-                        .entities_table()
-                        .public_at(target)
-                        .map(Subject::published)
-                }
-            },
-            cause,
-            source,
-            ticks,
-        )
+        self.level
+            .entity_hooks()
+            .rejects_combust(|| self.subject_of(target), cause, source, ticks)
+    }
+
+    /// 编号对应的事件主体，玩家和实体都认。 / The event subject of an ID, player or entity.
+    pub fn subject_of(&self, id: EntityUid) -> Option<Subject> {
+        if id < crate::entity::FIRST_ENTITY_ID {
+            self.level.player_view(id).map(|player| Subject {
+                uid: id,
+                uuid: player.uuid.unwrap_or_default(),
+                kind: mc_bamboo_data::registries::entity_type::PLAYER,
+                position: player.position,
+            })
+        } else {
+            self.level
+                .entities_table()
+                .public_at(id)
+                .map(Subject::published)
+        }
     }
 
     /// 攻击附带的点火，可单独拒绝。 / Ignition accompanying a hit can be refused separately.

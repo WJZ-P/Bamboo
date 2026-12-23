@@ -1,4 +1,4 @@
-use super::*;
+use super::{display::Show, *};
 use mc_bamboo_blocks::entity::mob::plugin_control::Motion;
 
 pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
@@ -1673,34 +1673,18 @@ impl Context for Call<'_, '_> {
         Ok(())
     }
     fn title(&mut self, player: Handle, title: &str, subtitle: &str) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{SetSubtitleText, SetTitleText};
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &SetSubtitleText {
-                text: &Component::text(subtitle),
+        self.show(
+            player,
+            Show::Title {
+                title: Component::text(title),
+                subtitle: Component::text(subtitle),
             },
-        );
-        r.links.send(
-            id,
-            &SetTitleText {
-                text: &Component::text(title),
-            },
-        );
-        Ok(())
+        )
     }
     fn action_bar(&mut self, player: Handle, text: &str) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::SetActionBarText {
-                text: &Component::text(text),
-            },
-        );
-        Ok(())
+        self.show(player, Show::ActionBar(Component::text(text)))
     }
     fn sound(&mut self, player: Handle, sound: i32, volume: f32, pitch: f32) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
         if !(0..mc_bamboo_data::sounds::SOUND_EVENTS.len() as i32).contains(&sound)
             || !volume.is_finite()
             || volume < 0.0
@@ -1712,26 +1696,16 @@ impl Context for Call<'_, '_> {
                 "there is no sound {sound}, or the volume or pitch is negative"
             ));
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::Sound {
-                sound,
-                inline: None,
-                source: mc_bamboo_data::sounds::MASTER,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
+        self.show(
+            player,
+            Show::Sound {
+                id: sound,
                 volume,
                 pitch,
-                seed: 0,
             },
-        );
-        Ok(())
+        )
     }
     fn particles(&mut self, player: Handle, options: &str, count: i32) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{LevelParticles, Randomization};
-        let (r, id) = self.owned_region(player)?;
         let mut reader = mc_bamboo_command::StringReader::new(options);
         let parsed = mc_bamboo_command::argument::particle::parse_particle(&mut reader)
             .map_err(|e| fail!(INVALID, "particle {options:?}: {e:?}"))?;
@@ -1742,25 +1716,13 @@ impl Context for Call<'_, '_> {
                 "a negative count, or text left over after the particle"
             ));
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &LevelParticles {
-                options: &particle.bytes,
-                override_limiter: false,
-                always_show: false,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
-                x_dist: 0.0,
-                y_dist: 0.0,
-                z_dist: 0.0,
-                max_speed: [0.0; 3],
+        self.show(
+            player,
+            Show::Particles {
+                options: particle.bytes.clone(),
                 count,
-                randomization: Randomization::Default,
             },
-        );
-        Ok(())
+        )
     }
     fn look_persistent(
         &mut self,
@@ -1934,7 +1896,7 @@ impl Context for Call<'_, '_> {
                 })
                 .and_then(|id| r.players.get(&id))
                 .map(|p| (player_info(p, p.dim), p.name.as_str())),
-            Access::Placing(world, dim, names, _) => player_id(id).and_then(|id| {
+            Access::Placing(world, dim, roster, _) => player_id(id).and_then(|id| {
                 let p = world.level().player_view(id.0)?;
                 let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
                 let info = abi::PlayerInfo {
@@ -1945,7 +1907,7 @@ impl Context for Call<'_, '_> {
                     z: p.position.z,
                     game_mode: p.game_mode as u8,
                 };
-                Some((info, names.get(&id)?.as_str()))
+                Some((info, roster.name(id)?))
             }),
         }
         .ok_or_else(|| absent(id))
@@ -1963,8 +1925,8 @@ impl Context for Call<'_, '_> {
                 Err(status) => return status,
             }
         };
-        if let (Access::Island(r), Some(p)) = (&mut self.access, target)
-            && r.players.contains_key(&p)
+        if let Some(p) = target
+            && let Some(r) = self.at_hand(p)
         {
             chat::send_system_message(r, p, &content, false);
         } else {
@@ -2019,12 +1981,6 @@ impl Context for Call<'_, '_> {
         exclude: Handle,
     ) -> Result<abi::EntityHit, Status> {
         self.trace_entity(from, to, exclude)
-    }
-    fn parse_state(&self, input: &str) -> Result<Handle, Status> {
-        queries::parse(input)
-    }
-    fn format_state(&self, state: Handle) -> Result<String, Status> {
-        queries::format(state)
     }
     fn commit_slots(
         &mut self,
@@ -2122,18 +2078,6 @@ impl Context for Call<'_, '_> {
             _ => return Status::NOT_OWNED,
         }
         Status::OK
-    }
-    fn find_block(&self, name: &str) -> Result<Handle, Status> {
-        mc_bamboo_data::block_by_name(name)
-            .map(|b| u64::from(b.default_state))
-            .ok_or_else(|| fail!(NOT_FOUND, "there is no block {name}"))
-    }
-    fn block_name(&self, state: Handle) -> Result<&str, Status> {
-        let id = u32::try_from(state)
-            .ok()
-            .and_then(mc_bamboo_data::block_id_of_state)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(mc_bamboo_data::blocks::BLOCKS[id].name)
     }
     fn tick(&self) -> i64 {
         self.now

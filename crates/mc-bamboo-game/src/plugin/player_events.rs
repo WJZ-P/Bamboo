@@ -246,7 +246,7 @@ pub(crate) fn hurt(
     let Some((p, local)) = parts.players.get(&id).zip(parts.plugins.as_deref()) else {
         return false;
     };
-    let mut damage = combat::DamageEdit::new(source, *amount, true);
+    let mut damage = combat::DamageEdit::new(&local.session, source, *amount, true);
     dispatch_player(
         local,
         *parts.now,
@@ -305,16 +305,22 @@ pub(crate) fn player_move(
     )
 }
 
+/// 玩家自己走，或者被坐骑带着，从 `from` 到了另一格的 `to`。返回真表示不许去。
+/// A player walked, or was carried by a mount, from `from` to `to` in another cell. True
+/// refuses it.
 #[cold]
 #[inline(never)]
 pub(crate) fn crossing(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
     p: &Player,
+    from: Vec3,
     to: Vec3,
     mask: mc_bamboo_plugin::HookMask,
 ) -> bool {
-    let from = location(p.dim, p.position());
+    let chunk = |at: Vec3| mc_bamboo_core::ChunkPos::containing(at.x, at.z);
+    let new_chunk = chunk(from) != chunk(to);
+    let from = location(p.dim, from);
     let to = location(p.dim, to);
     let player = handle(p.id);
     if mask & (1 << abi::MOVE_BLOCK) != 0
@@ -333,7 +339,7 @@ pub(crate) fn crossing(
         return true;
     }
     mask & (1 << abi::MOVE_CHUNK) != 0
-        && p.chunk_pos() != mc_bamboo_core::ChunkPos::containing(to.x, to.z)
+        && new_chunk
         && subject_event(
             local,
             now,

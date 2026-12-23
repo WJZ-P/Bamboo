@@ -9,14 +9,13 @@ pub(super) struct Provider {
     pub user: u64,
 }
 
-/// 节点名是区分大小写的 ASCII 标识，可使用点号和命名空间分隔符。
-/// Node names are case-sensitive ASCII identifiers with dots and namespace separators.
+/// 节点名区分大小写，不含空格和控制字符，最长 255 字节。命令能叫什么，节点就能叫什么，
+/// `worldedit.//set`、`领地.创建` 都行。
+///
+/// Node names are case-sensitive, without spaces or control characters, up to 255 bytes. Whatever
+/// a command can be called works here too: `worldedit.//set`, `领地.创建`.
 pub fn valid_permission_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 255
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
+    (1..=255).contains(&key.len()) && !key.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 pub(super) unsafe extern "C" fn permission_node(node: abi::Str, level: u8) -> Status {
@@ -28,10 +27,10 @@ pub(super) unsafe extern "C" fn permission_node(node: abi::Str, level: u8) -> St
             return crate::fail!(INVALID, "the node is not valid UTF-8");
         };
         if !valid_permission_key(node) || level > 4 {
-            return crate::fail!(
-                INVALID,
-                "node {node:?} with level {level}: nodes are 1-255 ASCII letters, digits, '_', '-', '.' or ':', levels 0-4"
-            );
+            let problem = "a node takes no spaces and 255 bytes at most, a level is 0-4";
+            let plugin = frame.plugin.id();
+            tracing::error!(plugin, node, level, problem, "permission node refused");
+            return crate::fail!(INVALID, "node {node:?} with level {level}: {problem}");
         }
         match frame.permissions.entry(node.to_owned()) {
             std::collections::btree_map::Entry::Vacant(entry) => {

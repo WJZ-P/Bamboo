@@ -472,7 +472,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
         let hurt = if player {
             world.hurt_player_from_mob(target, damage, amount, None)
         } else if is_attached {
-            super::hanging::hurt_from_damage_source(world, target, &damage)
+            super::hanging::hurt_from_damage_source(world, target, &damage, amount)
         } else if is_vehicle {
             super::throwable_hit::hurt_vehicle(me, world, target, &damage, amount)
         } else {

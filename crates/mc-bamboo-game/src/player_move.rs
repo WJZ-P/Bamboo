@@ -2077,14 +2077,12 @@ fn apply_change<const CONFIRM: bool>(
     }
     if !accept
         || (crossed
-            && region.hook_mask
-                & ((1 << mc_bamboo_plugin::abi::MOVE_BLOCK)
-                    | (1 << mc_bamboo_plugin::abi::MOVE_CHUNK))
-                != 0
+            && region.hook_mask & crate::plugin::STEPS != 0
             && crate::plugin::crossing(
                 &mut region.plugins,
                 region.global.time.0,
                 player,
+                player.position(),
                 change.target,
                 region.hook_mask,
             ))

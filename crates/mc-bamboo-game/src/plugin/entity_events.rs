@@ -127,13 +127,8 @@ impl EntityBridge {
             .id();
         Ok(self.state.lock().unwrap().random(plugin, id))
     }
-    pub(crate) fn sweep_attack(
-        &self,
-        dim: DimId,
-        player: PlayerId,
-        target: &mc_bamboo_blocks::entity::EntityPublic,
-    ) -> bool {
-        let target = subject(dim, Subject::published(target));
+    pub(crate) fn sweep_attack(&self, dim: DimId, player: PlayerId, target: Subject) -> bool {
+        let target = subject(dim, target);
         self.dispatch(
             self,
             target,
@@ -161,7 +156,7 @@ impl EntityBridge {
         reply: Option<&std::cell::Cell<f32>>,
         weapon: hooks::Weapon<'_>,
     ) -> bool {
-        let mut edit = combat::DamageEdit::new(source, amount, reply.is_some());
+        let mut edit = combat::DamageEdit::new(&self.session, source, amount, reply.is_some());
         let info = edit.info;
         let veto = self.dispatch_with_damage(
             owner,
@@ -674,7 +669,12 @@ impl BlockHooks for Bound {
             EntityEvent::Damaged(s, hit) => hooks.dispatch_with_damage(
                 owner,
                 subject,
-                entities::damaged(entities::data_target(subject.entity, false), s, hit),
+                entities::damaged(
+                    &hooks.session,
+                    entities::data_target(subject.entity, false),
+                    s,
+                    hit,
+                ),
                 Some(combat::Fight::weapon(weapon)),
             ),
             EntityEvent::DropItem(stack) => hooks.dispatch(
@@ -1013,7 +1013,7 @@ impl BlockHooks for Bound {
                         player: if s.attacker_is_player { attacker } else { 0 },
                         subject,
                         attacker,
-                        attacker_uuid: attacker_uuid(s.attacker_uuid),
+                        attacker_uuid: hooks.session.attacker_uuid(s),
                         damage_type: s.kind.registry_id().unwrap_or(0),
                     },
                     Some(combat::Fight::weapon(weapon)),
@@ -1022,22 +1022,28 @@ impl BlockHooks for Bound {
         }
     }
 }
+/// 玩家要打一个目标：实体、末影龙的分体（算龙本身）或别的玩家。返回真时这一下不打。
+/// A player is about to hit an entity, a dragon part (reported as the dragon) or another
+/// player. True cancels the hit.
 #[cold]
 #[inline(never)]
 pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
-    let target = r.entities.public_at(target).or_else(|| {
+    let entity = r.entities.public_at(target).or_else(|| {
         let (owner, _) = mc_bamboo_blocks::entity::mob::ender_dragon::part_owner(target, |id| {
             r.entities.public_at(id).map(|row| row.is_ender_dragon())
         })?;
         r.entities.public_at(owner)
     });
-    let Some(target) = target else {
+    let Some(target) = entity.map(Subject::published).or_else(|| {
+        let player = r.players.get(&PlayerId(target))?;
+        Some(player.entity_subject())
+    }) else {
         return false;
     };
     let e = abi::PlayerAttackEntity {
         header: header::<abi::PlayerAttackEntity>(),
         player: handle(id),
-        subject: subject(r.dim, Subject::published(target)),
+        subject: subject(r.dim, target),
     };
     dispatch(r, e)
 }
@@ -1066,7 +1072,6 @@ mod label_tests {
             roster: super::super::Roster::new(),
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
-            names: None,
         }));
         let first = Arc::new(Lease::default());
         let second = Arc::new(Lease::default());

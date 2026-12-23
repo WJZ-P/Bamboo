@@ -2195,6 +2195,9 @@ pub enum Command {
         ///
         /// The living entity that lit it (a player with flint and steel), if any.
         owner: Option<EntityUid>,
+        /// 点燃者的 UUID，见 [`super::mob::DamageSource::owner_credit`]。
+        /// The igniter's UUID, see [`super::mob::DamageSource::owner_credit`].
+        owner_uuid: Option<[u8; 16]>,
     },
     /// 生物引发的爆炸（`Level.ExplosionInteraction.MOB`）：射线、伤害生物和玩家、
     /// 按 `mobGriefing` 破坏方块。发出者就是爆炸的来源实体。
@@ -3483,7 +3486,15 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             radius,
             source,
             owner,
-        } => world.explode_tnt_inner(center, radius, source, owner, false, used_portal),
+            owner_uuid,
+        } => world.explode_tnt_inner(
+            center,
+            radius,
+            source,
+            owner.map(|uid| (uid, owner_uuid)),
+            false,
+            used_portal,
+        ),
         Command::ExplodeMob {
             center,
             radius,
@@ -5000,6 +5011,11 @@ impl<'w, 'a> PreciseCtx<'w, 'a> {
 
     /// 取回世界，给驱动在 tick 之间用。
     pub fn into_world(self) -> &'w mut World<'a> {
+        self.world
+    }
+
+    /// 只读地看一眼世界。 / A shared look at the world.
+    pub(crate) fn world(&self) -> &World<'a> {
         self.world
     }
 }

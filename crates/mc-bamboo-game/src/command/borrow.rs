@@ -70,15 +70,19 @@ struct Planner<'a> {
     fallback: bool,
 }
 
-/// 这条命令要借多少（计划 4.5.1）。`into` 是发起人的岛，控制台是家岛。
+/// 这条命令（开头的 `/` 已经去掉）要借多少（计划 4.5.1）。`into` 是发起人的岛，控制台是家岛。
 ///
-/// How much this command borrows (plan 4.5.1). `into` is the sender's island,
-/// the home island for the console.
-pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line: &str) -> Borrow {
+/// How much this command, already without its leading `/`, borrows (plan 4.5.1). `into` is the
+/// sender's island, the home island for the console.
+pub(crate) fn plan_borrow(
+    islands: &Islands,
+    into: RegionId,
+    id: PlayerId,
+    command: &str,
+) -> Borrow {
     if !islands.several() {
         return Borrow::All;
     }
-    let command = line.strip_prefix('/').unwrap_or(line);
     let root = command.split_whitespace().next().unwrap_or("");
     // `into` 一定停放着（混合驱动下玩家自己的岛不在时请求排队），只查停放着的岛，
     // 免得 `iter()` / `get()` 碰到不在主控手里的槽位。
@@ -112,13 +116,17 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
         return Borrow::All;
     }
     // `run` 后面可能是插件的命令，要用这名玩家的整棵树解析。规划器不认得它，会借整个世界。
+    // 和执行时一样绑上数据包：认不出包里的谓词就成了解析失败，一座岛都借不到。
     // A plugin command may follow `run`, which takes this player's whole tree to parse. The planner
-    // does not know it and borrows the whole world.
-    let parsed = if matches!(root, "execute" | "return") {
-        super::player_graph(&home.region, id, level).parse(command, level)
-    } else {
-        commands().graph.parse(command, level)
-    };
+    // does not know it and borrows the whole world. Data packs are bound as for running it: a
+    // predicate from a pack that is not known here would fail the parse and borrow no island at all.
+    let parsed = home.region.global.data.with_parser(|| {
+        if matches!(root, "execute" | "return") {
+            super::player_graph(&home.region, id, level).parse(command, level)
+        } else {
+            commands().graph.parse(command, level)
+        }
+    });
     let Ok(parsed) = parsed else {
         return Borrow::All;
     };

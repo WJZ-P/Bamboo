@@ -17,6 +17,7 @@ mod extras;
 mod roster;
 mod save;
 pub(crate) use extras::{PlayerExtras, sweep};
+pub(super) use roster::Online;
 pub(crate) use roster::{Profile, Roster};
 
 /// 玩家此刻的样子。 / What a player is doing right now.
@@ -91,17 +92,21 @@ impl Call<'_, '_> {
         player: Handle,
         work: impl Fn(&mut Region, PlayerId) + Send + Sync + 'static,
     ) -> Result<(), Status> {
-        if let Ok((r, id)) = self.owned_region(player) {
+        let id = self.present(player)?;
+        // 和消息、标题同一个「在不在手里」，先后才一致。
+        // The same notion of "at hand" as messages and titles, so their order holds.
+        if let Some(r) = self.at_hand(id) {
             work(r, id);
             return Ok(());
         }
-        let id = self.present(player)?;
-        self.effects
-            .push(GlobalEffect::PluginDeliver(Arc::new(move |r| {
+        self.effects.push(GlobalEffect::PluginDeliver {
+            target: id,
+            task: Arc::new(move |r| {
                 if r.players.contains_key(&id) {
                     work(r, id);
                 }
-            })));
+            }),
+        });
         Ok(())
     }
 }

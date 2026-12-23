@@ -1249,7 +1249,7 @@ impl EntityBridge {
                     header: header::<abi::EntityDrops>(),
                     subject: entity_events::subject(dim, subject),
                     attacker: source.attacker.map_or(0, entity_handle),
-                    attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+                    attacker_uuid: self.session().attacker_uuid(source),
                 };
                 let extras = Extras {
                     amount: Some(Amount::new(experience, 0..=entities::DROP_EXPERIENCE)),

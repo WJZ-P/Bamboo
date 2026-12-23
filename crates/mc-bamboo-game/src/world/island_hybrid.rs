@@ -606,8 +606,12 @@ impl World {
                 {
                     return Ok(());
                 }
-                let borrow =
-                    crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
+                let borrow = crate::command::borrow::plan_borrow(
+                    &self.islands,
+                    HOME_REGION,
+                    source,
+                    line.strip_prefix('/').unwrap_or(&line),
+                );
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(HOME_REGION);
                 }

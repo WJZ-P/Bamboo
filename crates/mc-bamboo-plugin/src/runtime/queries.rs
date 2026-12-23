@@ -1,9 +1,26 @@
 //! On-demand queries only. No ticking, chunk loading or cached world references.
-use super::{Handle, Status, abi, context, fill, text};
+use super::{Handle, Status, abi, context, fault::traced, fill, output, text};
+use crate::states::{self, namespaced};
 use mc_bamboo_data::{self as data, registries, world_registries};
 use std::borrow::Cow;
 
 const BIOMES: &str = "minecraft:worldgen/biome";
+
+/// 这条线程上有没有随数据包的表（群系、伤害类型、标签）。只有世界的回调里有；装载插件时一律
+/// 没有，哪怕线程上绑着世界。
+/// Whether this thread has the tables from data packs: biomes, damage types, tags. Only callbacks
+/// with a world do; a loading plugin never does, even on a thread that is bound to one.
+fn from_packs() -> bool {
+    !crate::loading() && data::world_data::bound()
+}
+
+#[cold]
+fn no_packs() -> Status {
+    crate::fail!(
+        UNAVAILABLE,
+        "biomes, damage types and tags come from data packs, which need a callback with a world"
+    )
+}
 
 fn resolve(kind: u8, key: &str) -> Result<i32, Status> {
     match kind {
@@ -16,14 +33,14 @@ fn resolve(kind: u8, key: &str) -> Result<i32, Status> {
             .position(|v| v.name == key)
             .map(|i| i as i32),
         abi::REGISTRY_ATTRIBUTE => registries::attribute::by_name(key),
-        abi::REGISTRY_DAMAGE_TYPE if data::world_data::bound() => {
+        abi::REGISTRY_DAMAGE_TYPE if from_packs() => {
             world_registries::id_of("minecraft:damage_type", key).map(|i| i as i32)
         }
-        abi::REGISTRY_DAMAGE_TYPE => return Err(Status::UNAVAILABLE),
-        abi::REGISTRY_BIOME if data::world_data::bound() => {
+        abi::REGISTRY_DAMAGE_TYPE => return Err(no_packs()),
+        abi::REGISTRY_BIOME if from_packs() => {
             world_registries::id_of(BIOMES, key).map(|i| i as i32)
         }
-        abi::REGISTRY_BIOME => return Err(Status::UNAVAILABLE),
+        abi::REGISTRY_BIOME => return Err(no_packs()),
         _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     }
     .ok_or_else(|| crate::fail!(NOT_FOUND, "{key} is not registered"))
@@ -38,14 +55,14 @@ fn key(kind: u8, id: i32) -> Result<Cow<'static, str>, Status> {
         abi::REGISTRY_EFFECT => registries::mob_effect::name_of(id),
         abi::REGISTRY_SOUND => data::SOUND_EVENTS.get(index).map(|v| v.name),
         abi::REGISTRY_ATTRIBUTE => registries::attribute::name_of(id),
-        abi::REGISTRY_DAMAGE_TYPE if data::world_data::bound() => {
+        abi::REGISTRY_DAMAGE_TYPE if from_packs() => {
             return world_registries::key("minecraft:damage_type", index).ok_or(Status::NOT_FOUND);
         }
-        abi::REGISTRY_DAMAGE_TYPE => return Err(Status::UNAVAILABLE),
-        abi::REGISTRY_BIOME if data::world_data::bound() => {
+        abi::REGISTRY_DAMAGE_TYPE => return Err(no_packs()),
+        abi::REGISTRY_BIOME if from_packs() => {
             return world_registries::key(BIOMES, index).ok_or(Status::NOT_FOUND);
         }
-        abi::REGISTRY_BIOME => return Err(Status::UNAVAILABLE),
+        abi::REGISTRY_BIOME => return Err(no_packs()),
         _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     }
     .map(Cow::Borrowed)
@@ -64,13 +81,13 @@ fn tagged(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
         abi::REGISTRY_BIOME => BIOMES,
         _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     };
-    if !data::world_data::bound() {
-        return Err(Status::UNAVAILABLE);
+    if !from_packs() {
+        return Err(no_packs());
     }
     key(kind, id)?;
     let tags = data::active_tags();
     if tags.group(registry).is_none() {
-        return Err(Status::UNAVAILABLE);
+        return Err(no_packs());
     }
     let (group, idx) = tags
         .index_of(registry, tag)
@@ -88,28 +105,31 @@ unsafe fn input<'a>(value: abi::Str) -> Result<&'a str, Status> {
     unsafe { value.as_str() }.ok_or_else(|| crate::fail!(INVALID, "the text is not valid UTF-8"))
 }
 
+// 查表的几个都不要上下文，任何线程上都行。 / Lookups need no context and work on any thread.
 pub(crate) unsafe extern "C" fn registry_id(kind: u8, name: abi::Str, out: *mut i32) -> Status {
-    unsafe { fill(out, |_, _| input(name).and_then(|s| resolve(kind, s))) }
+    traced!(unsafe {
+        let id = input(name).and_then(|name| resolve(kind, &namespaced(name)));
+        output(out, id)
+    })
 }
 pub(crate) unsafe extern "C" fn registry_key(
     kind: u8,
     id: i32,
     out: *mut abi::TextBuffer,
 ) -> Status {
-    context(|_, _| unsafe { text(out, key(kind, id).as_deref().map_err(|s| *s)) })
+    traced!(unsafe { text(out, key(kind, id).as_deref().map_err(|s| *s)) })
 }
 pub(crate) unsafe extern "C" fn in_tag(kind: u8, id: i32, tag: abi::Str, out: *mut u8) -> Status {
-    unsafe {
-        fill(out, |_, _| {
-            input(tag).and_then(|s| tagged(kind, id, s)).map(u8::from)
-        })
-    }
+    traced!(unsafe {
+        let tagged = input(tag).and_then(|tag| tagged(kind, id, &namespaced(tag)));
+        output(out, tagged.map(u8::from))
+    })
 }
 pub(crate) unsafe extern "C" fn parse_state(value: abi::Str, out: *mut Handle) -> Status {
-    unsafe { fill(out, |ctx, _| input(value).and_then(|s| ctx.parse_state(s))) }
+    traced!(unsafe { output(out, input(value).and_then(states::parse)) })
 }
 pub(crate) unsafe extern "C" fn format_state(state: Handle, out: *mut abi::TextBuffer) -> Status {
-    context(|ctx, _| unsafe { text(out, ctx.format_state(state).as_deref().map_err(|s| *s)) })
+    traced!(unsafe { text(out, states::format(state).as_deref().map_err(|s| *s)) })
 }
 pub(crate) unsafe extern "C" fn context_kind(out: *mut u8) -> Status {
     unsafe { fill(out, |ctx, _| ctx.context_kind()) }

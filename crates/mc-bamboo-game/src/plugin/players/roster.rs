@@ -42,7 +42,7 @@ struct Seat {
 /// 一份快照，按 [`PlayerId`] 排，也就是进服先后。
 /// One snapshot, ordered by [`PlayerId`], which is join order.
 #[derive(Default)]
-struct Online {
+pub(crate) struct Online {
     version: u64,
     seats: Vec<Seat>,
 }
@@ -51,6 +51,9 @@ impl Online {
     fn seat(&self, id: PlayerId) -> Option<&Seat> {
         let index = self.seats.binary_search_by_key(&id, |seat| seat.id).ok()?;
         self.seats.get(index)
+    }
+    pub(crate) fn name(&self, id: PlayerId) -> Option<&str> {
+        Some(&self.seat(id)?.profile.name)
     }
 }
 
@@ -121,6 +124,15 @@ impl Roster {
             }
             work(&seen.as_ref().expect("刚放进去").1)
         })
+    }
+
+    /// 此刻的一份，回调里要借着名字用时拿它。 / The current snapshot, for borrowing names from.
+    pub(crate) fn snapshot(&self) -> Arc<Online> {
+        self.online.read().unwrap().clone()
+    }
+
+    pub(crate) fn uuid(&self, id: PlayerId) -> Option<Uuid> {
+        self.read(|online| online.seat(id).map(|seat| seat.uuid))
     }
 
     fn publish(&self, edit: impl FnOnce(&mut Vec<Seat>)) {

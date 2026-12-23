@@ -66,6 +66,7 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
                 radius: 4.0,
                 source,
                 owner,
+                owner_uuid: data.owner_uuid,
             },
             me,
         );

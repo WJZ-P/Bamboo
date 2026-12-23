@@ -3572,7 +3572,7 @@ macro_rules! records {
             ServerListPing {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
-                /// 含 motd、online、sample 的 JSON / JSON with motd, online and sample.
+                /// 列表各项的 JSON，见 docs/plugin-api.md / JSON of every listing field, see docs/plugin-api.md.
                 listing: Str,
                 /// 写回列表字段 / Replace listing fields.
                 reply: Option<NetworkReplyFn>,

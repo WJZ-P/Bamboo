@@ -18,7 +18,7 @@ use mc_bamboo_blocks::{
     Observation, Trigger,
 };
 use mc_bamboo_command::permission;
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{SOUND_EVENTS, items, registries::attribute, sounds};
 use mc_bamboo_protocol::{
     item::ItemStack,
@@ -3519,23 +3519,32 @@ pub(crate) fn on_interact_entity_at(
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
-    let Some(target) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if target.removed
-        || !region
-            .global
-            .world_border
-            .is_within_bounds_pos(target.block_position())
-    {
-        return;
-    }
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
     let range = entity_reach + 3.0;
     // 大实体的碰撞箱会伸出所在方块，按眼睛到碰撞箱的最短距离判断。
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
-    let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
-    if !within_reach {
+    let within_reach = |block: BlockPos, bounds: Aabb| {
+        region.global.world_border.is_within_bounds_pos(block)
+            && bounds.distance_to_sqr(eye) < range * range
+    };
+    let Some(target) = region.entities.public_at(entity_id) else {
+        // 点的是别的玩家：右键玩家还没有自己的动作，只告诉插件。
+        // Another player was clicked: a right click on a player does nothing of its own yet, so
+        // only plugins hear about it.
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0
+            && !spectator
+            && entity_id != id.0
+            && let Some(other) = region.players.get(&PlayerId(entity_id))
+        {
+            let pos = other.position();
+            let bounds = crate::player_attack::player_bounds(other).1;
+            if within_reach(BlockPos::containing(pos), bounds) {
+                crate::plugin::use_entity(region, id, entity_id, pos, hand);
+            }
+        }
+        return;
+    };
+    if target.removed || !within_reach(target.block_position(), target.bounding_box()) {
         return;
     }
     // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）

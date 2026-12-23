@@ -465,7 +465,7 @@ pub fn impact(me: &mut Entity, world: &mut World<'_>, hit: WindChargeHit) {
             // `AbstractWindCharge.onHitEntity`：非活体只走 `hurtServer`，不跑 `doPostAttackEffects`。
             // `AbstractWindCharge.onHitEntity`: non-living targets run `hurtServer` only,
             // skipping `doPostAttackEffects`.
-            super::hanging::hurt_from_damage_source(world, target, &damage);
+            super::hanging::hurt_from_damage_source(world, target, &damage, 1.0);
         } else if !player && super::throwable_hit::is_vehicle(world, target) {
             // 载具同样不是活体，只走 `VehicleEntity.hurtServer`。
             // A vehicle is not living either and only runs `VehicleEntity.hurtServer`.

@@ -18,8 +18,6 @@ impl World {
         let session = Arc::new(Session {
             controls_used: Default::default(),
             extras_used: Default::default(),
-            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
-                .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             roster: crate::plugin::Roster::new(),
             hooks,
@@ -157,7 +155,7 @@ impl World {
                         crate::plugin::deliver(r, target, &content)
                     }));
                 }
-                GlobalEffect::PluginDeliver(task) => self.route_plugin_delivery(task),
+                GlobalEffect::PluginDeliver { task, .. } => self.route_plugin_delivery(task),
                 GlobalEffect::PluginKick { target, reason } => {
                     self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
@@ -689,3 +687,27 @@ mod visibility_tests;
 #[cfg(test)]
 #[path = "plugin/players_tests.rs"]
 mod players_tests;
+
+#[cfg(test)]
+#[path = "plugin/attack_tests.rs"]
+mod attack_tests;
+
+#[cfg(test)]
+#[path = "plugin/mount_move_tests.rs"]
+mod mount_move_tests;
+
+#[cfg(test)]
+#[path = "plugin/hanging_tests.rs"]
+mod hanging_tests;
+
+#[cfg(test)]
+#[path = "plugin/command_name_tests.rs"]
+mod command_name_tests;
+
+#[cfg(test)]
+#[path = "plugin/display_tests.rs"]
+mod display_tests;
+
+#[cfg(test)]
+#[path = "plugin/lookup_tests.rs"]
+mod lookup_tests;

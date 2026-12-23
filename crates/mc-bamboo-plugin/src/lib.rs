@@ -12,6 +12,7 @@ mod noop;
 mod report;
 mod runtime;
 mod slow;
+mod states;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
 pub use network::LoginCheck;
@@ -599,21 +600,20 @@ unsafe extern "C" fn command(
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
+        let refused = |name, problem| command::refused(&frame.plugin.id, 0, name, problem);
         let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
-            return fail!(INVALID, "the name is not valid UTF-8, or there is no function to call");
+            return refused("", "the name is not UTF-8 or there is no function to call");
         };
-        let taken = frame.commands.iter().any(|cmd| cmd.name == name)
-            || frame.trees.iter().any(|tree| tree.nodes[0].name == name);
-        if !command::valid_name(name) || level > 4 || taken {
-            error!(plugin = %frame.plugin.id, name, level, taken, "command refused");
-            return if taken {
-                fail!(INVALID, "/{name} is already registered")
-            } else {
-                fail!(
-                    INVALID,
-                    "/{name} with level {level}: names are 1-64 bytes without spaces, ':' or '/', levels 0-4"
-                )
-            };
+        if let Some(problem) = command::word_problem(name) {
+            return refused(name, problem);
+        }
+        if level > 4 {
+            return refused(name, "the permission level is 0-4");
+        }
+        if frame.commands.iter().any(|cmd| cmd.name == name)
+            || frame.trees.iter().any(|tree| tree.nodes[0].name == name)
+        {
+            return refused(name, command::TAKEN);
         }
         frame.commands.push(Command {
             name: name.to_owned(),

@@ -18,12 +18,7 @@ use mc_bamboo_plugin::{
     fail,
 };
 use mc_bamboo_protocol::text::Component;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
-
-pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) struct Session {
     pub controls_used: std::sync::atomic::AtomicBool,
@@ -31,8 +26,30 @@ pub(crate) struct Session {
     pub extras_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Commands>,
-    pub names: Option<Names>,
     pub roster: Arc<Roster>,
+}
+
+impl Session {
+    /// 伤害来源里攻击者的 UUID。玩家近战的来源只带编号：那个字段还管着掉落归属，空着有它自己
+    /// 的意思，所以不在来源里补，交给插件时才按名单查。
+    ///
+    /// The attacker's UUID of a damage source. A player's melee source carries only the id:
+    /// that field also decides who owns the drops, where empty means something of its own, so
+    /// it is looked up on the roster here, on the way to plugins, and never filled in there.
+    fn attacker_uuid(&self, source: &mc_bamboo_blocks::entity::mob::DamageSource) -> abi::Uuid {
+        let known = source
+            .attacker_uuid
+            .or(source.owner_credit.filter(|_| source.attacker_is_player))
+            .map(uuid::Uuid::from_bytes);
+        let (high, low) = known
+            .or_else(|| {
+                let id = source.attacker.filter(|_| source.attacker_is_player)?;
+                self.roster.uuid(PlayerId(id))
+            })
+            .unwrap_or_default()
+            .as_u64_pair();
+        abi::Uuid { high, low }
+    }
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -174,7 +191,8 @@ enum Access<'a, 'w> {
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
-        &'a BTreeMap<PlayerId, String>,
+        // 开始放置那一刻在线的人。 / Whoever was online as the placing began.
+        &'a players::Online,
         // 发起放置的人。他被方块世界借走了，样子先抄一份。
         // Whoever is placing. The block world borrows them, so their view is copied beforehand.
         Option<(PlayerId, abi::PlayerView)>,
@@ -347,6 +365,7 @@ pub(crate) fn with_world(
 }
 
 pub(crate) mod context;
+mod display;
 mod entity_api;
 mod environment;
 mod navigation;
@@ -514,6 +533,11 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
+/// 按格子跟着玩家走的两个事件，见 [`crossing`]。
+/// The two events that follow players cell by cell; see [`crossing`].
+pub(crate) const STEPS: mc_bamboo_plugin::HookMask =
+    (1 << abi::MOVE_BLOCK) | (1 << abi::MOVE_CHUNK);
+
 pub(crate) const USE_CHECKS: mc_bamboo_plugin::HookMask =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
@@ -576,10 +600,10 @@ impl BlockUseDispatch<'_> {
         }
     }
     fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
-        let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
+        let roster = self.session.roster.snapshot();
         let mut call = Call {
             local: Some(self.bridge),
-            access: Access::Placing(world, self.dim, &names, self.view),
+            access: Access::Placing(world, self.dim, &roster, self.view),
             now: self.now,
             chat: None,
             damage: None,
@@ -722,6 +746,9 @@ fn with_block_dispatch<T>(
                 target: Some(p),
                 content,
             } if r.players.contains_key(&p) => chat::send_system_message(r, p, &content, false),
+            GlobalEffect::PluginDeliver { target, task } if r.players.contains_key(&target) => {
+                task(r);
+            }
             other => r.plugins.as_ref().unwrap().bridge.append(vec![other]),
         }
     }

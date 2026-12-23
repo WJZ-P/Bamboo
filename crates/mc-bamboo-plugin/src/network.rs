@@ -3,9 +3,15 @@
 use super::{Context, HookTable, Lease, Registration, abi, runtime::network_reply};
 use abi::{EventHeader, Status, Str};
 
-crate::plain_context!(Reply);
-struct Reply {
-    validate: fn(&str) -> bool,
+crate::plain_context!(Reply<'_>);
+/// 收下监听器的一次回复：它看到的内容、它已经写过的、这次写的。返回空表示不合格。
+/// Accept one reply of a listener: what it was shown, what it already wrote and the new text.
+/// `None` refuses it.
+type Accept<'a> = &'a dyn Fn(&str, &str, &str) -> Option<String>;
+
+struct Reply<'a> {
+    shown: &'a str,
+    accept: Accept<'a>,
     value: Option<String>,
     writable: bool,
 }
@@ -28,15 +34,19 @@ pub enum LoginCheck {
     },
 }
 
-impl Context for Reply {
+impl Context for Reply<'_> {
     fn network_reply(&mut self, text: &str) -> Status {
         if !self.writable {
             return Status::REFUSED;
         }
-        if !(self.validate)(text) {
-            return Status::INVALID;
-        }
-        self.value = Some(text.to_owned());
+        let written = self.value.as_deref().unwrap_or(self.shown);
+        let Some(value) = (self.accept)(self.shown, written, text) else {
+            return crate::fail!(
+                INVALID,
+                "the reply is too long or a field in it cannot be used"
+            );
+        };
+        self.value = Some(value);
         Status::OK
     }
 }
@@ -55,14 +65,15 @@ impl HookTable {
         lease: &Lease,
         flags: &mut u16,
         value: &mut String,
-        validate: fn(&str) -> bool,
+        accept: Accept<'_>,
         invoke: &mut Invoke<'_>,
     ) -> Status {
         if *flags & abi::CANCELLED != 0 && listener.flags & abi::IGNORE_CANCELLED != 0 {
             return Status::OK;
         }
         let mut reply = Reply {
-            validate,
+            shown: value,
+            accept,
             value: None,
             writable: listener.priority != abi::MONITOR,
         };
@@ -173,7 +184,7 @@ impl HookTable {
     pub fn server_list(
         &self,
         mut listing: String,
-        validate: fn(&str) -> bool,
+        accept: Accept<'_>,
         lease: &Lease,
     ) -> Option<String> {
         let mut flags = 0;
@@ -183,7 +194,7 @@ impl HookTable {
                 lease,
                 &mut flags,
                 &mut listing,
-                validate,
+                accept,
                 &mut |mut header, listing, reply, l| {
                     header.size = size_of::<abi::ServerListPing>() as u32;
                     let mut event = abi::ServerListPing {
@@ -226,7 +237,7 @@ impl Login {
             lease,
             flags,
             reason,
-            |s| s.len() <= 8192,
+            &|_, _, reason| (reason.len() <= 8192).then(|| reason.to_owned()),
             &mut |mut header, reason, reply, l| {
                 header.size = size_of::<abi::PreLogin>() as u32;
                 let mut event = abi::PreLogin {

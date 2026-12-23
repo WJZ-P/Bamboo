@@ -90,3 +90,8 @@ crate-type = ["cdylib"]
 name = "gateway"
 path = "fixtures/gateway.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "lookup"
+path = "fixtures/lookup.rs"
+crate-type = ["cdylib"]

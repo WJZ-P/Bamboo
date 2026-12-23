@@ -93,7 +93,6 @@ pub(crate) struct Global {
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
     pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
-    plugin_names: Option<crate::plugin::Names>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -410,7 +409,6 @@ impl Default for Global {
             plugin_session: None,
             plugin_world_effects: Vec::new(),
             plugin_ticket_changes: Vec::new(),
-            plugin_names: None,
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
@@ -1177,9 +1175,6 @@ impl Global {
             actions: PlayerInfoUpdate::ALL_ACTIONS,
             entries: &[entry.tab_entry()],
         });
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).insert(id, entry.name.clone());
-        }
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).insert(id, crate::plugin::permissions::Profile::from(&entry));
         }
@@ -1229,9 +1224,6 @@ impl Global {
                 self.tab_names = None;
             }
         }
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).remove(&id);
-        }
         if let Some(session) = &self.plugin_session {
             session.roster.leave(id);
         }
@@ -1246,21 +1238,6 @@ impl Global {
         self.roster
             .iter()
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
-    }
-
-    /// 放置上下文通过方块世界借本岛玩家；名字按名单变更发布。
-    /// Placement borrows local players through the block world; publish names on roster changes.
-    pub(crate) fn share_plugin_names(&mut self) -> crate::plugin::Names {
-        self.plugin_names
-            .get_or_insert_with(|| {
-                let names = self
-                    .roster
-                    .iter()
-                    .map(|(&id, entry)| (id, entry.name.clone()))
-                    .collect();
-                Arc::new(std::sync::RwLock::new(Arc::new(names)))
-            })
-            .clone()
     }
 
     pub(crate) fn install_permission_view(&mut self) {

@@ -5,6 +5,7 @@
 
 mod configuration;
 mod forwarding;
+mod listing;
 mod login;
 mod outbound;
 mod pacing;
@@ -401,7 +402,7 @@ async fn pre_play(
         }
         Intent::Status => {
             connection.phase = Phase::Status;
-            status::serve(connection, shared).await?;
+            status::serve(connection, shared, &handshake).await?;
             connection.finish().await?;
             Ok(None)
         }

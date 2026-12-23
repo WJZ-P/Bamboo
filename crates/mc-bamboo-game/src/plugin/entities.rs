@@ -45,6 +45,7 @@ fn cause(source: &DamageSource) -> Handle {
 }
 
 pub(super) fn damaged(
+    session: &Session,
     target: abi::DataTarget,
     source: &DamageSource,
     hit: Damaged,
@@ -53,7 +54,7 @@ pub(super) fn damaged(
         header: header::<abi::EntityDamaged>(),
         target,
         attacker: cause(source),
-        attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+        attacker_uuid: session.attacker_uuid(source),
         damage_type: source.kind.registry_id().unwrap_or(0),
         dealt: hit.dealt,
         absorbed: hit.absorbed,
@@ -97,7 +98,7 @@ pub(crate) fn damaged_player(
         local,
         *parts.now,
         p,
-        damaged(data_target(handle(id), true), source, hit),
+        damaged(&local.session, data_target(handle(id), true), source, hit),
         None,
         Some(combat::Fight::weapon(&weapon)),
     );
@@ -119,7 +120,7 @@ pub(crate) fn refuses_dying(parts: &HurtParts<'_>, id: PlayerId, source: &Damage
             player: handle(id),
             damage_type: source.kind.registry_id().unwrap_or(0),
             attacker: cause(source),
-            attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+            attacker_uuid: local.session.attacker_uuid(source),
             direct: source.direct.map_or(0, |id| handle(PlayerId(id))),
             attacker_is_player: source.attacker_is_player.into(),
             ..Default::default()
@@ -148,7 +149,7 @@ pub(crate) fn death(
                 player: handle(p.id),
                 damage_type: source.kind.registry_id().unwrap_or(0),
                 attacker: cause(source),
-                attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+                attacker_uuid: local.session.attacker_uuid(source),
             },
             None,
             Some(combat::Fight::edit(FightEdit::Death(&mut flags, None))),
