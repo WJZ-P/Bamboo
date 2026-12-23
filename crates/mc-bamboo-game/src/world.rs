@@ -7174,6 +7174,9 @@ mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;
+#[cfg(test)]
+#[path = "world/wide_command_bench.rs"]
+mod wide_command_bench;
 
 #[path = "world/end_gateway_landing.rs"]
 mod end_gateway_landing;

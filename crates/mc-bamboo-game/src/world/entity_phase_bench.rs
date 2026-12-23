@@ -49,7 +49,7 @@ const MARGIN: i32 = 24;
 const FLOOR_Y: i32 = 62;
 
 /// 读一个逗号分隔的数列环境变量，没有时用缺省值。
-fn list_from_env(name: &str, default: &[usize]) -> Vec<usize> {
+pub(super) fn list_from_env(name: &str, default: &[usize]) -> Vec<usize> {
     std::env::var(name)
         .ok()
         .map(|text| {
