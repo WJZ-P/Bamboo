@@ -65,21 +65,25 @@ pub async fn status(cx: Context<'_>) -> Answer<Status> {
         })?;
         // 改了还没重启的，正在跑的那台照旧的来。
         // Settings changed but waiting for a restart do not count for the running server.
-        let plan = running.and_then(|server| server.backup_plan());
+        let plan = running.as_ref().and_then(|server| server.backup_plan());
         let plan = plan.unwrap_or(Plan {
             interval: Duration::from_secs(files.bamboo.backup_interval_hours as u64 * 3600),
             keep: files.bamboo.backup_keep,
             next_at_ms: None,
         });
-        let world = config_files::world_dir(&root, &files);
+        let (world, level) = match running.as_ref().and_then(|server| server.world()) {
+            Some((path, name)) => (path.to_owned(), name.to_owned()),
+            None => (
+                config_files::world_dir(&root, &files),
+                files.official.level_name,
+            ),
+        };
         let backups = backup::list(&root)?;
         Ok(Status {
             every_hours: plan.interval.as_secs() / 3600,
             keep: plan.keep,
             next_at_ms: plan.next_at_ms,
-            last: backups
-                .into_iter()
-                .find(|backup| backup.world == files.official.level_name),
+            last: backups.into_iter().find(|backup| backup.world == level),
             last_error: last_error(&timeline),
             world_bytes: world.is_dir().then(|| backup::directory_size(&world)),
             disk_free: backup::free_space(&root).unwrap_or(0),

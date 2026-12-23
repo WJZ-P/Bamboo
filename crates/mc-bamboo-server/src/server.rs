@@ -730,6 +730,14 @@ impl ServerHandle {
         crate::management::invoke(&self.shared, method, argument).await
     }
 
+    /// 正在跑的世界的目录和名字；配置文件里的可能已经改成下次要开的了。没有存档时是空的。
+    /// Directory and name of the running world. The settings files may already name the next one.
+    /// `None` when nothing is saved.
+    pub fn world(&self) -> Option<(&std::path::Path, &str)> {
+        let config = &self.shared.config;
+        Some((config.world_dir.as_deref()?, &config.level_name))
+    }
+
     /// 占住，准备开着服备份一份；做起来要一阵，拿到的东西放到能等的线程上跑。已经在备份、世界
     /// 不在服务器目录里、和写给用户看的 `world` 对不上时说明原因。
     ///

@@ -93,6 +93,14 @@ test("a running server is backed up, handed over and restored", { timeout: 24000
   assert.deepEqual([status.last, status.lastError], [made, null]);
   assert.ok(status.worldBytes > 0);
   assert.ok(Math.abs(status.nextAtMs - made.createdAtMs - 24 * 3600 * 1000) < 1000, "the next one counts from this one");
+  // Another world in the settings, waiting for a restart: the page still shows the running one.
+  const properties = join(dir, "server.properties");
+  const kept = await readFile(properties, "utf8");
+  await writeFile(properties, kept.replace(/^level-name=.*$/m, "level-name=another"));
+  const waiting = await rpc("backup_status");
+  await writeFile(properties, kept);
+  assert.deepEqual(waiting.last, made);
+  assert.ok(waiting.worldBytes > 0);
   const [event] = (await rpc("timeline", { before: null, limit: 10, kinds: ["backup"] })).events;
   assert.deepEqual([event.ok, event.auto, event.name, event.bytes, event.error], [true, false, made.name, made.size, null]);
 
@@ -225,6 +233,13 @@ test("players of the past, older logs and command output", { timeout: 120000 }, 
     return page.players[0]?.online === false && page;
   });
   assert.deepEqual([left.total, left.players[0].banned, left.players[0].whitelisted], [1, true, true]);
+  // A world set for the next start does not hide who has been on the running one.
+  const properties = join(dir, "server.properties");
+  const kept = await readFile(properties, "utf8");
+  await writeFile(properties, kept.replace(/^level-name=.*$/m, "level-name=another"));
+  const waiting = await known("ALE");
+  await writeFile(properties, kept);
+  assert.equal(waiting.total, 1);
   const alex = await rpc("player_detail", { uuid: left.players[0].uuid });
   assert.deepEqual([alex.name, alex.ban.reason, alex.ban.expiresAtMs], ["Alex", "being a test", null]);
   assert.equal(alex.lastPlace.dim, "minecraft:overworld");
