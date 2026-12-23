@@ -12,6 +12,7 @@ use windows_sys::Win32::{
             EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER,
             SetUnhandledExceptionFilter,
         },
+        Threading::{GetCurrentThreadId, Sleep},
     },
 };
 
@@ -65,9 +66,18 @@ unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
     }
 }
 
+pub(super) fn thread() -> usize {
+    unsafe { GetCurrentThreadId() as usize }
+}
+
+pub(super) fn pause() {
+    unsafe { Sleep(1) };
+}
+
+/// 先写文件：控制台里选中了文字时，往标准错误写会一直堵着。
+/// The file goes first: writing to a console blocks for as long as text is selected in it.
 pub(super) fn write(path: &NotePath, note: &[u8]) {
     unsafe {
-        put(GetStdHandle(STD_ERROR_HANDLE), note);
         let file = CreateFileW(
             path.as_ptr(),
             GENERIC_WRITE,
@@ -81,6 +91,7 @@ pub(super) fn write(path: &NotePath, note: &[u8]) {
             put(file, note);
             CloseHandle(file);
         }
+        put(GetStdHandle(STD_ERROR_HANDLE), note);
     }
 }
 

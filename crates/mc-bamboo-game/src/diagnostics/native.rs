@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering},
     },
 };
 
@@ -39,7 +39,9 @@ static PREPARED: OnceLock<Prepared> = OnceLock::new();
 /// 装着的插件，写成一行。换下来的不释放，处理函数可能正在读。
 /// Loaded plugins on one line. Replaced ones are leaked, since the handler may be reading them.
 static LOADED: AtomicPtr<String> = AtomicPtr::new(std::ptr::null_mut());
-static NOTED: AtomicBool = AtomicBool::new(false);
+/// 正在写说明的线程，和写完了没有。 / The thread writing the note, and whether it is done.
+static WRITER: AtomicUsize = AtomicUsize::new(0);
+static WRITTEN: AtomicBool = AtomicBool::new(false);
 
 /// 上一次运行是这样没的。 / How the previous run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,9 @@ pub(crate) struct LastCrash {
     pub report: String,
     /// 插件和回调；不在回调里就没有。 / Plugin and callback, if inside one.
     pub inside: Option<(String, String)>,
+    /// 报告没写完（例如盘满了），不知道当时在跑什么。
+    /// The report was cut short, say by a full disk, so what was running is unknown.
+    pub cut: bool,
 }
 static LAST: Mutex<Option<LastCrash>> = Mutex::new(None);
 
@@ -101,6 +106,7 @@ fn adopt(dir: &Path) {
         *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(LastCrash {
             report: report.into_owned(),
             inside: field("Plugin: ").zip(field("Callback: ")),
+            cut: !text.contains("\nCallback: ") && !text.contains(OUTSIDE),
         });
     }
 }
@@ -143,6 +149,15 @@ impl LastCrash {
                 format!(
                     "Last time the server crashed inside plugin {plugin}, in {callback}. If it \
                      happens again, take the plugin out and send crash-reports/{report} to its author"
+                ),
+            ),
+            None if self.cut => (
+                format!(
+                    "上次服务器是崩掉的，但报告没写完，看不出当时在跑什么：crash-reports/{report}"
+                ),
+                format!(
+                    "Last time the server crashed, but the report was cut short and does not say what \
+                     was running: crash-reports/{report}"
                 ),
             ),
             None => (
@@ -204,14 +219,28 @@ struct Fault {
     address: Option<u64>,
 }
 
-/// 在处理函数里调：拼好说明，写到标准错误和文件。每个进程只写一次。
-/// Called in the handler: compose the note and write it to standard error and the file, once per
-/// process.
+/// 不在插件回调里时写的那句，下次开服靠它认。 / Written outside callbacks; the next start looks for it.
+const OUTSIDE: &str = "This thread was not in a plugin callback";
+
+/// 在处理函数里调：拼好说明，写到文件和标准错误。每个进程只写一次。几条线程同时出事时，后到的等
+/// 先到的写完再走，不然它先把进程收掉，说明就没了。
+/// Called in the handler: compose the note and write it to the file and standard error, once per
+/// process. When several threads fail at once, later ones wait for the first to finish; ending the
+/// process earlier would lose the note.
 fn write_note(fault: &Fault) {
     let Some(prepared) = PREPARED.get() else {
         return;
     };
-    if NOTED.swap(true, Ordering::Relaxed) {
+    let me = system::thread();
+    if let Err(writer) = WRITER.compare_exchange(0, me, Ordering::Relaxed, Ordering::Relaxed) {
+        // 是自己的话，就是写的时候又出了错，不用等。最多等两秒。
+        // This very thread means that writing failed, so there is nothing to wait for. Two seconds at most.
+        for _ in 0..2000 {
+            if writer == me || WRITTEN.load(Ordering::Acquire) {
+                break;
+            }
+            system::pause();
+        }
         return;
     }
     let mut note = Note {
@@ -266,9 +295,11 @@ fn write_note(fault: &Fault) {
                 .as_bytes(),
         );
         kind(&mut note);
+        note.put(b"\n");
+        note.put(OUTSIDE.as_bytes());
         note.put(
-            b"\nThis thread was not in a plugin callback. With native plugins installed it may \
-                  still be a thread one of them started, or memory one of them damaged earlier.\n",
+            b". With native plugins installed it may still be a thread one of them started, or \
+                  memory one of them damaged earlier.\n",
         );
     }
     // 只增不放，指针一直有效。 / Never freed, so the pointer stays valid.
@@ -278,6 +309,7 @@ fn write_note(fault: &Fault) {
     }
     note.put(prepared.tail.as_bytes());
     system::write(&prepared.path, &note.bytes[..note.len]);
+    WRITTEN.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -303,6 +335,78 @@ mod tests {
         assert_eq!(note.len, note.bytes.len());
     }
 
+    /// 在子进程里弄出事，返回它怎么没的和留下的说明。
+    /// Fails inside a child process; returns how that ended and the note it left.
+    #[cfg(unix)]
+    fn crash(test: &str, fail: fn()) -> (Option<i32>, String) {
+        use std::os::unix::process::ExitStatusExt as _;
+        const CHILD: &str = "TEST_NATIVE_CRASH_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            super::super::configure(Path::new(&dir), "test");
+            fail();
+            std::process::exit(0);
+        }
+        let dir = std::env::temp_dir().join(format!("bamboo-native-{}", uuid::Uuid::new_v4()));
+        let test = format!("diagnostics::native::tests::{test}");
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let mut notes = fs::read_dir(&dir).unwrap();
+        let note = notes
+            .next()
+            .map(|note| fs::read(note.unwrap().path()).unwrap());
+        assert!(notes.next().is_none());
+        fs::remove_dir_all(dir).unwrap();
+        let note = String::from_utf8(note.unwrap_or_default()).unwrap();
+        (run.status.signal(), note)
+    }
+
+    /// 几条线程同时踩坏地址：说明只有一份，而且写完了进程才没。
+    /// Several threads touch a bad address at once: one note, finished before the process ends.
+    #[cfg(unix)]
+    #[test]
+    fn threads_failing_together_still_leave_a_whole_note() {
+        for _ in 0..if std::env::var_os("TEST_NATIVE_CRASH_DIR").is_some() {
+            1
+        } else {
+            20
+        } {
+            let (signal, note) = crash("threads_failing_together_still_leave_a_whole_note", || {
+                let together = std::sync::Barrier::new(8);
+                std::thread::scope(|scope| {
+                    for _ in 0..8 {
+                        scope.spawn(|| {
+                            together.wait();
+                            unsafe { std::ptr::without_provenance_mut::<u32>(8).write_volatile(1) };
+                        });
+                    }
+                });
+            });
+            assert!([libc::SIGSEGV, libc::SIGBUS].contains(&signal.unwrap()));
+            assert!(
+                note.contains(OUTSIDE) && note.contains("\nProcess: "),
+                "{note:?}"
+            );
+        }
+    }
+
+    /// x86 的 `int3` 返回以后接着往下跑，写了「已经退出」就得真的退出。
+    /// x86 carries on after `int3`; having written that the server ended, it has to end.
+    #[cfg(unix)]
+    #[test]
+    fn a_breakpoint_ends_the_process() {
+        let (signal, note) = crash("a_breakpoint_ends_the_process", || unsafe {
+            #[cfg(target_arch = "x86_64")]
+            std::arch::asm!("int3");
+            #[cfg(target_arch = "aarch64")]
+            std::arch::asm!("brk #0");
+        });
+        assert_eq!(signal, Some(libc::SIGTRAP));
+        assert!(note.contains("SIGTRAP"), "{note:?}");
+    }
+
     #[test]
     fn a_report_left_behind_gets_the_usual_name_and_says_who() {
         let dir = std::env::temp_dir().join(format!("bamboo-native-{}", uuid::Uuid::new_v4()));
@@ -317,6 +421,19 @@ mod tests {
         assert!(!left.exists() && dir.join(&last.report).is_file());
         assert!(last.report.starts_with("crash-") && last.report.ends_with("-server.txt"));
         assert!(last.words().1.contains("inside plugin shop, in on_command"));
+        // 没写完的不能说成「没有在跑插件」。 / One cut short must not claim no plugin was running.
+        fs::write(&left, "").unwrap();
+        adopt(&dir);
+        assert!(last_crash().unwrap().words().1.contains("cut short"));
+        fs::write(&left, format!("{OUTSIDE}.")).unwrap();
+        adopt(&dir);
+        assert!(
+            last_crash()
+                .unwrap()
+                .words()
+                .1
+                .contains("outside any plugin callback")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

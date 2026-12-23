@@ -53,9 +53,6 @@ pub(super) fn register() {
 
 unsafe extern "C" fn handler(signal: c_int, info: *mut siginfo_t, _: *mut c_void) {
     unsafe {
-        // 先把原来的换回去：下面再出错，或者第二条线程也出错，都照平常终止，不会绕回这里。
-        // Put the previous handler back first: another fault below or on a second thread then ends
-        // the process as usual instead of coming back here.
         let index = FATAL.iter().position(|&(fatal, _)| fatal == signal);
         let old = index.and_then(|index| BEFORE.get()?[index]);
         let default = || {
@@ -63,8 +60,6 @@ unsafe extern "C" fn handler(signal: c_int, info: *mut siginfo_t, _: *mut c_void
             action.sa_sigaction = libc::SIG_DFL;
             action
         };
-        libc::sigaction(signal, &old.unwrap_or_else(default), std::ptr::null_mut());
-
         // 正常的出错由硬件引起，编号是小正数；`kill`、`abort` 发来的不是。
         // Real faults come from the hardware and have small positive codes, unlike `kill` and
         // `abort`.
@@ -76,12 +71,17 @@ unsafe extern "C" fn handler(signal: c_int, info: *mut siginfo_t, _: *mut c_void
             address: (fault && signal != libc::SIGABRT).then(|| (*info).si_addr() as u64),
         });
         watch(false);
-        // 硬件的错返回以后同一条指令会再错一次，由原来的处理函数收场。别人发来的不会再来，
-        // 自己再发一次，用系统缺省的做法终止。
+        // 写完才把原来的换回去：同时出错的别的线程也得先来这里等。写的时候自己又出错，会马上走到
+        // 这一步，不会绕圈。
+        // The previous handler returns only after the note, so that threads failing meanwhile come
+        // here and wait. A fault while writing gets to this point at once and does not go in circles.
+        libc::sigaction(signal, &old.unwrap_or_else(default), std::ptr::null_mut());
+        // 硬件的错返回以后同一条指令会再错一次，由原来的处理函数收场。别人发来的不会再来，x86 的
+        // `int3` 返回以后也接着往下跑，这两种自己再发一次，用系统缺省的做法终止。
         // After a hardware fault returning runs the same instruction again and the previous handler
-        // takes over. A signal that was sent does not come back, so it is sent again with the
-        // system's default.
-        if !fault {
+        // takes over. A signal that was sent does not come back, and x86 continues after `int3`, so
+        // these are sent again with the system's default.
+        if !fault || signal == libc::SIGTRAP {
             libc::sigaction(signal, &default(), std::ptr::null_mut());
             libc::raise(signal);
         }
@@ -105,15 +105,27 @@ unsafe fn watch(on: bool) {
     }
 }
 
+pub(super) fn thread() -> usize {
+    unsafe { libc::pthread_self() as usize }
+}
+
+/// 等一毫秒；`thread::sleep` 不在信号安全清单里，`poll` 在。
+/// Wait a millisecond; `poll` is on the signal-safe list, `thread::sleep` is not.
+pub(super) fn pause() {
+    unsafe { libc::poll(std::ptr::null_mut(), 0, 1) };
+}
+
+/// 先写文件：标准错误是管道或控制台，可能没人读而堵住。
+/// The file goes first: standard error is a pipe or console and may be stuck without a reader.
 pub(super) fn write(path: &NotePath, note: &[u8]) {
     unsafe {
-        all(libc::STDERR_FILENO, note);
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC;
         let file = libc::open(path.as_ptr(), flags, 0o644 as libc::c_uint);
         if file >= 0 {
             all(file, note);
             libc::close(file);
         }
+        all(libc::STDERR_FILENO, note);
     }
 }
 

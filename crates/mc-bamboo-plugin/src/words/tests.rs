@@ -94,6 +94,10 @@ fn platforms_and_interfaces_are_named_as_owners_know_them() {
     assert!(foreign.what.en.contains("riscv64-other-plan9"));
     assert_eq!(platform("x86_64-unknown-linux-gnu"), "Linux x86_64");
     assert_eq!(platform("aarch64-apple-darwin"), "macOS arm64");
+    // 服务端只认 msvc 那个目录；两个都叫 Windows 就成了「有 Windows，没有 Windows」。
+    // The server only looks for msvc. Calling both Windows would read "it has Windows, not Windows".
+    assert_eq!(platform("x86_64-pc-windows-gnu"), "Windows (GNU) x86_64");
+    assert_eq!(platform("x86_64-pc-windows-msvc"), "Windows x86_64");
     let next = Folder::new()
         .plugin("a.zip", &manifest("a", "abi = 2"), crate::TARGET)
         .only();

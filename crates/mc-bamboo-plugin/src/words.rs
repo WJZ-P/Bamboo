@@ -103,6 +103,7 @@ pub struct Row {
 fn platform(target: &str) -> String {
     let (cpu, rest) = target.split_once('-').unwrap_or((target, ""));
     let system = match rest {
+        r if r.contains("windows") && r.contains("gnu") => "Windows (GNU)",
         r if r.contains("windows") => "Windows",
         r if r.contains("darwin") => "macOS",
         r if r.contains("linux") && r.contains("musl") => "Linux (musl)",
