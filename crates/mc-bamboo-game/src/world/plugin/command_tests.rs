@@ -128,6 +128,9 @@ impl Plugin for Provider {
         _: u64,
     ) -> Result<Option<bool>, Status> {
         ASKED.fetch_add(1, Ordering::Relaxed);
+        if GRANT_TIME.load(Ordering::Relaxed) == 2 {
+            return Err(Status::PANICKED);
+        }
         Ok(match (player.name, node) {
             ("Alice", "minecraft.command.say" | "minecraft.command.selector") => Some(true),
             ("Alice", "minecraft.command.time") => {
@@ -597,6 +600,23 @@ fn a_provider_governs_vanilla_commands_and_its_answers_are_kept() {
         assert!(!graph(region, 4));
         let bound = crate::command::source::with_permission(olga.id, Some(2), || graph(region, 2));
         assert!(bound);
+
+        // 别人的一次查询让提供者崩了：它给过的不再算数，都看等级。
+        // Someone else's query crashes the provider: what it granted no longer counts, levels do.
+        for _ in 0..200 {
+            h.tick(); // 说得太快会被踢。 / Talking too fast gets one kicked.
+        }
+        run(&mut h, &alice, "time set 7");
+        assert!(says(&alice, "commands.time.set"));
+        GRANT_TIME.store(2, Ordering::Relaxed);
+        set_level(&mut h, &olga, 3);
+        run(&mut h, &olga, "say hello");
+        h.tick();
+        h.tick();
+        run(&mut h, &alice, "time set 8");
+        assert!(says(&alice, "command.unknown.command"));
+        run(&mut h, &olga, "say hello");
+        assert!(!says(&olga, "command.unknown.command"));
         h.world.plugins.as_ref().unwrap().hooks.disable();
     }
 }

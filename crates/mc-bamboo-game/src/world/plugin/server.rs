@@ -109,6 +109,15 @@ impl World {
     /// Take back the hiding, name tags and list orders of plugins that stopped.
     pub(super) fn purge_plugin_server(&mut self) {
         let global = &mut self.master.global;
+        let desk = &mut global.plugin_desk;
+        if !desk.provider_gone
+            && let Some(session) = &self.plugins
+            && session.hooks.provider_gone()
+        {
+            // 记在玩家身上的还是它答的。 / What players keep are still its answers.
+            desk.provider_gone = true;
+            desk.everyone = true;
+        }
         let tagged = global.scoreboard().has_name_tags();
         if global.hiding.is_none() && !global.has_tab_orders() && !tagged {
             return;

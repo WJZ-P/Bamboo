@@ -1601,6 +1601,12 @@ impl HookTable {
         (status == Status::OK && answer != abi::PERMISSION_DEFAULT).then_some(answer == 1)
     }
 
+    /// 有过提供者，已经停用了。 / There was a provider and it is disabled.
+    pub fn provider_gone(&self) -> bool {
+        let provider = self.frozen.provider.as_ref();
+        provider.is_some_and(|provider| self.frozen.plugins[provider.owner].disabled())
+    }
+
     /// 缺省的最低 OP 等级。 / The registered default OP level.
     pub fn permission_level(&self, key: &str) -> Option<u8> {
         self.frozen.permissions.get(key).copied()

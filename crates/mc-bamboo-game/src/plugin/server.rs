@@ -146,6 +146,9 @@ pub(crate) struct Desk {
     pub errands: Vec<Errand>,
     pub everyone: bool,
     pub players: BTreeSet<PlayerId>,
+    /// 权限提供者停用了，全服已经改按等级重算。
+    /// The permission provider is disabled and everyone was judged anew by level.
+    pub provider_gone: bool,
 }
 
 thread_local! {
