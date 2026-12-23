@@ -468,7 +468,7 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 | `event_grid` | 复制合成材料格 | `api.event_grid(0)?` | `PrepareResult`、`CraftResult`。空格 `NOT_FOUND`。 |
 | `set_event_result` | 换掉成品 | `api.set_event_result(None)?` | `PrepareResult`、`CraftResult`。`None` 是没有成品。 |
 | `set_event_sign_lines` | 换掉告示牌的四行 | `api.set_event_sign_lines(["\"a\"", "\"\"", "\"\"", "\"\""])?` | `SignEdit`，四行都是 JSON。 |
-| `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。前者换掉的是击退那一份，原来的惯性照留；后者换掉的是整个速度。 |
+| `set_event_vector` | 换掉击退或速度 | `api.set_event_vector(velocity)?` | `EntityKnockback`、`PlayerVelocity`，每轴 ±10。两者换掉的都是整个速度，和事件里的 `x`、`y`、`z` 同一个意思（击退那条里已经算进减半的原速度）。 |
 | `set_death_outcome` | 决定死亡以后怎么办 | `api.set_death_outcome(abi::DEATH_KEEP_ITEMS)?` | `PlayerDeath`。保留物品、保留经验、物品直接消失、立刻重生可以相加，前者和第三者不能一起用。只管这一次死亡，玩家没重生就下线也记得。 |
 | `chat_recipients` | 这句话只发给这些人 | `api.chat_recipients(&players)?` | `PlayerChat`。发送者总收得到，签名照走。 |
 | `chat_content` | 只换显示的正文 | `api.chat_content(r#"{"text":"hi"}"#)?` | `PlayerChat`。签名照走，客户端会标成改过。 |
