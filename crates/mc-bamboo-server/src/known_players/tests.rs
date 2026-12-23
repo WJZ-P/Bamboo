@@ -4,14 +4,27 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use mc_bamboo_game::management::roster::{Banned, Listed, Operator};
 use serde_json::json;
 
 use super::*;
 use crate::timeline::{Event, LeaveReason};
 
+fn banned(id: Uuid, reason: &str, expires_at_ms: Option<i64>) -> Banned {
+    Banned {
+        id,
+        name: "Bad".into(),
+        ban: Ban {
+            reason: Some(reason.into()),
+            expires_at_ms,
+            source: "Server".into(),
+        },
+    }
+}
+
 struct Server {
     temp: tempfile::TempDir,
-    rosters: Value,
+    rosters: Rosters,
     online: Vec<(Uuid, String)>,
     timeline: Option<Timeline>,
 }
@@ -24,7 +37,7 @@ impl Server {
         }
         Self {
             temp,
-            rosters: json!({}),
+            rosters: Rosters::default(),
             online: Vec::new(),
             timeline: None,
         }
@@ -136,11 +149,21 @@ fn everyone_with_a_save_is_listed_latest_first_and_pages_fit_together() {
         (id(5), "Player5".to_owned()),
         (id(42), "Newcomer".to_owned()),
     ];
-    server.rosters = json!({
-        "operators": [{ "id": id(2).to_string(), "name": "Player2", "level": 3 }],
-        "whitelist": [{ "id": id(3).to_string(), "name": "Player3" }, { "id": id(77).to_string(), "name": "Never" }],
-        "bans": [{ "id": id(10).to_string(), "name": "Bad", "reason": "x", "expiresAtMs": null, "source": "Server" }],
-    });
+    server.rosters = Rosters {
+        operators: vec![Operator {
+            id: id(2),
+            name: "Player2".into(),
+            level: 3,
+        }],
+        whitelist: [(3, "Player3"), (77, "Never")]
+            .map(|(number, name)| Listed {
+                id: id(number),
+                name: name.into(),
+            })
+            .into(),
+        bans: vec![banned(id(10), "x", None)],
+        ..Rosters::default()
+    };
 
     let all = server.page("", None, 50);
     assert_eq!((all.total, &all.next), (11, &None));
@@ -203,9 +226,10 @@ fn a_detail_reads_the_files_and_damaged_ones_are_left_alone() {
     server.file("data", &format!("{bad}.dat"), b"not gzip", 30);
     server.file("stats", &format!("{bad}.json"), b"{\"stats\":", 30);
     server.file("advancements", &format!("{bad}.json"), b"\xff\xfe", 30);
-    server.rosters = json!({ "bans": [
-        { "id": bad.to_string(), "name": "Bad", "reason": "grief", "expiresAtMs": 5, "source": "Server" },
-    ] });
+    server.rosters = Rosters {
+        bans: vec![banned(bad, "grief", Some(5))],
+        ..Rosters::default()
+    };
     let before = server.everything();
 
     let detail = server.detail(good);
@@ -226,8 +250,8 @@ fn a_detail_reads_the_files_and_damaged_ones_are_left_alone() {
     assert_eq!((empty.played_ms, empty.advancements), (0, None));
     assert_eq!((empty.last_place, empty.respawn), (None, None));
     assert_eq!(
-        empty.ban,
-        Some(json!({ "reason": "grief", "expiresAtMs": 5, "source": "Server" }))
+        serde_json::to_value(empty.ban).unwrap(),
+        json!({ "reason": "grief", "expiresAtMs": 5, "source": "Server" })
     );
     // 主文件坏了还有上一份。 / The previous copy stands in for a damaged file.
     let old = server.file("data", &format!("{bad}.dat_old"), &save(), 90);

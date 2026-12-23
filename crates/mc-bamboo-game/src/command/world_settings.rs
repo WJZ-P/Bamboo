@@ -8,9 +8,10 @@ use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
+    admin::NotedArea,
     command::{
         feedback::{self, CommandFail, fail, fail_with},
-        players, select, source,
+        note, players, select, source,
     },
     global::Global,
     global_port::GlobalPort,
@@ -61,7 +62,9 @@ pub(crate) fn set_difficulty(
             [Component::translate(difficulty.display_name(), []).into()],
         ));
     }
+    let before = global.state().difficulty;
     global.set_difficulty(difficulty);
+    note_difficulty(global, region, id, before);
     if !global.is_shadow() {
         region.links.broadcast(&global.difficulty_frames());
     }
@@ -109,8 +112,15 @@ pub(crate) fn on_change_difficulty_packet(
     if global.state().difficulty_locked {
         return;
     }
+    let before = global.state().difficulty;
     global.set_difficulty(difficulty);
+    note_difficulty(global, region, id, before);
     region.links.broadcast(&global.difficulty_frames());
+}
+
+fn note_difficulty(global: &Global, region: &Region, id: PlayerId, before: Difficulty) {
+    let [from, to] = [before, global.state().difficulty].map(Difficulty::name);
+    note::changed(global, region, id, NotedArea::World, "difficulty", from, to);
 }
 
 /// 官方 `handleLockDifficulty`：锁定难度的按钮。没有 `COMMANDS_GAMEMASTER` 时不做事也不记日志；
@@ -176,7 +186,17 @@ pub(crate) fn default_gamemode(
         return Err(fail("command.failed"));
     };
     let protocol = players::protocol_mode(mode);
-    global.state_mut().default_game_mode = protocol;
+    let before = std::mem::replace(&mut global.state_mut().default_game_mode, protocol);
+    let [from, to] = [before, protocol].map(crate::server_properties::game_mode_name);
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::World,
+        "defaultMode",
+        from,
+        to,
+    );
     // 官方 `enforceGameTypeForPlayers` 返回真正切换了模式的在线玩家数；没开
     // `force-gamemode` 时是 0。
     // Official `enforceGameTypeForPlayers` returns how many online players actually
@@ -258,6 +278,22 @@ pub(crate) fn set_world_spawn(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let spawn = target_spawn(region, id, parsed)?;
+    let before = global.state().spawn;
+    put_spawn(global, region, id, spawn);
+    let [from, to] = [before, spawn]
+        .map(|RespawnData { dim, pos, .. }| format!("{} {} {} {}", dim.key(), pos.x, pos.y, pos.z));
+    note::changed(global, region, id, NotedArea::World, "spawn", from, to);
+    feedback::set_result(1);
+    Ok(())
+}
+
+/// 换世界出生点并告诉所有人。 / Move the world spawn and tell everyone.
+pub(crate) fn put_spawn(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    spawn: RespawnData,
+) {
     let frames = global.set_spawn(spawn);
     if !frames.is_empty() {
         region.links.broadcast(&frames);
@@ -268,8 +304,6 @@ pub(crate) fn set_world_spawn(
         Component::translate("commands.setworldspawn.success", spawn_args(spawn)),
         true,
     );
-    feedback::set_result(1);
-    Ok(())
 }
 
 /// `/spawnpoint`：只把 `RespawnData` 存到玩家状态，没有死亡重生。

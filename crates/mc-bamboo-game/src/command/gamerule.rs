@@ -19,7 +19,11 @@ use mc_bamboo_data::gamerules::RULES;
 use mc_bamboo_protocol::text::Component;
 
 use crate::{
-    command::feedback::{self, CommandFail, fail, fail_with},
+    admin::NotedArea,
+    command::{
+        feedback::{self, CommandFail, fail, fail_with},
+        note,
+    },
     gamerules::Assignment,
     global::Global,
     inbound::PlayerId,
@@ -58,6 +62,7 @@ pub(crate) fn set(
         return Err(fail("command.failed"));
     };
     let name = RULES[index].name;
+    let before = global.rules().serialize(index);
     match global.rules_mut().assign(index, &text) {
         Assignment::Updated(value) => {
             // 先同步快照。`sendSuccess` 要读到刚写进去的 `send_command_feedback`。
@@ -69,6 +74,8 @@ pub(crate) fn set(
                 global.publish(region);
                 crate::gamerules::on_rule_changed(global, region, index);
             }
+            let rule = RULES[index].identifier;
+            note::changed(global, region, id, NotedArea::Rule, rule, before, &value);
             feedback::success(
                 region,
                 id,

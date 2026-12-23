@@ -3,6 +3,7 @@ import type { LagReport, MetricsSample } from "./performance";
 import type { PlayersFrame } from "./players";
 import type { ServerSnapshot } from "./server";
 import { ApiError, isText } from "./text";
+import type { WorldInfo } from "./world";
 
 // The development preview keeps its local mock. A packaged browser build talks only to its own host.
 export const isPanel = import.meta.env.PROD && !("__TAURI_INTERNALS__" in window);
@@ -194,6 +195,12 @@ async function resync() {
   dispatch("bamboo://lag", lag);
   // 名单只在变了时推，断线时变的不会再来一遍。 / The list is only pushed as it changes.
   dispatch("bamboo://players", players);
+  // 世界也是。服务器卡住时要等好一会儿，不让别的陪着等。
+  // The world too. That takes a while when the server is stuck, so nothing else waits for it.
+  void request<WorldInfo>("world_info").then(
+    (world) => dispatch("bamboo://world", world),
+    () => {},
+  );
   dispatch("bamboo://resync", { logs, metrics } satisfies Resync);
 }
 

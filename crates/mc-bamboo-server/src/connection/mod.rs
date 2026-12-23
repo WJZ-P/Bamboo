@@ -451,7 +451,7 @@ async fn pre_play(
         // `connection.disconnect(IGNORE_STATUS_REASON)`，status 协议没有断开包，直接关连接。
         // Official `ServerHandshakePacketListenerImpl`: with `enable-status` off the
         // connection is closed; the status protocol has no disconnect packet.
-        Intent::Status if !shared.current(|c| c.enable_status) => {
+        Intent::Status if !shared.current(|c| c.replies) => {
             connection.phase = Phase::Status;
             connection.finish().await?;
             Ok(None)
@@ -462,7 +462,7 @@ async fn pre_play(
             connection.finish().await?;
             Ok(None)
         }
-        Intent::Transfer if !shared.current(|c| c.accepts_transfers) => {
+        Intent::Transfer if !shared.current(|c| c.transfers) => {
             connection
                 .refuse_login_translated("multiplayer.disconnect.transfers_disabled")
                 .await?;

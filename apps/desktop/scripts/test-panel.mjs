@@ -146,20 +146,23 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.deepEqual([settings.difficulty, settings.whiteList], ["easy", false]);
   const linesBefore = await lines();
   assert.ok(linesBefore.includes("rcon.password=hunter2") && linesBefore.includes("my-own-key=kept"));
-  const play = { ...settings, difficulty: "hard", whiteList: true };
+  const play = { ...settings, difficulty: "hard", whiteList: true, backupKeep: settings.backupKeep + 1 };
   const edited = await rpc("save_settings", { settings: play, expected: settings });
   assert.equal(edited.saved, true);
-  assert.deepEqual(edited.waiting.sort(), ["difficulty", "whiteList"]);
-  assert.deepEqual((await rpc("get_snapshot")).waiting.sort(), edited.waiting);
+  assert.deepEqual([edited.applied.sort(), edited.waiting], [["difficulty", "whiteList"], ["backupKeep"]]);
+  assert.deepEqual((await rpc("get_snapshot")).waiting, edited.waiting);
   const linesAfter = await lines();
   assert.equal(linesAfter.length, linesBefore.length);
   assert.deepEqual(linesAfter.filter((line, i) => line !== linesBefore[i]), ["difficulty=hard", "white-list=true"]);
-  // The saved world is easy. The file wins on the next start.
+  // The difficulty is in use at once. A command changes only the world, and the file wins on the
+  // next start.
+  await rpc("run_command", { line: "difficulty" });
+  await logged(/The difficulty is Hard/);
+  await rpc("run_command", { line: "difficulty easy" });
   await rpc("run_command", { line: "difficulty" });
   await logged(/The difficulty is Easy/);
   assert.deepEqual((await rpc("restart_server", { settings: play })).waiting, []);
-  await rpc("run_command", { line: "difficulty" });
-  await logged(/The difficulty is Hard/);
+  assert.equal((await rpc("world_info")).difficulty, "hard");
   // Commands rewrite these two keys behind the page. Its older copy must still restart the server
   // and must not undo them.
   await rpc("run_command", { line: "whitelist off" });

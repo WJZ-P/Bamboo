@@ -160,3 +160,25 @@ fn live_cost() {
         }
     });
 }
+
+/// 界面每秒看一眼世界，世界线程花多少。 / What the admin UI's once-a-second look at the world costs
+/// the world thread.
+#[test]
+#[ignore = "测量用，release 下跑"]
+fn look_cost() {
+    use crate::{Inbound, management::panel};
+    with_stack(|| {
+        println!("人 | 岛 | 看一眼 us");
+        for (players, together) in [(60, 5), (200, 5), (1000, 25)] {
+            let server = world(players, together, 7);
+            let look = each(20_000, || {
+                let Inbound::Panel(ask) = panel::look(|view| drop(black_box(view))) else {
+                    unreachable!()
+                };
+                server.world.answer_look(*ask);
+            });
+            let islands = server.world.islands.len();
+            println!("{players} | {islands} | {:.2}", look * 1e-3);
+        }
+    });
+}

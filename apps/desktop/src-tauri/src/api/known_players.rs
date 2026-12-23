@@ -10,7 +10,6 @@ use mc_bamboo_server::{
     known_players::{KnownPage, PlayerDetail, Sources},
     saved_rosters,
 };
-use serde_json::Value;
 use tokio::{task, time::timeout};
 use uuid::Uuid;
 
@@ -59,7 +58,7 @@ async fn look<T: Send + 'static>(
     let (mut rosters, mut running) = (None, None);
     if let Some(server) = cx.backend.server.handle().await {
         let asked = timeout(ROSTER_WAIT, server.rosters(None)).await;
-        rosters = asked.ok().and_then(Result::ok);
+        rosters = asked.ok().and_then(Result::ok).map(|(rosters, _)| rosters);
         // 设置里的世界名可能改了还没重启。 / The settings may name a world for the next start.
         running = server.world().map(|(path, _)| path.to_owned());
     }
@@ -70,7 +69,7 @@ async fn look<T: Send + 'static>(
                 "Cannot read the settings: {error}"
             )
         })?;
-        let rosters: Value = rosters.unwrap_or_else(|| saved_rosters(&root, &files));
+        let rosters = rosters.unwrap_or_else(|| saved_rosters(&root, &files));
         read(Sources {
             server_dir: &root,
             world_dir: &running.unwrap_or_else(|| config_files::world_dir(&root, &files)),

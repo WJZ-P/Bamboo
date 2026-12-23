@@ -657,11 +657,16 @@ impl SaveSession {
     }
 
     pub fn auto_save(&self) -> bool {
-        self.auto_save && !self.backup.as_ref().is_some_and(|hold| hold.active())
+        self.auto_save && !self.backing_up()
     }
 
     pub(crate) fn set_backup_hold(&mut self, hold: std::sync::Arc<BackupHold>) {
         self.backup = Some(hold);
+    }
+
+    /// 有备份正在读这些文件。 / A backup is reading the files.
+    pub(crate) fn backing_up(&self) -> bool {
+        self.backup.as_ref().is_some_and(|hold| hold.active())
     }
 
     /// 让正在读文件的备份作废，写盘随即恢复。 / Invalidate a running backup; writes resume.

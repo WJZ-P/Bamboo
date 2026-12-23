@@ -2,10 +2,10 @@
 //! The master only posts events. Connection settings and broadcasts live on the network side.
 
 use super::ManagementConfig;
-use crate::{ServerConfig, server::Shared};
+use crate::server::Shared;
 use mc_bamboo_game::{
     Inbound,
-    management::{Event, NetworkSettings, Request, Response, Service, notification},
+    management::{Request, Response, Service, notification},
 };
 use serde_json::Value;
 use std::{
@@ -13,34 +13,31 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot},
     time::{Instant, sleep_until},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+/// 交给网络任务的事。 / What the network task is told.
+enum Event {
+    /// 发给所有已认证连接。 / Broadcast to authenticated connections.
+    Notification(Value),
+    /// 心跳间隔改了，秒。 / A new heartbeat interval in seconds.
+    Heartbeat(i32),
+}
+
 pub(crate) struct Hub {
     pub(super) bound: std::sync::Mutex<Option<super::Bound>>,
-    config: watch::Sender<ServerConfig>,
     events: OnceLock<mpsc::UnboundedSender<Event>>,
     notices: broadcast::Sender<Arc<str>>,
     login: tokio::sync::Notify,
     pub(crate) ready: CancellationToken,
 }
 
-impl Shared {
-    pub(crate) fn current<T>(&self, read: impl FnOnce(&ServerConfig) -> T) -> T {
-        match &self.management {
-            Some(hub) => read(&hub.config.borrow()),
-            None => read(&self.config),
-        }
-    }
-}
-
 impl Hub {
-    pub(crate) fn new(config: &ServerConfig, bound: super::Bound) -> Self {
+    pub(crate) fn new(bound: super::Bound) -> Self {
         Self {
             bound: std::sync::Mutex::new(Some(bound)),
-            config: watch::channel(config.clone()).0,
             events: OnceLock::new(),
             notices: broadcast::channel(256).0,
             login: tokio::sync::Notify::new(),
@@ -54,21 +51,18 @@ impl Hub {
 
     pub(crate) fn service(&self) -> Service {
         self.ready.cancel();
-        let config = self.config.borrow();
-        let network = NetworkSettings {
-            motd: config.motd.clone(),
-            max_players: config.max_players.min(i32::MAX as u32) as i32,
-            transfers: config.accepts_transfers,
-            replies: config.enable_status,
-            hide_players: config.hide_online_players,
-            heartbeat: config.management.as_ref().map_or(0, |v| v.heartbeat),
-        };
         let events = self.events.get().cloned();
-        Service::new(network, move |event| {
+        Service::new(move |notice| {
             if let Some(sender) = &events {
-                let _ = sender.send(event);
+                let _ = sender.send(Event::Notification(notice));
             }
         })
+    }
+
+    pub(crate) fn set_heartbeat(&self, seconds: i32) {
+        if let Some(sender) = self.events.get() {
+            let _ = sender.send(Event::Heartbeat(seconds));
+        }
     }
 
     pub(crate) fn activity(&self) {
@@ -105,17 +99,7 @@ impl Hub {
                 tokio::select!{
                     biased;
                     event=events.recv()=>match event {
-                        Some(Event::Settings(net))=>{
-                            if seconds!=net.heartbeat{ seconds=net.heartbeat;next=heartbeat(seconds); }
-                            hub.config.send_modify(|c|{
-                                c.motd=net.motd;
-                                c.max_players=net.max_players.max(0) as u32;
-                                c.accepts_transfers=net.transfers;
-                                c.enable_status=net.replies;
-                                c.hide_online_players=net.hide_players;
-                            });
-                            shared.invalidate_status();
-                        }
+                        Some(Event::Heartbeat(next_seconds))=>{ seconds=next_seconds;next=heartbeat(seconds); }
                         Some(Event::Notification(value))=>hub.broadcast(value),
                         None=>return,
                     },

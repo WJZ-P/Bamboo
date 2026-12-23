@@ -154,6 +154,23 @@ pub(crate) fn run(
     Ok(())
 }
 
+/// 界面用的：给这几个人看一行大字，返回给了几个。
+/// For the admin UI: show these players a title and return how many there were.
+pub(crate) fn show(region: &mut Region, targets: &[PlayerId], text: &Component) -> usize {
+    for &target in targets {
+        region.links.send(target, &SetTitleText { text });
+    }
+    targets.len()
+}
+
+/// 同 [`show`]，显示在物品栏上面。 / Like [`show`], above the hotbar.
+pub(crate) fn show_bar(region: &mut Region, targets: &[PlayerId], text: &Component) -> usize {
+    for &target in targets {
+        region.links.send(target, &SetActionBarText { text });
+    }
+    targets.len()
+}
+
 fn report(region: &mut Region, source: PlayerId, targets: &[PlayerId], keys: MessageKeys) {
     let message = if let [only] = targets {
         let name = region

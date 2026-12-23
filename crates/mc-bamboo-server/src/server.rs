@@ -8,7 +8,7 @@ use std::{
     net::SocketAddr,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         mpsc::{self, Receiver},
     },
     thread,
@@ -21,6 +21,7 @@ use mc_bamboo_data::{registries, world_registries};
 use mc_bamboo_game::{
     Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig, WorldStop,
     admin::{AdminInit, AdminMessage, AdminSnapshot, LoginRefusal, WhitelistReload},
+    management::NetworkSettings,
 };
 use mc_bamboo_protocol::{
     GAME_VERSION, PROTOCOL_VERSION,
@@ -395,6 +396,13 @@ pub(crate) struct Shared {
     /// Online backups of this run; none when the world lies outside the server directory.
     pub(crate) backups: OnceLock<Arc<crate::backup::online::Online>>,
     pub(crate) config: ServerConfig,
+    /// 服务器列表和登录现在用的几项设置，运行中能改；名单写盘线程换。
+    /// The settings the server list and logins use now. They can change at run time; the list
+    /// writer swaps them.
+    network: RwLock<NetworkSettings>,
+    /// 开服以后改过、已经在用的 `server.properties` 项。
+    /// The `server.properties` entries changed and taken up since the start.
+    pub(crate) in_use: watch::Sender<SettingsInUse>,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
     pub(crate) admin: RwLock<Arc<AdminSnapshot>>,
@@ -490,6 +498,26 @@ impl NetworkPlugins {
     }
 }
 impl Shared {
+    pub(crate) fn current<T>(&self, read: impl FnOnce(&NetworkSettings) -> T) -> T {
+        read(&self.network.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// 换上新的，返回原来的。 / Swap in new ones and return the old.
+    fn take_up(&self, settings: NetworkSettings) -> NetworkSettings {
+        let mut network = self.network.write().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut network, settings)
+    }
+
+    fn note_in_use(&self, key: &'static str, value: String) {
+        self.in_use.send_if_modified(|settings| {
+            let changed = settings.get(key) != Some(&value);
+            if changed {
+                Arc::make_mut(settings).insert(key, value);
+            }
+            changed
+        });
+    }
+
     pub(crate) fn invalidate_status(&self) {
         self.status.write().expect("状态缓存的锁不应该中毒").built = None;
     }
@@ -544,10 +572,10 @@ impl Shared {
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        let (online, sample) = status_sample(players, self.current(|c| c.hide_online_players));
+        let (online, sample) = status_sample(players, self.current(|c| c.hide_players));
         match self.current(|config| {
             encode_status(
-                config.max_players,
+                config.max_players.max(0) as u32,
                 &config.motd,
                 online,
                 &sample,
@@ -592,7 +620,7 @@ impl Shared {
         if let Some(existing) = players.get(&uuid) {
             return Err(AddPlayerError::Duplicate(existing.signals()));
         }
-        if players.len() >= self.current(|c| c.max_players) as usize
+        if players.len() >= self.current(|c| c.max_players).max(0) as usize
             && !player.bypasses_player_limit
         {
             return Err(AddPlayerError::Full);
@@ -630,10 +658,14 @@ impl Shared {
     }
 }
 
+/// 开服以后改过、已经在用的 `server.properties` 项和它们的值。
+/// The `server.properties` entries changed and taken up since the start, with their values.
+pub type SettingsInUse = Arc<std::collections::BTreeMap<&'static str, String>>;
+
 /// 从外部观察运行中服务端的句柄，可以随意克隆。
 #[derive(Clone)]
 pub struct ServerHandle {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
 }
 
 impl ServerHandle {
@@ -713,21 +745,6 @@ impl ServerHandle {
     /// reason.
     pub fn world_failure(&self) -> Option<String> {
         self.shared.world_failure.get().cloned()
-    }
-
-    /// 四份管理名单（管理员、封禁、白名单、IP 封禁）现在的内容；给了 `change` 就先改这一条。
-    /// 由世界线程执行，和 `/op`、`/ban` 改的是同一份，存盘也走同一条路。
-    ///
-    /// The four admin lists as they are now, after applying `change` if there is one. The world
-    /// thread does it on the lists `/op` and `/ban` use, and they are saved the same way.
-    pub async fn rosters(
-        &self,
-        change: Option<crate::RosterChange>,
-    ) -> Result<serde_json::Value, String> {
-        let proxied = self.shared.config.forwarding != ForwardingMode::Off;
-        let argument = change.map_or(serde_json::Value::Null, |change| change.argument(proxied));
-        let method = mc_bamboo_game::management::roster::METHOD;
-        crate::management::invoke(&self.shared, method, argument).await
     }
 
     /// 正在跑的世界的目录和名字；配置文件里的可能已经改成下次要开的了。没有存档时是空的。
@@ -984,7 +1001,17 @@ impl Server {
         } else {
             mc_bamboo_plugin::discover_all(&plugins_dir)
         };
+        let network = NetworkSettings {
+            motd: config.motd.clone(),
+            max_players: config.max_players.min(i32::MAX as u32) as i32,
+            transfers: config.accepts_transfers,
+            replies: config.enable_status,
+            hide_players: config.hide_online_players,
+            heartbeat: config.management.as_ref().map_or(0, |v| v.heartbeat),
+        };
         let shared = Arc::new(Shared {
+            network: RwLock::new(network),
+            in_use: watch::Sender::default(),
             services: config.online_mode.then(|| {
                 Arc::new(ProfileLookup::new(
                     &config.session_server_url,
@@ -994,8 +1021,7 @@ impl Server {
                     },
                 ))
             }),
-            management: management
-                .map(|bound| Arc::new(crate::management::Hub::new(&config, bound))),
+            management: management.map(|bound| Arc::new(crate::management::Hub::new(bound))),
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             world_failure: Arc::default(),
@@ -1224,6 +1250,7 @@ impl Server {
         let live = self.shared.live.feed();
         let (send_lag, lag_told) = crate::lag::listen(self.shared.lag.clone(), journal.clone());
         let management = self.shared.management.clone();
+        let network_settings = self.shared.current(Clone::clone);
         let failure = Arc::clone(&self.shared.world_failure);
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
         // 按真插件定好，不随它打开。
@@ -1265,6 +1292,7 @@ impl Server {
                     }
                     world.watch_lag(send_lag);
                     world.feed_live(live);
+                    world.enable_live_settings(network_settings);
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
                     }
@@ -1811,7 +1839,19 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                     }
                     AdminMessage::StoreProperty { key, value } => {
                         store_property(&shared.config, key, &value);
+                        shared.note_in_use(key, value);
                     }
+                    AdminMessage::Network(settings) => {
+                        let heartbeat = settings.heartbeat;
+                        let before = shared.take_up(settings);
+                        shared.invalidate_status();
+                        if before.heartbeat != heartbeat
+                            && let Some(hub) = &shared.management
+                        {
+                            hub.set_heartbeat(heartbeat);
+                        }
+                    }
+                    AdminMessage::Noted(note) => shared.journal.noted(note),
                 }
             }
         })

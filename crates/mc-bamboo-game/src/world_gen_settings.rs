@@ -451,6 +451,12 @@ pub fn decode(data: &Tag) -> Option<WorldGenConfig> {
     decode_in(data, None)
 }
 
+/// 只要种子：别的内容用了数据包里的生成器也读得出来。
+/// Only the seed, which can be read even when the rest needs a data pack's generators.
+pub(crate) fn saved_seed(data: &Tag) -> Option<i64> {
+    long(data, "seed")
+}
+
 pub(crate) fn decode_in(
     data: &Tag,
     world: Option<&crate::worldgen::GenerationContext>,

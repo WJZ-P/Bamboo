@@ -1058,7 +1058,7 @@ impl Drop for ChunkIo {
 // FileStore.getUsableSpace 只算当前用户能用的字节，查不到时不发告警。
 // Count only bytes available to the current user. A failed query does not trigger a warning.
 #[cfg(unix)]
-fn available_space(root: &Path) -> Option<u64> {
+pub fn available_space(root: &Path) -> Option<u64> {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
     let path = CString::new(root.as_os_str().as_bytes()).ok()?;
     let mut stat = MaybeUninit::<libc::statvfs>::uninit();
@@ -1075,7 +1075,7 @@ fn available_space(root: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn available_space(root: &Path) -> Option<u64> {
+pub fn available_space(root: &Path) -> Option<u64> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
@@ -1087,7 +1087,7 @@ fn available_space(root: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn available_space(_root: &Path) -> Option<u64> {
+pub fn available_space(_root: &Path) -> Option<u64> {
     None
 }
 

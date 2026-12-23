@@ -13,10 +13,10 @@ use std::{
 
 use mc_bamboo_game::ConsoleAnswer;
 use mc_bamboo_server::{
-    GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle,
+    GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle, SettingsInUse,
     dev_restart::Stopped,
     run_marker::{self, BadEnd},
-    timeline::{CrashReason, Who},
+    timeline::{Area, CrashReason, Event, Who},
 };
 use serde::Serialize;
 use tokio::{
@@ -32,7 +32,7 @@ use crate::{
     backend::Backend,
     host::{self, AppHandle, emit},
     live,
-    settings::{self, ServerSettings},
+    settings::{self, Live, ServerSettings},
     text::{Answer, Text, text},
 };
 
@@ -46,6 +46,8 @@ const WORLD_OPEN_WAIT: Duration = Duration::from_secs(30);
 /// 命令最多等这么久：要等全部岛停下来，`save-all` 还要等落盘。
 /// The longest wait for a command: it needs every island to pause, `save-all` the disk as well.
 const COMMAND_WAIT: Duration = Duration::from_secs(60);
+/// 存设置时最多等世界这么久用上它们。 / The longest a save waits for the world to take it up.
+const TAKE_UP_WAIT: Duration = Duration::from_secs(10);
 
 /// 正在运行的服务端。 / The running server.
 struct RunningServer {
@@ -223,6 +225,10 @@ pub struct ServerController {
     // Held until an explicit stop has finished saving, even though the
     // running slot is already empty during the save.
     saving: Mutex<()>,
+    /// 存设置和用上设置一次只做一份，算哪些要重启时也不插进来。
+    /// Saving settings and taking them up happens one at a time, and so does working out what
+    /// waits for a restart.
+    settings: Mutex<()>,
     backup: Arc<Mutex<()>>,
     verification: Arc<Mutex<()>>,
 }
@@ -455,7 +461,7 @@ impl ServerController {
         }
         let result = match settings::current(cx.host) {
             Ok(settings) => self.restart_for(cx, &settings, Who::Auto).await,
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         };
         let Err(error) = result else {
             return;
@@ -474,16 +480,119 @@ impl ServerController {
         }
     }
 
-    /// 存了新设置：和这次运行用的一比，返回哪些要等重启，状态里也记上。
-    /// New settings were saved: return which of them wait for a restart, and show it.
-    pub async fn settings_saved(&self, cx: Context<'_>, saved: &ServerSettings) -> Vec<String> {
+    /// 存设置；开着服时能马上用上的当场用上。同时改几次、和命令同时改，都一次一次来。
+    /// Save settings, and take up at once what a running server can. Several saves at the same time,
+    /// or a save and a command, happen one after the other.
+    pub async fn save_settings(
+        &self,
+        cx: Context<'_>,
+        next: &ServerSettings,
+        expected: &ServerSettings,
+    ) -> Answer<SavedSettings> {
+        let _alone = self.settings.lock().await;
+        let running = self.in_use().await;
+        // 在读文件之前看：命令先写文件、后改这一份，所以这里有的文件里一定有，不会拿旧文件的值去
+        // 盖掉刚下的命令。
+        // Looked at before the files are read: a command writes the file first and this second, so
+        // whatever is here is in the file too and an old value never undoes a new command.
+        let used = running.as_ref().map(|(_, used)| used.clone());
+        let result = settings::save(cx.host, next, expected)?;
+        if !result.saved {
+            return Ok(SavedSettings {
+                saved: false,
+                settings: result.settings,
+                applied: Vec::new(),
+                waiting: Vec::new(),
+            });
+        }
+        for (what, from, to) in result.before.changes(&result.settings) {
+            let event = Event::Changed {
+                by: host::WHO,
+                area: Area::Settings,
+                what,
+                from,
+                to,
+            };
+            cx.backend.note(cx.host, &event);
+        }
+        let mut settings = result.settings;
+        let mut applied = Vec::new();
+        let mut waiting = Vec::new();
+        if let (Some((server, _)), Some(used)) = (running, used) {
+            let changes = used.live_changes(&settings);
+            take_up(&server, &changes).await;
+            // 写盘那边可能改过写法，例如极限模式的难度；以文件现在的样子为准。
+            // The writer may have changed a value, such as the difficulty of a hardcore world.
+            // What the files hold now is what counts.
+            settings = settings::current(cx.host).unwrap_or(settings);
+            waiting = self.show_waiting(cx, &settings).await;
+            let before = result.before.differing(&settings);
+            applied = changes
+                .iter()
+                .map(|change| change.field.to_owned())
+                .filter(|field| !waiting.contains(field))
+                .collect();
+            // 只给界面看的，存下就用上了。 / For the UI only, so saving it is enough.
+            applied.extend(before.into_iter().filter(|field| field == "publicAddress"));
+            cx.backend.world.touch();
+        }
+        Ok(SavedSettings {
+            saved: true,
+            settings,
+            applied,
+            waiting,
+        })
+    }
+
+    /// 正在运行的服务端和它现在用着的设置。
+    /// The running server and the settings it uses now.
+    async fn in_use(&self) -> Option<(ServerHandle, ServerSettings)> {
         let running = self.running.lock().await;
-        let Some(server) = alive(&running) else {
+        let server = alive(&running)?;
+        let taken_up = server.handle.settings_in_use();
+        let settings = server.settings.with_in_use(&taken_up.borrow());
+        Some((server.handle.clone(), settings))
+    }
+
+    /// 和文件里的一比，哪些要等重启，记进状态。 / What of the files waits for a restart, shown.
+    async fn show_waiting(&self, cx: Context<'_>, saved: &ServerSettings) -> Vec<String> {
+        let Some((_, used)) = self.in_use().await else {
             return Vec::new();
         };
-        let waiting = server.settings.differing(saved);
-        self.update(cx.host, |status| status.waiting.clone_from(&waiting));
+        let waiting = used.waiting_for(saved);
+        let max_players = Some(used.max_players);
+        let shown = {
+            let status = self.status();
+            status.waiting == waiting && status.max_players == max_players
+        };
+        if !shown {
+            self.update(cx.host, |status| {
+                if status.state == State::Running {
+                    status.waiting.clone_from(&waiting);
+                    status.max_players = max_players;
+                }
+            });
+        }
         waiting
+    }
+
+    /// 命令和管理协议也会改设置：每改一次重新算一遍哪些要等重启。
+    /// Commands and the management protocol change settings too: work out again what waits for a
+    /// restart each time they do.
+    async fn follow_settings(&self, cx: Context<'_>, server: &ServerHandle) {
+        let mut changes = server.settings_in_use();
+        loop {
+            {
+                let _alone = self.settings.lock().await;
+                match settings::current(cx.host) {
+                    Ok(saved) => drop(self.show_waiting(cx, &saved).await),
+                    Err(error) => warn!("算不出哪些设置要等重启：{error}"),
+                }
+            }
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Closing the host is never the second press of “stop”. Wait for a
@@ -619,6 +728,56 @@ impl ServerController {
                 "The server is stopping; the restart did not reach it"
             ))
         }
+    }
+}
+
+/// 存设置的结果，界面上的 `SettingsResult` 和它一一对应。
+/// How saving went; matches `SettingsResult` in the UI.
+#[derive(Debug, Serialize)]
+pub struct SavedSettings {
+    /// 没存：别处改过同样的项，`settings` 是文件现在的内容。
+    /// Not saved because the same items changed elsewhere; `settings` is what the files hold.
+    pub saved: bool,
+    pub settings: ServerSettings,
+    /// 开着服时已经用上的。 / Already in use by the running server.
+    pub applied: Vec<String>,
+    /// 要等重启的。 / In use after a restart.
+    pub waiting: Vec<String>,
+}
+
+/// 交给世界，等它用上、写回文件。等不到的照样会用上，只是先算作要等重启，用上了再改过来。
+///
+/// Hand them to the world and wait until they are in use and written back. What takes too long is
+/// still taken up; it shows as waiting for a restart until then.
+async fn take_up(server: &ServerHandle, changes: &[Live]) {
+    if changes.is_empty() {
+        return;
+    }
+    let mut in_use = server.settings_in_use();
+    let before = in_use.borrow().clone();
+    let values = changes
+        .iter()
+        .map(|change| (change.name, change.value.clone()));
+    let taking = async {
+        let Ok(applied) = server.apply_settings(values.collect()).await else {
+            return;
+        };
+        // 紧跟着又有命令改了同一项时，看到的已经是命令的值：不一样了就算写过。
+        // Right after this a command may change the same one, and its value is what shows: any
+        // difference counts as written.
+        let written = |used: &SettingsInUse| {
+            applied.iter().all(|(name, value)| {
+                let change = changes.iter().find(|change| change.name == *name);
+                change.is_none_or(|change| {
+                    let now = used.get(change.key);
+                    now == Some(&value.property()) || now != before.get(change.key)
+                })
+            })
+        };
+        let _ = in_use.wait_for(written).await;
+    };
+    if tokio::time::timeout(TAKE_UP_WAIT, taking).await.is_err() {
+        warn!("the world is too busy to take up the new settings yet");
     }
 }
 
@@ -789,7 +948,9 @@ async fn serve(
     rebuild: Rebuild,
 ) -> Stopped {
     let cx = Context { host: app, backend };
+    let mut settings = rebuild.settings;
     loop {
+        let in_use = server.handle().settings_in_use();
         let outcome = run_generation(server, &mut stopped, app, backend).await;
         let Stopped::DevRestart(restart) = outcome else {
             return outcome;
@@ -802,10 +963,9 @@ async fn serve(
                 return Stopped::Failed;
             }
         };
-        let mut config = rebuild
-            .settings
-            .with_command_writes(&files)
-            .to_server_config(&files, &rebuild.directory);
+        // 这一代开着服时用上的，下一代接着用。 / What this generation took up goes on.
+        settings = settings.with_in_use(&in_use.borrow());
+        let mut config = settings.to_server_config(&files, &rebuild.directory);
         config.plugins_directory = Some(rebuild.plugins.clone());
         match restart.into_server(config) {
             Ok(mut next) => {
@@ -821,6 +981,7 @@ async fn serve(
                     return Stopped::Normal;
                 };
                 current.handle = next.handle();
+                current.settings.clone_from(&settings);
                 controller.update(app, |status| {
                     let before = status.started_at_ms.unwrap_or_default();
                     status.started_at_ms = Some(next_start(before, now_ms()));
@@ -931,6 +1092,16 @@ async fn run_generation(
         Arc::clone(backend),
         handle.clone(),
     ));
+    {
+        let (app, backend, handle) = (app.clone(), Arc::clone(backend), handle.clone());
+        following.spawn(async move {
+            let cx = Context {
+                host: &app,
+                backend: &backend,
+            };
+            backend.server.follow_settings(cx, &handle).await;
+        });
+    }
     let serving = server.run_until_stopped(async {
         let _ = stopped.await;
     });

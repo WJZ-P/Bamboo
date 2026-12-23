@@ -67,7 +67,16 @@ export type TimelineEvent = { id: number; atMs: number } & (
   | { kind: "islandDead"; dim: string; x: number; z: number; players: string[]; report: string | null }
   | { kind: "backup"; ok: boolean; auto: boolean; name: string | null; bytes: number; error: Text | null }
   | { kind: "restored"; name: string; keptAs: string | null; by: Who }
-  /** `what` 是设置项、游戏规则或世界项的名字。 */
+  /**
+   * `what` 是设置项（`ServerSettings` 的字段名）、游戏规则（完整的 id）或世界项的名字，`from`、`to` 是
+   * 值的原文。世界项有 `time`（0–23999）、`weather`、`difficulty`、`defaultMode`、`autosave`、
+   * `spawn`（`维度 x y z`）和 `border`（`维度 边长 中心x 中心z`）。转发密钥只说改了，`from`、`to` 都空着。
+   *
+   * `what` names a setting (a field of `ServerSettings`), a game rule (its full id) or something
+   * of the world, with `from` and `to` as plain values. Of the world there are `time` (0–23999),
+   * `weather`, `difficulty`, `defaultMode`, `autosave`, `spawn` (`dimension x y z`) and `border`
+   * (`dimension width centre-x centre-z`). For the forwarding secret `from` and `to` stay empty.
+   */
   | { kind: "changed"; by: Who; area: "settings" | "rule" | "world"; what: string; from: string; to: string }
   | { kind: "roster"; by: Who; list: "operators" | "whitelist" | "bans" | "ipBans"; add: boolean; name: string }
   | {
@@ -77,6 +86,7 @@ export type TimelineEvent = { id: number; atMs: number } & (
       what: "installed" | "updated" | "removed" | "on" | "off" | "failed";
       detail: string | null;
     }
+  /** 对某几个人的悄悄话写成 `→ 名字, 名字: 话`。 / Private messages read `→ name, name: words`. */
   | { kind: "said"; by: Who; text: string }
 );
 

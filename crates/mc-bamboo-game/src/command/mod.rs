@@ -110,7 +110,7 @@ mod summon;
 mod swing;
 pub(crate) mod tag;
 mod team;
-mod teleport;
+pub(crate) mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
@@ -121,6 +121,7 @@ pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod dims_replay;
 mod nbt_visitor;
+pub(crate) mod note;
 pub(crate) mod text;
 pub(crate) mod tick;
 #[cfg(feature = "oracle-samples")]
@@ -128,9 +129,9 @@ mod tick_replay;
 #[cfg(feature = "oracle-samples")]
 pub use tick_replay::{replay_tick_commands, replay_tick_world};
 pub(crate) mod time;
-mod title;
+pub(crate) mod title;
 mod trigger;
-mod weather;
+pub(crate) mod weather;
 pub(crate) mod world_border;
 #[cfg(feature = "oracle-samples")]
 mod worldgen_replay;

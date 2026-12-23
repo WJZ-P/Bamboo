@@ -84,12 +84,16 @@ mod host {
     pub fn hand_over(server: &std::path::Path, name: &str) -> Answer<Option<String>> {
         Ok(Some(download::issue(server, name)?))
     }
+    /// 有没有网页开着。 / Whether any page is open.
+    pub fn listened(app: &AppHandle) -> bool {
+        app.events.receiver_count() > 0
+    }
     pub fn emit(
         app: &AppHandle,
         name: &str,
         value: impl serde::Serialize,
     ) -> Result<(), serde_json::Error> {
-        if app.events.receiver_count() > 0 {
+        if listened(app) {
             let mut line = serde_json::to_vec(&(name, value))?;
             line.push(b'\n');
             let _ = app.events.send(line.into());
@@ -235,7 +239,8 @@ impl Panel {
         frames.push(b'\n');
         serde_json::to_writer(&mut frames, &("bamboo://lag", self.backend.metrics.lag()))?;
         frames.push(b'\n');
-        for event in self.backend.watchers.catch_up() {
+        let live = self.backend.watchers.catch_up().into_iter();
+        for event in live.chain(self.backend.world.catch_up()) {
             serde_json::to_writer(&mut frames, &event)?;
             frames.push(b'\n');
         }
@@ -423,7 +428,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let server = &panel.backend.server;
                 server.start(panel.context(), &config).await.map(drop)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         };
         started.map_err(|error| {
             Plain(format!(

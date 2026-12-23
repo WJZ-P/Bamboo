@@ -876,6 +876,54 @@ fn a_running_island_does_not_hold_up_the_others() {
     });
 }
 
+/// 界面看一眼不等在外面跑的岛，也不叫醒世界线程，下一刻开头就有答；要改的排着等全部岛。
+///
+/// A look from the admin UI neither waits for an island that is still running nor wakes the world
+/// thread, and is answered at the start of the next tick. A change is held for every island.
+#[test]
+fn the_admin_ui_looks_past_a_running_island_but_changes_wait_for_it() {
+    use crate::management::panel;
+    bounded(|| {
+        let mut scene = scene(61, 4);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.stall_island(victim, 1, 3);
+        scene.server.tick();
+        assert!(!scene.server.world.islands.is_parked(victim));
+
+        let (seen, views) = std::sync::mpsc::channel();
+        let (told, changes) = std::sync::mpsc::channel();
+        let courier = scene.server.courier();
+        let script = Script::new()
+            .at(4 * MS, move || {
+                courier.send(panel::look(move |view| seen.send(view).unwrap()));
+                let night = panel::WorldChange::Time(13_000);
+                courier.send(panel::change_world(night, move |done| {
+                    told.send(done).unwrap();
+                }));
+            })
+            .idle(&mut scene.server);
+        assert_eq!(script.woken, 1, "只有要改的那件叫醒");
+        scene.server.tick();
+        let view = views.try_recv().expect("不等那个岛");
+        assert_eq!(view.away, [victim]);
+        assert!(!view.islands.is_empty());
+        assert!(view.islands.iter().all(|island| island.id != victim));
+        assert!(changes.try_recv().is_err(), "要改的等全部岛");
+
+        for _ in 0..5 {
+            scene.server.tick();
+            Script::new().idle(&mut scene.server);
+        }
+        let done = changes.try_recv().expect("岛回来以后就做");
+        assert_eq!(done.after.time.rem_euclid(24_000), 13_000);
+        assert!(changes.try_recv().is_err(), "只做一次");
+    });
+}
+
 /// 一大批请求做到快开刻就停，剩下的下一刻做完，一条不丢。
 ///
 /// A flood of requests stops just before the tick and the tick does the rest,

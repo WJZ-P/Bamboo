@@ -17,7 +17,11 @@ use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
-    command::feedback::{self, CommandFail, fail, fail_with},
+    admin::NotedArea,
+    command::{
+        feedback::{self, CommandFail, fail, fail_with},
+        note,
+    },
     global::{Clock, Global},
     inbound::PlayerId,
     region::Region,
@@ -208,6 +212,43 @@ fn notify_jump(global: &mut Global, clock: &str, previous: i64, time: i64) {
     crate::plugin::world_events::time(global, dim, previous, time);
 }
 
+/// 只记主世界的时间，记成一天里的第几刻。
+/// Only the overworld's time is noted, as the tick of the day.
+fn note_time(global: &Global, region: &Region, id: PlayerId, clock: &str, from: i64, to: i64) {
+    if clock == OVERWORLD {
+        let [from, to] = [from, to].map(|time| time.rem_euclid(DAY_PERIOD));
+        note::changed(global, region, id, NotedArea::World, "time", from, to);
+    }
+}
+
+/// 往前走到主世界下一次到一天里的 `ticks` 那一刻，天数接着算；正好就在那一刻时什么都不做。
+///
+/// Move the overworld forward to the next time the day reaches `ticks`, keeping the day count.
+/// Nothing happens when it is that time already.
+pub(crate) fn forward_to(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    ticks: i64,
+) {
+    let Ok(clock) = clock_mut(global, OVERWORLD) else {
+        return;
+    };
+    let previous = clock.total_ticks;
+    if occurs_at(previous, ticks, Some(DAY_PERIOD)) {
+        return;
+    }
+    let total = resolve_marker(previous, ticks, Some(DAY_PERIOD));
+    clock.set_total_ticks(total);
+    notify_jump(global, OVERWORLD, previous, total);
+    publish(global, region, OVERWORLD);
+    let done = Component::translate(
+        "commands.time.set.absolute",
+        [TranslateArg::from(OVERWORLD), total.into()],
+    );
+    feedback::success(region, id, done, true);
+}
+
 pub(crate) fn set_time(
     global: &mut Global,
     region: &mut CommandWorld<'_>,
@@ -230,6 +271,7 @@ pub(crate) fn set_time(
     };
     notify_jump(global, name, previous, i64::from(ticks));
     publish(global, region, name);
+    note_time(global, region, id, name, previous, ticks.into());
     feedback::success(
         region,
         id,
@@ -261,6 +303,7 @@ pub(crate) fn add_time(
     };
     notify_jump(global, name, previous, total);
     publish(global, region, name);
+    note_time(global, region, id, name, previous, total);
     feedback::success(
         region,
         id,
@@ -312,6 +355,7 @@ pub(crate) fn set_marker(
     };
     notify_jump(global, name, previous, total);
     publish(global, region, name);
+    note_time(global, region, id, name, previous, total);
     feedback::success(
         region,
         id,

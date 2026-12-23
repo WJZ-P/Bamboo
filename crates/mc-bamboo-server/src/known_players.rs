@@ -17,6 +17,7 @@ use std::{
 };
 
 use mc_bamboo_advancements::AdvancementTree;
+use mc_bamboo_game::management::roster::{Ban, Rosters};
 use mc_bamboo_storage::{player_data::PlayerData, world_dir::WorldDir};
 use serde::Serialize;
 use serde_json::Value;
@@ -43,7 +44,7 @@ pub struct KnownPlayer {
     /// 大事记里第一次来的时刻；那之前就来过的是空的。
     /// Their first visit by the timeline; empty when they had come before it began.
     pub first_seen_ms: Option<i64>,
-    pub op_level: u64,
+    pub op_level: u8,
     pub whitelisted: bool,
     pub banned: bool,
 }
@@ -83,7 +84,7 @@ pub struct PlayerDetail {
     pub advancements: Option<Advancements>,
     pub last_place: Option<Place>,
     pub respawn: Option<Place>,
-    pub ban: Option<Value>,
+    pub ban: Option<Ban>,
     pub recent: Vec<Value>,
 }
 
@@ -92,7 +93,7 @@ pub struct Sources<'a> {
     pub server_dir: &'a Path,
     pub world_dir: &'a Path,
     /// 四份管理名单，[`crate::ServerHandle::rosters`] 的样子。 / The admin lists in that shape.
-    pub rosters: &'a Value,
+    pub rosters: &'a Rosters,
     pub online: &'a [(Uuid, String)],
     pub timeline: Option<&'a Timeline>,
 }
@@ -158,8 +159,7 @@ impl Sources<'_> {
             y,
             z,
         };
-        let bans = self.rosters["bans"].as_array();
-        let ban = bans.and_then(|bans| bans.iter().find(|ban| listed(ban) == Some(uuid)));
+        let ban = self.rosters.bans.iter().find(|ban| ban.id == uuid);
         Ok(Some(PlayerDetail {
             played_ms: stat("minecraft:play_time").saturating_mul(MILLIS_PER_TICK),
             deaths: stat("minecraft:deaths"),
@@ -174,13 +174,7 @@ impl Sources<'_> {
                 .as_ref()
                 .and_then(|save| save.respawn.as_ref())
                 .map(|respawn| place(&respawn.dimension, respawn.pos.map(f64::from))),
-            ban: ban.map(|ban| {
-                let mut ban = ban.clone();
-                if let Some(fields) = ban.as_object_mut() {
-                    fields.retain(|key, _| key != "id" && key != "name");
-                }
-                ban
-            }),
+            ban: ban.map(|entry| entry.ban.clone()),
             recent: self.recent(uuid, &player.name),
             player,
         }))
@@ -194,23 +188,22 @@ impl Sources<'_> {
         let past = self.past();
         let cached = cached_names(&self.server_dir.join(USER_CACHE_FILE));
         let online: HashMap<_, _> = self.online.iter().map(|(id, name)| (*id, name)).collect();
-        let entries = |list: &str| self.rosters[list].as_array().map_or(&[][..], Vec::as_slice);
-        let ids = |list| {
-            entries(list)
-                .iter()
-                .filter_map(listed)
-                .collect::<HashSet<_>>()
-        };
-        let (whitelist, bans) = (ids("whitelist"), ids("bans"));
-        let operators: HashMap<_, _> = entries("operators")
-            .iter()
-            .filter_map(|entry| Some((listed(entry)?, entry["level"].as_u64()?)))
+        let Rosters {
+            operators,
+            whitelist,
+            bans,
+            ..
+        } = self.rosters;
+        let operator_names = operators.iter().map(|entry| (entry.id, &*entry.name));
+        let listed_names = whitelist.iter().map(|entry| (entry.id, &*entry.name));
+        let banned_names = bans.iter().map(|entry| (entry.id, &*entry.name));
+        let named: HashMap<_, _> = operator_names
+            .chain(listed_names)
+            .chain(banned_names)
             .collect();
-        let named: HashMap<_, _> = ["operators", "whitelist", "bans"]
-            .into_iter()
-            .flat_map(entries)
-            .filter_map(|entry| Some((listed(entry)?, entry["name"].as_str()?)))
-            .collect();
+        let operators: HashMap<_, _> = operators.iter().map(|op| (op.id, op.level)).collect();
+        let whitelist: HashSet<_> = whitelist.iter().map(|entry| entry.id).collect();
+        let bans: HashSet<_> = bans.iter().map(|entry| entry.id).collect();
         let now = crate::timeline::now_ms() as i64;
         let players = seen.into_iter().map(|(uuid, saved)| {
             let past = past.get(&uuid);
@@ -316,10 +309,6 @@ fn order(player: &KnownPlayer) -> (std::cmp::Reverse<i64>, Uuid) {
 fn parse_cursor(cursor: &str) -> Option<(std::cmp::Reverse<i64>, Uuid)> {
     let (seen, uuid) = cursor.split_once('_')?;
     Some((std::cmp::Reverse(seen.parse().ok()?), uuid.parse().ok()?))
-}
-
-fn listed(entry: &Value) -> Option<Uuid> {
-    entry["id"].as_str()?.parse().ok()
 }
 
 /// 有存档的人和存档最后写的时刻。只剩 `.dat_old` 的也算。

@@ -24,7 +24,7 @@ use std::{
 
 use mc_bamboo_game::{
     WorldStop,
-    admin::NameAndId,
+    admin::{NameAndId, Note, Noted, NotedArea},
     lag::{DeadIsland, LagPlace, LagSpot},
 };
 use tokio::{
@@ -39,7 +39,7 @@ use crate::{
     connection::source_key,
     lag::same_cause,
     run_marker::{RunMarker, latest_report},
-    timeline::{CrashReason, Event, LeaveReason, RefuseReason, Timeline, Who, now_ms},
+    timeline::{Area, CrashReason, Event, LeaveReason, RefuseReason, Timeline, Who, now_ms},
 };
 
 /// 运行标记隔这么久更新一次。 / How often the run marker is refreshed.
@@ -369,6 +369,38 @@ impl Journal {
             reason,
             report,
             online,
+        });
+    }
+
+    /// 有人用命令改了东西。 / Someone changed something by command.
+    pub(crate) fn noted(&self, note: Note) {
+        let by = note.by.map_or(Who::Console, |player| Who::Player {
+            uuid: player.uuid.to_string(),
+            name: player.name,
+        });
+        self.record(&match note.what {
+            Noted::Changed {
+                area,
+                what,
+                from,
+                to,
+            } => Event::Changed {
+                by,
+                area: match area {
+                    NotedArea::Settings => Area::Settings,
+                    NotedArea::Rule => Area::Rule,
+                    NotedArea::World => Area::World,
+                },
+                what: what.to_owned(),
+                from,
+                to,
+            },
+            Noted::Roster { list, add, name } => Event::Roster {
+                by,
+                list: list.into(),
+                add,
+                name,
+            },
         });
     }
 

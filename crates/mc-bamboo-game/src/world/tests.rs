@@ -6754,7 +6754,7 @@ fn elytra_ground_jump_start_in_survival_and_creative() {
 
 #[test]
 fn management_requests_apply_in_order_and_save_replies_follow_the_barrier() {
-    use crate::management::{Event, NetworkSettings, Request, Service};
+    use crate::management::{NetworkSettings, Request, Service};
     use serde_json::json;
     let mut server = Harness::new_one_island(2);
     let (tx, events) = std::sync::mpsc::channel();
@@ -6766,11 +6766,10 @@ fn management_requests_apply_in_order_and_save_replies_follow_the_barrier() {
         transfers: false,
         heartbeat: 0,
     };
-    server
-        .world
-        .enable_management(Service::new(network, move |e| {
-            tx.send(e).unwrap();
-        }));
+    server.world.enable_live_settings(network);
+    server.world.enable_management(Service::new(move |notice| {
+        tx.send(notice).unwrap();
+    }));
     let alex = server.join_and_settle("Alex");
     let (send, results) = std::sync::mpsc::channel();
     for (method, argument) in [
@@ -6813,10 +6812,7 @@ fn management_requests_apply_in_order_and_save_replies_follow_the_barrier() {
     server.shut_down();
     let notices: Vec<_> = events
         .try_iter()
-        .filter_map(|e| match e {
-            Event::Notification(msg) => Some(msg["method"].as_str().unwrap().to_owned()),
-            _ => None,
-        })
+        .map(|notice| notice["method"].as_str().unwrap().to_owned())
         .collect();
     for name in [
         "server/started",

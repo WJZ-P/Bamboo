@@ -7,7 +7,7 @@ use std::sync::mpsc;
 pub struct Sample {
     global: Global,
     region: Region,
-    events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<Notification>,
     writes: mpsc::Receiver<crate::admin::AdminMessage>,
 }
 
@@ -27,9 +27,10 @@ impl Default for Sample {
             transfers: false,
             heartbeat: 0,
         };
-        global.management = Some(Box::new(Service::new(settings, move |v| {
+        global.management = Some(Box::new(Service::new(move |v| {
             let _ = send.send(v);
         })));
+        global.live_settings = Some(Box::new(LiveSettings::new(settings)));
         Self {
             global,
             region,
@@ -140,16 +141,7 @@ impl Sample {
 
     /// 取出执行期间的通知。 / Drain the generated notifications.
     pub fn notifications(&self) -> Vec<Value> {
-        self.events
-            .try_iter()
-            .filter_map(|e| {
-                if let Event::Notification(v) = e {
-                    Some(v)
-                } else {
-                    None
-                }
-            })
-            .collect()
+        self.events.try_iter().collect()
     }
     /// 取出真实设置写盘队列中的改动。 / Drain the actual property writer queue.
     pub fn property_changes(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {

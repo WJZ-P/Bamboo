@@ -1,6 +1,6 @@
 //! 整个参数列表验证完再修改名单。 / Decode the entire list before making changes.
 
-use super::{Global, Region, Response, online, player, profile};
+use super::{Global, Region, Response, online, player, profile, roster::List};
 use crate::{
     admin::{AdminState, BanEntry, BanListEntry, NameAndId, OpEntry, ban_date},
     command::admin,
@@ -34,7 +34,7 @@ pub(crate) fn ban(uuid: Option<Uuid>, entry: &BanListEntry) -> Value {
     value
 }
 
-pub(super) fn entries(state: &AdminState, list: &str) -> Vec<Value> {
+fn entries(state: &AdminState, list: &str) -> Vec<Value> {
     let order = &state.order;
     match list {
         "allowlist" => order
@@ -68,7 +68,7 @@ fn change_permission(global: &mut Global, region: &mut Region, id: Uuid, level: 
 }
 
 /// 名单条目里写着玩家的那一段。 / The part of a list entry that names the player.
-pub(super) fn player_of<'a>(list: &str, entry: &'a Value) -> &'a Value {
+fn player_of<'a>(list: &str, entry: &'a Value) -> &'a Value {
     if list == "allowlist" {
         entry
     } else {
@@ -76,43 +76,81 @@ pub(super) fn player_of<'a>(list: &str, entry: &'a Value) -> &'a Value {
     }
 }
 
-pub(super) fn remove(global: &mut Global, region: &mut Region, list: &str, entry: &Value) {
+/// 解除一个 IP 封禁，返回那个地址；本来就没封的是空的。
+/// Lift an IP ban and return the address, or nothing when it was not banned.
+pub(super) fn pardon_ip(global: &mut Global, region: &mut Region, ip: &str) -> Option<String> {
+    if !global.admin.pardon_ip(ip) {
+        return None;
+    }
+    region.admin_changes.ip_bans = true;
+    if let Some(service) = &global.management {
+        service.notify("ip_bans/removed", Some(json!(ip)));
+    }
+    Some(ip.to_owned())
+}
+
+/// 从一份名单里按 UUID 移除，返回他的名字；本来就不在的是空的。
+/// Take someone off a list by UUID and return their name, or nothing when they were not on it.
+pub(super) fn remove_player(
+    global: &mut Global,
+    region: &mut Region,
+    list: List,
+    id: Uuid,
+) -> Option<String> {
     let state = &mut global.admin;
-    let arg = match list {
-        "ip_bans" => {
-            let Some(ip) = entry["ip"].as_str() else {
-                return;
-            };
-            if !state.pardon_ip(ip) {
-                return;
-            }
-            region.admin_changes.ip_bans = true;
-            json!(ip)
+    let told = global.management.is_some();
+    let (name, value) = match list {
+        List::Operators => {
+            let entry = state.ops.get(&id)?;
+            let name = entry.name.clone();
+            let value = told.then(|| op(id, &name, entry.entry));
+            state.deop_player(id);
+            change_permission(global, region, id, None);
+            (name, value)
         }
-        _ => {
-            let dto = player_of(list, entry);
-            let Some(id) = dto["id"].as_str().and_then(|v| v.parse().ok()) else {
-                return;
-            };
-            match list {
-                "operators" if state.deop_player(id) => {
-                    change_permission(global, region, id, None);
-                    entry.clone()
-                }
-                "allowlist" if state.unwhitelist_player(id) => {
-                    region.admin_changes.whitelist = true;
-                    dto.clone()
-                }
-                "bans" if state.pardon_player(id) => {
-                    region.admin_changes.player_bans = true;
-                    dto.clone()
-                }
-                _ => return,
-            }
+        List::Whitelist => {
+            let name = state.whitelist.get(&id)?.name.clone();
+            state.unwhitelist_player(id);
+            region.admin_changes.whitelist = true;
+            let value = told.then(|| player(id, &name));
+            (name, value)
         }
+        List::Bans => {
+            let name = state.player_bans.get(&id)?.name.clone();
+            state.pardon_player(id);
+            region.admin_changes.player_bans = true;
+            let value = told.then(|| player(id, &name));
+            (name, value)
+        }
+        List::IpBans => return None,
     };
     if let Some(service) = &global.management {
-        service.notify(&format!("{list}/removed"), Some(arg));
+        service.notify(&format!("{}/removed", path(list)), value);
+    }
+    Some(name)
+}
+
+/// 管理协议里这份名单的路径。 / The list's path in the management protocol.
+fn path(list: List) -> &'static str {
+    match list {
+        List::Operators => "operators",
+        List::Whitelist => "allowlist",
+        List::Bans => "bans",
+        List::IpBans => "ip_bans",
+    }
+}
+
+/// 移除名单里现有的一条。 / Remove an existing entry of a list.
+fn remove(global: &mut Global, region: &mut Region, list: List, entry: &Value) {
+    if list == List::IpBans {
+        if let Some(ip) = entry["ip"].as_str() {
+            pardon_ip(global, region, ip);
+        }
+    } else if let Some(id) = player_of(path(list), entry)["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+    {
+        remove_player(global, region, list, id);
     }
 }
 
@@ -123,6 +161,15 @@ pub(super) enum Addition {
 }
 
 impl Addition {
+    fn list(&self) -> List {
+        match self {
+            Self::Allowed(_) => List::Whitelist,
+            Self::Operator(..) => List::Operators,
+            Self::Banned(Some(_), _) => List::Bans,
+            Self::Banned(None, _) => List::IpBans,
+        }
+    }
+
     fn value(&self) -> Value {
         match self {
             Self::Allowed(p) => player(p.uuid, &p.name),
@@ -234,7 +281,7 @@ fn parse(
 
 /// 把已经认出来的玩家和条目里的其余内容拼成一项。
 /// Combine a resolved player with the rest of the entry.
-pub(super) fn addition(
+fn addition(
     global: &Global,
     region: &Region,
     list: &str,
@@ -270,11 +317,12 @@ pub(super) fn addition(
 }
 
 /// 改名单并通知管理端口。 / Change the list and notify the management port.
-pub(super) fn add(global: &mut Global, region: &mut Region, list: &str, change: Addition) {
-    let value = change.value();
+pub(super) fn add(global: &mut Global, region: &mut Region, change: Addition) {
+    let list = change.list();
+    let value = global.management.is_some().then(|| change.value());
     change.apply(global, region);
     if let Some(service) = &global.management {
-        service.notify(&format!("{list}/added"), Some(value));
+        service.notify(&format!("{}/added", path(list)), value);
     }
 }
 
@@ -285,9 +333,13 @@ pub(super) fn call(
     arg: &Value,
 ) -> Response {
     let (list, action) = method.split_once('/').unwrap_or((method, ""));
-    if !matches!(list, "allowlist" | "bans" | "operators" | "ip_bans") {
-        return Err("Unknown list".into());
-    }
+    let which = match list {
+        "allowlist" => List::Whitelist,
+        "operators" => List::Operators,
+        "bans" => List::Bans,
+        "ip_bans" => List::IpBans,
+        _ => return Err("Unknown list".into()),
+    };
     let existing = entries(&global.admin, list);
     if action.is_empty() {
         return Ok(Value::Array(existing));
@@ -311,7 +363,7 @@ pub(super) fn call(
                 }
             }
             for entry in targets {
-                remove(global, region, list, &entry);
+                remove(global, region, which, &entry);
             }
         }
         "add" | "set" | "clear" => {
@@ -324,7 +376,7 @@ pub(super) fn call(
             if action != "add" {
                 for old in &existing {
                     if !changes.iter().any(|(v, _)| v == old) {
-                        remove(global, region, list, old);
+                        remove(global, region, which, old);
                     }
                 }
             }
@@ -332,7 +384,7 @@ pub(super) fn call(
                 if action == "set" && existing.contains(&value) {
                     continue;
                 }
-                add(global, region, list, change);
+                add(global, region, change);
             }
         }
         _ => return Err("Unknown list action".into()),

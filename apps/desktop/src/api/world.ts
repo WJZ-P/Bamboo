@@ -34,10 +34,24 @@ export interface WorldInfo {
 }
 
 export const getWorld = () => invoke<WorldInfo>("world_info");
-/** 变了就推整份；时间自己往前走，每 10 秒对一次表。 */
+/**
+ * 开着服时变了就推整份；时间自己往前走，每 10 秒对一次表，岛上的区块和实体数也只在那时更新。
+ * 开服、停服时不推，跟着 `bamboo://state` 再取一次。
+ *
+ * The whole thing is pushed when something changes while the server runs. The clock goes on by
+ * itself and is set right every ten seconds, which is also when chunk and entity counts update.
+ * Starting and stopping push nothing: fetch it again on `bamboo://state`.
+ */
 export const onWorldChanged = (handler: (world: WorldInfo) => void) => listen<WorldInfo>("bamboo://world", handler);
 
-/** 改世界。都是马上生效、跟着存档走；服务器停着时不能改。 */
+/**
+ * 改世界。都是马上生效、跟着存档走；服务器停着时不能改。难度和默认模式每次开服都照设置来，所以
+ * 改它们时一并写进 server.properties。
+ *
+ * Change the world, in effect at once and kept with the save; not while the server is stopped.
+ * Difficulty and default mode come from the settings at every start, so changing them here writes
+ * server.properties too.
+ */
 export type WorldChange =
   | { kind: "time"; to: "day" | "noon" | "night" | "midnight" | number }
   | { kind: "weather"; to: Weather }

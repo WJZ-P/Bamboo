@@ -10,7 +10,10 @@
 use std::{fs, path::Path, time::Duration};
 
 pub use crate::host::server_directory;
-use crate::host::{AppHandle, old_settings_path};
+use crate::{
+    host::{AppHandle, old_settings_path},
+    text::{Answer, Text, text},
+};
 use mc_bamboo_game::server_properties::{
     difficulty_name, game_mode_name, parse_difficulty, parse_game_mode,
 };
@@ -18,11 +21,13 @@ use mc_bamboo_game::world_options::{FlatSettings, LevelType};
 use mc_bamboo_game::{
     MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MOB_DISTANCE,
 };
+use mc_bamboo_server::panel::SettingValue;
 use mc_bamboo_server::{
     CLIENT_READ_TIMEOUT, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ServerConfig,
+    SettingsInUse,
     config_files::{
         BAMBOO_FILE, ConfigFiles, MAX_BACKUP_INTERVAL_HOURS, MAX_BACKUP_KEEP, PROPERTIES_FILE,
-        load_or_create, log_startup, read, write,
+        exclusive, load_or_create, log_startup, read, write,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,25 @@ const MAX_PRE_PLAY_TIMEOUT_SECONDS: u64 = 3600;
 /// The UI's upper bound for the simulation distance. The server takes any value, but the
 /// player simulation ticket saturates at 31 chunks, so more changes nothing.
 const MAX_SIMULATION_DISTANCE: i32 = 32;
+
+/// 域名最长就这么多，再带上端口也够。 / As long as a domain gets, with room for a port.
+const MAX_ADDRESS: usize = 260;
+
+/// 开着服就能用上的一项设置。 / A setting that a running server can take up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Live {
+    /// 界面上的名字。 / Its name in the UI.
+    pub field: &'static str,
+    /// 交给世界时的名字。 / Its name for the world.
+    pub name: &'static str,
+    /// `server.properties` 里的键。 / Its key in `server.properties`.
+    pub key: &'static str,
+    pub value: SettingValue,
+}
+
+fn clamped(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
 
 /// 界面显示 `raw` 时用的值：负数的半径、分钟数和 0 同义，过大的模拟距离和上限同义。
 /// 所以文件里任何能开服的值在界面上都合法，不会因为一项少见的写法存不了别的设置。
@@ -196,6 +220,11 @@ pub struct ServerSettings {
     pub host: String,
     /// 监听端口。
     pub port: u16,
+    /// 朋友连接用的地址，`bamboo.toml` 的 `public_address`；空的就给局域网地址。只给界面看。
+    ///
+    /// The address friends connect to, `public_address` in `bamboo.toml`; empty shows the LAN
+    /// address. For the UI only.
+    pub public_address: String,
     /// 世界名字。`level-name`，服务器目录 + 它就是世界目录。
     pub level_name: String,
     pub motd: String,
@@ -344,6 +373,7 @@ impl ServerSettings {
                 official.server_ip.clone()
             },
             port: official.server_port,
+            public_address: bamboo.public_address.clone(),
             level_name: official.level_name.clone(),
             motd: official.motd.clone(),
             max_players: official.max_players,
@@ -389,16 +419,19 @@ impl ServerSettings {
         }
     }
 
-    /// 开服期间 `/whitelist on|off` 和 `/setidletimeout` 会改写 `server.properties`，界面手上还是
-    /// 旧值。这两项以文件为准，不然重启一次就会把命令改的又改回去。
+    /// 开服期间 `/whitelist on|off`、`/setidletimeout` 和「世界」页的难度、默认模式会改写
+    /// `server.properties`，设置页手上还是旧值。这几项以文件为准，不然重启一次就又改回去了。
     ///
-    /// While running, `/whitelist on|off` and `/setidletimeout` rewrite `server.properties`
-    /// behind the UI's back. Take those two from the file, or a restart would undo the command.
+    /// While running, `/whitelist on|off`, `/setidletimeout` and the difficulty and default mode of
+    /// the "world" page rewrite `server.properties` behind the settings page's back. Take those
+    /// from the file, or a restart would undo them.
     pub(crate) fn with_command_writes(&self, files: &ConfigFiles) -> Self {
         let current = Self::from_files(files, "");
         Self {
             white_list: current.white_list,
             player_idle_timeout: current.player_idle_timeout,
+            difficulty: current.difficulty,
+            game_mode: current.game_mode,
             ..self.clone()
         }
     }
@@ -471,6 +504,7 @@ impl ServerSettings {
         official.generator_settings = self.generator_settings.trim().to_owned();
         official.generate_structures = self.generate_structures;
         let bamboo = &mut files.bamboo;
+        bamboo.public_address = self.public_address.trim().to_owned();
         bamboo.pre_play_timeout = Duration::from_secs(self.pre_play_timeout_seconds);
         bamboo.max_pre_play_connections = self.max_pre_play_connections as usize;
         bamboo.keep_alive_interval = Duration::from_secs(self.keep_alive_seconds);
@@ -488,124 +522,362 @@ impl ServerSettings {
         files
     }
 
-    /// 检查设置是不是能直接交给服务端。
+    /// 开服以后又改过的盖上去，就是现在在用的设置。
+    /// What is in use now: these settings with what has been taken up since the start on top.
+    pub fn with_in_use(&self, taken_up: &SettingsInUse) -> Self {
+        let mut settings = self.clone();
+        for (&key, value) in taken_up.iter() {
+            let on = value == "true";
+            let number = value.parse().unwrap_or(0);
+            match key {
+                "motd" => settings.motd.clone_from(value),
+                "max-players" => settings.max_players = u32::try_from(number).unwrap_or(0),
+                "view-distance" => {
+                    settings.view_distance = u8::try_from(number.max(0)).unwrap_or(u8::MAX);
+                }
+                "simulation-distance" => {
+                    settings.simulation_distance = shown(number, MAX_SIMULATION_DISTANCE);
+                }
+                "gamemode" => settings.game_mode.clone_from(value),
+                "force-gamemode" => settings.force_game_mode = on,
+                "difficulty" => settings.difficulty.clone_from(value),
+                "white-list" => settings.white_list = on,
+                "spawn-protection" => settings.spawn_protection = shown(number, i32::MAX),
+                "allow-flight" => settings.allow_flight = on,
+                "player-idle-timeout" => settings.player_idle_timeout = shown(number, i32::MAX),
+                // 界面上没有的。 / Not in the UI.
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// `next` 里和现在不一样、开着服就能用上的那几项，要一起交给世界。
+    /// Those of `next` that differ from now and that a running server can take up.
+    pub fn live_changes(&self, next: &Self) -> Vec<Live> {
+        let all = |settings: &Self| -> [Live; 11] {
+            [
+                (
+                    "maxPlayers",
+                    "max_players",
+                    "max-players",
+                    clamped(settings.max_players).into(),
+                ),
+                ("motd", "motd", "motd", settings.motd.as_str().into()),
+                (
+                    "viewDistance",
+                    "view_distance",
+                    "view-distance",
+                    i32::from(settings.view_distance).into(),
+                ),
+                (
+                    "simulationDistance",
+                    "simulation_distance",
+                    "simulation-distance",
+                    settings.simulation_distance.into(),
+                ),
+                (
+                    "gameMode",
+                    "game_mode",
+                    "gamemode",
+                    settings.game_mode.as_str().into(),
+                ),
+                (
+                    "forceGameMode",
+                    "force_game_mode",
+                    "force-gamemode",
+                    settings.force_game_mode.into(),
+                ),
+                (
+                    "difficulty",
+                    "difficulty",
+                    "difficulty",
+                    settings.difficulty.as_str().into(),
+                ),
+                (
+                    "whiteList",
+                    "use_allowlist",
+                    "white-list",
+                    settings.white_list.into(),
+                ),
+                (
+                    "spawnProtection",
+                    "spawn_protection_radius",
+                    "spawn-protection",
+                    settings.spawn_protection.into(),
+                ),
+                (
+                    "allowFlight",
+                    "allow_flight",
+                    "allow-flight",
+                    settings.allow_flight.into(),
+                ),
+                (
+                    "playerIdleTimeout",
+                    "player_idle_timeout",
+                    "player-idle-timeout",
+                    settings.player_idle_timeout.into(),
+                ),
+            ]
+            .map(|(field, name, key, value)| Live {
+                field,
+                name,
+                key,
+                value,
+            })
+        };
+        let now = all(self);
+        let changed = all(next).into_iter().zip(now);
+        changed
+            .filter(|(next, now)| next != now)
+            .map(|(next, _)| next)
+            .collect()
+    }
+
+    /// 存成 `saved` 以后，哪些要重启才用得上。只对新世界起作用的几项，世界不换就重启多少次也
+    /// 用不上，不算。
     ///
-    /// 边界和 `ServerConfig::normalized`、`bamboo.toml` 的读法一致：那边会把越界的值悄悄
-    /// 改掉，与其让用户以为自己填的值生效了，不如在保存和启动时就说清楚。
-    /// 两份设置里不一样的项，用界面上的名字。 / The items that differ, by their names in the UI.
-    pub fn differing(&self, other: &Self) -> Vec<String> {
-        let fields = |settings: &Self| match serde_json::to_value(settings) {
+    /// Which of `saved` only come into use after a restart. The items for new worlds do not count
+    /// unless the world changes too: no restart would bring them into use.
+    pub fn waiting_for(&self, saved: &Self) -> Vec<String> {
+        const NEW_WORLD: [&str; 5] = [
+            "hardcore",
+            "levelSeed",
+            "levelType",
+            "generateStructures",
+            "generatorSettings",
+        ];
+        let mut waiting = self.differing(saved);
+        let new_world = self.level_name != saved.level_name;
+        waiting.retain(|name| {
+            name != "publicAddress" && (new_world || !NEW_WORLD.contains(&name.as_str()))
+        });
+        waiting
+    }
+
+    /// 存盘前后变了哪些，给大事记：名字、原来的、现在的。密钥只说改了。
+    /// What a save changed, for the timeline: name, before and after. A secret only says that it
+    /// changed.
+    pub fn changes(&self, next: &Self) -> Vec<(String, String, String)> {
+        let text = |value: &serde_json::Value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let (before, after) = (self.fields(), next.fields());
+        let names = self.differing(next).into_iter();
+        names
+            .map(|name| {
+                if name == "forwardingSecret" {
+                    return (name, String::new(), String::new());
+                }
+                let (from, to) = (text(&before[&name]), text(&after[&name]));
+                (name, from, to)
+            })
+            .collect()
+    }
+
+    fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
+        match serde_json::to_value(self) {
             Ok(serde_json::Value::Object(fields)) => fields,
             _ => serde_json::Map::new(),
-        };
-        let other = fields(other);
-        fields(self)
+        }
+    }
+
+    /// 两份设置里不一样的项，用界面上的名字。 / The items that differ, by their names in the UI.
+    pub fn differing(&self, other: &Self) -> Vec<String> {
+        let other = other.fields();
+        self.fields()
             .into_iter()
             .filter(|(name, value)| other.get(name) != Some(value))
             .map(|(name, _)| name)
             .collect()
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// 检查设置是不是能直接交给服务端。
+    ///
+    /// 边界和 `ServerConfig::normalized`、`bamboo.toml` 的读法一致：那边会把越界的值悄悄
+    /// 改掉，与其让用户以为自己填的值生效了，不如在保存和启动时就说清楚。
+    ///
+    /// Check that the settings can go to the server as they are. The bounds match
+    /// `ServerConfig::normalized` and how `bamboo.toml` is read: those quietly fix a value out of
+    /// range, and saying so when saving and starting is better than letting the user believe it
+    /// is in use.
+    pub fn validate(&self) -> Answer<()> {
         if self.host.trim().is_empty() {
-            return Err("监听地址不能为空".to_owned());
+            return Err(text!(
+                "监听地址不能为空",
+                "The listening address cannot be empty"
+            ));
         }
         if self.port == 0 {
-            return Err("端口必须在 1 到 65535 之间".to_owned());
+            return Err(text!(
+                "端口必须在 1 到 65535 之间",
+                "The port must be between 1 and 65535"
+            ));
+        }
+        if self.public_address.chars().count() > MAX_ADDRESS
+            || self.public_address.trim().contains(char::is_whitespace)
+            || self.public_address.contains(char::is_control)
+        {
+            return Err(text!(
+                "给朋友的地址是一个域名或 IP，可以带端口，中间没有空格，最长 {MAX_ADDRESS} 个字",
+                "The address for friends is a domain or IP with an optional port, without spaces \
+                 and at most {MAX_ADDRESS} characters"
+            ));
         }
         if self.level_name.trim().is_empty() {
-            return Err("世界名字不能为空".to_owned());
+            return Err(text!("世界名字不能为空", "The world name cannot be empty"));
         }
         if self.level_name.contains('/') || self.level_name.contains('\\') {
-            return Err("世界名字不能带路径分隔符".to_owned());
+            return Err(text!(
+                "世界名字不能带路径分隔符",
+                "The world name cannot contain a slash or backslash"
+            ));
         }
         if self.max_players == 0 {
-            return Err("最大玩家数至少是 1".to_owned());
+            return Err(text!(
+                "最大玩家数至少是 1",
+                "The player limit must be at least 1"
+            ));
         }
         if !(MIN_VIEW_DISTANCE..=MAX_VIEW_DISTANCE).contains(&self.view_distance) {
-            return Err(format!(
-                "视距必须在 {MIN_VIEW_DISTANCE} 到 {MAX_VIEW_DISTANCE} 之间"
+            return Err(text!(
+                "视距必须在 {MIN_VIEW_DISTANCE} 到 {MAX_VIEW_DISTANCE} 之间",
+                "The view distance must be between {MIN_VIEW_DISTANCE} and {MAX_VIEW_DISTANCE}"
             ));
         }
         if game_mode_name(parse_game_mode(&self.game_mode)) != self.game_mode {
-            return Err("游戏模式只能是 survival / creative / adventure / spectator".to_owned());
+            return Err(text!(
+                "游戏模式只能是 survival / creative / adventure / spectator",
+                "The game mode must be survival, creative, adventure or spectator"
+            ));
         }
         if parse_difficulty(&self.difficulty).map(difficulty_name) != Some(self.difficulty.as_str())
         {
-            return Err("难度只能是 peaceful / easy / normal / hard".to_owned());
+            return Err(text!(
+                "难度只能是 peaceful / easy / normal / hard",
+                "The difficulty must be peaceful, easy, normal or hard"
+            ));
         }
         if self.spawn_protection < 0 {
-            return Err("出生点保护不能是负数，0 表示不保护".to_owned());
+            return Err(text!(
+                "出生点保护不能是负数，0 表示不保护",
+                "Spawn protection cannot be negative; 0 turns it off"
+            ));
         }
         if !(0..=MAX_SIMULATION_DISTANCE).contains(&self.simulation_distance) {
-            return Err(format!(
-                "模拟距离必须在 0 到 {MAX_SIMULATION_DISTANCE} 之间"
+            return Err(text!(
+                "模拟距离必须在 0 到 {MAX_SIMULATION_DISTANCE} 之间",
+                "The simulation distance must be between 0 and {MAX_SIMULATION_DISTANCE}"
             ));
         }
         if self.player_idle_timeout < 0 {
-            return Err("挂机踢出不能是负数，0 表示不踢".to_owned());
+            return Err(text!(
+                "挂机踢出不能是负数，0 表示不踢",
+                "The idle timeout cannot be negative; 0 turns it off"
+            ));
         }
         if !(1..=MAX_PRE_PLAY_TIMEOUT_SECONDS).contains(&self.pre_play_timeout_seconds) {
-            return Err(format!(
-                "进服时限必须在 1 到 {MAX_PRE_PLAY_TIMEOUT_SECONDS} 秒之间"
+            return Err(text!(
+                "进服时限必须在 1 到 {MAX_PRE_PLAY_TIMEOUT_SECONDS} 秒之间",
+                "The joining time limit must be between 1 and {MAX_PRE_PLAY_TIMEOUT_SECONDS} seconds"
             ));
         }
         if self.max_pre_play_connections == 0 {
-            return Err("进服连接数上限至少是 1，否则没有人能连进来".to_owned());
+            return Err(text!(
+                "进服连接数上限至少是 1，否则没有人能连进来",
+                "The limit on joining connections must be at least 1, or nobody can join"
+            ));
         }
         // 心跳必须留出余量：到了客户端的读取时限它就自己断开了。
         let max_keep_alive = CLIENT_READ_TIMEOUT.as_secs() - 1;
         if !(1..=max_keep_alive).contains(&self.keep_alive_seconds) {
-            return Err(format!("心跳间隔必须在 1 到 {max_keep_alive} 秒之间"));
+            return Err(text!(
+                "心跳间隔必须在 1 到 {max_keep_alive} 秒之间",
+                "The keep-alive interval must be between 1 and {max_keep_alive} seconds"
+            ));
         }
         if self.compression_threshold < -1 {
-            return Err("压缩阈值最小是 -1，-1 表示关闭压缩".to_owned());
+            return Err(text!(
+                "压缩阈值最小是 -1，-1 表示关闭压缩",
+                "The compression threshold is at least -1, which turns compression off"
+            ));
         }
         // 官方只对 flat 预设解析 `generator-settings`，坏 JSON 会安静地退回默认预设；
         // 界面这边说清楚，免得用户以为自己填的 preset 生效了。
         // Vanilla parses `generator-settings` only for the flat preset and falls
         // back silently on bad JSON; the UI says so instead of dropping the input.
         if self.level_type == WorldType::Flat && !self.generator_settings.trim().is_empty() {
-            FlatSettings::parse(&self.generator_settings)
-                .map_err(|error| format!("超平坦设置不是合法的 JSON：{error}"))?;
+            FlatSettings::parse(&self.generator_settings).map_err(|error| {
+                text!(
+                    "超平坦设置不是合法的 JSON：{error}",
+                    "The superflat settings are not valid JSON: {error}"
+                )
+            })?;
         }
         if self.forwarding == Forwarding::Modern && self.forwarding_secret.is_empty() {
-            return Err("现代转发必须填写转发密钥".to_owned());
+            return Err(text!(
+                "现代转发必须填写转发密钥",
+                "Modern forwarding needs its secret"
+            ));
         }
         if self.entity_threads as usize > MAX_ENTITY_THREADS {
-            return Err(format!("实体并行线程数不能超过 {MAX_ENTITY_THREADS}"));
+            return Err(text!(
+                "实体并行线程数不能超过 {MAX_ENTITY_THREADS}",
+                "At most {MAX_ENTITY_THREADS} entity threads are possible"
+            ));
         }
         if self.max_entity_collisions as usize > MAX_ENTITY_COLLISIONS {
-            return Err(format!("推挤上限不能超过 {MAX_ENTITY_COLLISIONS}"));
+            return Err(text!(
+                "推挤上限不能超过 {MAX_ENTITY_COLLISIONS}",
+                "The push limit cannot exceed {MAX_ENTITY_COLLISIONS}"
+            ));
         }
         if !(0..=MAX_MOB_DISTANCE as i32).contains(&self.mob_throttle_distance) {
-            return Err(format!("降频距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间"));
+            return Err(text!(
+                "降频距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间",
+                "The slowdown distance must be between 0 and {MAX_MOB_DISTANCE} blocks"
+            ));
         }
         if !(0..=MAX_MOB_DISTANCE as i32).contains(&self.mob_sleep_distance) {
-            return Err(format!("休眠距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间"));
+            return Err(text!(
+                "休眠距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间",
+                "The sleep distance must be between 0 and {MAX_MOB_DISTANCE} blocks"
+            ));
         }
         if self.chunk_worker_threads as usize > MAX_CHUNK_WORKER_THREADS {
-            return Err(format!("区块生成线程数不能超过 {MAX_CHUNK_WORKER_THREADS}"));
+            return Err(text!(
+                "区块生成线程数不能超过 {MAX_CHUNK_WORKER_THREADS}",
+                "At most {MAX_CHUNK_WORKER_THREADS} chunk threads are possible"
+            ));
         }
         if self.backup_interval_hours as usize > MAX_BACKUP_INTERVAL_HOURS {
-            return Err(format!(
-                "自动备份间隔不能超过 {MAX_BACKUP_INTERVAL_HOURS} 小时"
+            return Err(text!(
+                "自动备份间隔不能超过 {MAX_BACKUP_INTERVAL_HOURS} 小时",
+                "Automatic backups cannot be more than {MAX_BACKUP_INTERVAL_HOURS} hours apart"
             ));
         }
         if !(1..=MAX_BACKUP_KEEP).contains(&(self.backup_keep as usize)) {
-            return Err(format!(
-                "自动备份保留份数必须在 1 到 {MAX_BACKUP_KEEP} 之间"
+            return Err(text!(
+                "自动备份保留份数必须在 1 到 {MAX_BACKUP_KEEP} 之间",
+                "Between 1 and {MAX_BACKUP_KEEP} automatic backups can be kept"
             ));
         }
         // 服务端那边会把正版验证悄悄关掉，与其让用户以为两个都开着，不如在这里说清楚。
         if self.online_mode && self.forwarding != Forwarding::Off {
-            return Err("正版验证和代理转发不能同时打开：代理已经替服务端验过身份了".to_owned());
+            return Err(text!(
+                "正版验证和代理转发不能同时打开：代理已经替服务端验过身份了",
+                "Online mode and proxy forwarding cannot both be on: the proxy already checks who players are"
+            ));
         }
         if !matches!(
             self.log_level.as_str(),
             "error" | "warn" | "info" | "debug" | "trace"
         ) {
-            return Err("日志级别只能是 error / warn / info / debug / trace".to_owned());
+            return Err(text!(
+                "日志级别只能是 error / warn / info / debug / trace",
+                "The log level must be error, warn, info, debug or trace"
+            ));
         }
         Ok(())
     }
@@ -613,7 +885,7 @@ impl ServerSettings {
 
 /// 读取设置。两个新文件都不存在且老 `server-settings.json` 存在时导入一次，
 /// 之后只读新文件。导入后老文件保留，但不再读它。
-pub fn load(app: &AppHandle) -> Result<ServerSettings, String> {
+pub fn load(app: &AppHandle) -> Answer<ServerSettings> {
     let directory = server_directory(app)?;
     let new_properties = directory.join(PROPERTIES_FILE);
     let new_bamboo = directory.join(BAMBOO_FILE);
@@ -624,8 +896,7 @@ pub fn load(app: &AppHandle) -> Result<ServerSettings, String> {
     {
         import_old_settings(&directory, &old_path)?;
     }
-    let files =
-        load_or_create(&directory, true).map_err(|error| format!("读取配置失败：{error}"))?;
+    let files = load_or_create(&directory, true).map_err(unreadable)?;
     log_startup(&directory, &files);
     Ok(ServerSettings::from_files(
         &files,
@@ -638,9 +909,9 @@ pub fn load(app: &AppHandle) -> Result<ServerSettings, String> {
 ///
 /// Read both files as they are now, without writing back or repeating the startup log. The
 /// settings page uses it to follow commands that changed `server.properties`.
-pub fn current(app: &AppHandle) -> Result<ServerSettings, String> {
+pub fn current(app: &AppHandle) -> Answer<ServerSettings> {
     let directory = server_directory(app)?;
-    let files = read(&directory).map_err(|error| format!("读取配置失败：{error}"))?;
+    let files = read(&directory).map_err(unreadable)?;
     Ok(ServerSettings::from_files(
         &files,
         &directory.display().to_string(),
@@ -648,14 +919,21 @@ pub fn current(app: &AppHandle) -> Result<ServerSettings, String> {
 }
 
 /// 内容写坏、读不了的配置文件。 / Settings files whose content cannot be read.
-pub fn damaged(app: &AppHandle) -> Result<Vec<&'static str>, String> {
-    mc_bamboo_server::config_files::damaged(&server_directory(app)?)
-        .map_err(|error| error.to_string())
+pub fn damaged(app: &AppHandle) -> Answer<Vec<&'static str>> {
+    mc_bamboo_server::config_files::damaged(&server_directory(app)?).map_err(unreadable)
+}
+
+fn unreadable(error: std::io::Error) -> Text {
+    text!("读取配置失败：{error}", "Cannot read the settings: {error}")
+}
+
+fn unwritable(error: std::io::Error) -> Text {
+    text!("保存设置失败：{error}", "Cannot save the settings: {error}")
 }
 
 /// 把老 JSON 映射到两份新文件，缺的字段取老版本默认值。
-fn import_old_settings(directory: &Path, old_path: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(old_path).map_err(|error| format!("读取旧设置失败：{error}"))?;
+fn import_old_settings(directory: &Path, old_path: &Path) -> Answer<()> {
+    let text = fs::read_to_string(old_path).map_err(unreadable)?;
     let old: OldSettings = match serde_json::from_str(&text) {
         Ok(settings) => settings,
         Err(error) => {
@@ -686,14 +964,14 @@ fn import_old_settings(directory: &Path, old_path: &Path) -> Result<(), String> 
     }
     let existing = read(directory).unwrap_or_default();
     let files = settings.as_files(&existing);
-    write(directory, &files).map_err(|error| format!("写入新配置失败：{error}"))?;
+    write(directory, &files).map_err(unwritable)?;
     info!(file = %old_path.display(), directory = %directory.display(), "imported the old server-settings.json once; it will not be read again");
     Ok(())
 }
 
-#[derive(Serialize)]
 pub struct SaveResult {
     pub saved: bool,
+    pub before: ServerSettings,
     pub settings: ServerSettings,
 }
 
@@ -701,7 +979,7 @@ pub fn save(
     app: &AppHandle,
     settings: &ServerSettings,
     expected: &ServerSettings,
-) -> Result<SaveResult, String> {
+) -> Answer<SaveResult> {
     save_checked(&server_directory(app)?, settings, expected)
 }
 
@@ -709,33 +987,33 @@ fn save_checked(
     directory: &Path,
     settings: &ServerSettings,
     expected: &ServerSettings,
-) -> Result<SaveResult, String> {
-    // The web host also serializes mutations across tabs. Protect the native
-    // command's read-compare-write sequence from concurrent invocations too.
-    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = WRITER
-        .lock()
-        .map_err(|_| "上次保存设置时发生异常，请重启面板。")?;
+) -> Answer<SaveResult> {
     settings.validate()?;
-    let existing = read(directory).map_err(|e| format!("读取已有配置失败：{e}"))?;
+    // 读、比较、写回一口气做完：别的标签页、命令和管理协议也会写这两份文件。
+    // Read, compare and write in one go: other tabs, commands and the management protocol write
+    // these files too.
+    let _alone = exclusive();
+    let existing = read(directory).map_err(unreadable)?;
     let label = directory.display().to_string();
     let current = ServerSettings::from_files(&existing, &label);
     if &current != expected {
         return Ok(SaveResult {
             saved: false,
+            before: current.clone(),
             settings: current,
         });
     }
     let next = settings.as_files(&existing);
-    write(directory, &next).map_err(|error| format!("保存设置失败：{error}"))?;
+    write(directory, &next).map_err(unwritable)?;
     Ok(SaveResult {
         saved: true,
+        before: current,
         settings: ServerSettings::from_files(&next, &label),
     })
 }
 
 /// 出厂设置。界面用它显示每一项的默认值，也用来恢复默认。
-pub fn defaults(app: &AppHandle) -> Result<ServerSettings, String> {
+pub fn defaults(app: &AppHandle) -> Answer<ServerSettings> {
     let directory = server_directory(app)?;
     Ok(ServerSettings::from_files(
         &ConfigFiles::default(),
@@ -878,11 +1156,124 @@ mod tests {
     }
 
     #[test]
+    fn a_running_server_takes_up_what_it_can_and_the_rest_waits() {
+        let started = ServerSettings::default();
+        // 有人在游戏里开了白名单，文件也跟着改了：不用重启。
+        // Someone turned the whitelist on in game and the file followed: no restart needed.
+        let taken_up: SettingsInUse = std::sync::Arc::new(
+            [
+                ("white-list", "true".to_owned()),
+                ("max-players", "33".to_owned()),
+            ]
+            .into(),
+        );
+        let used = started.with_in_use(&taken_up);
+        assert!(used.white_list && used.max_players == 33);
+        let mut saved = used.clone();
+        assert!(used.waiting_for(&saved).is_empty());
+        assert!(used.live_changes(&saved).is_empty());
+
+        saved.motd = "新的".to_owned();
+        saved.port += 1;
+        saved.public_address = "mc.example.com".to_owned();
+        saved.level_seed = "7".to_owned();
+        let live = used.live_changes(&saved);
+        assert_eq!(live.len(), 1);
+        assert_eq!((live[0].name, live[0].key), ("motd", "motd"));
+        assert_eq!(live[0].value, SettingValue::from("新的"));
+        // 种子只对新世界有用，换了世界名字才算。 / A seed only matters for a new world.
+        assert_eq!(used.waiting_for(&saved), ["port", "motd"]);
+        saved.level_name = "another".to_owned();
+        assert!(used.waiting_for(&saved).contains(&"levelSeed".to_owned()));
+    }
+
+    /// 每一项马上生效的设置，世界认的名字和值、文件里的键都对得上：用上以后就不再有差别。
+    /// Every live setting has the right name, value and key: once taken up nothing differs.
+    #[test]
+    fn every_live_setting_reads_back_as_what_was_saved() {
+        let started = ServerSettings::default();
+        let saved = ServerSettings {
+            max_players: 7,
+            motd: "a \u{a7} b".to_owned(),
+            view_distance: 5,
+            simulation_distance: 4,
+            game_mode: "creative".to_owned(),
+            force_game_mode: !started.force_game_mode,
+            difficulty: "hard".to_owned(),
+            white_list: !started.white_list,
+            spawn_protection: 3,
+            allow_flight: !started.allow_flight,
+            player_idle_timeout: 9,
+            ..started.clone()
+        };
+        let live = started.live_changes(&saved);
+        assert_eq!(live.len(), 11);
+        let mut fields: Vec<_> = live.iter().map(|live| live.field.to_owned()).collect();
+        let mut differing = started.differing(&saved);
+        fields.sort();
+        differing.sort();
+        assert_eq!(fields, differing);
+        let taken_up = live.iter().map(|live| (live.key, live.value.property()));
+        let taken_up = SettingsInUse::new(taken_up.collect());
+        assert_eq!(started.with_in_use(&taken_up), saved);
+    }
+
+    #[test]
+    fn the_timeline_hears_what_changed_but_never_the_secret() {
+        let before = ServerSettings::default();
+        let after = ServerSettings {
+            forwarding_secret: "hunter2".to_owned(),
+            max_players: before.max_players + 1,
+            ..before.clone()
+        };
+        let mut changes = before.changes(&after);
+        changes.sort();
+        let players = before.max_players;
+        let text = |text: &str| text.to_owned();
+        assert_eq!(
+            changes,
+            [
+                (text("forwardingSecret"), String::new(), String::new()),
+                (
+                    text("maxPlayers"),
+                    players.to_string(),
+                    (players + 1).to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_public_address_is_one_word() {
+        let check = |address: &str| {
+            let public_address = address.to_owned();
+            ServerSettings {
+                public_address,
+                ..ServerSettings::default()
+            }
+            .validate()
+        };
+        for good in [
+            "",
+            "  ",
+            "mc.example.com:25566",
+            "[2001:db8::1]:25565",
+            " 我的.服务器 ",
+        ] {
+            assert!(check(good).is_ok(), "{good}");
+        }
+        for bad in ["two words", "a\nb", "a\u{7}", &"a".repeat(MAX_ADDRESS + 1)] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn every_option_reaches_the_server_config() {
         let settings = ServerSettings {
             server_directory: "/tmp/server".to_owned(),
             host: "0.0.0.0".to_owned(),
             port: 25566,
+            public_address: "mc.example.com".to_owned(),
             level_name: "survival".to_owned(),
             motd: "hello".to_owned(),
             max_players: 7,
@@ -1459,7 +1850,7 @@ mod tests {
     }
 
     /// 改一项之后的校验结果，方便一项一项地试边界。
-    fn validate(patch: impl FnOnce(&mut ServerSettings)) -> Result<(), String> {
+    fn validate(patch: impl FnOnce(&mut ServerSettings)) -> Answer<()> {
         let mut settings = ServerSettings::default();
         patch(&mut settings);
         settings.validate()

@@ -874,6 +874,13 @@ impl World {
         self.master.global.profile_lookup = Some(Box::new(lookup));
     }
 
+    /// 运行中能改的几项连接设置现在是什么。装上之后界面和管理端口才能改设置。
+    /// The connection settings now in use. Settings can be changed at run time once this is set.
+    pub fn enable_live_settings(&mut self, network: crate::management::NetworkSettings) {
+        let live = crate::management::LiveSettings::new(network);
+        self.master.global.live_settings = Some(Box::new(live));
+    }
+
     /// 只在启用管理端口时安装。 / Install only for an enabled endpoint.
     pub fn enable_management(&mut self, service: crate::management::Service) {
         service.notify("server/started", None);
@@ -7156,6 +7163,7 @@ mod machine_bench;
 mod map_wall_bench;
 #[cfg(test)]
 mod other_version_tests;
+mod panel;
 #[path = "world/plugin.rs"]
 mod plugin;
 #[cfg(test)]

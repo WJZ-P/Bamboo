@@ -356,10 +356,17 @@ impl World {
                 self.master.global.set_latency(*player, *millis);
                 return;
             }
+            Inbound::Panel(ask) if ask.looks() => {
+                if let Inbound::Panel(ask) = message {
+                    self.answer_look(*ask);
+                }
+                return;
+            }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
             | Inbound::ConsoleRequest(..)
             | Inbound::Management(_)
+            | Inbound::Panel(_)
             | Inbound::RconCommand(..)
             | Inbound::Backup(_)
             | Inbound::Shutdown => Source::Master,
@@ -588,15 +595,7 @@ impl World {
                 let response = self.on_master(HOME_REGION, Borrow::All, |global, region| {
                     crate::management::call(global, region, method, &argument)
                 });
-                if method == "serversettings/max_players/set"
-                    && let Ok(value) = &response
-                    && let Some(limit) = value.as_i64().and_then(|n| i32::try_from(n).ok())
-                {
-                    self.master.hybrid.max_players = limit;
-                    for island in self.islands.parked_mut() {
-                        island.region.max_players = limit;
-                    }
-                }
+                self.follow_player_limit();
                 if method == "server/save"
                     && response.is_ok()
                     && let Some(service) = &mut self.master.global.management
@@ -607,6 +606,13 @@ impl World {
                 } else {
                     reply(response);
                 }
+                Ok(())
+            }
+            Inbound::Panel(ask) => {
+                if !self.islands.all_parked() {
+                    return wait(Inbound::Panel(ask));
+                }
+                self.answer_panel(*ask);
                 Ok(())
             }
             command @ (Inbound::ConsoleCommand(_) | Inbound::RconCommand(..)) => {
@@ -691,6 +697,7 @@ impl World {
                     Inbound::ConsoleCommand(_)
                     | Inbound::ConsoleRequest(..)
                     | Inbound::Management(_)
+                    | Inbound::Panel(_)
                     | Inbound::RconCommand(..)
                     | Inbound::Backup(_)
                     | Inbound::WhitelistReload(_) => true,

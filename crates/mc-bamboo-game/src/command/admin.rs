@@ -17,14 +17,15 @@ use uuid::{Builder, Uuid};
 
 use crate::command::CommandWorld;
 use crate::{
-    admin::{AdminChanges, BanEntry, BanListEntry, LoginRefusal, NameAndId},
+    admin::{AdminChanges, BanEntry, BanListEntry, LoginRefusal, NameAndId, NotedArea},
     command::{
         feedback::{self, CommandFail, fail},
-        select,
+        note, select,
     },
     global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
+    management::roster::List,
     region::Region,
 };
 
@@ -389,6 +390,7 @@ pub(crate) fn op(
         let level = global.admin.op(target.uuid).map_or(OP_LEVEL, |op| op.level);
         global.set_roster_permission(target.uuid, level);
         apply_online_permission(region, target.uuid, level, true);
+        note::roster(global, region, id, List::Operators, true, &target.name);
         feedback::success(
             region,
             id,
@@ -433,6 +435,7 @@ pub(crate) fn deop(
         }
         global.set_roster_permission(target.uuid, 0);
         apply_online_permission(region, target.uuid, 0, false);
+        note::roster(global, region, id, List::Operators, false, &target.name);
         feedback::success(
             region,
             id,
@@ -489,6 +492,7 @@ pub(crate) fn ban(
                 )),
             );
         }
+        note::roster(global, region, id, List::Bans, true, &target.name);
         feedback::success(
             region,
             id,
@@ -586,6 +590,7 @@ pub(crate) fn ban_ip(
             )),
         );
     }
+    note::roster(global, region, id, List::IpBans, true, &ip);
     feedback::success(
         region,
         id,
@@ -768,6 +773,7 @@ pub(crate) fn pardon(
                 Some(crate::management::player(target.uuid, &target.name)),
             );
         }
+        note::roster(global, region, id, List::Bans, false, &target.name);
         feedback::success(
             region,
             id,
@@ -805,6 +811,7 @@ pub(crate) fn pardon_ip(
     if let Some(service) = &global.management {
         service.notify("ip_bans/removed", Some(target.into()));
     }
+    note::roster(global, region, id, List::IpBans, false, target);
     feedback::success(
         region,
         id,
@@ -845,6 +852,15 @@ pub(crate) fn whitelist_enable(
     global.admin.using_whitelist = true;
     region.admin_changes.using_whitelist = true;
     store_whitelist_switch(global);
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::Settings,
+        "whiteList",
+        false,
+        true,
+    );
     feedback::success(
         region,
         id,
@@ -868,6 +884,15 @@ pub(crate) fn whitelist_disable(
     global.admin.using_whitelist = false;
     region.admin_changes.using_whitelist = true;
     store_whitelist_switch(global);
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::Settings,
+        "whiteList",
+        true,
+        false,
+    );
     feedback::success(
         region,
         id,
@@ -896,6 +921,7 @@ pub(crate) fn whitelist_add(
                 Some(crate::management::player(target.uuid, &target.name)),
             );
         }
+        note::roster(global, region, id, List::Whitelist, true, &target.name);
         feedback::success(
             region,
             id,
@@ -935,6 +961,7 @@ pub(crate) fn whitelist_remove(
                 Some(crate::management::player(target.uuid, &target.name)),
             );
         }
+        note::roster(global, region, id, List::Whitelist, false, &target.name);
         feedback::success(
             region,
             id,
@@ -1053,7 +1080,17 @@ pub(crate) fn set_idle_timeout(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let minutes = required_int(parsed, "minutes")?;
-    global.admin.idle_timeout_minutes = minutes;
+    let before = std::mem::replace(&mut global.admin.idle_timeout_minutes, minutes);
+    let area = NotedArea::Settings;
+    note::changed(
+        global,
+        region,
+        id,
+        area,
+        "playerIdleTimeout",
+        before,
+        minutes,
+    );
     // 官方 `DedicatedServer.setPlayerIdleTimeout` 把新值写回 `server.properties`。
     // Official `DedicatedServer.setPlayerIdleTimeout` writes the value back to
     // `server.properties`.

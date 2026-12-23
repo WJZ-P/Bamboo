@@ -34,6 +34,12 @@ pub fn emit(
     app.emit(name, value)
 }
 
+/// 有没有界面在听推送。桌面窗口一直开着。
+/// Whether any UI listens for events. The desktop window is always there.
+pub fn listened(_: &AppHandle) -> bool {
+    true
+}
+
 /// 启动前按桌面默认路径找服务器目录。自定义应用目录仍交给运行时解析。
 /// Resolve the default desktop path before startup. Let the runtime handle directory overrides.
 pub(crate) fn early_server_directory(

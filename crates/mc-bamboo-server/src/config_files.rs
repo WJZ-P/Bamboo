@@ -278,6 +278,7 @@ const VISIBLE_KEYS: &[&str] = &[
     "mob_sleep_distance",
     "chunk_worker_threads",
     "spawn_per_player_cap",
+    "public_address",
     "pre_play_timeout_seconds",
     "max_pre_play_connections",
     "keep_alive_seconds",
@@ -386,6 +387,11 @@ impl Eq for UnknownEntries {}
 /// [`ServerConfig`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BambooConfig {
+    /// 朋友连接用的地址（域名或公网 IP，可以带端口），只给界面显示和复制，不影响监听。
+    ///
+    /// The address friends connect to, a domain or public IP with an optional port. The UI shows
+    /// and copies it; it changes nothing about listening.
+    pub public_address: String,
     /// 连接进入游戏之前可以停留的总时长。
     pub pre_play_timeout: Duration,
     /// 同时处于进入游戏之前阶段的连接上限。
@@ -521,6 +527,7 @@ impl Default for BambooConfig {
     fn default() -> Self {
         let defaults = ServerConfig::default();
         Self {
+            public_address: String::new(),
             pre_play_timeout: defaults.pre_play_timeout,
             max_pre_play_connections: defaults.max_pre_play_connections,
             keep_alive_interval: defaults.keep_alive_interval,
@@ -654,6 +661,7 @@ impl BambooConfig {
                 "spawn_per_player_cap",
                 self.spawn_per_player_cap.to_string(),
             ),
+            ("public_address", toml_string(&self.public_address)),
             (
                 "pre_play_timeout_seconds",
                 self.pre_play_timeout.as_secs().to_string(),
@@ -792,6 +800,10 @@ impl BambooConfig {
                 "\n",
                 "# ---- 连接 ----\n",
                 "\n",
+                "# 朋友连接用的地址：域名或公网 IP，可以带端口，例如 \"mc.example.com:25565\"。只给管理界面\n",
+                "# 显示和复制，不影响监听，改了不用重启；缺省留空，界面上显示局域网地址。\n",
+                "public_address = {}\n",
+                "\n",
                 "# 一个连接从握手到进入游戏的总时长，单位秒，缺省 30。\n",
                 "pre_play_timeout_seconds = {}\n",
                 "\n",
@@ -830,6 +842,7 @@ impl BambooConfig {
             value["mob_sleep_distance"],
             value["chunk_worker_threads"],
             value["spawn_per_player_cap"],
+            value["public_address"],
             value["pre_play_timeout_seconds"],
             value["max_pre_play_connections"],
             value["keep_alive_seconds"],
@@ -919,6 +932,7 @@ impl BambooConfig {
                 1,
                 29,
             ) as u64),
+            public_address: string(table, "public_address", file, ""),
             forwarding,
             forwarding_secret: string(table, "forwarding_secret", file, ""),
             backup_interval_hours: integer(
@@ -2190,17 +2204,32 @@ pub fn stored_settings(directory: &Path) -> io::Result<std::collections::BTreeMa
         .collect())
 }
 
+/// 读出来、改、再写回这一段拿着它。命令改的由写盘线程写，界面改的由界面写，两边同时写时不能
+/// 互相盖掉。
+///
+/// Held from reading the files to writing them back. Changes by commands are written by the list
+/// writer and those from the UI by the UI; neither may overwrite the other.
+pub fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// 在名单写盘线程串行更新可变设置。 / Serialize mutable settings on the list writer.
 pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
     if !MUTABLE_PROPERTIES.contains(&key) {
         warn!(key, "this server.properties entry is not written back");
         return Ok(());
     }
+    let _alone = exclusive();
     let path = directory.join(PROPERTIES_FILE);
     // 已在管理接口校验过。用启动配置的无符号类型再解析会丢掉负数和超范围的视距。
     // Management already validated this value. Startup's unsigned fields would lose
     // negative numbers and large view distances when writing an unrelated setting.
-    let old = match source::read(&path)? {
+    let read = source::read(&path)?;
+    let exists = read.is_some();
+    let old = match read {
         Some(bytes) => source::properties_text(&path, bytes)?.0,
         None => OfficialConfig::default().to_properties(),
     };
@@ -2220,6 +2249,12 @@ pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()
     }
     if !found {
         text.push_str(&entry);
+    }
+    // 界面存设置时先写好了文件才让服务器用上，这里多半已经是这个值，不用再写一遍。
+    // The UI writes the file before the server takes a setting up, so it mostly holds this value
+    // already and needs no second write.
+    if exists && text == old {
+        return Ok(());
     }
     replace_user_file(&path, text.as_bytes())
 }
@@ -2493,6 +2528,7 @@ impl ConfigFiles {
 /// `write_back` 为 false 时只读不写，给测试和 APP 的「恢复默认」用。
 pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFiles> {
     fs::create_dir_all(directory)?;
+    let _alone = write_back.then(exclusive);
     let mut files = ConfigFiles::default();
     let official_path = directory.join(PROPERTIES_FILE);
     files.official = read_official(&official_path)?;
@@ -4190,6 +4226,30 @@ mod tests {
         // 写入的文件里有这一项，值是 false。
         let text = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert!(text.contains("broadcast-console-to-ops=false\n"));
+    }
+
+    /// 老文件里没有 `public_address`：读成空的，写回时补上这一行和说明，别的不动；填了就留着。
+    /// An older file lacks `public_address`: it reads as empty and is written back with the key and
+    /// its comment while the rest stays. A given one is kept.
+    #[test]
+    fn a_public_address_is_added_to_older_files_and_kept() {
+        let dir = Temp::new();
+        let path = dir.path().join(BAMBOO_FILE);
+        fs::write(&path, "log_level = \"warn\"\n").unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        assert_eq!(files.bamboo.public_address, "");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\npublic_address = \"\"\n"), "{text}");
+        assert!(text.contains("log_level = \"warn\""));
+
+        let given = text.replace(
+            "public_address = \"\"",
+            "public_address = \"mc.example.com:25570\"",
+        );
+        fs::write(&path, &given).unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        assert_eq!(files.bamboo.public_address, "mc.example.com:25570");
+        assert_eq!(fs::read_to_string(&path).unwrap(), given);
     }
 
     #[test]

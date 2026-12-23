@@ -770,6 +770,46 @@ pub enum AdminMessage {
         key: &'static str,
         value: String,
     },
+    /// 服务器列表和登录用的几项设置改了。
+    /// Settings used by the server list and by logins have changed.
+    Network(crate::management::NetworkSettings),
+    /// 有人用命令改了东西，记进大事记。 / Someone changed something by command, for the timeline.
+    Noted(Note),
+}
+
+/// 一条命令改了什么，是谁发的。 / What a command changed, and who sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// 空的是控制台，远程控制台也算。 / `None` is the console, the remote one included.
+    pub by: Option<NameAndId>,
+    pub what: Noted,
+}
+
+/// 命令改的东西。 / What a command changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Noted {
+    /// 一项设置、规则或世界的样子。 / A setting, a rule or something about the world.
+    Changed {
+        area: NotedArea,
+        what: &'static str,
+        from: String,
+        to: String,
+    },
+    /// 名单上加了、去了一个人（IP 名单是地址）。
+    /// Someone (an address on the IP list) was put on a list or taken off it.
+    Roster {
+        list: crate::management::roster::List,
+        add: bool,
+        name: String,
+    },
+}
+
+/// 改的是哪一类。 / The kind of thing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotedArea {
+    Settings,
+    Rule,
+    World,
 }
 
 /// `/whitelist reload` 读回来的白名单。

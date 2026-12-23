@@ -2,6 +2,7 @@
 //! Authenticated management calls run on the master with all players borrowed.
 
 pub(crate) mod lists;
+pub mod panel;
 pub mod roster;
 #[cfg(any(test, feature = "oracle-samples"))]
 mod sample;
@@ -10,6 +11,7 @@ mod settings;
 mod tests;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub use sample::Sample;
+pub use settings::SettingValue;
 
 use crate::{
     admin::NameAndId, global::Global, inbound::PlayerId, region::Region, save_session::SaveCommand,
@@ -39,7 +41,7 @@ pub struct Request {
 }
 
 /// 连接层也需要的服务器设置。 / Live settings also used by connections.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkSettings {
     /// 状态页文字。 / Status description.
     pub motd: String,
@@ -55,13 +57,31 @@ pub struct NetworkSettings {
     pub heartbeat: i32,
 }
 
-/// 世界线程交给网络层的管理事件。 / Events from the world to the network.
-pub enum Event {
-    /// 发送给所有已认证连接。 / Broadcast to authenticated connections.
-    Notification(Value),
-    /// 更新连接层快照。 / Publish a network settings snapshot.
-    Settings(NetworkSettings),
+/// 运行中能改的设置里，世界自己不存的那几项。没配管理端口时也有：界面一样要能改。
+///
+/// The settings that can change at run time and have no other home in the world. They are here
+/// without a management port too, as the admin UI changes them as well.
+pub(crate) struct LiveSettings {
+    network: NetworkSettings,
+    view_distance: Option<i32>,
 }
+
+impl LiveSettings {
+    pub(crate) fn new(network: NetworkSettings) -> Self {
+        Self {
+            network,
+            view_distance: None,
+        }
+    }
+
+    pub(crate) fn max_players(&self) -> i32 {
+        self.network.max_players
+    }
+}
+
+/// 世界线程交给网络层的一条通知，发送给所有已认证连接。
+/// A notification from the world to the network, broadcast to authenticated connections.
+pub type Notification = Value;
 
 /// 存档升级器报告的阶段。 / Phases supplied by a world upgrader.
 pub enum WorldUpgrade<'a> {
@@ -78,18 +98,14 @@ pub enum WorldUpgrade<'a> {
 /// 管理功能启用时才创建。 / Only installed when management is enabled.
 pub struct Service {
     saves: std::collections::BTreeMap<PlayerId, Reply>,
-    view_distance: Option<i32>,
-    network: NetworkSettings,
-    send: Box<dyn Fn(Event) + Send + Sync>,
+    send: Box<dyn Fn(Notification) + Send + Sync>,
 }
 
 impl Service {
     /// 网络层提供非阻塞的事件投递函数。 / Supply a nonblocking event sink.
-    pub fn new(network: NetworkSettings, send: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    pub fn new(send: impl Fn(Notification) + Send + Sync + 'static) -> Self {
         Self {
-            network,
             saves: Default::default(),
-            view_distance: None,
             send: Box::new(send),
         }
     }
@@ -126,7 +142,7 @@ impl Service {
     }
 
     pub(crate) fn notify(&self, path: &str, arg: Option<Value>) {
-        (self.send)(Event::Notification(notification(path, arg)));
+        (self.send)(notification(path, arg));
     }
 }
 
@@ -372,7 +388,6 @@ pub(crate) fn call(
         _ if method.starts_with("serversettings/") => {
             settings::call(global, region, &method[15..], arg)
         }
-        roster::METHOD => roster::call(global, region, arg),
         _ => lists::call(global, region, method, arg),
     }
 }

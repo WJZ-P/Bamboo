@@ -9,7 +9,10 @@ use mc_bamboo_protocol::text::Component;
 
 use crate::command::CommandWorld;
 use crate::{
-    command::feedback::{self, CommandFail, fail},
+    command::{
+        feedback::{self, CommandFail, fail},
+        note,
+    },
     global::Global,
     inbound::PlayerId,
 };
@@ -19,11 +22,26 @@ const RAIN_DELAY: (i32, i32) = (12_000, 180_000);
 const RAIN_DURATION: (i32, i32) = (12_000, 24_000);
 const THUNDER_DURATION: (i32, i32) = (3_600, 15_600);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+/// 天气。 / The weather.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// 晴。 / Clear skies.
     Clear,
+    /// 下雨（冷的地方下雪）。 / Rain, or snow where it is cold.
     Rain,
+    /// 雷雨。 / A thunderstorm.
     Thunder,
+}
+
+impl Kind {
+    /// 命令里的名字。 / Its name in commands.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::Rain => "rain",
+            Self::Thunder => "thunder",
+        }
+    }
 }
 
 /// 官方 `MinecraftServer.setWeatherParameters(clearTime, rainTime, raining, thundering)`。
@@ -51,11 +69,35 @@ pub(crate) fn weather(
         .get("duration")
         .and_then(Value::as_time)
         .unwrap_or(-1);
+    let before = crate::management::panel::weather_now(&global.state().weather.into(), true).0;
+    set(global, region, id, kind, requested);
+    let area = crate::admin::NotedArea::World;
+    note::changed(
+        global,
+        region,
+        id,
+        area,
+        "weather",
+        before.name(),
+        kind.name(),
+    );
+    Ok(())
+}
+
+/// 换天气。`requested` 是持续多少刻，-1 是照官方的范围随便抽一个。
+/// Change the weather for `requested` ticks, or with -1 for a random time in the vanilla range.
+pub(crate) fn set(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    kind: Kind,
+    requested: i32,
+) {
     // 默认时长只在主控抽一次，反馈和返回值只看请求。
     // Only the master samples the duration. Feedback and result use the request.
     if global.is_shadow() {
         respond(region, id, kind, requested);
-        return Ok(());
+        return;
     }
     let duration = if requested == -1 {
         let (min, max) = match kind {
@@ -101,7 +143,6 @@ pub(crate) fn weather(
     // 这里只需把还没变的快照保持一致。
     global.publish(region);
     respond(region, id, kind, requested);
-    Ok(())
 }
 
 fn respond(region: &mut CommandWorld<'_>, id: PlayerId, kind: Kind, requested: i32) {

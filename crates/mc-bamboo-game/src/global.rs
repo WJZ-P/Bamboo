@@ -89,6 +89,9 @@ impl RosterEntry {
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
     pub(crate) management: Option<Box<crate::management::Service>>,
+    /// 见 [`crate::management::LiveSettings`]；没有连接层时（单元测试）是空的。
+    /// See [`crate::management::LiveSettings`]; `None` without a connection layer (unit tests).
+    pub(crate) live_settings: Option<Box<crate::management::LiveSettings>>,
     pub(crate) tick_requests: std::collections::BTreeSet<PlayerId>,
     pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
@@ -450,6 +453,7 @@ impl Default for Global {
             admin_messages: None,
             profile_lookup: None,
             management: None,
+            live_settings: None,
             save_requests: Vec::new(),
             forced_chunks: std::collections::BTreeSet::new(),
             forced_elsewhere: Default::default(),

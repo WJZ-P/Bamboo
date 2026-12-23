@@ -18,7 +18,11 @@ use mc_bamboo_protocol::text::Component;
 
 use crate::command::CommandWorld;
 use crate::{
-    command::feedback::{self, CommandFail},
+    admin::NotedArea,
+    command::{
+        feedback::{self, CommandFail},
+        note,
+    },
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -79,6 +83,15 @@ pub(crate) fn save_on(
     }
     global.save_auto = true;
     global.save_requests.push(SaveCommand::SaveOn);
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::World,
+        "autosave",
+        false,
+        true,
+    );
     feedback::success(
         region,
         id,
@@ -101,6 +114,15 @@ pub(crate) fn save_off(
     }
     global.save_auto = false;
     global.save_requests.push(SaveCommand::SaveOff);
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::World,
+        "autosave",
+        true,
+        false,
+    );
     feedback::success(
         region,
         id,

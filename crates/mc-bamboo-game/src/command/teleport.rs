@@ -19,6 +19,7 @@ use crate::{
         source,
     },
     entity_tracking::entity_rotation,
+    global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
     movement::{self, CommandTeleport},
@@ -351,15 +352,41 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
 /// …)`: a target already in that dimension (the current one, after any `with_dim`) takes
 /// the same-dimension branch, one elsewhere the cross-dimension branch, each on the
 /// target's own `Region`.
-fn move_to(world: &mut CommandWorld<'_>, target: Target, absolute: Vec3, plan: RotationPlan) {
+fn move_to(
+    world: &mut CommandWorld<'_>,
+    target: Target,
+    absolute: Vec3,
+    plan: RotationPlan,
+) -> bool {
     let to = world.current();
     let from = world.dim_of(target).unwrap_or(to);
     let region = world.region_of(target);
     if from == to {
-        move_target(region, target, absolute, plan);
+        move_target(region, target, absolute, plan)
     } else {
-        move_across(region, target, to, absolute, plan);
+        move_across(region, target, to, absolute, plan)
     }
+}
+
+/// 界面用的：把一个人送到当前维度的 `position`，朝向不变。插件不让时返回假。
+/// For the admin UI: send someone to `position` in the current dimension, facing as before. False
+/// when a plugin refuses.
+pub(crate) fn send(world: &mut CommandWorld<'_>, id: PlayerId, position: Vec3) -> bool {
+    let plan = RotationPlan::Keep { position_bits: 0 };
+    move_to(world, Target::Player(id), position, plan)
+}
+
+/// 一名在线玩家现在在哪；正在看片尾的不在任何地方。
+/// Where a player online is now; someone watching the end credits is nowhere.
+pub(crate) fn place_of(
+    global: &Global,
+    world: &mut CommandWorld<'_>,
+    uuid: uuid::Uuid,
+) -> Option<(mc_bamboo_core::DimId, Vec3)> {
+    let id = global.player_with_uuid(uuid)?;
+    let dim = world.dim_of(Target::Player(id))?;
+    let player = world.region_of(Target::Player(id)).players.get(&id)?;
+    Some((dim, player.position()))
 }
 
 /// 官方 `Entity.teleport`：不是作为乘客传送时先下车（玩家 `Player.removeVehicle`，
@@ -589,11 +616,11 @@ fn move_across(
     dim: mc_bamboo_core::DimId,
     absolute: Vec3,
     plan: RotationPlan,
-) {
+) -> bool {
     match target {
         Target::Player(id) => {
             if crate::plugin::refuses_teleport(region, id, dim, absolute) {
-                return;
+                return false;
             }
             crate::camera::set_camera(region, id, None);
             crate::riding::remove_vehicle_with_reason(
@@ -602,7 +629,7 @@ fn move_across(
                 mc_bamboo_blocks::entity::hooks::RideReason::Dimension,
             );
             let Some(player) = region.players.get(&id) else {
-                return;
+                return false;
             };
             let (_, _, _, yaw, pitch) = player_rotation(player, plan);
             let mut landing = crate::dimension_change::DimensionTransition::absolute(
@@ -620,7 +647,7 @@ fn move_across(
         }
         Target::World(uid) => {
             let Some(public) = region.entities.public_at(uid) else {
-                return;
+                return false;
             };
             let current = entity_rotation(public);
             let (yaw, pitch) = match plan {
@@ -643,6 +670,7 @@ fn move_across(
             );
         }
     }
+    true
 }
 
 /// 官方 `TeleportTransition` 里和乘客有关的那部分：这一层要落到的绝对位置、转向的值

@@ -26,6 +26,7 @@ pub mod log_files;
 pub mod logging;
 mod management;
 mod ops;
+pub mod panel;
 mod players;
 pub mod portable;
 mod query;
@@ -52,8 +53,8 @@ pub use management::ManagementStartError;
 pub use management::management_sample;
 pub use mc_bamboo_plugin::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
-pub use roster::{Roster, RosterChange, saved_rosters};
-pub use server::{Server, ServerHandle, StartError};
+pub use roster::{Roster, RosterChange, RosterError, saved_rosters};
+pub use server::{Server, ServerHandle, SettingsInUse, StartError};
 pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};
 
 /// Read-only preflight, propagating directory access failures.

@@ -1,19 +1,23 @@
 //! 界面背后的全部东西。一个进程一份，桌面窗口和网页面板都一样。
 //! Everything behind the UI, once per process, the same for the desktop window and the panel.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
-use mc_bamboo_server::timeline::Timeline;
+use mc_bamboo_server::timeline::{Event, Timeline};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
+    api::world::WorldHub,
     controller::ServerController,
     host::{self, AppHandle, emit},
     jobs::Jobs,
     live::Watchers,
     log_bridge::LogHub,
     metrics::MetricsHub,
-    text::Answer,
+    text::{Answer, text},
 };
 
 const TIMELINE_EVENT: &str = "bamboo://event";
@@ -25,6 +29,7 @@ pub struct Backend {
     pub metrics: MetricsHub,
     pub jobs: Arc<Jobs>,
     pub watchers: Watchers,
+    pub world: WorldHub,
     timeline: OnceLock<Timeline>,
 }
 
@@ -44,6 +49,40 @@ impl Backend {
         }
         let directory = host::server_directory(host)?;
         Ok(self.timeline.get_or_init(|| Timeline::open(&directory)))
+    }
+
+    /// 记一件从界面做的事。大事记打不开时只是不记，事情已经做完了。
+    /// Record something done from the UI. It is already done, so a timeline that cannot be opened
+    /// only means it is not recorded.
+    pub fn note(&self, host: &AppHandle, event: &Event) {
+        match self.timeline(host) {
+            Ok(timeline) => drop(timeline.record(event)),
+            Err(error) => tracing::warn!("读不了大事记，这件事没有记：{error}"),
+        }
+    }
+}
+
+/// 接着做完一件要世界线程回答的事，最多等 `wait`。等不到就先告诉用户，事情照样在后台做完：做成
+/// 了再记进大事记，不会因为界面不等了就漏掉。
+///
+/// Do something the world thread has to answer and wait `wait` for it at most. When that is not
+/// enough the user is told, and the work still finishes in the background, so that what was done
+/// is recorded even though the UI no longer waits.
+pub async fn within<T: Send + 'static>(
+    wait: Duration,
+    work: impl Future<Output = Answer<T>> + Send + 'static,
+) -> Answer<T> {
+    match tokio::time::timeout(wait, host::spawn(work)).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => Err(text!(
+            "这件事中途出错了：{error}",
+            "This failed halfway: {error}"
+        )),
+        Err(_) => Err(text!(
+            "服务器太忙，还没有回应。过一会儿再看看改好了没有。",
+            "The server is too busy to answer. Look again in a moment to see whether it went \
+             through."
+        )),
     }
 }
 

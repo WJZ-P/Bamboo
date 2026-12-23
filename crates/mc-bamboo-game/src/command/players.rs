@@ -657,6 +657,58 @@ fn broadcast_chat(
     });
 }
 
+/// 界面用的：以服务器的名义对这几个人说一句，和 `/say` 一样。关了聊天的人收不到，返回几个人
+/// 收到。
+///
+/// For the admin UI: the server says something to these players, like `/say`. Whoever turned the
+/// chat off gets nothing; returns how many did get it.
+pub(crate) fn server_says(region: &mut Region, targets: &[PlayerId], text: &Component) -> usize {
+    let name = Component::text(player_name(region, super::console::SOURCE));
+    let chat_type = chat_type_id(ChatKey::SayCommand);
+    let mut reached = 0;
+    for &to in targets {
+        if can_chat(region, to) {
+            send_chat(region, to, text, chat_type, &name, None);
+            reached += 1;
+        }
+    }
+    reached
+}
+
+/// 界面用的：服务器给一个人发悄悄话，和控制台的 `/msg` 一样。
+/// For the admin UI: a private message from the server, like `/msg` from the console.
+pub(crate) fn whisper(region: &mut Region, to: PlayerId, text: &str) {
+    let name = Component::text(player_name(region, super::console::SOURCE));
+    if can_chat(region, to) {
+        let chat_type = chat_type_id(ChatKey::MsgCommandIncoming);
+        send_chat(region, to, &Component::text(text), chat_type, &name, None);
+    }
+}
+
+/// 界面用的：换一个人的模式，反馈和 `/gamemode` 一样。
+/// For the admin UI: change someone's game mode, with the feedback of `/gamemode`.
+pub(crate) fn switch_mode(
+    global: &mut Global,
+    region: &mut Region,
+    source: PlayerId,
+    target: PlayerId,
+    mode: GameMode,
+) {
+    let command = match mode {
+        GameMode::Survival => CommandMode::Survival,
+        GameMode::Creative => CommandMode::Creative,
+        GameMode::Adventure => CommandMode::Adventure,
+        GameMode::Spectator => CommandMode::Spectator,
+    };
+    let mut port = GlobalPort::Direct(global);
+    apply_mode(&mut port, region, source, target, command, mode);
+}
+
+fn can_chat(region: &Region, id: PlayerId) -> bool {
+    let player = region.players.get(&id);
+    player.is_some_and(|player| player.client.chat_visibility == ChatVisibility::Full)
+}
+
 struct DirectChat<'a> {
     rendered: &'a str,
     unsigned: Option<&'a Component>,
@@ -683,11 +735,7 @@ fn deliver_one(
         );
         return;
     }
-    let visible = region
-        .players
-        .get(&to)
-        .is_some_and(|player| player.client.chat_visibility == ChatVisibility::Full);
-    if !visible {
+    if !can_chat(region, to) {
         return;
     }
     let message = Component::text(chat.rendered);

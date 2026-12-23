@@ -203,6 +203,8 @@ pub enum Inbound {
     RconCommand(String, Box<dyn FnOnce(String) + Send>),
     /// 已认证的管理操作。 / Authenticated management call.
     Management(Box<crate::management::Request>),
+    /// 界面在同一个进程里递来的请求。 / A request from the admin UI in this process.
+    Panel(Box<crate::management::panel::Ask>),
     /// 开始一次在线备份。 / Start an online backup.
     Backup(crate::save_session::BackupRequest),
     /// 踢出所有玩家并结束世界线程。
@@ -225,6 +227,10 @@ impl Inbound {
             | Self::ConsoleRequest(..)
             | Self::RconCommand(..)
             | Self::Management(_) => true,
+            // 界面每秒看一眼世界，不值得叫醒；存盘和备份一样在刻里做。
+            // The UI looks once a second, which is not worth waking for; saving belongs to the
+            // tick like a backup.
+            Self::Panel(ask) => matches!(ask.0, crate::management::panel::Kind::Work(..)),
             Self::Request { request, .. } => match request {
                 PlayRequest::PlayerAction { .. }
                 | PlayRequest::UseItemOn { .. }
@@ -285,6 +291,9 @@ impl Inbound {
                 | Self::WhitelistReload(_)
                 | Self::Backup(_)
                 | Self::Shutdown
+        ) || matches!(
+            self,
+            Self::Panel(ask) if !matches!(ask.0, crate::management::panel::Kind::Work(..))
         )
     }
 }

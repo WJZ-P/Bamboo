@@ -24,7 +24,7 @@ use mc_bamboo_protocol::{
 };
 use tracing::warn;
 
-use crate::{inbound::PlayerId, links, region::Region};
+use crate::{admin::NotedArea, command::note, inbound::PlayerId, links, region::Region};
 
 /// 官方 `MinecraftServer.onGameRuleChanged`：规则真的变了之后，命令和客户端的规则设置包
 /// 两条路径都走这里。`IMMEDIATE_RESPAWN` 和 `LIMITED_CRAFTING` 给全部玩家发一个
@@ -381,6 +381,11 @@ pub(crate) fn apply_set_packet(
     name: &str,
     entries: Vec<(String, String)>,
 ) {
+    let source = region
+        .players
+        .iter()
+        .find(|(_, player)| player.name == name)
+        .map(|(id, _)| *id);
     for (identifier, value) in entries {
         let Some(index) = gamerules::find(&identifier) else {
             warn!(
@@ -391,8 +396,13 @@ pub(crate) fn apply_set_packet(
             continue;
         };
         let short = RULES[index].name;
+        let before = global.rules().serialize(index);
         match global.rules_mut().assign(index, &value) {
             Assignment::Updated(text) => {
+                if let Some(id) = source {
+                    let (area, rule) = (NotedArea::Rule, RULES[index].identifier);
+                    note::changed(global, region, id, area, rule, before, &text);
+                }
                 global.publish(region);
                 on_rule_changed(global, region, index);
                 broadcast_set(region, short, &text);

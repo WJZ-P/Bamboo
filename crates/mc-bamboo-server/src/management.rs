@@ -57,7 +57,7 @@ impl std::fmt::Debug for ManagementConfig {
 
 mod hub;
 mod ws;
-pub(crate) use hub::{Hub, invoke};
+pub(crate) use hub::Hub;
 mod protocol;
 #[cfg(test)]
 mod tests;

@@ -122,7 +122,7 @@ async fn serve(socket: UdpSocket, game: SocketAddr, shared: &Shared) {
                             "SMP",
                             map,
                             &shared.query_count().to_string(),
-                            &config.max_players.to_string(),
+                            &config.max_players.max(0).to_string(),
                         ] {
                             string(&mut reply, field);
                         }
@@ -154,7 +154,7 @@ fn full(shared: &Shared, names: &[String], map: &str, port: u16, host: &str) -> 
             ("plugins", ""),
             ("map", map),
             ("numplayers", &names.len().to_string()),
-            ("maxplayers", &config.max_players.to_string()),
+            ("maxplayers", &config.max_players.max(0).to_string()),
             ("hostport", &port.to_string()),
             ("hostip", host),
         ] {

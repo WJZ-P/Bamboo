@@ -11,8 +11,10 @@
 //! and every other success is broadcast to the other ops. Border changes emit the
 //! packets from `PlayerList.addWorldborderListener`.
 
-use mc_bamboo_blocks::{BorderEvent, MAX_CENTER_COORDINATE, MAX_SIZE};
+use mc_bamboo_blocks::BorderEvent;
+pub use mc_bamboo_blocks::{MAX_CENTER_COORDINATE, MAX_SIZE};
 use mc_bamboo_command::{ParsedCommand, Value};
+use mc_bamboo_core::DimId;
 use mc_bamboo_protocol::{
     packet::play::{
         SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
@@ -23,9 +25,10 @@ use mc_bamboo_protocol::{
 
 use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
+    admin::NotedArea,
     command::{
         feedback::{self, CommandFail, fail, fail_with},
-        source,
+        note, source,
     },
     global::Global,
     inbound::PlayerId,
@@ -84,6 +87,75 @@ pub(crate) fn set_time(
 
 /// 官方 `WorldBorderCommand.setSize`。
 fn set_size(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    distance: f64,
+    ticks: i64,
+) -> Result<(), CommandFail> {
+    let before = describe(global, region.current());
+    resize(global, region, id, distance, ticks)?;
+    note_border(global, region, id, before);
+    Ok(())
+}
+
+/// 大事记里写的样子：维度、边长、中心。 / As noted in the timeline: dimension, width, centre.
+fn describe(global: &Global, dim: DimId) -> String {
+    let border = global.world_border_of(dim);
+    border_text(
+        dim,
+        border.lerp_target(),
+        [border.center_x(), border.center_z()],
+    )
+}
+
+/// 见 [`describe`]。界面改的也这样写。 / See [`describe`]; the admin UI writes it like this too.
+pub fn border_text(dim: DimId, size: f64, [x, z]: [f64; 2]) -> String {
+    format!("{} {size} {x} {z}", dim.key())
+}
+
+fn note_border(global: &Global, region: &CommandWorld<'_>, id: PlayerId, before: String) {
+    let after = describe(global, region.current());
+    note::changed(
+        global,
+        region,
+        id,
+        NotedArea::World,
+        "border",
+        before,
+        after,
+    );
+}
+
+/// 界面用的：中心和边长一次设好，和现在一样的那半不动。范围在交过来之前查过了。
+///
+/// For the admin UI: set centre and width at once, leaving alone the half that stays the same.
+/// The ranges have been checked before this.
+pub(crate) fn reshape(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    size: f64,
+    center: [f64; 2],
+    ticks: i64,
+) {
+    let dim = region.current();
+    let border = global.world_border_of(dim);
+    if [border.center_x(), border.center_z()] != center {
+        let _ = recenter(global, region, id, center);
+    }
+    let border = global.world_border_of(dim);
+    if border.size() != size {
+        let _ = resize(global, region, id, size, ticks);
+    } else if border.lerp_time() > 0 {
+        // 正好走到要的大小，但还要往别处去：停在这儿。
+        // It is just passing the wanted width on its way elsewhere: stop here.
+        let event = global.world_border_of_mut(dim).set_size(size);
+        apply(global, region, event);
+    }
+}
+
+fn resize(
     global: &mut Global,
     region: &mut CommandWorld<'_>,
     id: PlayerId,
@@ -167,6 +239,18 @@ pub(crate) fn center(
             [MAX_CENTER_COORDINATE.into()],
         ));
     }
+    let before = describe(global, region.current());
+    recenter(global, region, id, [x, z])?;
+    note_border(global, region, id, before);
+    Ok(())
+}
+
+fn recenter(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    [x, z]: [f64; 2],
+) -> Result<(), CommandFail> {
     let event = global
         .world_border_of_mut(region.current())
         .set_center(x, z);
