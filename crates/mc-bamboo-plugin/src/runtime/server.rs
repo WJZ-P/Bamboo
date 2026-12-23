@@ -493,6 +493,8 @@ mod tests {
 
     #[test]
     fn threads_without_a_callback_get_an_answer() {
+        // 别的测试手里的是从 1 数起的真句柄。 / Other tests hold real handles, counted from 1.
+        const NOBODY: Handle = Handle::MAX;
         let plan = abi::TaskPlan {
             kind: abi::TASK_GLOBAL,
             ..Default::default()
@@ -501,16 +503,19 @@ mod tests {
             call: Some(done),
             ..Default::default()
         };
-        assert_eq!(remote_schedule(1, plan, task), Status::NO_CONTEXT);
+        assert_eq!(remote_schedule(NOBODY, plan, task), Status::NO_CONTEXT);
         assert_eq!(
-            remote_schedule(1, plan, abi::Task::default()),
+            remote_schedule(NOBODY, plan, abi::Task::default()),
             Status::INVALID
         );
         let odd = abi::TaskPlan { kind: 9, ..plan };
-        assert_eq!(remote_schedule(1, odd, task), Status::INVALID);
+        assert_eq!(remote_schedule(NOBODY, odd, task), Status::INVALID);
         let mut buffer = abi::TextBuffer::default();
         unsafe {
-            assert_eq!(remote_log(1, abi::LOG_INFO, str("a")), Status::NO_CONTEXT);
+            assert_eq!(
+                remote_log(NOBODY, abi::LOG_INFO, str("a")),
+                Status::NO_CONTEXT
+            );
             assert_eq!(last_error(&mut buffer), Status::UNAVAILABLE);
             assert_eq!(last_error(null_mut()), Status::INVALID);
         }
