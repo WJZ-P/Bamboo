@@ -351,6 +351,17 @@ pub(crate) fn saved_death_location(
 /// [`restore_experience_seed`] handles `XpSeed` because it decides whether a
 /// random number is drawn.
 pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
+    restore_all_but_recipes(player, data);
+    player.recipe_book = crate::recipe_book::RecipeBook::read(
+        data.recipe_book.as_ref(),
+        player.recipe_book.source.clone(),
+    );
+}
+
+/// 同 [`restore_inventory`]，只差配方书：进服时要先发给客户端，已经读好放在玩家身上了。
+///
+/// [`restore_inventory`] without the recipe book, which a join has read already to send it.
+pub(crate) fn restore_all_but_recipes(player: &mut Player, data: &PlayerData) {
     // 官方 `LivingEntity.readAdditionalSaveData` 先读 `attributes` 和 `active_effects`，
     // 再读 `Health` 并按 `getMaxHealth()` 夹取。先恢复物品栏、属性和效果，再重建临时修饰符，
     // 这样超过 20 的最大生命在读盘时不会被截断。
@@ -437,10 +448,6 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     player.score = data.score;
     player.tags.clone_from(&data.tags);
     player.tag_capacity.clone_from(&data.tag_capacity);
-    player.recipe_book = crate::recipe_book::RecipeBook::read(
-        data.recipe_book.as_ref(),
-        player.recipe_book.source.clone(),
-    );
     // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
     // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
     player.portal.cooldown = data.portal_cooldown;

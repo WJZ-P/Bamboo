@@ -46,7 +46,7 @@ use crate::{
     pacing::{Pacer, WallTiming},
     player::shows_hat,
     player_save::{
-        fill_unread_for_join, game_mode_from_id, restore_experience_seed, restore_inventory,
+        fill_unread_for_join, game_mode_from_id, restore_all_but_recipes, restore_experience_seed,
         runtime_player_data,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
@@ -4553,7 +4553,7 @@ impl World {
         if let Some(data) = &restored
             && let Some(player) = region.players.get_mut(&id)
         {
-            restore_inventory(player, data);
+            restore_all_but_recipes(player, data);
             crate::player_effects::send_active(region, id);
         }
         crate::player_effects::send_post_effects(region, id);

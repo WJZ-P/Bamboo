@@ -250,8 +250,20 @@ impl RecipeBook {
                 let Tag::String(raw) = item else {
                     return None;
                 };
-                let id = mc_bamboo_protocol::components::cursor::parse_identifier(raw).ok()?;
-                if let Some(index) = manager.index(&id) {
+                // 存档里是配方表里的写法，直接就查得到；查不到的才照官方规则解析（省略了
+                // 命名空间、写错了）。解锁了全部配方的玩家有一千四百多条。
+                // Saves spell ids as the table does, so they are found directly; only the rest
+                // are parsed by the vanilla rules (no namespace, malformed). A player with
+                // everything unlocked has over 1,400 of them.
+                let index = match manager.index(raw) {
+                    Some(index) => Some(index),
+                    None => {
+                        let id =
+                            mc_bamboo_protocol::components::cursor::parse_identifier(raw).ok()?;
+                        manager.index(&id)
+                    }
+                };
+                if let Some(index) = index {
                     set.insert(index);
                 }
             }
