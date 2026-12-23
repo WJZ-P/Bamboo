@@ -3,18 +3,22 @@
 //! 官方 `ServerPlayer.checkMovementStatistics` / `jumpFromGround` /
 //! `Player.attack` / `ServerPlayerGameMode` 的破坏成功路径。
 //! 全是纯函数：调用方按官方条件决定是否调用、把结果加进
-//! `FoodData.exhaustion`（`Player.causeFoodExhaustion` 在创造模式跳过）。
+//! `FoodData.exhaustion`（`Player.causeFoodExhaustion` 在创造和旁观模式跳过）。
 //!
 //! The remaining hunger-exhaustion sources. Pure functions; the caller
-//! applies them to `FoodData.exhaustion` and skips creative mode.
+//! applies them to `FoodData.exhaustion` and skips creative and spectator mode.
 
 /// `FoodData.addExhaustion` 的上限。
 pub const MAX_EXHAUSTION: f32 = 40.0;
 
-/// `Player.causeFoodExhaustion`：创造模式跳过，写入 `pending_exhaustion`
-/// 由 [`flush`] 在 tick 末尾落到 `FoodData`。
+/// `Player.causeFoodExhaustion`：`abilities.invulnerable`（创造和旁观）时跳过，写入
+/// `pending_exhaustion`，由 [`flush`] 在 tick 末尾落到 `FoodData`。
+///
+/// `Player.causeFoodExhaustion`: skipped with `abilities.invulnerable` (creative and
+/// spectator); [`flush`] moves `pending_exhaustion` into `FoodData` at the end of the tick.
 pub(crate) fn add(player: &mut crate::player::Player, amount: f32) {
-    if player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Creative {
+    use mc_bamboo_protocol::packet::play::GameMode;
+    if !matches!(player.game_mode, GameMode::Creative | GameMode::Spectator) {
         player.pending_exhaustion += amount;
     }
 }
@@ -162,5 +166,32 @@ mod tests {
         assert_eq!(jump(false), 0.05);
         assert_eq!(ATTACK, 0.1);
         assert_eq!(MINE, 0.005);
+    }
+
+    /// `Player.causeFoodExhaustion` 只在 `!abilities.invulnerable` 时加：生存和冒险加，创造和
+    /// 旁观不加。
+    ///
+    /// `Player.causeFoodExhaustion` only counts with `!abilities.invulnerable`: survival and
+    /// adventure do, creative and spectator do not.
+    #[test]
+    fn creative_and_spectator_players_never_get_hungry() {
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+        for (mode, expected) in [
+            (GameMode::Survival, ATTACK),
+            (GameMode::Adventure, ATTACK),
+            (GameMode::Creative, 0.0),
+            (GameMode::Spectator, 0.0),
+        ] {
+            let mut player = crate::player::Player::new(
+                crate::inbound::PlayerId(1),
+                uuid::Uuid::nil(),
+                "Test".to_owned(),
+                mode,
+                ClientInformation::default(),
+                mc_bamboo_core::Vec3::default(),
+            );
+            add(&mut player, ATTACK);
+            assert_eq!(player.pending_exhaustion, expected, "{mode:?}");
+        }
     }
 }
