@@ -596,15 +596,87 @@ pub struct StatusPlayer {
     /// 标准 UUID 字符串 / UUID string.
     pub id: String,
 }
-/// 插件可修改的列表字段。 / Editable server listing.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// 服务器列表里的一行。写回时，值是 `None` 的字段保持原样。
+///
+/// The server's entry in the multiplayer list. A field that is `None` when written back stays
+/// as it was.
+///
+/// ```no_run
+/// # use bamboo_plugin::{Event, Status};
+/// # fn listed(event: &mut Event<'_>) -> Result<(), Status> {
+/// let mut listing = event.server_list()?;
+/// listing.description = Some(r#"{"text":"维护中","color":"gold"}"#.into());
+/// listing.version = Some("晚上八点再来".into());
+/// listing.protocol = Some(-1); // 和客户端不同时，人数那一栏换成红色的 version
+/// event.set_server_list(&listing)
+/// # }
+/// ```
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServerList {
-    /// 描述文本 / Description.
+    /// 介绍文字，可以用 `§` 颜色。当前的介绍是组件时，这里是它压平以后的文字。
+    /// The description as text; `§` colours work. For a component, its plain text.
     pub motd: String,
     /// 显示人数 / Displayed online count.
     pub online: i32,
-    /// 显示的玩家 / Player sample.
+    /// 鼠标停在人数上时显示的玩家 / Players shown when hovering over the count.
     pub sample: Vec<StatusPlayer>,
+    /// 写成 JSON 文本组件的介绍。它和 `motd` 是同一行字，改了哪个就用哪个，都改了用它。
+    /// The description as a JSON text component. It is the same line as `motd`: the one you
+    /// change is used, or this one when you change both.
+    #[serde(default, with = "component", skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 显示的人数上限，不影响真正能进几个人。 / Displayed player limit; joining is unaffected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<i32>,
+    /// 版本名。`protocol` 和客户端的不同时，用红字显示在人数的位置。
+    /// Version name, shown in red in place of the count when `protocol` differs from the client's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 协议号 / Protocol number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<i32>,
+    /// 图标：`data:image/png;base64,` 开头的 64×64 PNG，空串是不显示图标。
+    /// The icon as a 64x64 PNG behind `data:image/png;base64,`. An empty string removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
+    /// 只读：客户端的协议号。 / Read-only: the client's protocol number.
+    #[serde(skip_serializing)]
+    pub client_protocol: Option<i32>,
+    /// 只读：玩家填的域名或地址，不带端口。 / Read-only: the host the player typed, without port.
+    #[serde(skip_serializing)]
+    pub host: Option<String>,
+    /// 只读：客户端的 IP。 / Read-only: the client's IP.
+    #[serde(skip_serializing)]
+    pub address: Option<String>,
+}
+
+/// 介绍在列表里是一段组件，给插件的是它的 JSON 文字。
+/// The description is a component inside the listing and JSON text for plugins.
+mod component {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    use serde_json::Value;
+
+    pub(super) fn serialize<S: Serializer>(
+        text: &Option<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let value: Option<Value> = text
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(ser::Error::custom)?;
+        value.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        let value = Option::<Value>::deserialize(deserializer)?;
+        value
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .map_err(de::Error::custom)
+    }
 }
 
 /// 仅在本次回调内有效的书页。 / Book pages borrowed for the current callback.
@@ -1084,14 +1156,20 @@ impl Event<'_> {
         self.cancelled = true;
         Ok(())
     }
-    /// 读取列表的展示字段。 / Read the displayed fields.
+    /// 读取列表的展示字段。只看这次请求，改了要用 [`set_server_list`](Self::set_server_list) 写回。
+    /// Read the listing of this request. Write changes back with
+    /// [`set_server_list`](Self::set_server_list).
     pub fn server_list(&self) -> Result<ServerList, Status> {
         let EventData::ServerListPing(json) = self.data else {
             return Err(Status::INVALID);
         };
         serde_json::from_str(json).map_err(|_| Status::INVALID)
     }
-    /// 设置本次查询的展示内容。 / Set the listing for this request.
+    /// 设置本次查询的展示内容。有一项不合格就返回 `INVALID`，整份都不改：人数是负的、组件官方不认、
+    /// 图标不是 64×64 的 PNG，或者整份超过客户端收得下的 32767 个字符。
+    /// Set the listing for this request. `INVALID` changes nothing: a negative count, a component
+    /// vanilla rejects, an icon that is not a 64x64 PNG, or more than the 32767 characters a
+    /// client accepts.
     pub fn set_server_list(&mut self, value: &ServerList) -> Result<(), Status> {
         if !matches!(self.data, EventData::ServerListPing(_)) {
             return Err(Status::INVALID);
@@ -2015,5 +2093,86 @@ impl Api {
     pub fn cancel_task(self, id: Handle) -> Result<bool, Status> {
         let f = self.0.cancel_task.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(id, out) }).map(|v| v != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! { static WRITTEN: RefCell<String> = const { RefCell::new(String::new()) }; }
+
+    unsafe extern "C" fn write(text: abi::Str) -> Status {
+        WRITTEN.set(unsafe { text.as_str() }.unwrap().to_owned());
+        Status::OK
+    }
+
+    /// 读一份列表，改过再写回去，返回写给宿主的 JSON。
+    /// Read a listing, change it and return the JSON written back to the host.
+    fn edited(
+        listing: &str,
+        change: impl FnOnce(&mut ServerList),
+    ) -> Result<serde_json::Value, Status> {
+        let mut record = abi::ServerListPing {
+            header: abi::EventHeader {
+                kind: abi::SERVER_LIST_PING,
+                flags: 0,
+                size: size_of::<abi::ServerListPing>() as u32,
+            },
+            listing: abi::Str::borrowed(listing),
+            reply: Some(write),
+        };
+        let mut event = unsafe { event(&raw mut record.header) }?;
+        let mut list = event.server_list()?;
+        change(&mut list);
+        event.set_server_list(&list)?;
+        Ok(serde_json::from_str(&WRITTEN.take()).unwrap())
+    }
+
+    #[test]
+    fn a_listing_from_an_older_host_still_reads_and_writes() {
+        let three = r#"{"motd":"Hi","online":3,"sample":[]}"#;
+        let written = edited(three, |list| {
+            assert_eq!((list.motd.as_str(), list.online), ("Hi", 3));
+            assert_eq!(
+                (&list.description, list.max, &list.host),
+                (&None, None, &None)
+            );
+            list.online = 4;
+        });
+        let expected = serde_json::json!({ "motd": "Hi", "online": 4, "sample": [] });
+        assert_eq!(written, Ok(expected));
+    }
+
+    #[test]
+    fn a_full_listing_goes_back_with_the_component_and_without_the_read_only_fields() {
+        let full = serde_json::json!({
+            "motd": "Hi", "description": { "text": "Hi", "bold": true }, "online": 3,
+            "max": 20, "sample": [], "version": "26.3", "protocol": 777, "favicon": "data:",
+            "client_protocol": 770, "host": "play.example.net", "address": "192.0.2.7",
+        });
+        let written = edited(&full.to_string(), |list| {
+            assert_eq!(list.client_protocol, Some(770));
+            assert_eq!(list.host.as_deref(), Some("play.example.net"));
+            assert_eq!(list.address.as_deref(), Some("192.0.2.7"));
+        })
+        .unwrap();
+        for (key, value) in full.as_object().unwrap() {
+            let read_only = matches!(key.as_str(), "client_protocol" | "host" | "address");
+            assert_eq!(written.get(key), (!read_only).then_some(value), "{key}");
+        }
+        let gold = serde_json::json!({ "text": "Gold", "color": "gold" });
+        let written = edited(&full.to_string(), |list| {
+            list.description = Some(gold.to_string());
+            list.favicon = None;
+        })
+        .unwrap();
+        assert_eq!(written["description"], gold);
+        assert_eq!(written.get("favicon"), None);
+        let broken = edited(&full.to_string(), |list| {
+            list.description = Some("{text:".into());
+        });
+        assert_eq!(broken, Err(Status::INVALID));
     }
 }

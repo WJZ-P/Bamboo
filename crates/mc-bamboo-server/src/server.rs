@@ -323,7 +323,7 @@ fn load_server_icon(config: &ServerConfig) -> Option<Arc<[u8]>> {
 ///
 /// The checks of vanilla `PngInfo.fromBytes`: the PNG signature, a 13-byte `IHDR`, a
 /// valid bit depth and colour type. Returns the width and height.
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let int = |at: usize| -> Option<u32> {
         Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
@@ -2427,5 +2427,6 @@ mod tests {
         assert_eq!(world.view_distance, 2);
         assert_eq!(world.max_players, i32::MAX);
     }
+    mod listing_tests;
     mod plugin_tests;
 }

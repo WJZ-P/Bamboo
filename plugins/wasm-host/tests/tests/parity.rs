@@ -25,7 +25,10 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     let ping = || {
         hooks.server_list(
             "{}".to_owned(),
-            |s| serde_json::from_str::<serde_json::Value>(s).is_ok(),
+            &|_, _, reply| {
+                serde_json::from_str::<serde_json::Value>(reply).ok()?;
+                Some(reply.to_owned())
+            },
             &lease,
         )
     };
@@ -46,7 +49,9 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     hooks.enable();
     assert!(!state.exists());
     assert_eq!(
-        hooks.server_list("{}".into(), |_| true, &lease).as_deref(),
+        hooks
+            .server_list("{}".into(), &|_, _, reply| Some(reply.into()), &lease)
+            .as_deref(),
         Some(r#"{"motd":"message"}"#)
     );
     hooks.disable();

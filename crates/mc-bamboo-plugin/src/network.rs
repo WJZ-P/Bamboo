@@ -3,21 +3,28 @@
 use super::{Context, HookTable, Lease, abi, runtime::network_reply};
 use abi::{EventHeader, Status, Str};
 
-struct Reply {
-    validate: fn(&str) -> bool,
+/// 收下监听器的一次回复：它看到的内容、它已经写过的、这次写的。返回空表示不合格。
+/// Accept one reply of a listener: what it was shown, what it already wrote and the new text.
+/// `None` refuses it.
+type Accept<'a> = &'a dyn Fn(&str, &str, &str) -> Option<String>;
+
+struct Reply<'a> {
+    shown: &'a str,
+    accept: Accept<'a>,
     value: Option<String>,
     writable: bool,
 }
 
-impl Context for Reply {
+impl Context for Reply<'_> {
     fn network_reply(&mut self, text: &str) -> Status {
         if !self.writable {
             return Status::REFUSED;
         }
-        if !(self.validate)(text) {
+        let written = self.value.as_deref().unwrap_or(self.shown);
+        let Some(value) = (self.accept)(self.shown, written, text) else {
             return Status::INVALID;
-        }
-        self.value = Some(text.to_owned());
+        };
+        self.value = Some(value);
         Status::OK
     }
 }
@@ -28,7 +35,7 @@ impl HookTable {
         kind: u16,
         lease: &Lease,
         value: &mut String,
-        validate: fn(&str) -> bool,
+        accept: Accept<'_>,
         mut invoke: impl FnMut(
             EventHeader,
             &str,
@@ -42,7 +49,8 @@ impl HookTable {
                 continue;
             }
             let mut reply = Reply {
-                validate,
+                shown: value,
+                accept,
                 value: None,
                 writable: listener.priority != abi::MONITOR,
             };
@@ -93,7 +101,7 @@ impl HookTable {
             abi::PRE_LOGIN,
             lease,
             &mut reason,
-            |s| s.len() <= 8192,
+            &|_, _, reason| (reason.len() <= 8192).then(|| reason.to_owned()),
             |mut header, reason, reply, l| {
                 header.size = size_of::<abi::PreLogin>() as u32;
                 let mut event = abi::PreLogin {
@@ -117,14 +125,14 @@ impl HookTable {
     pub fn server_list(
         &self,
         mut listing: String,
-        validate: fn(&str) -> bool,
+        accept: Accept<'_>,
         lease: &Lease,
     ) -> Option<String> {
         let cancelled = self.network_event(
             abi::SERVER_LIST_PING,
             lease,
             &mut listing,
-            validate,
+            accept,
             |mut header, listing, reply, l| {
                 header.size = size_of::<abi::ServerListPing>() as u32;
                 let mut event = abi::ServerListPing {
