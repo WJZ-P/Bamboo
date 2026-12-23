@@ -2,6 +2,8 @@
 /logs
 node_modules/
 /apps/desktop/dist/
+# 每次构建照 i18n/pixel.ts 现切的。 / Cut from the full font on every build.
+/apps/desktop/src/assets/fonts/pixel.woff2
 /apps/desktop/src-tauri/gen/
 /.idea/
 /logs/

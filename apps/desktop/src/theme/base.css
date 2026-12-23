@@ -5,9 +5,10 @@
  * Every colour and measure of the UI. Components only use the variables, so switching between dark and
  * light changes one attribute and repaints nothing else.
  */
+/* 只有 i18n/pixel.ts 里写到的字，构建时从整份字体里切出来（scripts/ui/font.mjs）。 */
 @font-face {
   font-family: Pixel;
-  src: url("../assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2") format("woff2");
+  src: url("../assets/fonts/pixel.woff2") format("woff2");
   font-display: block;
 }
 

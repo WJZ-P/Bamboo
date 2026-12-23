@@ -4,13 +4,13 @@ import { n, t } from "./language.ts";
 /**
  * 用像素字写的全部句子：顶栏那一句状态，和画在地图、时间轴上的字。
  *
- * 像素字体按这个文件切：构建时把这里出现过的字挑出来，别的不打包。所以**要用 `<Pixel>` 写的句子都写在
- * 这里**，写在别处的字会换成系统字，一句话里两种字形。人名、世界名这些事先不知道的字不用管，页面用到
- * 时会另外去取。
+ * 像素字体按这个文件切：构建时把这里（注释以外）出现过的字挑出来，别的不打包。所以**要用 `<Pixel>` 写的
+ * 句子都写在这里**，写在别处的字会换成系统字，一句话里两种字形。玩家名不用管：官方只让用看得见的 ASCII，
+ * 那 95 个全都带着。服主起的名字、玩家说的话会是任何字，不要用像素字。
  *
- * Every sentence set in the pixel face. The build cuts the font down to the characters found in this
- * file, so a sentence for `<Pixel>` has to live here. Names are the exception: glyphs they need are
- * fetched when they show up.
+ * Every sentence set in the pixel face. The build cuts the font down to the characters in this file,
+ * so a sentence for `<Pixel>` has to live here. Player names are printable ASCII, which is always
+ * included; anything people type freely must use the system face.
  */
 export const pixel = {
   // ---------------------------------------------------------------- 顶栏：开着
