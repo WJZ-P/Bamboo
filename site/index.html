@@ -228,8 +228,14 @@ mkdir -p server &amp;&amp; cd server
       <p class="panel-note" lang="en">This time Bamboo goes up against its earlier builds. We alternated between the two release builds on the same Apple M4 Pro (10 performance and 4 efficiency cores).</p>
       <div class="speedups" id="internal-chart">
         <div class="fallback-chart">
-          <img lang="zh-CN" src="gen/internal-zh-dark.svg" alt="Bamboo 自己的优化前后对比" loading="lazy">
-          <img lang="en" src="gen/internal-en-dark.svg" alt="Before and after Bamboo's own optimizations" loading="lazy">
+          <picture class="chart" lang="zh-CN">
+            <source media="(max-width: 960px)" srcset="gen/internal-zh-narrow-dark.svg" width="240" height="628">
+            <img src="gen/internal-zh-dark.svg" width="880" height="654" alt="Bamboo 自己的优化前后对比" loading="lazy">
+          </picture>
+          <picture class="chart" lang="en">
+            <source media="(max-width: 960px)" srcset="gen/internal-en-narrow-dark.svg" width="240" height="686">
+            <img src="gen/internal-en-dark.svg" width="880" height="668" alt="Before and after Bamboo's own optimizations" loading="lazy">
+          </picture>
         </div>
       </div>
       <p class="beta-note" lang="zh-CN">0.1.0-beta.2 又快了一截：20 人分头跑图时，最后 15 秒每秒送到的区块从 376 个升到 870 个。这次只重测了 Bamboo 自己。<a href="docs/performance-optimizations.html#66-多人分头跑图生成缓存的上限随玩家数放大2026-12-22分支-beta2-hardening">测量记录</a></p>
@@ -338,8 +344,14 @@ mkdir -p server &amp;&amp; cd server
     </header>
     <div class="arch">
       <figure class="arch-figure">
-        <img lang="zh-CN" src="gen/architecture-zh-dark.svg" width="880" height="636" alt="Bamboo 的线程架构：连接任务、主控、岛、Director、计算池和文件线程" loading="lazy">
-        <img lang="en" src="gen/architecture-en-dark.svg" width="880" height="636" alt="Bamboo's threads: connections, master, islands, Director, compute pool and file thread" loading="lazy">
+        <picture class="chart" lang="zh-CN">
+          <source media="(max-width: 960px)" srcset="gen/architecture-zh-narrow-dark.svg" width="240" height="604">
+          <img src="gen/architecture-zh-dark.svg" width="880" height="636" alt="Bamboo 的线程架构：连接任务、主控、岛、Director、计算池和文件线程" loading="lazy">
+        </picture>
+        <picture class="chart" lang="en">
+          <source media="(max-width: 960px)" srcset="gen/architecture-en-narrow-dark.svg" width="240" height="704">
+          <img src="gen/architecture-en-dark.svg" width="880" height="668" alt="Bamboo's threads: connections, master, islands, Director, compute pool and file thread" loading="lazy">
+        </picture>
       </figure>
       <ul class="arch-list">
         <li>
@@ -426,8 +438,14 @@ mkdir -p server &amp;&amp; cd server
     </div>
     <figure class="plugin-chart">
       <div class="plugin-bars" id="plugin-chart">
-        <img lang="zh-CN" src="gen/plugin-zh-dark.svg" width="880" height="446" alt="每刻更新牛群的耗时：不装插件 1.61 毫秒，监听受伤和死亡时优化前 7.18 毫秒，优化后 1.62 毫秒" loading="lazy">
-        <img lang="en" src="gen/plugin-en-dark.svg" width="880" height="446" alt="Herd update time per tick: 1.61 ms without a plugin. Tracking damage and deaths took 7.18 ms before optimization and 1.62 ms after." loading="lazy">
+        <picture class="chart" lang="zh-CN">
+          <source media="(max-width: 960px)" srcset="gen/plugin-zh-narrow-dark.svg" width="240" height="274">
+          <img src="gen/plugin-zh-dark.svg" width="880" height="446" alt="每刻更新牛群的耗时：不装插件 1.61 毫秒，监听受伤和死亡时优化前 7.18 毫秒，优化后 1.62 毫秒" loading="lazy">
+        </picture>
+        <picture class="chart" lang="en">
+          <source media="(max-width: 960px)" srcset="gen/plugin-en-narrow-dark.svg" width="240" height="316">
+          <img src="gen/plugin-en-dark.svg" width="880" height="446" alt="Herd update time per tick: 1.61 ms without a plugin. Tracking damage and deaths took 7.18 ms before optimization and 1.62 ms after." loading="lazy">
+        </picture>
       </div>
       <figcaption>
         <span lang="zh-CN">这次测试中，优化后即使插件监听受伤和死亡，每刻更新牛群也只比不装插件多用约 0.01 毫秒。<a href="docs/plugin-api.html#生产实现的交替测量">查看测试方法</a></span>

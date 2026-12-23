@@ -8,7 +8,7 @@ export function checkLinks(out, files) {
   for (const file of files) {
     const html = readFileSync(path.join(out, file), "utf8");
     anchors.set(file, new Set([...html.matchAll(/\sid="([^"]*)"/g)].map(m => m[1])));
-    for (const [, url] of html.matchAll(/\s(?:src|href)="([^"]*)"/g)) {
+    for (const [, url] of html.matchAll(/\s(?:src|srcset|href)="([^"]*)"/g)) {
       if (!/^(?:[a-z]+:|\/\/)/i.test(url)) links.push([file, url]);
     }
   }

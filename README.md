@@ -120,6 +120,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 下面每个数字都是仓库文档里记下的实测，改前和改后在同一台机器、同一时间段交替测量。
 
 <picture>
+  <source media="(max-width: 640px) and (prefers-color-scheme:dark)" srcset="assets/readme/internal-zh-narrow-dark.svg">
+  <source media="(max-width: 640px)" srcset="assets/readme/internal-zh-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/internal-zh-dark.svg">
   <img src="assets/readme/internal-zh-light.svg" alt="Bamboo 自己的优化前后对比" width="100%">
 </picture>
@@ -139,6 +141,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 ## 架构
 
 <picture>
+  <source media="(max-width: 640px) and (prefers-color-scheme:dark)" srcset="assets/readme/architecture-zh-narrow-dark.svg">
+  <source media="(max-width: 640px)" srcset="assets/readme/architecture-zh-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-zh-dark.svg">
   <img src="assets/readme/architecture-zh-light.svg" alt="Bamboo 的线程架构：连接任务、主控、岛、Director、计算池和文件线程" width="100%">
 </picture>
@@ -225,6 +229,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 在牛群测试中，插件监听受伤和死亡时，每刻更新牛群的耗时从 7.18 毫秒降到 1.62 毫秒，和不装插件时的 1.61 毫秒接近：
 
 <picture>
+  <source media="(max-width: 640px) and (prefers-color-scheme:dark)" srcset="assets/readme/plugin-zh-narrow-dark.svg">
+  <source media="(max-width: 640px)" srcset="assets/readme/plugin-zh-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/plugin-zh-dark.svg">
   <img src="assets/readme/plugin-zh-light.svg" alt="每刻更新牛群的耗时：不装插件 1.61 毫秒，监听受伤和死亡时优化前 7.18 毫秒，优化后 1.62 毫秒" width="100%">
 </picture>

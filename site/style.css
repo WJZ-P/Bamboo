@@ -525,13 +525,6 @@ h3 {
   margin-top: 20px;
 }
 
-.speedups .fallback-chart img {
-  display: block;
-  width: 100%;
-  max-width: 880px;
-  margin: 0 auto;
-}
-
 .axis,
 .row-head {
   display: grid;
@@ -843,13 +836,21 @@ h3 {
   margin: 0;
 }
 
-/* 图里的点阵字按 1 倍画：最多按原尺寸显示，手机上保持原尺寸、左右滑动看。 */
-.arch-figure img,
-.plugin-bars:not(.rendered) img {
+/* 图里的点阵字按 1 倍画，最多按原尺寸显示。放不下 880px 的屏幕换成竖排的窄版，见 960px 那一段。 */
+.chart,
+.chart img {
   display: block;
+}
+
+.chart img {
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
+}
+
+/* 这两处由 main.js 画；数据没到之前不下载顶替用的 SVG。 */
+.pending .chart {
+  display: none;
 }
 
 .arch-list {
@@ -1423,6 +1424,22 @@ h3 {
   }
 }
 
+/* 图换成窄版（1.5 倍正好 360px），平板上说明排在它旁边。 */
+@media (max-width: 960px) {
+  .chart img {
+    max-width: 360px;
+  }
+
+  .arch {
+    grid-template-columns: 360px minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .arch-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 720px) {
   .wrap {
     width: calc(100% - 32px);
@@ -1473,17 +1490,8 @@ h3 {
     margin-top: 12px;
   }
 
-  .arch-figure,
-  .plugin-bars:not(.rendered) {
-    overflow-x: auto;
-    margin: 0;
-    padding: 0 0 8px;
-  }
-
-  .arch-figure img,
-  .plugin-bars:not(.rendered) img {
-    width: 880px;
-    max-width: none;
+  .arch {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .compare {

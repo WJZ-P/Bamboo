@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import statistics
 import sys
 import tempfile
@@ -68,6 +69,7 @@ class ChartsTest(unittest.TestCase):
                 for theme in charts.THEMES:
                     for name in ("internal", "plugin", "architecture"):
                         self.assertTrue((out / f"{name}-{lang}-{theme}.svg").exists())
+                        self.assertTrue((out / f"{name}-{lang}-narrow-{theme}.svg").exists())
 
     def test_readme_markers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -158,7 +160,7 @@ class ChartsTest(unittest.TestCase):
         def checked(svg, x, top, text, scale=2, color=None, anchor="start"):
             width = original(svg, x, top, text, scale, color, anchor)
             left = x - (width / 2 if anchor == "middle" else width if anchor == "end" else 0)
-            if left < 0 or left + width > charts.W:
+            if left < 0 or left + width > svg.width:
                 overflow.append((text, left, width))
             return width
 
@@ -166,9 +168,80 @@ class ChartsTest(unittest.TestCase):
             charts.generate(Path(directory), self.internal, self.glyphs)
         self.assertEqual(overflow, [])
 
-    def test_chart_coordinates_are_whole_pixels(self):
-        import re
+    def test_narrow_charts_are_readable_and_nothing_overlaps(self):
+        # 320 宽的手机上网站和 README 的内容区只有 250 多像素，字不能小于 12px；375 上不小于 15px。
+        self.assertGreaterEqual(self.glyphs.size * 255 / charts.NARROW, 12)
+        self.assertGreaterEqual(self.glyphs.size * 309 / charts.NARROW, 15)
+        original = charts.Svg.text
 
+        for lang in charts.LANGS:
+            for chart in (
+                lambda: charts.narrow_internal(self.glyphs, self.internal, lang, "dark"),
+                lambda: charts.narrow_plugin(self.glyphs, self.internal, lang, "dark"),
+                lambda: charts.narrow_architecture(self.glyphs, lang, "dark"),
+            ):
+                boxes = []
+
+                def record(svg, x, top, text, scale=2, color=None, anchor="start"):
+                    width = original(svg, x, top, text, scale, color, anchor)
+                    left = x - (width / 2 if anchor == "middle" else width if anchor == "end" else 0)
+                    boxes.append((left, top, left + width, top + self.glyphs.size * scale, text))
+                    return width
+
+                with mock.patch.object(charts.Svg, "text", record):
+                    chart()
+                self.assertGreater(len(boxes), 10)
+                for i, a in enumerate(boxes):
+                    for b in boxes[i + 1 :]:
+                        apart = a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+                        self.assertTrue(apart, (a, b))
+
+    def test_wrap_keeps_punctuation_off_line_edges(self):
+        for lang in charts.LANGS:
+            t = charts.ARCH[lang]
+            for text in (t["master"][1], t["conn"][1], t["islands_note"], self.internal[f"conditions_{lang}"]):
+                for width in range(120, 260, 7):
+                    for line in charts.wrap(self.glyphs, text, width):
+                        self.assertNotIn(line[0], "，。、；：）", (width, line))
+                        self.assertNotEqual(line[-1], "（", (width, line))
+
+    def test_readmes_offer_narrow_charts_without_breaking_theme_choice(self):
+        # GitHub 会把含有「(prefers-color-scheme: dark)」的整条 media 换成恒真或恒假，好听从用户在网站上选的主题。
+        # 窄版的条件要是也这么写（带空格），选了深色主题的桌面用户就会看到手机图，所以那里不留空格。
+        for name, lang in (("README.md", "zh"), ("README.en.md", "en")):
+            text = (charts.ROOT / name).read_text(encoding="utf-8")
+            pictures = [p for p in re.findall(r"<picture>.*?</picture>", text, re.S) if "-narrow-" in p]
+            self.assertEqual(len(pictures), 3, name)
+            for picture in pictures:
+                sources = re.findall(r'<source media="([^"]+)" srcset="([^"]+)">', picture)
+                chart = re.search(r'<img src="([^"]+)-light\.svg"', picture).group(1)
+                self.assertEqual(
+                    sources,
+                    [
+                        ("(max-width: 640px) and (prefers-color-scheme:dark)", f"{chart}-narrow-dark.svg"),
+                        ("(max-width: 640px)", f"{chart}-narrow-light.svg"),
+                        ("(prefers-color-scheme: dark)", f"{chart}-dark.svg"),
+                    ],
+                )
+                self.assertTrue(chart.endswith(f"-{lang}"), chart)
+                for _, path in sources:
+                    self.assertTrue((charts.ROOT / path).exists(), path)
+
+    def test_site_reserves_the_real_size_of_every_chart(self):
+        html = (charts.ROOT / "site/index.html").read_text(encoding="utf-8")
+        sizes = re.findall(r'(?:src|srcset)="gen/([\w-]+-dark\.svg)" width="(\d+)" height="(\d+)"', html)
+        self.assertEqual(len(sizes), 12)
+        for name, width, height in sizes:
+            head = (charts.ASSETS / name).read_text(encoding="utf-8")[:200]
+            self.assertIn(f'width="{width}" height="{height}"', head, name)
+
+    def test_committed_charts_are_up_to_date(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for path in charts.generate(Path(directory), self.internal, self.glyphs):
+                committed = charts.ASSETS / path.relative_to(directory)
+                self.assertEqual(path.read_text(encoding="utf-8"), committed.read_text(encoding="utf-8"), path.name)
+
+    def test_chart_coordinates_are_whole_pixels(self):
         with tempfile.TemporaryDirectory() as directory:
             written = charts.generate(Path(directory), self.internal, self.glyphs)
             for path in written:
@@ -193,8 +266,6 @@ class ChartsTest(unittest.TestCase):
 
 
 def _parse_rects(path: str):
-    import re
-
     for x, y, w, h, back in re.findall(r"M(-?\d+) (-?\d+)h(\d+)v(\d+)h-(\d+)z", path):
         assert w == back
         yield int(x), int(y), int(w), int(h)

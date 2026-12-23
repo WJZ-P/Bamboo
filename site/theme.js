@@ -30,7 +30,7 @@
       files.push(`img/${theme === "dark" ? "night" : "hero"}-${size}.webp`, `img/${theme === "dark" ? "stars" : "sky"}.webp`);
       for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
         const { top, bottom } = chart.getBoundingClientRect();
-        const src = chart.getAttribute("src");
+        const src = chart.currentSrc; // phones show the narrow version
         if (chart.offsetWidth && bottom > 0 && top < innerHeight && /-(dark|light)\.svg$/.test(src)) files.push(themed(src, theme));
       }
     }
@@ -67,10 +67,11 @@
     meta.content = dark ? "#0a0b10" : "#edf2e8";
     if (!button) return;
     button.setAttribute("aria-pressed", String(dark));
-    for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
-      const src = chart.getAttribute("src");
+    for (const chart of document.querySelectorAll('img[src^="gen/"], source[srcset^="gen/"]')) {
+      const name = chart.localName === "source" ? "srcset" : "src";
+      const src = chart.getAttribute(name);
       const next = themed(src, theme);
-      if (src !== next) chart.src = next;
+      if (src !== next) chart.setAttribute(name, next);
     }
   }
 

@@ -34,8 +34,8 @@
     }
 
 每张图出 `-zh` / `-en` 两种语言、`-light` / `-dark` 两种配色，README 用 `<picture>` 按
-GitHub 的主题选。图里的文字用 Fusion Pixel 12px 的点阵（`glyphs.json.gz`）画成方块，
-不依赖任何字体；字形表里没有的字退回系统字体并打印警告。
+GitHub 的主题选；名字里带 `-narrow` 的是手机上用的竖排版。图里的文字用 Fusion Pixel 12px 的
+点阵（`glyphs.json.gz`）画成方块，不依赖任何字体；字形表里没有的字退回系统字体并打印警告。
 
 参数：
     --results PATH    换一份 results.json（测试用）
@@ -198,10 +198,10 @@ def pixels_to_paths(colors: list[list[str | None]]) -> str:
 
 
 def wrap(glyphs: Glyphs, text: str, width: int) -> list[str]:
-    """按像素宽度折行：中文任意处可断，拉丁文在空格处断。"""
+    """按像素宽度折行：中文任意处可断，拉丁文在空格处断；句读不放行首，左括号不留行尾。"""
     lines: list[str] = []
     for paragraph in text.split("\n"):
-        tokens = re.findall(r"[A-Za-z0-9.,:;%()/+\-×→≈µ'_#@&*=<>\[\]\"]+\s*|\s+|.", paragraph)
+        tokens = re.findall(r"（?(?:[A-Za-z0-9.,:;%()/+\-×→≈µ'_#@&*=<>\[\]\"]+|\S)[，。、；：！？）]*\s*|\s+", paragraph)
         line = ""
         for token in tokens:
             if glyphs.width(line + token.rstrip()) <= width:
@@ -530,6 +530,15 @@ def footer(svg: Svg, top: float, lines: list[str]) -> float:
     return top
 
 
+def finish(svg: Svg, bottom: float, title: str, description: str) -> str:
+    """高度定下来以后，把面板垫到最底下再输出。"""
+    svg.height = bottom
+    panel = Svg(svg.glyphs, svg.width, svg.theme)
+    panel.panel(0, 0, svg.width, svg.height)
+    svg.parts = panel.parts + svg.parts
+    return svg.render(title, description)
+
+
 def nice_log_ticks(maximum: float) -> list[float]:
     ticks = [1.0]
     for decade in (1, 10, 100, 1000, 10000):
@@ -548,6 +557,10 @@ def tick_label(value: float) -> str:
 # --------------------------------------------------------------------------------------
 # 图：Bamboo 自己的优化
 # --------------------------------------------------------------------------------------
+
+
+def describe_internal(items: list[dict], lang: str) -> str:
+    return "; ".join(f"{i[f'title_{lang}']}: {i['before']} → {i['after']} ({i['speedup_text']})" for i in items)
 
 
 def chart_internal(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
@@ -586,12 +599,7 @@ def chart_internal(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
     top = svg.paragraph(bar_left, top, t["internal_axis"], int(W - PAD - 8 - bar_left), 1, svg.colors["dim"]) + 10
     sources = sorted({i["source"].split("#")[0] for i in items})
     top = footer(svg, top, [f"{t['source']}: " + ", ".join(sources)])
-    svg.height = top + PAD
-    panel = Svg(glyphs, W, theme)
-    panel.panel(0, 0, W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    description = "; ".join(f"{i[f'title_{lang}']}: {i['before']} → {i['after']} ({i['speedup_text']})" for i in items)
-    return svg.render(t["internal_title"], description)
+    return finish(svg, top + PAD, t["internal_title"], describe_internal(items, lang))
 
 
 def rank_series(scores, better="higher"):
@@ -604,6 +612,10 @@ def rank_series(scores, better="higher"):
                     for other in scores if other is not None)
         return colors[min(ahead, 2)]
     return [rank(value) for value in scores]
+
+
+def describe_plugin(plugin: dict, lang: str) -> str:
+    return "; ".join(f"{b[f'label_{lang}']}: {b['value']:.2f} ms" for b in plugin["bars"])
 
 
 def chart_plugin(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
@@ -635,12 +647,7 @@ def chart_plugin(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
         svg.text(x, top + 8, f"{value} ms" if value == scale_top else str(value), 1, svg.colors["faint"], "middle")
     top += 34
     top = footer(svg, top, [f"{t['source']}: {plugin['source']}"])
-    svg.height = top + PAD
-    panel = Svg(glyphs, W, theme)
-    panel.panel(0, 0, W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    description = "; ".join(f"{b[f'label_{lang}']}: {b['value']:.2f} ms" for b in plugin["bars"])
-    return svg.render(plugin[f"title_{lang}"], description)
+    return finish(svg, top + PAD, plugin[f"title_{lang}"], describe_plugin(plugin, lang))
 
 
 # --------------------------------------------------------------------------------------
@@ -652,6 +659,7 @@ ARCH = {
         "conn": ("连接任务", "tokio 异步，每名玩家一个：协议阶段、编解码、心跳、登录准入"),
         "master": ("主控", "全局状态：时间天气、规则、计分板、数据包、插件调度、区块票、跨维度转移、存盘"),
         "island": ("岛", ["区块、方块实体", "玩家、实体", "光照、随机源"]),
+        "island_owns": "每座岛管自己的区块、方块实体、玩家、实体、光照和随机源。",
         "islands_note": "相距远的玩家分成不同的岛，由岛线程并行推进；岛内实体再分批并行",
         "director": ("Director", ["每个维度一个", "票的传播", "区块加载流水线"]),
         "pool": ("计算池", "生成、解析、编码"),
@@ -667,6 +675,7 @@ ARCH = {
         "conn": ("Connections", "tokio tasks, one per player: protocol states, codecs, keep-alive, login"),
         "master": ("Master", "Global state: time, weather, rules, scoreboard, datapacks, plugin scheduling, tickets, transfers, saving"),
         "island": ("Island", ["chunks, block", "entities, players", "mobs, light, RNG"]),
+        "island_owns": "Each owns its chunks, block entities, players, mobs, light and RNG.",
         "islands_note": "Far-apart players split into separate islands that island threads advance in parallel; entities inside run in parallel batches",
         "director": ("Director", ["one per dimension", "ticket propagation", "chunk load pipeline"]),
         "pool": ("Compute pool", "generate, parse, encode"),
@@ -681,12 +690,20 @@ ARCH = {
 }
 
 
-def arch_box(svg: Svg, x, y, w, h, series: str, title: str, icon: str | None) -> None:
+def arch_box(svg: Svg, x, y, w, h, series: str, title: str, icon: str | None, scale: int = 2) -> None:
     face, light, dark = SERIES[series]
     c = svg.colors
     svg.notched(x, y, w, h, c["outline"], 2)
     svg.bevel(x + 2, y + 2, w - 4, h - 4, c["box"], c["bevel_light"], c["bevel_dark"], 2)
     # 标题条用系列色。
+    if scale == 1:
+        svg.bevel(x + 2, y + 2, w - 4, NARROW_BAR, face, light, dark, 2)
+        if icon and svg.text_width(title, 1) + 30 <= w:
+            svg.icon(icon, x + 6, y + 4, 1)
+            svg.text(x + 26, y + 6, title, 1, "#ffffff")
+        else:
+            svg.text(x + w / 2, y + 6, title, 1, "#ffffff", "middle")
+        return
     svg.bevel(x + 2, y + 2, w - 4, 30, face, light, dark, 2)
     room = w - 20
     if icon and svg.text_width(title, 2) + 24 <= room:
@@ -696,6 +713,10 @@ def arch_box(svg: Svg, x, y, w, h, series: str, title: str, icon: str | None) ->
         svg.text(x + 12, y + 6, title, 2, "#ffffff")
     else:
         svg.text(x + 12, y + 12, title, 1, "#ffffff")
+
+
+def describe_architecture(t: dict) -> str:
+    return " → ".join([t["players"], t["conn"][0], t["master"][0], t["island"][0], t["director"][0], t["pool"][0], t["files"][0]])
 
 
 def chart_architecture(glyphs: Glyphs, lang: str, theme: str) -> str:
@@ -782,12 +803,175 @@ def chart_architecture(glyphs: Glyphs, lang: str, theme: str) -> str:
     svg.paragraph(pool_x + half + gap + 12, top + 42, t["files"][1], int(half - 24), 1, c["dim"])
     top += 78 + 16
     top = footer(svg, top, [t["source"]])
-    svg.height = top + PAD
-    panel = Svg(glyphs, W, theme)
-    panel.panel(0, 0, W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    description = " → ".join([t["players"], t["conn"][0], t["master"][0], t["island"][0], t["director"][0], t["pool"][0], t["files"][0]])
-    return svg.render(TEXT[lang]["arch_title"], description)
+    return finish(svg, top + PAD, TEXT[lang]["arch_title"], describe_architecture(t))
+
+
+# --------------------------------------------------------------------------------------
+# 手机上的窄版
+#
+# 图会缩到屏幕那么宽，宽图里的字跟着缩到五六像素。窄版不缩大图，而是竖着重排：
+# 整图只有 240 个点阵像素宽，375 宽的手机上正文约 16px。
+# --------------------------------------------------------------------------------------
+
+NARROW = 240
+NARROW_PAD = 12
+NARROW_INNER = NARROW - 2 * NARROW_PAD
+NARROW_BAR = 20
+
+
+def narrow_chart(glyphs: Glyphs, theme: str, title: str, subtitle: str | None = None) -> tuple[Svg, float]:
+    svg = Svg(glyphs, NARROW, theme)
+    top = NARROW_PAD + 2
+    svg.icon("bamboo", NARROW_PAD, top - 2, 1)
+    # 标题折成几行时各行差不多长，不留孤零零的一个字。
+    width = NARROW_INNER - 22
+    lines = wrap(glyphs, title, width)
+    while len(wrap(glyphs, title, width - 6)) == len(lines) > 1:
+        width -= 6
+    for line in wrap(glyphs, title, width):
+        svg.text(NARROW_PAD + 22, top, line, 1)
+        top += svg.line_height(1) + 2
+    top += 4
+    if subtitle:
+        top = svg.paragraph(NARROW_PAD, top, subtitle, NARROW_INNER, 1, svg.colors["dim"]) + 6
+    return svg, top
+
+
+def narrow_footer(svg: Svg, top: float, text: str) -> float:
+    return svg.paragraph(NARROW_PAD, top, text, NARROW_INNER, 1, svg.colors["faint"]) + NARROW_PAD - 2
+
+
+def narrow_track(svg: Svg, top: float, width: float, fill: float, series: str, ticks: list[float]) -> None:
+    """凹槽里的一根横条；`fill` 和 `ticks` 是占满刻度的几分之几。"""
+    svg.well(NARROW_PAD, top, width, 16)
+    room = width - 4
+    left = NARROW_PAD + 2
+    for tick in ticks:
+        if 0 < tick < 1:
+            svg.rect(left + round(room * tick / 2) * 2, top + 2, 2, 12, svg.colors["grid"])
+    length = max(round(room * fill / 2) * 2, 4)
+    svg.rect(left, top + 2, min(length + 2, room), 12, svg.colors["outline"])
+    svg.block(left, top + 2, length, 12, series, outline=False)
+
+
+def narrow_axis(svg: Svg, top: float, width: float, ticks: list[tuple[float, str]]) -> float:
+    for share, label in ticks:
+        half = svg.text_width(label, 1) / 2
+        x = NARROW_PAD + 2 + (width - 4) * share
+        x = min(max(x, NARROW_PAD + half), NARROW_PAD + width - half)
+        svg.text(x, top, label, 1, svg.colors["faint"], "middle")
+    return top + svg.line_height(1)
+
+
+def narrow_internal(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
+    t = TEXT[lang]
+    svg, top = narrow_chart(glyphs, theme, t["internal_title"], data.get(f"conditions_{lang}"))
+    items = sorted(data["items"], key=lambda i: -i["speedup"])
+    ticks = nice_log_ticks(max(i["speedup"] for i in items))
+
+    def share(value: float) -> float:
+        return math.log(max(value, 1)) / math.log(ticks[-1])
+
+    for item in items:
+        top = svg.paragraph(NARROW_PAD, top, item[f"title_{lang}"], NARROW_INNER)
+        svg.text(NARROW_PAD, top, f"{item['before']} → {item['after']}", 1, svg.colors["dim"])
+        svg.text(NARROW_PAD + NARROW_INNER, top, item["speedup_text"], 1, anchor="end")
+        top += svg.line_height(1) + 2
+        narrow_track(svg, top, NARROW_INNER, share(item["speedup"]), "bamboo", [share(v) for v in ticks])
+        top += 16 + 10
+    top = narrow_axis(svg, top - 6, NARROW_INNER, [(share(v), tick_label(v)) for v in ticks]) + 4
+    top = svg.paragraph(NARROW_PAD, top, t["internal_axis"], NARROW_INNER, 1, svg.colors["dim"]) + 6
+    sources = sorted({i["source"].split("#")[0] for i in items})
+    top = narrow_footer(svg, top, f"{t['source']}:\n" + "\n".join(sources))
+    return finish(svg, top, t["internal_title"], describe_internal(items, lang))
+
+
+def narrow_plugin(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
+    plugin = data["plugin"]
+    svg, top = narrow_chart(
+        glyphs, theme, plugin[f"title_{lang}"], plugin[f"detail_{lang}"] + "\n" + plugin[f"metric_{lang}"]
+    )
+    scale_top = math.ceil(max(b["value"] for b in plugin["bars"]))
+    series = rank_series([round(bar["value"], 2) for bar in plugin["bars"]], "lower")
+    width = NARROW_INNER - 52
+    ticks = [v / scale_top for v in range(scale_top + 1)]
+    for bar, color in zip(plugin["bars"], series):
+        top = svg.paragraph(NARROW_PAD, top, bar[f"label_{lang}"], NARROW_INNER) + 2
+        narrow_track(svg, top, width, bar["value"] / scale_top, color, ticks)
+        svg.text(NARROW_PAD + NARROW_INNER, top + 2, f"{bar['value']:.2f} ms", 1, anchor="end")
+        top += 16 + 10
+    top = narrow_axis(svg, top - 6, width, [(v / scale_top, str(v)) for v in range(0, scale_top + 1, 2)]) + 6
+    top = narrow_footer(svg, top, f"{TEXT[lang]['source']}: {plugin['source'].split('#')[0]}")
+    return finish(svg, top, plugin[f"title_{lang}"], describe_plugin(plugin, lang))
+
+
+def narrow_card(svg: Svg, x, top, w, series: str, title: str, icon: str, text: str, height: float = 0) -> float:
+    """标题条加一段折行的说明，返回底边。"""
+    lines = len(wrap(svg.glyphs, text, w - 16))
+    height = max(height, NARROW_BAR + 14 + lines * svg.line_height(1))
+    arch_box(svg, x, top, w, height, series, title, icon, 1)
+    svg.paragraph(x + 8, top + NARROW_BAR + 7, text, w - 16, 1, svg.colors["dim"])
+    return top + height
+
+
+def narrow_link(svg: Svg, x, top, bottom, heads: str, label: str = "") -> None:
+    color = svg.colors["axis"]
+    svg.vline(x, top + 2, bottom - 2, color)
+    if "up" in heads:
+        svg.arrow_head(x + 1, top + 2, "up", color)
+    if "down" in heads:
+        svg.arrow_head(x + 1, bottom - 2, "down", color)
+    if label:
+        middle = (top + bottom) / 2 - svg.glyphs.size / 2
+        svg.text(x + 12, middle, label, 1, svg.colors["faint"])
+
+
+def narrow_architecture(glyphs: Glyphs, lang: str, theme: str) -> str:
+    t = ARCH[lang]
+    svg, top = narrow_chart(glyphs, theme, TEXT[lang]["arch_title"])
+    c = svg.colors
+    left, right = NARROW_PAD, NARROW_PAD + NARROW_INNER
+    spine = left + 14
+    gap = 28
+
+    svg.notched(left, top, NARROW_INNER, 24, c["outline"])
+    svg.bevel(left + 2, top + 2, NARROW_INNER - 4, 20, c["box"], c["bevel_light"], c["bevel_dark"])
+    svg.text(NARROW / 2, top + 6, t["players"], 1, c["text"], "middle")
+    top += 24
+    narrow_link(svg, spine, top, top + gap, "up down")
+    top = narrow_card(svg, left, top + gap, NARROW_INNER, "stone", t["conn"][0], "signal", t["conn"][1])
+    narrow_link(svg, spine, top, top + gap, "down", t["in_out"])
+    top = narrow_card(svg, left, top + gap, NARROW_INNER, "folia", t["master"][0], "clock", t["master"][1])
+
+    # 右边让出一条道，主控绕过岛直接连到 Director。
+    master_bottom = top
+    narrow_link(svg, spine, top, top + gap, "up down", t["dispatch"])
+    top += gap
+    well_w = NARROW_INNER - 20
+    text_w = well_w - 16
+    note = t["island_owns"] + ("" if lang == "zh" else " ") + t["islands_note"]
+    well_h = 8 + NARROW_BAR + 4 + 8 + len(wrap(glyphs, note, text_w)) * svg.line_height(1) + 6
+    svg.well(left, top, well_w, well_h)
+    island_w = (well_w - 16 - 2 * 6) // 3
+    for i, name in enumerate(("1", "2", "N")):
+        arch_box(svg, left + 8 + i * (island_w + 6), top + 8, island_w, NARROW_BAR + 4, "bamboo", f"{t['island'][0]} {name}", "sapling", 1)
+    svg.paragraph(left + 8, top + 8 + NARROW_BAR + 4 + 8, note, text_w, 1, c["dim"])
+    top += well_h
+
+    narrow_link(svg, spine, top, top + gap, "up", t["deliver"])
+    narrow_link(svg, right - 10, master_bottom, top + gap, "up down")
+    svg.text(right - 18, top + gap / 2 - glyphs.size / 2, t["lend"], 1, c["faint"], "end")
+    top = narrow_card(svg, left, top + gap, NARROW_INNER, "paper", t["director"][0], "relay", "\n".join(t["director"][1]))
+
+    pool_w = 116
+    files_w = NARROW_INNER - pool_w - 8
+    for x in (left + pool_w / 2 - 1, right - files_w / 2 - 1):
+        narrow_link(svg, x, top, top + 20, "down")
+    top += 20
+    bottom = narrow_card(svg, left, top, pool_w, "violet", t["pool"][0], "chip", t["pool"][1])
+    narrow_card(svg, right - files_w, top, files_w, "diamond", t["files"][0], "folder", t["files"][1], bottom - top)
+    top = narrow_footer(svg, bottom + 10, t["source"])
+    return finish(svg, top, TEXT[lang]["arch_title"], describe_architecture(t))
 
 
 # --------------------------------------------------------------------------------------
@@ -933,6 +1117,9 @@ def generate(out: Path, internal: dict, glyphs: Glyphs) -> list[Path]:
             write(out / f"internal-{lang}-{theme}.svg", chart_internal(glyphs, internal, lang, theme), written)
             write(out / f"plugin-{lang}-{theme}.svg", chart_plugin(glyphs, internal, lang, theme), written)
             write(out / f"architecture-{lang}-{theme}.svg", chart_architecture(glyphs, lang, theme), written)
+            write(out / f"internal-{lang}-narrow-{theme}.svg", narrow_internal(glyphs, internal, lang, theme), written)
+            write(out / f"plugin-{lang}-narrow-{theme}.svg", narrow_plugin(glyphs, internal, lang, theme), written)
+            write(out / f"architecture-{lang}-narrow-{theme}.svg", narrow_architecture(glyphs, lang, theme), written)
     return written
 
 

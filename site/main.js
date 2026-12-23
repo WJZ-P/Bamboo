@@ -340,6 +340,7 @@ function renderPlugin() {
 }
 
 renderers.push(renderInternal, renderPlugin);
+for (const chart of [internalChart, pluginChart]) chart.classList.add("pending");
 // 这几份数据只画首屏以下的图：快滚到了就取，没滚也等首屏加载完再取。
 const chartsWanted = Promise.race([whenIdle, whenNear($("#performance"), 600)]);
 chartsWanted.then(() => loadJson("data/bamboo-internal.json")).then((data) => {
@@ -348,6 +349,8 @@ chartsWanted.then(() => loadJson("data/bamboo-internal.json")).then((data) => {
     renderInternal();
     renderPlugin();
   }
+  // 取不到数据时露出 HTML 里顶替用的 SVG。
+  for (const chart of [internalChart, pluginChart]) chart.classList.remove("pending");
 });
 
 // ------------------------------------------------------------------ 和 Paper、Folia 的同机对比
