@@ -266,6 +266,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Acti
     let mut action = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        // 官方服务端的启动命令末尾都写着 nogui；这里本来就没有窗口，照收不误。
+        // Every vanilla start command ends in `nogui`. There is no window here, so accept it.
+        if arg == "nogui" || arg == "--nogui" {
+            continue;
+        }
         if arg == "--backup"
             || arg == "--verify-backup"
             || arg == "--restore-backup"
@@ -431,6 +436,22 @@ mod tests {
         let (directory, action) = parse_args(strings(&["127.0.0.1:25566"])).unwrap();
         assert_eq!(directory, PathBuf::from("."));
         assert_eq!(action, Action::Serve(Some("127.0.0.1:25566".into())));
+    }
+
+    /// 官方的启动命令末尾都有 nogui，不能被当成监听地址。
+    ///
+    /// Vanilla start commands end in `nogui`, which must not be taken for an address.
+    #[test]
+    fn the_vanilla_nogui_argument_is_accepted() {
+        for args in [strings(&["nogui"]), strings(&["--nogui"])] {
+            assert_eq!(parse_args(args).unwrap().1, Action::Serve(None));
+        }
+        assert_eq!(
+            parse_args(strings(&["127.0.0.1:25566", "nogui"]))
+                .unwrap()
+                .1,
+            Action::Serve(Some("127.0.0.1:25566".into()))
+        );
     }
 
     #[test]
