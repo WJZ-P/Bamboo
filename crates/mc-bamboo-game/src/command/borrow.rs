@@ -18,7 +18,11 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::director::RegionId;
 
 use crate::{
-    command::{class, commands, select, source},
+    command::{
+        class, commands,
+        select::{self, picked::Picked},
+        source,
+    },
     datapack::exec::Bound,
     inbound::PlayerId,
     island::{Borrow, BorrowClass, Islands},
@@ -102,16 +106,22 @@ fn resolves(text: &Tag) -> bool {
 }
 
 /// 函数（或 `/execute` 链）排给主控的这条命令落地时不用看别的岛上的玩家：来源静默（没有
-/// 反馈要发给 OP），只写计分板的分数、命令存储或者计划事件队列，持有者和实体参数只有写出来
-/// 的名字、`*` 和 `@s`，而且 `@s` 是这个岛上的人。改分数要通知客户端，广播编好的帧就够。
-/// 名单之外的一律返回假。
+/// 反馈要发给 OP），只写计分板的分数、队伍成员、命令存储或者计划事件队列，持有者和实体参数
+/// 只有写出来的名字、`*`、岛上已经选好的实体（`picked`）和 `@s`，而且 `@s` 是这个岛上的人。
+/// 改分数和队伍要通知客户端，广播编好的帧就够。名单之外的一律返回假。
 ///
 /// Whether landing this command, queued for the master by a function (or an `/execute`
 /// chain), never looks at players of other islands: a silent source (no feedback for ops), a
-/// write to scores, command storage or the schedule only, holder and entity arguments that
-/// are typed names, `*` or `@s`, and an `@s` that is on this island. Score changes notify
-/// clients by broadcasting encoded frames. Anything not listed returns false.
-pub(crate) fn stays_on_island(region: &Region, bound: &Bound, parsed: &ParsedCommand) -> bool {
+/// write to scores, team members, command storage or the schedule only, holder and entity
+/// arguments that are typed names, `*`, entities the island has already selected (`picked`) or
+/// `@s`, and an `@s` that is on this island. Score and team changes notify clients by
+/// broadcasting encoded frames. Anything not listed returns false.
+pub(crate) fn stays_on_island(
+    region: &Region,
+    bound: &Bound,
+    parsed: &ParsedCommand,
+    picked: &Picked,
+) -> bool {
     if !parsed.chain.is_empty() || !source_stays(region, bound) {
         return false;
     }
@@ -123,6 +133,9 @@ pub(crate) fn stays_on_island(region: &Region, bound: &Bound, parsed: &ParsedCom
             Some("players"),
             Some("set" | "add" | "remove" | "reset" | "enable" | "operation" | "get"),
         ) => true,
+        // 换队的是玩家时定位栏要重连，得看得到他。
+        // A player changing teams reconnects on the locator bar and must be in sight.
+        (Some("team"), Some("join" | "leave"), _) => !picked.is_empty(),
         // `compute` 求值的数字提供器可以带任意条件。
         // The number provider of `compute` may carry any condition.
         (Some("data"), ..) => super::data::targets_storage(parsed) && words.all(|w| w != "compute"),
@@ -133,7 +146,7 @@ pub(crate) fn stays_on_island(region: &Region, bound: &Bound, parsed: &ParsedCom
         && parsed
             .arguments
             .iter()
-            .all(|(_, value)| value_stays(region, bound, value))
+            .all(|(_, value)| picked.settles(value) || value_stays(region, bound, value))
 }
 
 /// [`stays_on_island`] 的 `/execute store` 版：写回分数或者命令存储。
@@ -144,6 +157,7 @@ pub(crate) fn store_stays_on_island(
     bound: &Bound,
     parsed: &ParsedCommand,
     step: u32,
+    picked: &Picked,
 ) -> bool {
     let Some(step) = parsed.chain.get(step as usize) else {
         return false;
@@ -154,7 +168,7 @@ pub(crate) fn store_stays_on_island(
         && step
             .arguments
             .iter()
-            .all(|(_, value)| value_stays(region, bound, value))
+            .all(|(_, value)| picked.settles(value) || value_stays(region, bound, value))
 }
 
 fn source_stays(region: &Region, bound: &Bound) -> bool {

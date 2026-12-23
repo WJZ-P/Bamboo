@@ -376,6 +376,278 @@ fn global_writes_after_an_entity_fork_count_on_every_island() {
     });
 }
 
+/// 多岛时 `#tick` 里没有按实体分叉、直接选实体的写（`scoreboard players … @e[…]`、
+/// `team join … @e[…]`、`execute store … score @e[…]`）由每个岛各写自己的实体：合起来每个
+/// 实体正好一次，家岛上一个都没有也一样。写给谁按跑到那一行时选中的算，同一个函数后面的行
+/// 去掉标签不影响。没有选实体的写（`#ticks`）和只该选中一名玩家的（`@p`）仍只有一份。首领不在
+/// 家岛上时，`execute store … run data get entity @e[tag=boss,limit=1]` 存下的是它那个岛读到的。
+/// 只有主控才知道结果的（`time query`），别的岛不拿占位的 1 盖掉自己读得到的值。命令方块只在一个
+/// 岛上，它的 `@e` 里仍有全服的玩家。
+///
+/// With several islands, writes in `#tick` that select entities directly, without a fork over
+/// entities (`scoreboard players … @e[…]`, `team join … @e[…]`, `execute store … score
+/// @e[…]`), are made by each island for its own entities: together every entity gets exactly
+/// one, home having none of them or not. Who gets the write is settled when that line runs; a
+/// later line of the same function taking the tag away changes nothing. A write that selects
+/// no entity (`#ticks`) and one meant for a single player (`@p`) still happen once. With the
+/// boss away from home, `execute store … run data get entity @e[tag=boss,limit=1]` keeps what
+/// the boss's island read. Where only the master knows the result (`time query`), the other
+/// islands do not cover the value they can read with a placeholder of 1. A command block is on
+/// one island only, and its `@e` still includes every player of the server.
+#[test]
+fn entities_selected_without_a_fork_are_written_on_every_island() {
+    use super::island_split_tests::{Y, at, set_up, with_stack};
+    with_stack(|| {
+        for threads in [0, 2] {
+            let mut scene = set_up(3, Harness::new_islands(2, threads));
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            scene.server.world.settle_islands();
+            assert!(
+                scene.server.world.islands.several(),
+                "threads {threads}：场景要有好几个岛"
+            );
+            for line in [
+                "scoreboard objectives add x dummy",
+                "scoreboard objectives add once dummy",
+                "scoreboard objectives add stored dummy",
+                "scoreboard objectives add near dummy",
+                "scoreboard objectives add copied dummy",
+                "scoreboard objectives add lit dummy",
+                "scoreboard objectives add block dummy",
+                "scoreboard players set #five x 5",
+                "team add herd",
+            ] {
+                console(&mut scene.server, line);
+            }
+            // 牛只在第 1、2 组的岛上，家岛一头都没有。
+            // Cows on the islands of groups 1 and 2 only; home has none.
+            for (group, x, tag) in [(1, 3, "calf"), (2, 4, "boss"), (1, 5, "calf")] {
+                let pos = at(scene.centers[group], x, Y + 1, 3);
+                let line = format!(
+                    "summon minecraft:cow {} {} {} {{Tags:[\"herd\",\"fresh\",\"{tag}\"],NoAI:1b}}",
+                    pos.x, pos.y, pos.z
+                );
+                console(&mut scene.server, &line);
+            }
+            let pos = at(scene.centers[1], 7, Y + 1, 3);
+            console(
+                &mut scene.server,
+                &format!(
+                    "setblock {} {} {} minecraft:repeating_command_block{{auto:1b,Command:\"scoreboard players add @e block 1\"}}",
+                    pos.x, pos.y, pos.z
+                ),
+            );
+            let cows = cow_names(&scene.server);
+            assert_eq!(cows.len(), 3, "threads {threads}");
+            install(
+                &mut scene.server,
+                &[(
+                    "a:tick",
+                    "scoreboard players add #ticks x 1\n\
+                     scoreboard players add @e[type=cow,tag=herd] x 1\n\
+                     scoreboard players set @e[tag=fresh] once 7\n\
+                     team join herd @e[tag=fresh]\n\
+                     tag @e[tag=fresh] remove fresh\n\
+                     execute store result score @e[type=cow] stored run scoreboard players get #five x\n\
+                     scoreboard players set #sum x 0\n\
+                     scoreboard players operation #sum x += @e[type=cow,tag=herd] x\n\
+                     scoreboard players add @p near 1\n\
+                     scoreboard players operation @a copied = @e[type=cow,tag=herd,limit=1] x\n\
+                     execute store result score #health x run data get entity @e[tag=boss,limit=1] Health\n\
+                     execute store result score #day x run time query gametime\n\
+                     execute as @a if score #day x matches 2.. run scoreboard players add @s lit 1",
+                )],
+                &[("minecraft:tick", &["a:tick"])],
+            );
+            for _ in 0..4 {
+                scene.server.tick();
+            }
+            assert!(scene.server.world.islands.several());
+            assert_eq!(score(&scene.server, "#ticks"), Some(4), "threads {threads}");
+            let global = scene.server.global();
+            let board = global.scoreboard();
+            for cow in &cows {
+                let of = |objective: &str| board.score_value(cow, objective);
+                assert_eq!(of("x"), Some(4), "threads {threads}");
+                assert_eq!(of("once"), Some(7), "threads {threads}");
+                assert_eq!(of("stored"), Some(5), "threads {threads}");
+                assert_eq!(board.team_of(cow), Some("herd"), "threads {threads}");
+            }
+            assert_eq!(
+                board.score_value("#sum", "x"),
+                Some(12),
+                "threads {threads}"
+            );
+            assert_eq!(
+                board.score_value("#health", "x"),
+                Some(10),
+                "threads {threads}"
+            );
+            let players: Vec<String> = scene
+                .server
+                .world
+                .islands
+                .iter()
+                .flat_map(|island| island.region.players.values())
+                .map(|player| player.name.clone())
+                .collect();
+            assert_eq!(players.len(), scene.clients.len());
+            let near: i32 = players
+                .iter()
+                .filter_map(|name| board.score_value(name, "near"))
+                .sum();
+            assert_eq!(near, 4, "threads {threads}：`@p` 每刻一名");
+            for name in &players {
+                assert!(
+                    board.score_value(name, "copied").is_some(),
+                    "threads {threads}, {name}"
+                );
+                assert!(
+                    board
+                        .score_value(name, "block")
+                        .is_some_and(|times| times >= 3),
+                    "threads {threads}, {name}"
+                );
+                // 第一刻还没有人存过时间，后面三刻每刻一次。
+                // Nobody has stored the time in the first tick; once in each of the next three.
+                assert_eq!(
+                    board.score_value(name, "lit"),
+                    Some(3),
+                    "threads {threads}, {name}"
+                );
+            }
+            scene.server.shut_down();
+        }
+    });
+}
+
+/// 家岛上一名玩家都没有时，`#tick` 里的 `scoreboard players add @a`、`execute store … score @a`
+/// 和家岛的命令方块里的同一条命令照样写给别的岛上的每名玩家。
+///
+/// With no player on home, `scoreboard players add @a` and `execute store … score @a` in
+/// `#tick`, and the same line in a command block on home, still write every player of the other
+/// islands.
+#[test]
+fn players_elsewhere_are_written_when_home_has_none() {
+    use super::island_split_tests::{Y, at, set_up, with_stack};
+    use mc_bamboo_world::director::HOME_REGION;
+    with_stack(|| {
+        for threads in [0, 2] {
+            let mut scene = set_up(3, Harness::new_islands(2, threads));
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            let to = scene.centers[1];
+            for (group, client) in &scene.clients {
+                if *group == 0 {
+                    let (x, z) = (f64::from(to.x * 16), f64::from(to.z * 16));
+                    scene.server.move_to(client, x + 5.5, z + 5.5);
+                }
+            }
+            console(&mut scene.server, "forceload add 0 0");
+            console(&mut scene.server, "scoreboard objectives add x dummy");
+            console(&mut scene.server, "scoreboard objectives add block dummy");
+            console(&mut scene.server, "scoreboard objectives add stored dummy");
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            scene.server.world.settle_islands();
+            assert!(
+                scene.server.world.islands.several(),
+                "threads {threads}：场景要有好几个岛"
+            );
+            let home = scene.server.world.islands.get(HOME_REGION).expect("停放着");
+            assert!(home.region.players.is_empty(), "threads {threads}");
+            install(
+                &mut scene.server,
+                &[(
+                    "a:tick",
+                    "scoreboard players add #ticks x 1\n\
+                     scoreboard players add @a x 1\n\
+                     execute store result score @a stored run scoreboard players get #ticks x",
+                )],
+                &[("minecraft:tick", &["a:tick"])],
+            );
+            let pos = at(scene.centers[0], 3, Y + 1, 3);
+            console(
+                &mut scene.server,
+                &format!(
+                    "setblock {} {} {} minecraft:repeating_command_block{{auto:1b,Command:\"scoreboard players add @a block 1\"}}",
+                    pos.x, pos.y, pos.z
+                ),
+            );
+            for _ in 0..4 {
+                scene.server.tick();
+            }
+            assert!(scene.server.world.islands.several());
+            let ticks = score(&scene.server, "#ticks");
+            assert_eq!(ticks, Some(5), "threads {threads}");
+            // 命令方块记下的是主控的结果。 / The command block records the master's result.
+            console(
+                &mut scene.server,
+                &format!(
+                    "execute store result score #success x run data get block {} {} {} SuccessCount",
+                    pos.x, pos.y, pos.z
+                ),
+            );
+            assert_eq!(
+                score(&scene.server, "#success"),
+                Some(1),
+                "threads {threads}"
+            );
+            let ticks = ticks.map(|ticks| ticks + 1);
+            let global = scene.server.global();
+            let board = global.scoreboard();
+            let players: Vec<String> = scene
+                .server
+                .world
+                .islands
+                .iter()
+                .flat_map(|island| island.region.players.values())
+                .map(|player| player.name.clone())
+                .collect();
+            assert_eq!(players.len(), scene.clients.len());
+            for name in &players {
+                assert_eq!(
+                    board.score_value(name, "x"),
+                    ticks,
+                    "threads {threads}, {name}"
+                );
+                let stored = board.score_value(name, "stored");
+                assert_eq!(stored, ticks, "threads {threads}, {name}");
+                assert!(
+                    board
+                        .score_value(name, "block")
+                        .is_some_and(|times| times >= 3),
+                    "threads {threads}, {name}"
+                );
+            }
+            scene.server.shut_down();
+        }
+    });
+}
+
+/// 各岛上每头牛的计分板名字。 / The scoreboard name of every cow on every island.
+fn cow_names(server: &Harness) -> Vec<String> {
+    let mut out = Vec::new();
+    for island in server.world.islands.iter() {
+        let entities = &island.region.entities;
+        for public in entities.iter_public() {
+            if public.kind.entity_type() == mc_bamboo_data::registries::entity_type::COW
+                && let Some(row) = entities
+                    .row_of(public.uid)
+                    .and_then(|row| entities.row_at(row))
+            {
+                let uuid = mc_bamboo_blocks::archive::entity::entity_uuid_of(row);
+                out.push(uuid::Uuid::from_bytes(uuid).to_string());
+            }
+        }
+    }
+    out
+}
+
 /// 两个岛合并时，一边还没跑、另一边已经跑过的计划事件批次（混合驱动下落后的岛在开头落地时
 /// 才收到批次，同一刻收包阶段挂票就可能把它并进家岛）：合并以后只该补上没跑过的那一边——
 /// 它的实体各一次、上下文无关的写不再留（它不是主岛），而不是让合起来的岛整个再跑一遍。

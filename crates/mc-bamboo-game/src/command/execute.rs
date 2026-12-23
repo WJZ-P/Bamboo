@@ -19,7 +19,10 @@ use crate::{
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
         function, predicate_view,
-        select::{self, Target},
+        select::{
+            self, Target,
+            picked::{self, Picked},
+        },
         source, stopwatch,
     },
     datapack::{
@@ -175,6 +178,13 @@ pub(crate) fn record_deferred(token: u64, success: bool, result: i32) {
 }
 
 impl Outcome {
+    /// 命令由别的岛排给主控，这个岛不知道结果（[`feedback::mark_unknown`]）。
+    /// Another island queued the command and this one never learns its result
+    /// ([`feedback::mark_unknown`]).
+    fn unknown(self) -> bool {
+        self.pending.is_some_and(|pending| pending.token == 0)
+    }
+
     /// 写回要用的结果：待定的换成主控记下的真实结果；还没有（岛自己重放排着的写时）就是
     /// `None`，这一次不写。
     ///
@@ -215,6 +225,9 @@ struct StoreBinding {
     /// master resolves the target again from them.
     step: u32,
     context: Context,
+    /// 排队实现下目标选择器选中的本岛实体，主控照用。
+    /// Under the queued port, the island's entities the target selector found, for the master.
+    picked: Picked,
 }
 
 #[derive(Debug, Clone)]
@@ -332,6 +345,7 @@ pub(crate) fn apply_queued_store(
     parsed: &ParsedCommand,
     step: u32,
     outcome: Outcome,
+    picked: &Picked,
 ) {
     let Some(store) = parsed.chain.get(step as usize) else {
         return;
@@ -360,7 +374,7 @@ pub(crate) fn apply_queued_store(
     };
     let port = GlobalPort::Direct(global);
     let binding = match region.with_dim(context.dim, |region| {
-        bind_store(&port, region, parsed, store, context)
+        picked::recall(picked, || bind_store(&port, region, parsed, store, context))
     }) {
         Ok(binding) => binding,
         Err(failure) => {
@@ -640,6 +654,10 @@ fn run_chain(
         },
     };
     let custom = library::kind_of(tail) == EntryKind::Custom;
+    // 链尾自己选到了实体（`data get entity @e[tag=boss,limit=1]`）：结果只有这个岛知道，由它写回。
+    // The tail itself selected entities (`data get entity @e[tag=boss,limit=1]`): only this
+    // island knows the result, so it writes it back.
+    let own_tail = matches!(port, GlobalPort::Queued(_)) && picked::picks_entities(tail);
     let mode = TailMode {
         forked,
         returning,
@@ -725,7 +743,7 @@ fn run_chain(
         let outcome = Outcome {
             success,
             result,
-            bound: context.bound,
+            bound: context.bound || success && own_tail,
             pending: feedback::take_pending(),
         };
         for store in &branch.stores {
@@ -748,7 +766,7 @@ fn run_chain(
         let outcome = Outcome {
             success,
             result,
-            bound: branch.context.bound,
+            bound: branch.context.bound || success && own_tail,
             pending: feedback::take_pending(),
         };
         for store in &branch.stores {
@@ -785,8 +803,11 @@ fn defer_across(
             command: exec::share(parsed),
             action: crate::command::run_resolved,
             receiver: crate::command_block::QueuedOutput::bind(region, source_id, false),
+            picked: Picked::default(),
             token,
         });
+    } else if exec::tail_mode().wants_result {
+        feedback::mark_unknown();
     }
     true
 }
@@ -1769,26 +1790,41 @@ fn bind_store(
             .and_then(Value::as_str)
             .ok_or_else(|| fail("command.failed"))
     };
+    let mut picked = Picked::default();
     let target = if layer("score") {
         let spec = value("targets")
             .and_then(Value::as_score_holder)
             .ok_or_else(|| fail("command.failed"))?;
         let board = &region.here().global.scoreboard;
+        // 只选玩家的选择器在这个岛上选不到人：别的岛上可能有，先挂上，主控重选。
+        // A players-only selector found nobody on this island; other islands may have some, so
+        // attach it and let the master select again.
+        let mut elsewhere = false;
         let (names, selected) = match spec {
             mc_bamboo_command::ScoreHolderSpec::Wildcard => (board.tracked_players(), false),
             mc_bamboo_command::ScoreHolderSpec::Text(name) => (vec![name.clone()], false),
             mc_bamboo_command::ScoreHolderSpec::Selector(selector) => {
-                let found = select::score_holders_with(
-                    region,
-                    board,
-                    base_source(region, context),
-                    context.permission,
-                    selector,
-                )?;
+                let find = || {
+                    select::score_holders_with(
+                        region,
+                        board,
+                        base_source(region, context),
+                        context.permission,
+                        selector,
+                    )
+                };
+                let found = if matches!(port, GlobalPort::Queued(_)) {
+                    let (found, remembered, missing) = picked::remember(find);
+                    picked = remembered;
+                    elsewhere = missing && (context.bound || exec::is_primary());
+                    if elsewhere { Vec::new() } else { found? }
+                } else {
+                    find()?
+                };
                 (super::command_world::holder_names(region, &found), true)
             }
         };
-        if names.is_empty() {
+        if names.is_empty() && !elsewhere {
             return Err(fail("argument.entity.notfound.entity"));
         }
         let objective = text("objective")?;
@@ -1842,20 +1878,26 @@ fn bind_store(
         target,
         step: u32::try_from(index).unwrap_or(u32::MAX),
         context,
+        picked: if context.bound {
+            picked.unless_players()
+        } else {
+            picked
+        },
     })
 }
 
 /// 一个分支跑完链尾，把结果交给它挂着的一条 `store`。直接实现当场写。排队实现照数据包
 /// 的规矩：写到本岛方块 / 实体上的当场真写；写到全局状态（计分板、Boss 栏、命令存储）的
 /// 先写进岛自己的快照（同一刻后面的命令读得到），再把「链、`store` 那一步、这个结果」
-/// 交给主控在权威副本上重做，按 `keeps_global` 只留一份。
+/// 交给主控在权威副本上重做，按 `keeps_global` 只留一份；写给自己选中的实体的，每个岛各留一份。
 ///
 /// One branch hands its outcome to one attached `store`. The direct port writes at
 /// once. The queued port follows the data pack rules: a write to this island's block or
 /// entity really happens here; a write to global state (scoreboard, boss bar, command
 /// storage) goes into the island's own snapshot (later commands of the tick read it) and
 /// "the chain, the `store` step, this outcome" is handed to the master to replay on the
-/// authoritative copy, kept once per `keeps_global`.
+/// authoritative copy, kept once per `keeps_global`, or by every island for the entities it
+/// selected itself.
 fn deliver_store(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
@@ -1896,8 +1938,9 @@ fn deliver_store(
     }
     // 主控重新解目标时要的是 `store` 那一层的来源。
     // The master resolves the target again from the source of the `store` layer.
+    let own = !store.picked.is_empty() && !outcome.unknown();
     let bound = source::with_override(source_id, base_source(region, store.context), || {
-        (outcome.bound || exec::keeps_global(region, source_id))
+        (outcome.bound || own || exec::keeps_global(region, source_id))
             .then(|| Bound::current(region, source_id))
     });
     if let Some(bound) = bound {
@@ -1906,6 +1949,7 @@ fn deliver_store(
             command: exec::share(parsed),
             step: store.step,
             outcome,
+            picked: store.picked.clone(),
         });
     }
 }

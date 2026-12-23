@@ -23,6 +23,7 @@ use crate::{
         CommandFn, CommandWorld, apply_global_action,
         borrow::{stays_on_island, store_stays_on_island},
         feedback,
+        select::picked::{Picked, recall},
     },
     global::Global,
     inbound::PlayerId,
@@ -95,16 +96,19 @@ pub(crate) enum GlobalEffect {
         /// following [`GlobalEffect::Store`] with the same `pending`.
         token: Option<u64>,
         receiver: Option<crate::command_block::QueuedOutput>,
+        /// 岛上试做时选中了谁，重做时照用。 / Whom the trial on the island selected.
+        picked: Picked,
     },
-    /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
+    /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果、写给谁。
     ///
     /// The write-back of an `/execute store` run on an island: the command, which step
-    /// of its chain, and the tail's outcome.
+    /// of its chain, the tail's outcome, and whom it goes to.
     Store {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         step: u32,
         outcome: crate::command::execute::Outcome,
+        picked: Picked,
     },
     /// 客户端的 `set_game_rule` 包。权限已经在岛上查过。
     ///
@@ -265,14 +269,18 @@ impl GlobalEffect {
                 bound,
                 command,
                 receiver: None,
+                picked,
                 ..
-            } if stays_on_island(region, bound, command.parsed()) => Reach::Links,
+            } if stays_on_island(region, bound, command.parsed(), picked) => Reach::Links,
             Self::Store {
                 bound,
                 command,
                 step,
+                picked,
                 ..
-            } if store_stays_on_island(region, bound, command.parsed(), *step) => Reach::Links,
+            } if store_stays_on_island(region, bound, command.parsed(), *step, picked) => {
+                Reach::Links
+            }
             _ => Reach::Players,
         }
     }
@@ -364,12 +372,14 @@ pub(crate) enum FunctionWrite {
         action: CommandFn,
         token: Option<u64>,
         receiver: Option<crate::command_block::QueuedOutput>,
+        picked: Picked,
     },
     Store {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         step: u32,
         outcome: crate::command::execute::Outcome,
+        picked: Picked,
     },
 }
 
@@ -393,12 +403,14 @@ impl FunctionWrite {
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             }),
             GlobalEffect::Store {
@@ -406,11 +418,13 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => Some(Self::Store {
                 bound,
                 command,
                 step,
                 outcome,
+                picked,
             }),
             other => {
                 rest.push(other);
@@ -426,12 +440,14 @@ impl FunctionWrite {
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             } => GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             },
             Self::Store {
@@ -439,11 +455,13 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => GlobalEffect::Store {
                 bound,
                 command,
                 step,
                 outcome,
+                picked,
             },
         }
     }
@@ -463,6 +481,7 @@ impl FunctionWrite {
                 command,
                 action,
                 receiver,
+                picked,
                 ..
             } => {
                 let parsed = command.parsed();
@@ -481,7 +500,9 @@ impl FunctionWrite {
                 } else if crate::command::replays_on_snapshot(parsed) {
                     crate::global::with_shadow(region, true, |global, region| {
                         let world = &mut CommandWorld::single(region);
-                        let _ = bound.enter(|| action(global, world, bound.id, parsed));
+                        let _ = recall(picked, || {
+                            bound.enter(|| action(global, world, bound.id, parsed))
+                        });
                     });
                 }
             }
@@ -490,13 +511,14 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => {
                 let parsed = command.parsed();
                 crate::global::with_shadow(region, true, |global, region| {
                     let world = &mut CommandWorld::single(region);
                     bound.enter(|| {
                         crate::command::execute::apply_queued_store(
-                            global, world, bound.id, parsed, *step, *outcome,
+                            global, world, bound.id, parsed, *step, *outcome, picked,
                         );
                     });
                 });
@@ -682,6 +704,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             command,
             action,
             receiver,
+            picked,
             token,
         } => {
             let parsed = command.parsed();
@@ -699,7 +722,9 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
                         if receiver.is_some() {
                             global.refresh_settings(region);
                         }
-                        apply_global_action(action, global, region, bound.id, parsed)
+                        recall(&picked, || {
+                            apply_global_action(action, global, region, bound.id, parsed)
+                        })
                     });
                     if let Err(failure) = result {
                         if !receiver.is_some_and(|r| r.forked) {
@@ -740,11 +765,12 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             command,
             step,
             outcome,
+            picked,
         } => {
             let parsed = command.parsed();
             bound.enter(|| {
                 crate::command::execute::apply_queued_store(
-                    global, region, bound.id, parsed, step, outcome,
+                    global, region, bound.id, parsed, step, outcome, &picked,
                 );
             });
             global.refresh_shared(region);

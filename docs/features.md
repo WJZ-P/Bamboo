@@ -1707,6 +1707,7 @@
   - `/clone … move` 清空源区（先屏障、再空气带邻居更新）时方块实体表留在世界里，旁边的命令方块断电、比较器重读身后的容器都和官方一样。
   - 对拍：`execute-oracle` 里 24 道命令方块题逐刻比方块、`#total` 分数、每个命令方块的 `SuccessCount` / `LastOutput`（时间戳抹掉）/ `powered` / `conditionMet` / `auto` / `LastExecution` 和比较器读数（脉冲、条件连锁成功和失败、循环、自动、条件型循环、超长连锁、连锁绕回、不记 `LastExecution` 的绕回、`/setblock` 的连锁型自带自动、连锁要通电、失败命令和比较器、分叉命令读自己的成功次数和输出、同一刻拆掉后一个、同一刻排在后面的仙人掌计划刻看得到命令拆掉的石头、`Searge`、不跟踪输出、规则关掉、`/say`），`--command-blocks-only` 只跑这一段。改坏确认：条件型不看身后的 `SuccessCount`、去掉「同一刻只跑一次」、命令方块改成等这一刻的计划刻跑完再执行、`tick` 末尾不更新比较器、连锁多跑一格，五处都在对拍里报出差异。探针缺省配置里有一项：`/setblock` 放脉冲命令方块、`/data merge` 写 `say`、放红石块通电，两名玩家都收到 `[@]` 署名的聊天。
   - **已知差异**：
+    - 命令方块和命令矿车在自己的岛上跑：`@a`、`@e`、`if entity` 和方块条件只看得见这个岛，要动远处另一片玩家那里的东西，用玩家、控制台或 RCON 发命令（函数也行，`/function` 由他们发时看得见全部岛）。
     - 多岛排队时，命令方块和命令矿车用本岛快照计算计分板、命令存储、难度、时钟、游戏规则、种子和天气命令的同刻反馈。其他全局命令可能暂计成功。例如 `bossbar remove missing` 在官方会失败，在岛上却可能让后一格条件命令方块执行。两个岛同刻改同一项设置也可能使本岛判断失效。主控按实际执行结果修正成功次数、比较器和最后输出，按规则通知管理员。已经执行的连锁不会回滚，编辑、更换或再次执行后也不接收旧结果。见 `docs/world-model-design.md` 8.8.1。
     - `LastExecution` 用岛的时钟，精确模式下等于世界的 `GameTime`；多岛合并后可能差一个平移。
 - 书与笔可以写字和署名，成书写回物品栏，并经当前打开的菜单同步。右键成书会发 `open_book`。
@@ -2343,10 +2344,17 @@
   2. 来源是从本岛选出的实体来的——它自己是实体，或者链按本岛选出的实体分过叉（`as`、`at`、`positioned as`、
      `rotated as`、`facing entity`、`on`、`summon`，也包括经函数调用传下去的这种来源）——时，它的全局类命令由这个
      岛留下，各岛合起来和只有一个岛时一样（`execute at @a run scoreboard players add #near x 1` 每刻加玩家数）。
-     链上没有按实体分叉的来源（`#tick` 本身、`execute if entity …` 这种只是条件的）在每个岛上都一样，它的全局类
-     命令**只留主岛（家岛）那一份**，别的岛只在自己的快照上做、不落到权威副本：`scoreboard players add #timer x 1`
+     命令自己直接选了实体的也一样，每个岛各留自己选中的那一份：`scoreboard players set @e[type=cow] x 1`、
+     `team join red @e[tag=red]`、`execute store result score @e[tag=boss] hp run …`、
+     `execute store … run data get entity @e[tag=boss,limit=1] Health`；选中了谁在岛上就定了，主控落地时照用，不重选。
+     其中 `limit`、`sort` 是每个岛各取各的（`limit=1` 时每个岛各一个）。只选玩家的（`scoreboard players set @a x 1`）仍由
+     主岛留一份，主控落地时对全服玩家重选，主岛上没有人也照样写到别的岛的人身上。
+     除此以外，链上没有按实体分叉的来源（`#tick` 本身、`execute if entity …` 这种只是条件的）在每个岛上都一样，它的
+     全局类命令**只留主岛（家岛）那一份**，别的岛只在自己的快照上做、不落到权威副本：`scoreboard players add #timer x 1`
      每刻加一，不是加「岛的个数」；但 `execute if entity @e[type=cow] run scoreboard players add #cows x 1`、
-     `execute store result score #n x if entity @a` 只按主岛上的实体算。`say` 这类广播由每个岛发给自己的玩家。
+     `execute store result score #n x if entity @a` 只按主岛上的实体算，`execute store result score #n x run kill @e[…]`
+     存下的是最后落地的、选到了东西的那个岛的个数，不是合计。要合计就按实体分叉：`execute as @e[type=cow] run scoreboard players add #cows x 1`。
+     `say` 这类广播由每个岛发给自己的玩家。
      混合驱动下家岛这一刻没回来时，它回来追赶欠下的刻时每一刻照样是主岛、在自己的世界上跑 `#tick`，所以上面这种
      条件的结果和家岛准时时一样，只是这一份写晚到（落在家岛追上的那一刻）。家岛欠得超过 `MAX_DEBT`（40 刻）、
      整段丢掉的刻，它自己不再跑：主控在下一个函数阶段替它在一个空的 `Region` 上补上这几刻的上下文无关的一份

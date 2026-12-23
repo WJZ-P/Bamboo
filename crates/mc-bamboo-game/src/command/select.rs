@@ -29,6 +29,7 @@ use crate::{
 pub(crate) use source::Entity as Target;
 
 pub(crate) mod loot;
+pub(crate) mod picked;
 
 /// 官方 `EntityArgument.getPlayers`：空结果是 `argument.entity.notfound.player`。
 ///
@@ -221,6 +222,18 @@ pub(crate) fn targets_with(
 }
 
 fn find_with_source(
+    world: &impl Dims,
+    board: Option<&crate::scoreboard::Scoreboard>,
+    source: source::Source,
+    level: u8,
+    selector: &EntitySelector,
+) -> Result<Vec<Target>, CommandFail> {
+    picked::resolve(world, selector, || {
+        look_up(world, board, source, level, selector)
+    })
+}
+
+fn look_up(
     world: &impl Dims,
     board: Option<&crate::scoreboard::Scoreboard>,
     source: source::Source,

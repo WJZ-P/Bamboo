@@ -784,7 +784,9 @@ pub(crate) fn run_resolved(
 /// - 其余的（`bossbar`、`schedule`……）只进队列，刻末落地。
 ///
 /// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
-/// 执行实体的来源只留主岛那一份。
+/// 执行实体的来源只留主岛那一份。命令自己选了实体（`scoreboard players set @e[…]`）时每个岛各留
+/// 自己选中的那一份（[`select::picked`]）；只选玩家的选择器在这个岛上选不到人时照样排队，主控
+/// 重选才看得到别的岛上的人。
 ///
 /// One global command under the queued port (islands running functions on their own
 /// threads, or the queued port in tests):
@@ -801,7 +803,10 @@ pub(crate) fn run_resolved(
 ///   queued and lands at the end of the tick.
 ///
 /// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
-/// islands a source without an executing entity is kept by the primary island only.
+/// islands a source without an executing entity is kept by the primary island only. When the
+/// command itself selects entities (`scoreboard players set @e[…]`) every island keeps its own
+/// share ([`select::picked`]); a players-only selector that finds nobody on this island is still
+/// queued, since only the master selecting again sees players of other islands.
 fn run_queued(
     queue: &mut Vec<GlobalEffect>,
     region: &mut CommandWorld<'_>,
@@ -809,15 +814,29 @@ fn run_queued(
     parsed: &ParsedCommand,
     action: CommandFn,
 ) -> Result<(), CommandFail> {
+    use crate::datapack::exec;
+
     let local = shared_root(parsed);
     let island_only = local == Some("data") && !data::targets_storage(parsed);
-    if local.is_some() {
-        crate::global::with_shadow(region, !island_only, |global, region| {
-            action(global, region, source, parsed)
-        })?;
-    }
     let mut result = Ok(());
-    if !island_only && crate::datapack::exec::keeps_global(region, source) {
+    let mut picked = select::picked::Picked::default();
+    let mut own = false;
+    if local.is_some() {
+        let missing;
+        (result, picked, missing) = select::picked::remember(|| {
+            crate::global::with_shadow(region, !island_only, |global, region| {
+                action(global, region, source, parsed)
+            })
+        });
+        if island_only || result.is_err() && !missing {
+            return result;
+        }
+        own = result.is_ok() && select::picked::picks_entities(parsed);
+    }
+    if exec::keeps_global(region, source) || own {
+        if exec::bound_here(region, source) {
+            picked = picked.unless_players();
+        }
         let preview = previews_settings(parsed)
             && !feedback::is_silent()
             && crate::base_command_block::tracks_output(source).is_some();
@@ -828,15 +847,18 @@ fn run_queued(
         }
         // 另一岛可能先交回，`store` 仍需跟随主控的最终结果。
         // Another island can land first. A `store` must follow the master's final result.
-        let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
+        let token = ((local.is_none() || result.is_err()) && exec::tail_mode().wants_result)
             .then(|| feedback::mark_pending(preview));
         queue.push(GlobalEffect::Deferred {
-            bound: crate::datapack::exec::Bound::current(region, source),
-            command: crate::datapack::exec::share(parsed),
+            bound: exec::Bound::current(region, source),
+            command: exec::share(parsed),
             receiver: crate::command_block::QueuedOutput::bind(region, source, result.is_ok()),
             action,
+            picked,
             token,
         });
+    } else if local.is_none() && exec::tail_mode().wants_result {
+        feedback::mark_unknown();
     }
     result
 }
