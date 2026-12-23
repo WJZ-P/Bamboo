@@ -200,11 +200,12 @@ enum Request {
         text: FileBytes,
     },
     CheckDiskSpace,
-    /// 这个区块解压得开、内容读不懂，马上要重新生成：先把它所在的区域文件留一份副本。
-    /// This chunk inflates but its contents make no sense and it is about to be generated anew:
-    /// keep a copy of its region file first.
+    /// 这个区块的一份数据解压得开、内容读不懂，马上要被盖掉：先把它所在的区域文件留一份副本。
+    /// One part of this chunk inflates but its contents make no sense, and it is about to be
+    /// replaced: keep a copy of its region file first.
     KeepAside {
         pos: ChunkPos,
+        part: ChunkPart,
     },
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
     /// 回执带上刷盘结果，写失败不当成功。
@@ -576,7 +577,6 @@ impl ChunkIo {
             unencoded: VecDeque::new(),
             encoding: 0,
             zip_threads: ZIP_THREADS,
-            kept_aside: HashSet::new(),
         };
         // IO 线程只读写已经编好的字节（区域文件、压缩），不解区块内容，不读标签也不读
         // 启动表，所以不绑定。玩家文件编码时自己绑定（[`FileBytes`]）。
@@ -1037,14 +1037,14 @@ impl ChunkIo {
         self.send_request(Request::CheckDiskSpace);
     }
 
-    /// 区块 `pos` 的内容读不懂、要重新生成时，在它以后的写入之前把区域文件留一份副本。解压就失败的
-    /// 不用叫，IO 线程自己会留。
+    /// 区块 `pos` 的 `part` 那一份内容读不懂、会被盖掉时，在它以后的写入之前把那个区域文件留一份副本。
+    /// 解压就失败的不用叫，IO 线程自己会留。
     ///
-    /// Keep a copy of the region file before any later write to `pos`, whose contents make no
-    /// sense and which is generated anew. Chunks that fail to inflate need no call: the IO thread
-    /// keeps those itself.
-    pub fn keep_aside(&self, pos: ChunkPos) {
-        self.send_request(Request::KeepAside { pos });
+    /// Keep a copy of the region file before any later write to `pos`, whose `part` makes no
+    /// sense and will be replaced. Parts that fail to inflate need no call: the IO thread keeps
+    /// those itself.
+    pub fn keep_aside(&self, pos: ChunkPos, part: ChunkPart) {
+        self.send_request(Request::KeepAside { pos, part });
     }
 
     /// 排一道不阻塞的栅栏并返回它的序号。IO 线程按 FIFO 处理到它时，此前提交的所有
@@ -1155,6 +1155,9 @@ struct Cache {
     evict_failures: Vec<(String, String)>,
     /// 这条 IO 线程管的维度。
     dim: DimId,
+    /// 已经留过副本的区域文件和外置区块文件，每个一次运行只留一份。
+    /// Region files and external chunk files a copy was kept of, once each per run.
+    kept_aside: HashSet<PathBuf>,
 }
 
 struct CachedRegion {
@@ -1206,11 +1209,51 @@ impl Cache {
                     .map_err(|e| e.to_string());
             }
             let region = opened.map_err(io::Error::other)?;
+            if region.damaged() {
+                // 坏表项在内存里已经清掉，下一次写就盖掉盘上的头，趁现在留一份。
+                // The bad entries are gone in memory and the next write replaces the header on
+                // disk, so keep a copy now.
+                let path = region.path().to_owned();
+                if !self.kept_aside.contains(&path) {
+                    tracing::error!(region = %path.display(), lost = region.repaired, short_header = region.short_header, "the region file is damaged: these chunks lie outside it and count as missing");
+                    self.keep_file(path);
+                }
+            }
             self.files.insert(key, CachedRegion { region, used: 0 });
         }
         let cached = self.files.get_mut(&key).expect("刚插入");
         cached.used = self.clock;
         Ok(&mut cached.region)
+    }
+
+    /// 读不出来的数据会当成没有，下次存盘就盖掉原来的字节。趁还没盖，把整个区域文件原样抄一份在
+    /// 旁边（`r.0.0_corrupted_<日期>.mca`，和坏掉的玩家档一个命名），服主还能拿工具抢救。
+    ///
+    /// Data that cannot be read counts as missing, and the next save replaces the original bytes.
+    /// Before that, copy the whole region file next to it (`r.0.0_corrupted_<date>.mca`, named
+    /// like a damaged player save), so an owner can still try to recover it.
+    #[cold]
+    fn keep_aside(&mut self, dir: &WorldDir, kind: u8, pos: ChunkPos) {
+        let folder = kind_dir(dir, self.dim, kind);
+        self.keep_file(folder.join(RegionPos::of(pos).file_name()));
+        self.keep_file(folder.join(format!("c.{}.{}.mcc", pos.x, pos.z)));
+    }
+
+    /// 抄成功了才记下，失败的下次碰到再试。 / Only a finished copy is remembered; a failed one is tried again.
+    fn keep_file(&mut self, file: PathBuf) {
+        if self.kept_aside.contains(&file) {
+            return;
+        }
+        match copy_aside(&file) {
+            Ok(Some(copy)) => {
+                tracing::error!(file = %file.display(), copy = %copy.display(), "kept a copy of the damaged region data before it is replaced");
+                self.kept_aside.insert(file);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(file = %file.display(), %error, "could not keep a copy of the damaged region data");
+            }
+        }
     }
 
     /// 关掉最久没用的 `count` 个文件，改过的先一起落盘；落盘失败的留给下一道栅栏报。
@@ -1382,6 +1425,15 @@ const ZIP_THREADS: usize = 4;
 /// and neither side waits idle.
 const WRITES_PER_THREAD: usize = 4;
 
+/// 区块在盘上的一份数据。 / One of a chunk's parts on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkPart {
+    /// `region/`：方块、方块实体、计划刻。 / Blocks, block entities and scheduled ticks.
+    Region = 0,
+    /// `entities/`。
+    Entities = 1,
+}
+
 /// 一份文件压好之后要做的事。
 /// What to do with one file once compressed.
 enum Prepared {
@@ -1390,6 +1442,46 @@ enum Prepared {
     Delete,
     Data(Vec<u8>),
     Failed(String),
+}
+
+/// 抄一份 `file` 在旁边，名字和坏掉的玩家档一个样式。文件不在时是 `None`。旁边已经有大小和修改
+/// 时间都相同的副本（上次运行留的）就不再抄。抄到一半失败时删掉半截的，免得看着像完整的副本。
+///
+/// Copy `file` next to itself, named like a damaged player save; `None` when there is no such
+/// file. A copy with the same size and modification time, kept by an earlier run, is enough. A
+/// copy that fails half way is removed, so it cannot pass for a whole one.
+fn copy_aside(file: &Path) -> io::Result<Option<PathBuf>> {
+    let metadata = match fs::metadata(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        metadata => metadata?,
+    };
+    let modified = metadata.modified()?;
+    let copy = corrupted_copy_path(file);
+    let start = format!(
+        "{}_corrupted_",
+        file.file_stem().unwrap_or_default().to_string_lossy()
+    );
+    for entry in fs::read_dir(file.parent().unwrap_or(Path::new(".")))?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&start)
+            && entry.path().extension() == file.extension()
+            && let Ok(old) = entry.metadata()
+            && old.len() == metadata.len()
+            && old.modified().is_ok_and(|at| at == modified)
+        {
+            return Ok(Some(entry.path()));
+        }
+    }
+    fs::copy(file, &copy)
+        .and_then(|_| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&copy)?
+                .set_modified(modified)
+        })
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&copy);
+        })?;
+    Ok(Some(copy))
 }
 
 /// 正在压缩、还没落盘的一条写。
@@ -1453,9 +1545,6 @@ struct Worker {
     /// Compression threads allowed: [`ZIP_THREADS`] normally, every core once
     /// the shutdown barrier arrived and the game has stopped.
     zip_threads: usize,
-    /// 已经留过副本的区域文件，每个一次运行只留一份。
-    /// Region files a copy was kept of, once each per run.
-    kept_aside: HashSet<(u8, RegionPos)>,
 }
 
 /// 处理完一条请求之后要不要退出线程。
@@ -1580,8 +1669,15 @@ impl Worker {
         let mut earlier = Vec::new();
         let mut index = 0;
         while index < self.ops.len() {
-            if matches!(&self.ops[index], Request::Write { pos: at, .. } | Request::ClaimStructure { pos: at, .. } if *at == pos)
-            {
+            // 留副本排在写之前，跟着一起提前，不然抄到的是写过的文件。
+            // A copy queued before a write moves along, or it would hold what the write left.
+            let same_chunk = match &self.ops[index] {
+                Request::Write { pos: at, .. }
+                | Request::ClaimStructure { pos: at, .. }
+                | Request::KeepAside { pos: at, .. } => *at == pos,
+                _ => false,
+            };
+            if same_chunk {
                 earlier.push(self.ops.remove(index).expect("刚看过"));
             } else {
                 index += 1;
@@ -1645,40 +1741,9 @@ impl Worker {
             let pos = read.pos;
             let (reply, unreadable) = read.finish();
             for kind in unreadable {
-                self.keep_aside(kind, pos);
+                self.cache.keep_aside(&self.dir, kind, pos);
             }
             self.finish(vec![reply]);
-        }
-    }
-
-    /// 读不出来的数据会当成没有，下次存盘就盖掉原来的字节。趁还没盖，把整个区域文件原样抄一份在
-    /// 旁边（`r.0.0_corrupted_<日期>.mca`，和坏掉的玩家档一个命名），服主还能拿工具抢救。
-    ///
-    /// Data that cannot be read counts as missing, and the next save replaces the original bytes.
-    /// Before that, copy the whole region file next to it (`r.0.0_corrupted_<date>.mca`, named
-    /// like a damaged player save), so an owner can still try to recover it.
-    #[cold]
-    fn keep_aside(&mut self, kind: u8, pos: ChunkPos) {
-        let region = RegionPos::of(pos);
-        let folder = kind_dir(&self.dir, self.cache.dim, kind);
-        let whole = self.kept_aside.insert((kind, region));
-        let external = format!("c.{}.{}.mcc", pos.x, pos.z);
-        for name in whole
-            .then(|| region.file_name())
-            .into_iter()
-            .chain([external])
-        {
-            let file = folder.join(name);
-            let copy = corrupted_copy_path(&file);
-            match fs::copy(&file, &copy) {
-                Ok(_) => {
-                    tracing::error!(x = pos.x, z = pos.z, copy = %copy.display(), "kept a copy of the damaged region data before it is replaced");
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    tracing::error!(x = pos.x, z = pos.z, copy = %copy.display(), %error, "could not keep a copy of the damaged region data");
-                }
-            }
         }
     }
 
@@ -1950,7 +2015,9 @@ impl Worker {
                     failure,
                 });
             }
-            Request::KeepAside { pos } => self.keep_aside(0, pos),
+            Request::KeepAside { pos, part } => {
+                self.cache.keep_aside(&self.dir, part as u8, pos);
+            }
             Request::CheckDiskSpace => {
                 if let Some(available) = available_space(self.dir.root()) {
                     outbox.push(Reply::DiskSpace { available });
@@ -2757,7 +2824,7 @@ mod tests {
         }
         // 世界要等读完才会写同一个区块。 / The world only writes a chunk once its read is back.
         io.flush().unwrap();
-        io.keep_aside(nonsense);
+        io.keep_aside(nonsense, ChunkPart::Region);
         for pos in [broken, also_broken, nonsense] {
             io.submit_write(pos, 2, Some(b"anew".to_vec()), None);
         }
@@ -2769,6 +2836,128 @@ mod tests {
         );
         same(kept(dir.entities_dir(home)), &[("r.0.0", &mobs)]);
         same(kept(dir.poi_dir(home)), &[]);
+    }
+
+    fn copies(folder: PathBuf) -> Vec<PathBuf> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("_corrupted_"))
+            .collect()
+    }
+
+    /// 留副本排在写之前；后面来的读把同一区块的写提前时，留副本要跟着提前，不然抄到的是新内容。
+    ///
+    /// The copy is queued ahead of a write. When a later read pulls that chunk's write forward the
+    /// copy must come along, or it would hold the new contents.
+    #[test]
+    fn a_read_does_not_carry_the_write_past_the_copy() {
+        let tmp = TempDir::new("kept-order");
+        let dir = WorldDir::new(&tmp.0);
+        let pos = ChunkPos::new(1, 2);
+        let folder = dir.entities_dir(DimId::Overworld);
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.submit_write(pos, 1, None, Some(b"the old mobs".to_vec()));
+        io.flush().unwrap();
+        let before = fs::read(folder.join("r.0.0.mca")).unwrap();
+        let (ready, resume) = io.pause_for_test();
+        ready.recv().unwrap();
+        io.keep_aside(pos, ChunkPart::Entities);
+        io.submit_write(pos, 2, None, Some(b"none left".to_vec()));
+        io.submit_read(pos, 1, 0);
+        resume.send(()).unwrap();
+        io.close();
+        let kept = copies(folder);
+        assert_eq!(kept.len(), 1);
+        assert!(fs::read(&kept[0]).unwrap() == before);
+        assert!(copies(dir.region_dir(DimId::Overworld)).is_empty());
+    }
+
+    /// 断电后变短的文件：指到外面的表项和只剩 0 的扇区都要留副本，抄下来的还是原来的头。
+    ///
+    /// A file cut short by a power failure: both entries outside it and sectors left blank are
+    /// kept, with the original header in the copy.
+    #[test]
+    fn a_region_file_cut_short_is_kept_with_its_header() {
+        let tmp = TempDir::new("cut-short");
+        let dir = WorldDir::new(&tmp.0);
+        let folder = dir.region_dir(DimId::Overworld);
+        let path = folder.join("r.0.0.mca");
+        let [blank, outside] = [ChunkPos::new(0, 0), ChunkPos::new(1, 0)];
+        for lost in [outside, blank] {
+            let _ = fs::remove_dir_all(&tmp.0);
+            let mut io = ChunkIo::open(&dir).unwrap();
+            for pos in [blank, outside] {
+                io.submit_write(pos, 1, Some(vec![7; 64]), None);
+                io.flush().unwrap();
+            }
+            io.close();
+            let mut bytes = fs::read(&path).unwrap();
+            if lost == outside {
+                bytes.truncate(8192 + 4096 - 100);
+            } else {
+                bytes[8192..8192 + 4096].fill(0);
+            }
+            fs::write(&path, &bytes).unwrap();
+            let mut io = ChunkIo::open(&dir).unwrap();
+            io.submit_read(lost, 1, 0);
+            io.flush().unwrap();
+            let replies = collect(&io);
+            assert!(
+                matches!(&replies[..], [Reply::Read { chunk: None, error, .. }] if error.is_some() == (lost == blank)),
+                "{replies:?}"
+            );
+            io.submit_write(lost, 2, Some(b"anew".to_vec()), None);
+            io.close();
+            let kept = copies(folder.clone());
+            assert_eq!(kept.len(), 1, "{lost:?}");
+            assert!(fs::read(&kept[0]).unwrap() == bytes, "{lost:?}");
+        }
+    }
+
+    /// 坏格子没人重写时，每次开服不再抄一遍；抄失败的（目录写不了）恢复以后还会再试。
+    ///
+    /// A bad cell nobody rewrites is not copied again on every start, and a copy that failed
+    /// (the folder was not writable) is tried again once possible.
+    #[test]
+    fn a_copy_is_kept_once_and_a_failed_one_is_tried_again() {
+        let tmp = TempDir::new("kept-once");
+        let dir = WorldDir::new(&tmp.0);
+        let folder = dir.entities_dir(DimId::Overworld);
+        let all = [ChunkPos::new(1, 2), ChunkPos::new(5, 6)];
+        let mut io = ChunkIo::open(&dir).unwrap();
+        for pos in all {
+            io.submit_write(pos, 1, Some(b"chunk".to_vec()), Some(b"mobs".to_vec()));
+        }
+        io.close();
+        for pos in all {
+            break_cell(&folder.join("r.0.0.mca"), pos);
+        }
+        let read = |io: &ChunkIo, pos| {
+            io.submit_read(pos, 1, 0);
+            io.flush().unwrap();
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let allow = |mode| {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let mut io = ChunkIo::open(&dir).unwrap();
+            allow(0o555);
+            read(&io, all[0]);
+            allow(0o755);
+            assert!(copies(folder.clone()).is_empty());
+            read(&io, all[1]);
+            assert_eq!(copies(folder.clone()).len(), 1);
+            io.close();
+        }
+        for _ in 0..2 {
+            let mut io = ChunkIo::open(&dir).unwrap();
+            read(&io, all[0]);
+            io.close();
+        }
+        assert_eq!(copies(folder).len(), 1);
     }
 
     /// 官方读区块不设大小上限。塞满成书的仓库区块超过 16 MiB 也要读得回来，不能当成没有。

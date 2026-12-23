@@ -159,6 +159,9 @@ fn take_blob<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>, String> {
 pub struct DecodedColumn {
     pub column: Box<RegionColumn>,
     pub persisted_status: ChunkStatus,
+    /// `entities/` 里那一份读不懂，当成了空的，下次存盘就会盖掉。
+    /// The `entities/` part made no sense; it counts as empty and the next save replaces it.
+    pub entities_unreadable: bool,
 }
 
 /// 解析/序列化接口。以后可以换成把工作丢进计算池的实现。
@@ -334,7 +337,40 @@ fn decode_packed(
     Ok(DecodedColumn {
         column: decoded.column,
         persisted_status: decoded.persisted_status,
+        entities_unreadable: decoded.entities_unreadable
+            || packed.entities.is_some() && entities_tag.is_none(),
     })
+}
+
+/// 只读 `entities/` 那一份：区块本体坏了要重新生成，实体还在。读不懂时是 `None`。交回的盒子只有
+/// 实体有用。
+///
+/// Read just the `entities/` part of a chunk whose blocks are damaged and get regenerated.
+/// `None` when it makes no sense; only the entities of the returned box matter.
+pub(crate) fn decode_saved_entities(
+    pos: ChunkPos,
+    entities: &[u8],
+    facts: &DimensionFacts,
+) -> Option<Box<RegionColumn>> {
+    let entry = |name: &str, tag| (name.to_owned(), tag);
+    let blank = Tag::Compound(vec![
+        entry(
+            "DataVersion",
+            Tag::Int(mc_bamboo_data::version::DATA_VERSION),
+        ),
+        entry("Status", Tag::String(ChunkStatus::Empty.disk_name())),
+        entry("xPos", Tag::Int(pos.x)),
+        entry("zPos", Tag::Int(pos.z)),
+        entry("LastUpdate", Tag::Long(0)),
+        entry("InhabitedTime", Tag::Long(0)),
+        entry("sections", Tag::List(Vec::new())),
+    ]);
+    let tag = parse_named(entities).ok()?;
+    let height = LevelHeight::of(facts);
+    chunk_content::decode_in(pos, &blank, Some(&tag), height, facts.has_skylight)
+        .ok()
+        .filter(|decoded| !decoded.entities_unreadable)
+        .map(|decoded| decoded.column)
 }
 
 /// 一格 `poi/` 的字节解成一列（传送门索引读盘用）；解不开是 `None`。

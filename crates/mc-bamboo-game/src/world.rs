@@ -7034,6 +7034,8 @@ mod compute_pool_tests;
 #[path = "world/tests/container_reload.rs"]
 mod container_reload;
 #[cfg(test)]
+mod damaged_chunk_tests;
+#[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
 #[cfg(test)]

@@ -560,6 +560,15 @@ impl RegionColumn {
         self.entities_changed = source.entities_changed;
     }
 
+    /// 方块坏了、重新生成的区块接回 `entities/` 里完好的实体（官方两份分开读，方块坏了实体还在）。
+    ///
+    /// A chunk regenerated because its blocks were damaged takes back the intact entities of
+    /// `entities/`; vanilla reads the two separately, so they outlive the blocks.
+    pub(crate) fn adopt_saved_entities(&mut self, source: RegionColumn) {
+        self.entities.adopt_saved(source.entities);
+        self.pending_reads = source.pending_reads;
+    }
+
     /// 生成期刷怪的结果放进这个盒子（官方 `ProtoChunk.addEntity`）。和读盘的行一样，
     /// 放进岛时重新取号、取种子；已有的实体和保留条目原样保留。
     ///

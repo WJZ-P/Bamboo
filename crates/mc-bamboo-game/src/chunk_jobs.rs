@@ -90,8 +90,8 @@ pub(crate) struct ChunkReply {
 
 /// 回执的内容。世界线程把它变成 `TaskResult`。
 pub(crate) enum ChunkOutcome {
-    /// 解析结果 + 原始盘上字节（用于非 full 区块恢复上层内容）。
-    Decoded(Result<(DecodedColumn, Vec<u8>), chunk_content::Error>),
+    /// 解析结果 + 原始盘上字节（用于非 full 区块恢复上层内容，读坏时从里面找回实体）。
+    Decoded(Result<(DecodedColumn, Vec<u8>), (chunk_content::Error, Vec<u8>)>),
     Generated {
         stage: ChunkStatus,
         output: GenerateOutput,
@@ -253,11 +253,11 @@ impl PoolJob for ChunkJob {
 
     fn finish(self, output: Result<ChunkOutput, String>) -> ChunkReply {
         let outcome = match (self.work, output) {
-            (ChunkWork::Decode { .. }, Ok(ChunkOutput::Decoded(result))) => {
-                ChunkOutcome::Decoded(result)
+            (ChunkWork::Decode { bytes, .. }, Ok(ChunkOutput::Decoded(result))) => {
+                ChunkOutcome::Decoded(result.map_err(|error| (error, bytes)))
             }
-            (ChunkWork::Decode { .. }, Err(error)) => {
-                ChunkOutcome::Decoded(Err(chunk_content::Error::Decode(error)))
+            (ChunkWork::Decode { bytes, .. }, Err(error)) => {
+                ChunkOutcome::Decoded(Err((chunk_content::Error::Decode(error), bytes)))
             }
             (ChunkWork::Generate { stage, .. }, Ok(ChunkOutput::Generated(output))) => {
                 ChunkOutcome::Generated { stage, output }
@@ -281,9 +281,10 @@ impl PoolJob for ChunkJob {
                 column,
                 encoded: Err("mismatched compute output".to_owned()),
             },
-            (ChunkWork::Decode { .. }, Ok(_)) => ChunkOutcome::Decoded(Err(
+            (ChunkWork::Decode { bytes, .. }, Ok(_)) => ChunkOutcome::Decoded(Err((
                 chunk_content::Error::Decode("mismatched compute output".to_owned()),
-            )),
+                bytes,
+            ))),
             (ChunkWork::Generate { .. }, Ok(_)) => ChunkOutcome::GenerateFailed {
                 error: "mismatched compute output".to_owned(),
             },

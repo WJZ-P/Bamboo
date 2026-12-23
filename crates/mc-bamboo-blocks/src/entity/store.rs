@@ -1577,6 +1577,15 @@ impl ChunkEntities {
         }
     }
 
+    /// 重新生成的区块接回它自己存着的实体：存着的排在前面，生成的照旧算新生成。
+    /// A regenerated chunk takes back its saved entities: they come first, and the generated
+    /// ones still count as newly generated.
+    pub fn adopt_saved(&mut self, mut saved: Self) {
+        saved.append_generated(std::mem::take(&mut self.rows));
+        saved.preserved.append(&mut self.preserved);
+        *self = saved;
+    }
+
     /// 原样保留的实体条目。
     pub fn preserved(&self) -> &[Tag] {
         &self.preserved
