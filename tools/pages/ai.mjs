@@ -66,6 +66,7 @@ export function pluginFiles(api, catalog, template, guest) {
 - [WASM 导航与战斗](${raw}plugins/wasm-host/examples/fixtures/parity.rs)
 - [WASM 窗口、物品、方块、区域、同步服务与共用数据](${raw}plugins/wasm-host/examples/fixtures/modern.rs)
 - [WASM 网络与权限](${raw}plugins/wasm-host/examples/fixtures/gateway.rs)
+- [WASM 离线存档、方块变化和后台读区块](${raw}plugins/wasm-host/examples/fixtures/archive.rs)
 - [WASM 登录结论、隐身、改聊天、运行命令和权限提供者](${raw}plugins/wasm-host/examples/fixtures/warden.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)

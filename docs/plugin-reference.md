@@ -355,8 +355,6 @@ Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&
 
 ## 玩家与名单（1.4）
 
-> 组件插件没有 `open_player`、`close_player`。
-
 标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。别的只能对自己这个岛上的人用，不在手里是 `NOT_OWNED`；只借到事件主体的回调里除了 `player_view` 都是 `UNAVAILABLE`，用 `run_on_player` 等一刻再做。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
@@ -502,7 +500,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 方块、结构和地图（1.4）
 
-> 组件插件没有 `read_chunk`、`regenerate_chunk`、`watch_blocks`。组件的 `write_area` 用 `None` 表示不动的格。
+> 组件的 `write_area` 用 `None` 表示不动的格。
 
 `edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。这些写法都不发事件，和 `write_block` 一样。先后顺序、出错和各种场合的结果见[批量写方块和结构](plugin-api.md#批量写方块和结构14)。
 

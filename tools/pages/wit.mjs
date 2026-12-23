@@ -9,9 +9,10 @@ export const folder = "plugins/wasm-host/wit/" + version + "/";
 
 const lists = read("plugins/wasm-host/wit/pending.py");
 function names(list) {
-  const body = lists.match(new RegExp("^" + list + ' = set\\("""([^"]*)"""', "m"));
+  // An empty list is written set().
+  const body = lists.match(new RegExp("^" + list + ' = set\\((?:"""([^"]*)""")?', "m"));
   if (!body) throw Error("Missing " + list + " in wit/pending.py");
-  return new Set(body[1].trim().split(/\s+/).filter(Boolean));
+  return new Set((body[1] ?? "").trim().split(/\s+/).filter(Boolean));
 }
 export const pendingFunctions = names("FUNCTIONS");
 export const neverFunctions = names("NEVER");
