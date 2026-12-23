@@ -98,6 +98,7 @@ class NewPluginTest(unittest.TestCase):
         self.assertEqual(cargo["dev-dependencies"]["bamboo-plugin-test"], source)
         self.assertEqual(cargo["lib"]["name"], "our_greeter")
         self.assertTrue(cargo["profile"]["release"]["strip"])
+        self.assertEqual(cargo["workspace"], {})
         self.assertEqual(tomllib.loads((project / "plugin.toml").read_text(encoding="utf-8"))["name"], "我们的")
         self.assertEqual({p.name for p in self.tools.iterdir()}, {"new-plugin.py", "plugin-template"})
 

@@ -115,6 +115,10 @@ def starter(key, package, name, author):
 
 
 STANDALONE = """
+# 自成一个工作区，放在别的 Cargo 项目里面也编得过。
+# A workspace of its own, so it also builds inside the folder of another Cargo project.
+[workspace]
+
 # 发给别人的那份：去掉符号，跨 crate 优化，体积小一截。
 # The published library: no symbols and optimised across crates, which makes it a good deal smaller.
 [profile.release]

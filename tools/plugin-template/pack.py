@@ -22,6 +22,7 @@ import stat
 from struct import error as Truncated, unpack_from
 import tomllib
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
+import zlib
 
 ENTRY = b"bamboo_plugin_v1"
 # 官方 Linux 服务端按 Ubuntu 22.04（glibc 2.35）编；库要更新的，服主那边就打不开。
@@ -121,9 +122,22 @@ def read(archive):
             limit = MANIFEST_LIMIT if name == "plugin.toml" else LIBRARY_LIMIT
             if entry.file_size > limit:
                 raise Problem(f"{archive}：{name} 太大", f"{archive}: {name} is too large")
-            files[name] = opened.read(entry)
-    files["plugin.toml"] = files["plugin.toml"].replace(b"\r\n", b"\n")
+            try:
+                data = opened.read(entry)
+            except (BadZipFile, RuntimeError, zlib.error) as error:
+                raise Problem(f"{archive}：{name} 读不出来：{error}", f"{archive}: cannot read {name}: {error}") from None
+            files[name] = data if name.startswith("lib/") else unix_lines(data)
     return files
+
+
+def unix_lines(data):
+    """Git 在 Windows 上取出的文字文件是 CRLF，和别的平台的要算一样。
+    Git checks text files out with CRLF on Windows; they must equal those from other platforms."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    return data if b"\0" in data else data.replace(b"\r\n", b"\n")
 
 
 def merge(archives):

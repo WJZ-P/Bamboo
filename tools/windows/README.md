@@ -100,4 +100,4 @@ python -B tools/windows/test_package.py
 python -B tools/windows/package.py
 ```
 
-生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、四个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。
+生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、五个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。

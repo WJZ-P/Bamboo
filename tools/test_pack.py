@@ -81,6 +81,20 @@ class PackTest(unittest.TestCase):
             self.assertEqual(merged.read("plugin.toml").decode(), MANIFEST)
             self.assertEqual(merged.read(f"lib/{WINDOWS}/shop.dll"), dll())
 
+    def test_text_files_checked_out_on_windows_are_the_same_files(self):
+        text, binary = "datapack/data/shop/function/hello.mcfunction", "datapack/data/shop/structure/a.nbt"
+        extra = {text: "say hi\nsay bye\n", binary: b"\x1f\x8b\r\n\n"}
+        linux = self.package({"plugin.toml": MANIFEST, f"lib/{LINUX}/libshop.so": elf(), **extra})
+        extra[text] = extra[text].replace("\n", "\r\n")
+        windows = self.package({"plugin.toml": MANIFEST, f"lib/{WINDOWS}/shop.dll": dll() + b"\r\n", **extra})
+        for order in ([linux, windows], [windows, linux]):
+            result = self.run_pack(*order)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with ZipFile(self.root / "out/shop.zip") as merged:
+                self.assertEqual(merged.read(text), b"say hi\nsay bye\n")
+                self.assertEqual(merged.read(binary), extra[binary])
+                self.assertEqual(merged.read(f"lib/{WINDOWS}/shop.dll"), dll() + b"\r\n")
+
     def test_libraries_that_will_not_open_are_named(self):
         for target, data, text in [
             (LINUX, elf(needs=b"GLIBC_2.39"), "glibc 2.39"),
