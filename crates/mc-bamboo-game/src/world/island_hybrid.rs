@@ -49,6 +49,7 @@ use tracing::{error, warn};
 
 use super::{ISLAND_SLOW_REPORT, ISLAND_WAIT_SLICE, World, WorldStop};
 use crate::{
+    command::console,
     inbound::{Inbound, JoinRequest, PlayerId, Sequenced},
     island::{Borrow, IslandAccess, IslandDrive, SavePlan, SaveReport},
     island_pool::{HandBack, Wait},
@@ -357,6 +358,7 @@ impl World {
             }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
+            | Inbound::ConsoleRequest(..)
             | Inbound::Management(_)
             | Inbound::RconCommand(..)
             | Inbound::Backup(_)
@@ -557,6 +559,23 @@ impl World {
                 self.request_dev_restart();
                 Ok(())
             }
+            Inbound::ConsoleRequest(line, reply) => {
+                if !self.islands.all_parked() {
+                    return wait(Inbound::ConsoleRequest(line, reply));
+                }
+                let before = self.master.console_saves.len();
+                console::listen(console::Answer::default());
+                let done = self.try_message(Inbound::ConsoleCommand(line));
+                debug_assert!(done.is_ok(), "岛都停放着，不会再等");
+                let answer = console::heard();
+                match self.master.console_saves.get_mut(before) {
+                    // `save-all` 成没成要等落盘，见 `World::report_save`。
+                    // How `save-all` went is known once it is on disk, see `World::report_save`.
+                    Some(save) => *save = (answer, Some(reply)),
+                    None => reply(answer),
+                }
+                Ok(())
+            }
             Inbound::Management(request) => {
                 if !self.islands.all_parked() {
                     return wait(Inbound::Management(request));
@@ -611,6 +630,7 @@ impl World {
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(HOME_REGION);
                 }
+                let saves = self.console_saves_asked();
                 self.on_master_world(HOME_REGION, borrow, |global, world| {
                     if let Some(reply) = reply {
                         reply(crate::command::console::on_rcon_command_in(
@@ -622,6 +642,9 @@ impl World {
                 });
                 if self.plugins.is_some() {
                     self.finish_plugin_borrow(HOME_REGION);
+                }
+                for _ in saves..self.console_saves_asked() {
+                    self.master.console_saves.push_back(Default::default());
                 }
                 Ok(())
             }
@@ -666,6 +689,7 @@ impl World {
                 Held::Join(pending) => pending.lookup_rider_anger,
                 Held::Message(message) => match &**message {
                     Inbound::ConsoleCommand(_)
+                    | Inbound::ConsoleRequest(..)
                     | Inbound::Management(_)
                     | Inbound::RconCommand(..)
                     | Inbound::Backup(_)

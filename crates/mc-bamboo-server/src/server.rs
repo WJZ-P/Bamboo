@@ -774,6 +774,22 @@ impl ServerHandle {
         crate::console::handle_line(&self.shared.inbox, line)
     }
 
+    /// 同 [`Self::console_command`]，另外等这条命令自己的输出，和日志里的一样；`save-all` 等到真的
+    /// 存完。世界线程结束了返回 `None`，时限由调用方加。
+    ///
+    /// Like [`Self::console_command`], and waits for the command's own output, the same lines the
+    /// log gets; `save-all` is answered once the save is done. `None` when the world thread has
+    /// ended. Callers add a time limit.
+    pub async fn console_request(&self, line: &str) -> Option<mc_bamboo_game::ConsoleAnswer> {
+        let (send, answer) = tokio::sync::oneshot::channel();
+        let reply = move |answer| {
+            let _ = send.send(answer);
+        };
+        let request = Inbound::ConsoleRequest(line.trim().to_owned(), Box::new(reply));
+        self.shared.inbox.send(request).ok()?;
+        answer.await.ok()
+    }
+
     /// 启动时发现的插件和它们现在的状态（禁用位、回调耗时在调用时读）。没装插件时返回空
     /// 列表，不分配。
     ///

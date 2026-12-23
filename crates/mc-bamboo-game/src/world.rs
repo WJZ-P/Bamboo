@@ -753,6 +753,12 @@ pub(crate) struct Master {
     /// `/save-all` requests that arrived while a detached island was running:
     /// they pass the barrier once the island has handed back and parked.
     deferred_save_all: Vec<(bool, PlayerId)>,
+    /// 控制台发的 `save-all`，先发的在前，存盘也按这个次序完成；有人等着结果的带着他。
+    /// Each `save-all` of the console in the order the saves finish, with whoever waits for it.
+    console_saves: std::collections::VecDeque<(
+        crate::command::console::Answer,
+        Option<crate::command::console::Reply>,
+    )>,
     /// 分离驱动下岛开头收信用的信件列表，跨刻复用容量。
     posted_scratch: Vec<Posted>,
     /// 多岛开着（`WorldConfig::islands`，且不是无限超平坦）。
@@ -1241,6 +1247,7 @@ impl World {
                 island_dead_timeout: config.island_dead_timeout,
                 island_wait: Duration::ZERO,
                 deferred_save_all: Vec::new(),
+                console_saves: std::collections::VecDeque::new(),
                 posted_scratch: Vec::new(),
                 islands_mode: config.islands && !infinite_flat,
                 transit: std::collections::BTreeMap::new(),
@@ -4961,12 +4968,7 @@ impl World {
         // 发起人和别的岛上的 OP 都要看得见：等全部岛停放（计划 5.5.2）。
         // The sender and ops on other islands must all be visible: wait for
         // every island (plan 5.5.2).
-        self.run_or_hold(Box::new(move |world: &mut Self| {
-            let island = world.island_for_feedback(source);
-            world.on_master(island, Borrow::All, |_, region| {
-                crate::command::feedback::save_completed(region, source, true);
-            });
-        }));
+        self.report_save(source, true);
     }
 
     /// 收回已到达的 IO 栅栏回执，按回执的 `ok` 发等在上面的 `save-all` 消息：
@@ -5022,12 +5024,40 @@ impl World {
         {
             return;
         }
+        self.report_save(source, false);
+    }
+
+    fn report_save(&mut self, source: PlayerId, ok: bool) {
+        use crate::command::console;
         self.run_or_hold(Box::new(move |world: &mut Self| {
+            let waiting = (source == console::SOURCE)
+                .then(|| world.master.console_saves.pop_front())
+                .flatten();
+            let reply = waiting.and_then(|(answer, reply)| {
+                console::listen(answer);
+                reply
+            });
             let island = world.island_for_feedback(source);
             world.on_master(island, Borrow::All, |_, region| {
-                crate::command::feedback::save_completed(region, source, false);
+                crate::command::feedback::save_completed(region, source, ok);
             });
+            let answer = console::heard();
+            if let Some(reply) = reply {
+                reply(answer);
+            }
         }));
+    }
+
+    /// 控制台要的、还没交出去的 `save-all` 有几次。
+    /// How many `save-all` requests of the console have not been taken up yet.
+    fn console_saves_asked(&self) -> usize {
+        let requests = self.master.global.save_requests.iter();
+        requests
+            .filter(|request| {
+                matches!(request, SaveCommand::SaveAll { source, .. }
+                    if *source == crate::command::console::SOURCE)
+            })
+            .count()
     }
 
     /// 存档一名在线玩家。文件写交给 IO 线程，世界线程不等待。

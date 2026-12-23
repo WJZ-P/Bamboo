@@ -245,6 +245,9 @@ pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &C
 /// silent, without the tracer's `onError`.
 pub(crate) fn send_failure(region: &mut Region, id: PlayerId, message: &Component) {
     if !is_silent() {
+        if id == console::SOURCE {
+            console::note_failure();
+        }
         send_system(region, id, &redden(message));
     }
 }
@@ -341,7 +344,11 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
         #[cfg(feature = "oracle-samples")]
         super::tick_replay::record_server_message(content);
-        info!("System chat: {}", plain_text(content));
+        let line = plain_text(content);
+        if id == console::SOURCE {
+            console::note(&line);
+        }
+        info!("System chat: {line}");
     } else {
         // 官方 `CommandSourceStack.sendSuccess` / `sendFailure` 最后都走
         // `ServerPlayer.sendSystemMessage`，隐藏聊天时不发非 overlay 系统消息。

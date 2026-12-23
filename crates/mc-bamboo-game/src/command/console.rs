@@ -51,6 +51,51 @@ thread_local! {
     static OUTPUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+/// 一条控制台命令的结果。 / What one console command came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// 这条命令报过错。 / The command reported a failure.
+    pub failed: bool,
+    /// 给控制台的每一行，翻译好的，和日志里一样。 / Every line for the console, as logged.
+    pub output: Vec<String>,
+}
+
+/// 收结果的人。在世界线程上调用，不能等。 / Takes the answer on the world thread; must not wait.
+pub type Reply = Box<dyn FnOnce(Answer) + Send>;
+
+thread_local! {
+    /// 有人等着看输出时，发给服务器控制台的每一行也记在这里。
+    /// While someone waits for the output, each line for the server console is noted here too.
+    static ANSWER: std::cell::RefCell<Option<Answer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 从现在起接着 `so_far` 记下发给控制台的。
+/// Note what goes to the console from now on, after `so_far`.
+pub(crate) fn listen(so_far: Answer) {
+    ANSWER.set(Some(so_far));
+}
+
+/// 不记了，返回记下的。 / Stop, and return what was noted.
+pub(crate) fn heard() -> Answer {
+    ANSWER.take().unwrap_or_default()
+}
+
+pub(crate) fn note(line: &str) {
+    ANSWER.with_borrow_mut(|answer| {
+        if let Some(answer) = answer {
+            answer.output.extend(line.split('\n').map(str::to_owned));
+        }
+    });
+}
+
+pub(crate) fn note_failure() {
+    ANSWER.with_borrow_mut(|answer| {
+        if let Some(answer) = answer {
+            answer.failed = true;
+        }
+    });
+}
+
 pub(crate) fn name(id: PlayerId) -> &'static str {
     if id == RCON { "Rcon" } else { NAME }
 }

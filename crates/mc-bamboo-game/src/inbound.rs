@@ -192,6 +192,11 @@ pub enum Inbound {
     /// A console line read from stdin by the input thread, executed by the world thread
     /// with the server-console source.
     ConsoleCommand(String),
+    /// 同上，另外把这条命令自己的输出交回来：管理界面的命令栏等着看。日志里照样有。
+    ///
+    /// The same, handing the command's own output back too, for an admin UI's command bar. The
+    /// log gets it as always.
+    ConsoleRequest(String, crate::command::console::Reply),
     /// 在刻边界执行已认证连接的命令，回调只交付结果。
     ///
     /// Run an authenticated command at the tick boundary; the callback delivers its output.
@@ -216,7 +221,10 @@ impl Inbound {
     /// not listed waits for the next tick start or rides along with another ring.
     pub(crate) fn rings(&self) -> bool {
         match self {
-            Self::ConsoleCommand(_) | Self::RconCommand(..) | Self::Management(_) => true,
+            Self::ConsoleCommand(_)
+            | Self::ConsoleRequest(..)
+            | Self::RconCommand(..)
+            | Self::Management(_) => true,
             Self::Request { request, .. } => match request {
                 PlayRequest::PlayerAction { .. }
                 | PlayRequest::UseItemOn { .. }

@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use mc_bamboo_game::ConsoleAnswer;
 use mc_bamboo_server::{
     GAME_VERSION, PROTOCOL_VERSION, Server, ServerEvent, ServerHandle,
     dev_restart::Stopped,
@@ -22,6 +23,7 @@ use tokio::{
     net::TcpListener,
     sync::{Mutex, OwnedMutexGuard, broadcast::error::RecvError, oneshot},
     task::{self, JoinHandle, JoinSet},
+    time::timeout,
 };
 use tracing::{info, warn};
 
@@ -40,6 +42,10 @@ const STATE_EVENT: &str = "bamboo://state";
 /// 启动时最多等世界打开这么久，过了就先显示运行中。
 /// The longest a start waits for the world to open before it shows as running.
 const WORLD_OPEN_WAIT: Duration = Duration::from_secs(30);
+
+/// 命令最多等这么久：要等全部岛停下来，`save-all` 还要等落盘。
+/// The longest wait for a command: it needs every island to pause, `save-all` the disk as well.
+const COMMAND_WAIT: Duration = Duration::from_secs(60);
 
 /// 正在运行的服务端。 / The running server.
 struct RunningServer {
@@ -532,14 +538,14 @@ impl ServerController {
         self.backup.try_lock().is_err()
     }
 
-    /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
+    /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行，等它做完、带回它的输出。
     /// 先在日志里回显一行 `> 命令`，界面和 `logs/latest.log` 里都看得到发过什么；
-    /// 命令自己的输出由世界线程打进日志。
+    /// 命令自己的输出由世界线程打进日志，同时交回来。
     ///
     /// Run one line typed in the UI as server-console input. The line is echoed
     /// to the log as `> command` first, so both the UI and `logs/latest.log` show
-    /// what was sent; the command's own feedback is logged by the world thread.
-    pub async fn send_command(&self, command: &str) -> Answer<()> {
+    /// what was sent; the command's own feedback is logged by the world thread and also returned.
+    pub async fn run_command(&self, command: &str) -> Answer<ConsoleAnswer> {
         let command = command.trim();
         if command.is_empty() {
             return Err(text!("命令是空的", "The command is empty"));
@@ -552,13 +558,17 @@ impl ServerController {
         }
         let server = self.handle().await.ok_or_else(not_running)?;
         info!("> {command}");
-        if server.console_command(command) {
-            Ok(())
-        } else {
-            Err(text!(
-                "服务器正在停止，命令没有送到",
-                "The server is stopping; the command did not reach it"
-            ))
+        match timeout(COMMAND_WAIT, server.console_request(command)).await {
+            Ok(Some(answer)) => Ok(answer),
+            Ok(None) => Err(text!(
+                "服务器正在停止，命令没有做完",
+                "The server is stopping; the command was not carried out"
+            )),
+            Err(_) => Err(text!(
+                "命令送到了，但一分钟还没做完。结果会出现在日志里。",
+                "The command arrived but is not done after a minute. Its result will show in the \
+                 log."
+            )),
         }
     }
 
@@ -1073,18 +1083,18 @@ mod tests {
     #[tokio::test]
     async fn commands_are_refused_without_a_running_server() {
         let controller = ServerController::default();
-        assert!(controller.send_command("list").await.is_err());
-        assert!(controller.send_command("   ").await.is_err());
+        assert!(controller.run_command("list").await.is_err());
+        assert!(controller.run_command("   ").await.is_err());
 
         // 自己结束了的服务端也不算运行，命令同样发不出去。
         controller.status().state = State::Running;
         *controller.running.lock().await = Some(entry(ended_task().await).await);
-        assert!(controller.send_command("list").await.is_err());
+        assert!(controller.run_command("list").await.is_err());
 
         // 多行输入不收：控制台一次只执行一行。
         let (_hold, task) = running_task();
         *controller.running.lock().await = Some(entry(task).await);
-        assert!(controller.send_command("say a\nstop").await.is_err());
+        assert!(controller.run_command("say a\nstop").await.is_err());
     }
 
     /// 端口真的被占时，提示里要有端口号、可能的原因和去哪改，而不是系统原文。

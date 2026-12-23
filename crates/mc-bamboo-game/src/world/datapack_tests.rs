@@ -997,3 +997,68 @@ fn generation_packs_freeze_across_reload_and_isolate_same_seed_worlds() {
     reopened.shut_down();
     b.shut_down();
 }
+
+/// 管理界面发的命令拿得到自己的输出：别的命令的不混进来，`save-all` 等到真的落盘。
+///
+/// A command from an admin UI gets its own output back, without that of others, and `save-all`
+/// waits until the world is on disk.
+#[test]
+fn a_console_request_is_answered_with_its_own_output() {
+    let dir = WorldDir::new("console-request");
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let (send, answers) = std::sync::mpsc::channel();
+    let ask = |server: &Harness, line: &str| {
+        let send = send.clone();
+        let reply = move |answer| send.send(answer).unwrap();
+        let request = Inbound::ConsoleRequest(line.to_owned(), Box::new(reply));
+        server.inbox_sender().send(request).unwrap();
+    };
+    let wait = |server: &mut Harness| {
+        for _ in 0..2000 {
+            server.tick();
+            if let Ok(answer) = answers.try_recv() {
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("没有回话");
+    };
+    let inbox = server.inbox_sender();
+    let typed = |line: &str| {
+        let line = Inbound::ConsoleCommand(line.to_owned());
+        inbox.send(line).unwrap();
+    };
+    typed("difficulty hard");
+    ask(&server, "/time set 1000");
+    typed("difficulty easy");
+    let answer = wait(&mut server);
+    assert!(!answer.failed);
+    assert_eq!(answer.output.len(), 1, "{answer:?}");
+    assert!(answer.output[0].contains("1000"), "{answer:?}");
+
+    ask(&server, "time sett 5");
+    let answer = wait(&mut server);
+    assert!(answer.failed);
+    assert!(
+        answer.output.last().unwrap().ends_with("<--[HERE]"),
+        "{answer:?}"
+    );
+    // 说话不是回给控制台的反馈。 / Speech is no feedback to the console.
+    ask(&server, "say hello");
+    assert_eq!(wait(&mut server), crate::ConsoleAnswer::default());
+
+    // 终端里敲的那次不占别人的结果。 / One typed in the terminal takes nobody else's answer.
+    typed("save-all");
+    ask(&server, "save-all");
+    ask(&server, "save-all flush");
+    ask(&server, "time query gametime");
+    let quick = wait(&mut server);
+    assert!(quick.output[0].starts_with("The game time is"), "{quick:?}");
+    for _ in 0..2 {
+        let saved = wait(&mut server);
+        assert!(!saved.failed);
+        assert_eq!(saved.output.len(), 2, "{saved:?}");
+        assert_eq!(saved.output[1], "Saved the game");
+    }
+    server.shut_down();
+}
