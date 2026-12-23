@@ -554,6 +554,7 @@ impl DimensionReport {
                 block_entities: official_entities,
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             });
             our_groups.push(FeatureWrites {
                 slot: slot as u8,
@@ -562,6 +563,7 @@ impl DimensionReport {
                 block_entities: source.block_entities.clone(),
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             });
         }
         // 两边各用游戏同一个合并函数合成整块，再逐格比。`merge_feature_writes` 按
@@ -585,6 +587,7 @@ impl DimensionReport {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             merge_feature_writes(&mut chunk, groups);
             chunk.blocks[below..below + kind.height as usize]
@@ -949,6 +952,7 @@ impl Report<'_> {
                 block_entities: official_block_entities(&entity_sources[slot])?,
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             });
             let mut game_writes: BTreeMap<usize, u32> = BTreeMap::new();
             for &(wx, wy, wz, state) in &game[slot] {
@@ -988,6 +992,7 @@ impl Report<'_> {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         merge_feature_writes(&mut merged, groups);
         self.compare_block_entities(seed, x, z, &merged.block_entities)?;

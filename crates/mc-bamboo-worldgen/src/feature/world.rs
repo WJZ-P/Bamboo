@@ -92,6 +92,10 @@ pub struct FeatureWorld<'a> {
     /// `markPosForPostProcessing` call order. Kept as world positions here and
     /// packed per chunk/section when encoding the save.
     pub post_processing: Vec<(i32, i32, i32)>,
+    /// 生成期排下的计划刻，按先后，见 [`super::ticks`]。
+    ///
+    /// Ticks scheduled during generation, in call order, see [`super::ticks`].
+    pub(super) ticks: Vec<super::ticks::GeneratedTick>,
     /// 结构件生成期放进世界的实体，按调用顺序。
     ///
     /// Entities added by structure pieces during generation, in call order.
@@ -164,6 +168,7 @@ impl<'a> FeatureWorld<'a> {
                 .iter()
                 .flat_map(|chunk| chunk.iter().copied())
                 .collect(),
+            ticks: Vec::new(),
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
@@ -239,6 +244,7 @@ impl<'a> FeatureWorld<'a> {
             write_count: 0,
             block_entities: Vec::new(),
             post_processing: Vec::new(),
+            ticks: Vec::new(),
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
@@ -300,12 +306,17 @@ impl<'a> FeatureWorld<'a> {
 
     /// [`Self::finish`]，但方块视图原样交出、不复制，结果里的 `blocks` 留空。
     /// [`Self::finish`] handing the block views over uncopied and leaving `blocks` empty.
-    pub(super) fn finish_layers(self, unsupported: bool) -> (FeatureResult, [ChunkLayers<'a>; 9]) {
+    pub(super) fn finish_layers(
+        mut self,
+        unsupported: bool,
+    ) -> (FeatureResult, [ChunkLayers<'a>; 9]) {
+        let ticks = self.take_ticks();
         let result = FeatureResult {
             blocks: Default::default(),
             deltas: self.deltas.map(last_writes),
             block_entities: self.block_entities,
             post_processing: self.post_processing,
+            ticks,
             entities: self.entities,
             template_entities: self.template_entities,
             object_entities: self.object_entities,
@@ -554,15 +565,17 @@ impl<'a> FeatureWorld<'a> {
         self.set_block_flags(x, y, z, fluid, LIVE_DEFAULT_FLAGS)
     }
 
-    /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻记在 `ProtoChunk` 里，这里不保存；
+    /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻不存延迟，见 [`super::ticks`]；
     /// 实时世界真的排上。
     ///
-    /// `level.scheduleTick(pos, block, delay)`. Generation-time ticks live in the
-    /// `ProtoChunk` and are not kept here; a live level really schedules it.
+    /// `level.scheduleTick(pos, block, delay)`. Generation ticks store no delay, see
+    /// [`super::ticks`]; a live level really schedules it.
     pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: u32, delay: i32) {
         if let Some(live) = &mut self.live {
             live.schedule_tick(x, y, z, state, delay);
+            return;
         }
+        self.record_tick(super::ticks::GeneratedTick::block((x, y, z), state));
     }
 
     /// `BlockState.canSurvive(level, pos)` 的实时版本；生成期返回 `None`，由调用方用

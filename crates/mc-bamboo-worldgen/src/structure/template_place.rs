@@ -29,7 +29,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_data::{blocks, facts, state_facts};
 
 use crate::{
-    feature::{shape_update::BlockAccess, world::HeightmapKind},
+    feature::{shape_update::BlockAccess, ticks::GeneratedTick, world::HeightmapKind},
     random::WorldgenRandom,
     structure::{
         piece_place::PieceLevel, pieces::Box, template::StructureTemplate, templated::transform,
@@ -480,7 +480,7 @@ pub fn place_in_world(
             } else if can_hold_liquid(state) {
                 if previous.source {
                     if let Some(filled) = waterlog(state, &previous) {
-                        write(world, pos, filled, &mut writes);
+                        place_liquid(world, pos, filled, &mut writes);
                     }
                 } else {
                     to_fill.push(pos);
@@ -490,48 +490,73 @@ pub fn place_in_world(
     }
 
     fill_fluids(world, &mut to_fill, &locked_fluids, &mut writes);
-    // `updateShapeAtEdge`：对写入形状的每个外表面，让两侧方块各做一次 `updateShape`。
-    // `updateShapeAtEdge`: run `updateShape` on both sides of every outer face of the
-    // written shape.
-    if !settings.known_shape && !placed_positions.is_empty() {
-        let shape: std::collections::HashSet<(i32, i32, i32)> =
-            placed_positions.iter().copied().collect();
-        let min = (
-            placed_positions.iter().map(|pos| pos.0).min().unwrap_or(0),
-            placed_positions.iter().map(|pos| pos.1).min().unwrap_or(0),
-            placed_positions.iter().map(|pos| pos.2).min().unwrap_or(0),
-        );
-        let max = (
-            placed_positions.iter().map(|pos| pos.0).max().unwrap_or(0),
-            placed_positions.iter().map(|pos| pos.1).max().unwrap_or(0),
-            placed_positions.iter().map(|pos| pos.2).max().unwrap_or(0),
-        );
-        writes.extend(crate::feature::shape_update::update_shape_at_edge(
-            world, &shape, min, max,
-        ));
-        // 再对每个写入位置跑一次 `Block.updateFromNeighbourShapes`。
-        // Then run `Block.updateFromNeighbourShapes` on every written position.
-        for pos in &placed_positions {
-            let state = world.get_block(pos.0, pos.1, pos.2);
-            let new_state = crate::feature::shape_update::update_from_neighbour_shapes(world, *pos);
-            if new_state != state
-                && world.set_block_with_flags(
-                    pos.0,
-                    pos.1,
-                    pos.2,
-                    new_state,
-                    UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
-                )
-            {
-                writes.push((pos.0, pos.1, pos.2, new_state));
-            }
-            world.update_neighbors(pos.0, pos.1, pos.2, new_state);
-        }
+    if !settings.known_shape {
+        update_placed_shapes(world, &placed_positions, &mut writes);
     }
     Some(Placed {
         writes,
         block_entities,
     })
+}
+
+/// `placeInWorld` 在 `!getKnownShape()` 时的收尾：写下的形状跑一遍 `updateShapeAtEdge`，
+/// 再对每个写入位置跑一次 `Block.updateFromNeighbourShapes`。形状内外的流体、含水方块和
+/// 沙砾也是在这里排上计划刻的。
+///
+/// The end of `placeInWorld` when `!getKnownShape()`: `updateShapeAtEdge` over the written
+/// shape, then `Block.updateFromNeighbourShapes` on every written position. This is also
+/// where fluids, waterlogged blocks, sand and gravel in and around the shape get their
+/// scheduled ticks.
+pub fn update_placed_shapes(
+    world: &mut dyn BlockAccess,
+    placed: &[(i32, i32, i32)],
+    writes: &mut Vec<BlockWrite>,
+) {
+    let Some(&first) = placed.first() else {
+        return;
+    };
+    let (min, max) = placed.iter().fold((first, first), |(min, max), pos| {
+        (
+            (min.0.min(pos.0), min.1.min(pos.1), min.2.min(pos.2)),
+            (max.0.max(pos.0), max.1.max(pos.1), max.2.max(pos.2)),
+        )
+    });
+    let shape: std::collections::HashSet<(i32, i32, i32)> = placed.iter().copied().collect();
+    writes.extend(crate::feature::shape_update::update_shape_at_edge(
+        world, &shape, min, max,
+    ));
+    for pos in placed {
+        let state = world.get_block(pos.0, pos.1, pos.2);
+        let new_state = crate::feature::shape_update::update_from_neighbour_shapes(world, *pos);
+        if new_state != state
+            && world.set_block_with_flags(
+                pos.0,
+                pos.1,
+                pos.2,
+                new_state,
+                UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
+            )
+        {
+            writes.push((pos.0, pos.1, pos.2, new_state));
+        }
+        world.update_neighbors(pos.0, pos.1, pos.2, new_state);
+    }
+}
+
+/// `SimpleWaterloggedBlock.placeLiquid`：写下含水的状态，再给这一格的水排刻。
+///
+/// `SimpleWaterloggedBlock.placeLiquid`: write the waterlogged state, then schedule its
+/// water.
+fn place_liquid(
+    world: &mut dyn BlockAccess,
+    pos: (i32, i32, i32),
+    wet: u32,
+    writes: &mut Vec<BlockWrite>,
+) {
+    write(world, pos, wet, writes);
+    if let Some(tick) = GeneratedTick::fluid(pos, wet) {
+        world.schedule_generated(tick);
+    }
 }
 
 /// 官方的流体回填循环：反复把相邻水源放进还能装水的方块，直到一轮没有变化。
@@ -562,7 +587,7 @@ fn fill_fluids(
                 if fluid.source && !locked.contains(&neighbour) {
                     let state = world.get_block(pos.0, pos.1, pos.2);
                     if let Some(wet) = waterlog(state, fluid) {
-                        write(world, pos, wet, writes);
+                        place_liquid(world, pos, wet, writes);
                         placed = true;
                     }
                     break;
@@ -842,6 +867,10 @@ impl BlockAccess for PieceLevelAccess<'_> {
             out.retain(|(pos, _)| *pos != (x, y, z));
             out.push(((x, y, z), nbt.clone()));
         }
+    }
+
+    fn schedule_generated(&mut self, tick: GeneratedTick) {
+        self.level.schedule_generated(tick);
     }
 
     fn min_y(&self) -> i32 {

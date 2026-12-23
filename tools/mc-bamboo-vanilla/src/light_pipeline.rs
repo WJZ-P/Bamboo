@@ -778,6 +778,7 @@ fn generated_chunk(
         entities: Vec::new(),
         dimension: mc_bamboo_core::DimId::Overworld,
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     })
 }
 

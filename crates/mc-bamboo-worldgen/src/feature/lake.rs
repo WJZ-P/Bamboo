@@ -185,8 +185,10 @@ pub fn place(
                     );
                     // 官方只在挖空的那一层调 markAboveForPostProcessing：
                     // 上层两格不是空气时各记一次。
+                    // 官方还给这格排一条洞穴空气的方块刻，空气的 tick 什么也不做，不记。
                     // Official calls markAboveForPostProcessing only for the
-                    // carved-air layer.
+                    // carved-air layer. It also schedules a cave-air block tick there,
+                    // which does nothing and is not recorded.
                     if place_air {
                         world.mark_above_for_post_processing(pos);
                     }

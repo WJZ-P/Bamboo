@@ -24,12 +24,16 @@ use std::{
     time::Instant,
 };
 
-use mc_bamboo_blocks::entity::{
-    ENTITY_RANDOM_SEED, Entity, EntityStore, JavaRandom,
-    mob::MobType,
-    store::{ChunkEntities, EntityRow},
+use mc_bamboo_blocks::{
+    ChunkTicks, TickPriority,
+    archive::ticks::SavedEntry,
+    entity::{
+        ENTITY_RANDOM_SEED, Entity, EntityStore, JavaRandom,
+        mob::MobType,
+        store::{ChunkEntities, EntityRow},
+    },
 };
-use mc_bamboo_core::{ChunkPos, DimId, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::{blocks, registries, state_cell};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
@@ -38,7 +42,12 @@ use mc_bamboo_world::{
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
     palette::packed_worldgen_section,
 };
-use mc_bamboo_worldgen::{Worldgen, beardifier::Beardifier, chunk};
+use mc_bamboo_worldgen::{
+    Worldgen,
+    beardifier::Beardifier,
+    chunk,
+    feature::ticks::{GeneratedTick, TickKind},
+};
 
 use crate::{
     region::{RegionColumn, RegionColumnParts},
@@ -114,6 +123,13 @@ pub struct GeneratedChunk {
     /// and template entities after `finalizeSpawn`) as vanilla entries without
     /// `UUID`, appended in fixed source order.
     pub entity_tags: Vec<Tag>,
+    /// `FEATURES` 排下的计划刻，按来源中心的固定先后追加，每格每种一条。组装时装进
+    /// 区块的计划刻表，区块开始 tick 后泉水、岩浆才流起来。
+    ///
+    /// Ticks scheduled during `FEATURES`, in fixed source-center order, one per position
+    /// and kind. Assembly puts them in the chunk's tick table; springs and lava start
+    /// flowing once the chunk ticks.
+    pub ticks: Vec<GeneratedTick>,
 }
 
 impl GeneratedChunk {
@@ -497,6 +513,7 @@ pub fn generated_chunk_from_column(
         // Entities likewise come back from the disk content.
         entities: Vec::new(),
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     }
 }
 
@@ -576,6 +593,7 @@ fn flat_chunk(config: &WorldGenConfig) -> GeneratedChunk {
         block_entities: Vec::new(),
         entities: Vec::new(),
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     }
 }
 
@@ -1765,6 +1783,7 @@ pub fn generate_chunk_with_beardifier(
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         })
     })
 }
@@ -1790,6 +1809,7 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         })
     })
 }
@@ -1937,7 +1957,7 @@ pub(crate) fn build_region_column_in(
         });
     let mut parts = RegionColumnParts {
         column: Box::new(column),
-        ticks: None,
+        ticks: generated_ticks(chunk),
         block_entities: Default::default(),
         redstone: Default::default(),
         containers: Default::default(),
@@ -1965,6 +1985,37 @@ pub(crate) fn build_region_column_in(
         }
     }
     Ok(RegionColumn::from_parts(parts))
+}
+
+/// 生成期的计划刻装成区块的计划刻盒子。官方 `ProtoChunkTicks` 存的延迟恒为 0，优先级都是
+/// `NORMAL`；没有计划刻时返回 `None`。
+///
+/// Turn generation ticks into the chunk's tick box. Vanilla's `ProtoChunkTicks` stores a
+/// delay of 0 and every one has priority `NORMAL`. `None` when there are none.
+fn generated_ticks(chunk: &GeneratedChunk) -> Option<ChunkTicks> {
+    if chunk.ticks.is_empty() {
+        return None;
+    }
+    let mut out = ChunkTicks::empty();
+    for tick in &chunk.ticks {
+        let pos = BlockPos::new(tick.pos.0, tick.pos.1, tick.pos.2);
+        let priority = TickPriority::Normal;
+        match tick.kind {
+            TickKind::Block(block) => out.push_block(SavedEntry::Block {
+                pos,
+                block: block as usize,
+                priority,
+                delay: 0,
+            }),
+            TickKind::Fluid(fluid) => out.push_fluid(SavedEntry::Fluid {
+                pos,
+                fluid,
+                priority,
+                delay: 0,
+            }),
+        }
+    }
+    Some(out)
 }
 
 /// 结构生成期的实体行转成一张 `ChunkEntities` 盒子。`world_seed` 目前只在调用方

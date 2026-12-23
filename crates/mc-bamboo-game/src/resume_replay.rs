@@ -388,6 +388,7 @@ fn rebuild_final_heightmaps(
         entities: Vec::new(),
         dimension,
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     };
     crate::worldgen::compute_heightmaps_public(&generated)
 }

@@ -1021,6 +1021,7 @@ impl Report {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -1249,6 +1250,7 @@ impl Report {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -2745,6 +2747,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let palette = vec![Value::String("Block{minecraft:stone}".to_owned())];
         let indices: Vec<Value> = (0..256).map(|_| Value::from(0u64)).collect();
@@ -2772,6 +2775,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let sections = vec![vec!["minecraft:desert".to_owned(); 64]];
         let mut stats = Stats::default();
@@ -2796,6 +2800,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let mut columns = serde_json::Map::new();
         for key in mc_bamboo_game::worldgen::HEIGHTMAP_KEYS {

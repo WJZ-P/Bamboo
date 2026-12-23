@@ -21,6 +21,7 @@ use crate::{
         placement::PlacementEnv,
         provider::WorldGenerationContext,
         registry::Registry,
+        ticks::GeneratedTick,
         world::{FeatureWorld, HeightmapKind},
     },
     random::{Random, WorldgenRandom, XoroshiroRandom},
@@ -1199,7 +1200,14 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
             self.world.mark_pos_for_post_processing(x, y, z);
         }
         if self.mark_shape_check {
-            self.world.set_block_with_heightmaps(x, y, z, state)
+            let placed = self.world.set_block_with_heightmaps(x, y, z, state);
+            // `placeBlock` 写完接着给这一格的流体排刻：要塞的岩浆柱、海底神殿的水、含水方块。
+            // `placeBlock` then schedules the fluid at the position: fortress lava, ocean
+            // monument water, waterlogged blocks.
+            if let Some(tick) = GeneratedTick::fluid((x, y, z), state) {
+                self.world.record_tick(tick);
+            }
+            placed
         } else {
             self.world.set_structure_block(x, y, z, state)
         }
@@ -1212,6 +1220,10 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
     /// `getPostProcessPos`.
     fn set_block_direct(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
         self.world.set_block_with_heightmaps(x, y, z, state)
+    }
+
+    fn schedule_generated(&mut self, tick: GeneratedTick) {
+        self.world.record_tick(tick);
     }
 
     fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {

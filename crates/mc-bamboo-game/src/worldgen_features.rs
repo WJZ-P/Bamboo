@@ -31,7 +31,9 @@ use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
     feature::{
         CENTER, ChunkBlocks, ChunkLayers, DECORATION_STEPS, FeatureChunks, FeatureResult,
-        Heightmaps, world::prime_heightmaps,
+        Heightmaps,
+        ticks::{GeneratedTick, dedup_ticks},
+        world::prime_heightmaps,
     },
     structure::{
         place_step::{StartInput, StartPieces as PlacePieces, StepStructure, StructurePlacement},
@@ -114,6 +116,11 @@ pub struct FeatureWrites {
     /// (end crystals, item frames, template mobs) as vanilla entries; appended
     /// in source order at assembly. Always empty in the overworld.
     pub entity_tags: Vec<Tag>,
+    /// 这一中心给目标区块排下的计划刻，按先后。组装时按来源先后追加，每格每种留先到的一条。
+    ///
+    /// Ticks this center scheduled inside the target, in call order; appended in source
+    /// order at assembly, keeping the first per position and kind.
+    pub ticks: Vec<GeneratedTick>,
 }
 
 fn feature_source_order(slot: u8) -> (bool, u8) {
@@ -174,7 +181,9 @@ pub fn merge_feature_writes(
         chunk.post_processing.extend(group.marks);
         chunk.entities.extend(group.entities);
         chunk.entity_tags.extend(group.entity_tags);
+        chunk.ticks.extend(group.ticks);
     }
+    dedup_ticks(&mut chunk.ticks);
 }
 
 /// 方块实体跟着赢得这一格方块的来源走：官方共享 `ProtoChunk` 里后写的方块先丢掉旧方块
@@ -718,6 +727,7 @@ pub fn game_pipeline(
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         })
     });
     let steps = (1 << DECORATION_STEPS) - 1;
@@ -810,6 +820,9 @@ struct FeatureRun {
     /// The nether's / end's other entity entries, split by target cell with
     /// call order preserved.
     entity_tags: [Vec<Tag>; 9],
+    /// 3×3 里排下的计划刻，按先后。条数很少，用到时按位置筛。
+    /// Ticks scheduled across the 3×3, in call order; few enough to filter by position.
+    ticks: Vec<GeneratedTick>,
 }
 
 impl FeatureRun {
@@ -936,6 +949,7 @@ fn feature_run_heap_bytes(run: &FeatureRun) -> usize {
         + run.entities.capacity() * size_of::<mc_bamboo_worldgen::feature::GeneratedEntity>()
         + run.templates.capacity()
             * (size_of::<mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity>() + 256)
+        + run.ticks.capacity() * size_of::<GeneratedTick>()
         + run.center.as_ref().map_or(0, PackedCenter::bytes)
 }
 
@@ -1413,6 +1427,7 @@ fn compute_feature_run(
         entities: result.entities,
         templates: result.template_entities,
         entity_tags,
+        ticks: result.ticks,
     }))
 }
 
@@ -1505,6 +1520,7 @@ impl FeatureRun {
         // 目标在来源中心的反方向。一个来源的生物共用一条随机序列，先按来源顺序初始化再按位置筛选。
         // The target lies opposite the source. Draw for the entire source in order before filtering by owner.
         let index = 8 - slot;
+        let owns = |(x, _, z): (i32, i32, i32)| x >> 4 == target.x && z >> 4 == target.z;
         let mut writes = FeatureWrites {
             slot: slot as u8,
             deltas: if index == CENTER {
@@ -1516,8 +1532,13 @@ impl FeatureRun {
             block_entities: self.block_entities[index].clone(),
             entities: Vec::new(),
             entity_tags: self.entity_tags[index].clone(),
+            ticks: self
+                .ticks
+                .iter()
+                .filter(|tick| owns(tick.pos))
+                .copied()
+                .collect(),
         };
-        let owns = |(x, _, z): (i32, i32, i32)| x >> 4 == target.x && z >> 4 == target.z;
         if self.entities.iter().any(|mob| owns(mob.pos))
             || self
                 .templates
@@ -1950,6 +1971,7 @@ mod tests {
             entities: Vec::new(),
             templates: vec![cat; 64],
             entity_tags: Default::default(),
+            ticks: Default::default(),
             center: None,
         };
         let config = normal(4);
@@ -2159,6 +2181,7 @@ mod tests {
                     entities: entities.clone(),
                     dimension: mc_bamboo_core::DimId::Overworld,
                     entity_tags: Vec::new(),
+                    ticks: Vec::new(),
                 })
                 .unwrap();
                 let rows = column.parts().entities.rows();
@@ -2229,6 +2252,7 @@ mod tests {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             })
         });
         let view_real = std::array::from_fn(|_| {
@@ -2241,6 +2265,7 @@ mod tests {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             })
         });
         let (a, _) = run_features(&config, cx, cz, &view_empty).unwrap();
@@ -2337,6 +2362,7 @@ mod tests {
             entities: Default::default(),
             templates: Default::default(),
             entity_tags: Default::default(),
+            ticks: Default::default(),
         });
         let shard = std::sync::Mutex::new(FeatureShard::default());
         let ours: FeatureSlot = Arc::new(OnceLock::new());
@@ -2468,6 +2494,7 @@ mod tests {
                     block_entities: Vec::new(),
                     entities: Vec::new(),
                     entity_tags: Vec::new(),
+                    ticks: Vec::new(),
                 })
                 .collect::<Vec<_>>()
         };
@@ -2483,6 +2510,7 @@ mod tests {
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         });
         let ca = assemble_feature_column(&config, &terrain, &mut a).unwrap();
         let cb = assemble_feature_column(&config, &terrain, &mut b).unwrap();
@@ -2618,6 +2646,7 @@ mod tests {
                         .collect(),
                     entities: Vec::new(),
                     entity_tags: Vec::new(),
+                    ticks: Vec::new(),
                 })
                 .collect();
             let kept = (cell(&mut next), Tag::Int(-1));
@@ -2630,6 +2659,7 @@ mod tests {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             merge_feature_writes(&mut chunk, groups.iter().cloned());
 
@@ -2690,6 +2720,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let group = |slot: u8, marks: Vec<(i32, i32, i32)>| FeatureWrites {
             slot,
@@ -2698,6 +2729,7 @@ mod tests {
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let groups = vec![
             group(7, vec![(7, 0, 0)]),

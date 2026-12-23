@@ -34,7 +34,7 @@ use mc_bamboo_world::{director::TicketOp, ticket::FULL_CHUNK_LEVEL, ticket::Tick
 use super::dimensions::DimBreak;
 use crate::{
     director_host::GenerationBreak,
-    region::RegionColumn,
+    region::{RegionColumn, chunk_content::EncodeParts},
     world::{World, WorldConfig},
     world_options::{LevelType, WorldGenConfig},
 };
@@ -160,6 +160,16 @@ struct Cells {
     light_on: bool,
     block_entities: Vec<(usize, i32, usize, i32)>,
     entities: Vec<String>,
+    /// 排着的计划刻，见 [`tick_summary`]。 Pending scheduled ticks, see [`tick_summary`].
+    ticks: Vec<String>,
+}
+
+/// 一条计划刻的摘要。区块都没到方块 tick 的档，生成期排下的刻原样等着。
+///
+/// A scheduled tick's summary. None of these chunks tick blocks, so the ticks scheduled
+/// during generation just wait.
+fn tick_summary(kind: &str, pos: BlockPos) -> String {
+    format!("{kind} {} {} {}", pos.x, pos.y, pos.z)
 }
 
 /// 实体行的摘要：种类和位置（`UUID`、编号不比：生成期的 `UUID` 本来就不可逐位复现）。
@@ -221,6 +231,7 @@ fn delivered(world: &World, dim: DimId, pos: ChunkPos) -> Cells {
             .map(|entity| (entity.x, entity.y, entity.z, entity.kind))
             .collect(),
         entities: Vec::new(),
+        ticks: Vec::new(),
     };
     for y in height.min_y()..height.top_y() {
         for x in 0..16 {
@@ -258,7 +269,22 @@ fn delivered(world: &World, dim: DimId, pos: ChunkPos) -> Cells {
         )
         .collect();
     cells.entities.sort();
+    let blocks = region
+        .block_ticks
+        .pending()
+        .filter(|tick| tick.pos.chunk() == pos)
+        .map(|tick| tick_summary(blocks::BLOCKS[tick.block].name, tick.pos));
+    let fluids = region
+        .block_ticks
+        .pending_fluids()
+        .filter(|tick| tick.pos.chunk() == pos)
+        .map(|tick| tick_summary(fluid_name(tick.fluid), tick.pos));
+    cells.ticks = blocks.chain(fluids).collect();
     cells
+}
+
+fn fluid_name(fluid: i32) -> &'static str {
+    mc_bamboo_data::registries::fluid::name_of(fluid).expect("流体注册过")
 }
 
 /// 纯函数一侧：和宿主完工组装同一个先后（地形 + 按来源合并的地物写 → 生成期光照 → 生成期刷怪）。
@@ -293,6 +319,7 @@ fn pure(config: &WorldGenConfig, pos: ChunkPos) -> Cells {
             .map(|entity| (entity.x, entity.y, entity.z, entity.kind))
             .collect(),
         entities: Vec::new(),
+        ticks: Vec::new(),
     };
     for y in height.min_y()..height.top_y() {
         for x in 0..16 {
@@ -319,6 +346,15 @@ fn pure(config: &WorldGenConfig, pos: ChunkPos) -> Cells {
         .chain(entities.preserved().iter().map(tag_summary))
         .collect();
     cells.entities.sort();
+    if let Some(ticks) = column.ticks() {
+        let blocks = ticks
+            .block_ticks()
+            .map(|(pos, block, ..)| tick_summary(blocks::BLOCKS[block].name, pos));
+        let fluids = ticks
+            .fluid_ticks()
+            .map(|(pos, fluid, ..)| tick_summary(fluid_name(fluid), pos));
+        cells.ticks = blocks.chain(fluids).collect();
+    }
     cells
 }
 
@@ -337,7 +373,7 @@ fn compare(
     for &pos in positions {
         let got = delivered(world, dim, pos);
         let want = pure(&config, pos);
-        let checks: [(&'static str, bool); 7] = [
+        let checks: [(&'static str, bool); 8] = [
             ("blocks", got.blocks == want.blocks),
             ("biomes", got.biomes == want.biomes),
             ("sky light", got.sky == want.sky),
@@ -345,6 +381,7 @@ fn compare(
             ("light on", got.light_on == want.light_on),
             ("block entities", got.block_entities == want.block_entities),
             ("entities", got.entities == want.entities),
+            ("ticks", got.ticks == want.ticks),
         ];
         differing.extend(
             checks
@@ -416,6 +453,15 @@ fn nether_and_end_chunks_match_the_pure_generators() {
     assert!(
         count(DimId::Nether, NETHER_CHUNKS[0], "minecraft:nether_bricks") > 0,
         "下界要塞的砖"
+    );
+    assert!(
+        NETHER_CHUNKS.iter().any(|&pos| {
+            cells[&(DimId::Nether, pos)]
+                .ticks
+                .iter()
+                .any(|tick| tick.starts_with("minecraft:lava "))
+        }),
+        "岩浆泉的流体刻随区块交付"
     );
     assert!(
         cells[&(DimId::Nether, NETHER_CHUNKS[0])]

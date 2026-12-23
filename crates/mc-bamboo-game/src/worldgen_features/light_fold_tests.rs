@@ -21,6 +21,7 @@ fn empty_run() -> FeatureRun {
         entities: Default::default(),
         templates: Vec::new(),
         entity_tags: Default::default(),
+        ticks: Default::default(),
     }
 }
 

@@ -229,6 +229,7 @@ impl CompactTerrain {
                 block_entities: chunk.block_entities.clone(),
                 entities: chunk.entities.clone(),
                 entity_tags: chunk.entity_tags.clone(),
+                ticks: chunk.ticks.clone(),
             },
         }
     }
@@ -250,6 +251,7 @@ impl CompactTerrain {
             block_entities: self.rest.block_entities.clone(),
             entities: self.rest.entities.clone(),
             entity_tags: self.rest.entity_tags.clone(),
+            ticks: self.rest.ticks.clone(),
         }
     }
 

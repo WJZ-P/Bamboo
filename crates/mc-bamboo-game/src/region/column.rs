@@ -444,6 +444,7 @@ impl RegionColumn {
                 block_entities: Vec::new(),
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             let column = crate::worldgen::build_region_column(&chunk).expect("模板总能组装");
             (*column.column).clone()
@@ -531,8 +532,19 @@ impl RegionColumn {
     /// A disk chunk saved before `features` has no block entities, so the ones
     /// the resumed `features` just placed stay; when the disk has any, the disk's
     /// whole group is used.
+    ///
+    /// 计划刻两边都要：盘上的在前，续跑的 `features` 刚排下的接在后面，每格每种留先到的
+    /// 一条（官方续跑时往同一个 `ProtoChunkTicks` 里追加）。
+    /// Ticks are kept from both: the disk's first, then those the resumed `features` just
+    /// scheduled, one per position and kind (vanilla appends to the same `ProtoChunkTicks`).
     pub fn adopt_upper_content(&mut self, source: RegionColumn) {
-        self.ticks = source.ticks;
+        self.ticks = match (source.ticks, self.ticks.take()) {
+            (Some(mut disk), Some(generated)) => {
+                disk.append(generated);
+                Some(disk)
+            }
+            (disk, generated) => disk.or(generated),
+        };
         let source_has_block_entities = !source.block_entities.entities().is_empty()
             || !source.containers.is_empty()
             || !source.block_items.is_empty()

@@ -66,6 +66,7 @@ pub mod state_provider;
 pub mod stepped_column_cluster;
 pub mod survival;
 pub mod template_feature;
+pub mod ticks;
 pub mod tree;
 pub mod underwater_magma;
 pub mod vegetation_patch;
@@ -224,6 +225,10 @@ pub struct FeatureResult {
     /// 官方 `PostProcessing` 的世界坐标列表，按 `markPosForPostProcessing` 调用顺序。
     /// Official `PostProcessing` positions in `markPosForPostProcessing` call order.
     pub post_processing: Vec<(i32, i32, i32)>,
+    /// 生成期排下的计划刻，按先后，见 [`ticks`]。
+    ///
+    /// Ticks scheduled during generation, in call order, see [`ticks`].
+    pub ticks: Vec<ticks::GeneratedTick>,
     /// 结构件在世界生成期放进区块的实体（`addFreshEntityWithPassengers`），按调用顺序。
     ///
     /// Entities placed into chunks by structure pieces during world generation

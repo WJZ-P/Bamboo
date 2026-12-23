@@ -7040,6 +7040,9 @@ mod game_event_listener_tests;
 #[path = "world/gametest_tests.rs"]
 mod gametest_tests;
 #[cfg(test)]
+#[path = "world/generated_tick_tests.rs"]
+mod generated_tick_tests;
+#[cfg(test)]
 #[path = "world/growth_save_tests.rs"]
 mod growth_save_tests;
 #[path = "world/held_writes.rs"]

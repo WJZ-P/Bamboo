@@ -1084,6 +1084,25 @@ impl ChunkTicks {
         }
     }
 
+    /// 把 `later` 接在后面，同一格同一种已经有的不再加，官方 `ProtoChunkTicks.schedule`
+    /// 就是这样去重的。
+    ///
+    /// Append `later`, skipping positions that already hold a tick of the same kind, the way
+    /// vanilla's `ProtoChunkTicks.schedule` deduplicates.
+    pub fn append(&mut self, later: Self) {
+        fn join<T: Copy + Eq + Hash>(into: &mut Vec<SavedTick<T>>, later: Vec<SavedTick<T>>) {
+            let seen: std::collections::HashSet<_> =
+                into.iter().map(|tick| (tick.pos, tick.kind)).collect();
+            into.extend(
+                later
+                    .into_iter()
+                    .filter(|tick| !seen.contains(&(tick.pos, tick.kind))),
+            );
+        }
+        join(&mut self.blocks, later.blocks);
+        join(&mut self.fluids, later.fluids);
+    }
+
     /// 盒子里的方块刻，按执行顺序。存档编码和读回后用。
     pub fn block_ticks(&self) -> impl Iterator<Item = (BlockPos, usize, TickPriority, i64)> + '_ {
         self.blocks
