@@ -1398,6 +1398,7 @@ typedef BambooStatus (*BambooRunTogetherFn)(const BambooUuid * players, uint32_t
 typedef BambooStatus (*BambooRetireReasonFn)(uint8_t * out);
 typedef BambooStatus (*BambooLastErrorFn)(BambooTextBuffer * out);
 typedef BambooStatus (*BambooOnIslandsMergedFn)(uint64_t slot, BambooMergeFn call, uint64_t user);
+typedef BambooStatus (*BambooWorldDirectoryFn)(BambooTextBuffer * out);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -1749,6 +1750,7 @@ typedef struct BambooHostTable {
     BambooRetireReasonFn retire_reason;
     BambooLastErrorFn last_error;
     BambooOnIslandsMergedFn on_islands_merged;
+    BambooWorldDirectoryFn world_directory;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

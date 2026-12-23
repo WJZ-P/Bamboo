@@ -2650,6 +2650,8 @@ macro_rules! records {
             LastErrorFn(out: *mut TextBuffer) -> Status);
         callback!(/// 合岛时怎么并一个槽，只在 on_load / How to combine a slot when islands merge, during on_load.
             OnIslandsMergedFn(slot: u64, call: Option<MergeFn>, user: u64) -> Status);
+        callback!(/// 跟着世界走的数据目录，on_load 里只能读 / Your data directory inside the world, read-only during on_load.
+            WorldDirectoryFn(out: *mut TextBuffer) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -3352,6 +3354,8 @@ macro_rules! records {
                 last_error: Option<LastErrorFn>,
                 /// 合岛时怎么并一个槽，只在 on_load / How to combine a slot when islands merge, during on_load.
                 on_islands_merged: Option<OnIslandsMergedFn>,
+                /// 跟着世界走的数据目录，on_load 里只能读 / Your data directory inside the world, read-only during on_load.
+                world_directory: Option<WorldDirectoryFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

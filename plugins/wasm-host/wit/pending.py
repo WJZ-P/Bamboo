@@ -29,6 +29,7 @@ watch_blocks create_map paint_map send_map island_time_left server_metrics read_
 regenerate_chunk reply sender_info run_command permission_node_at refresh_commands
 override_command share_currency currency_top sync_currency provide_call call_service remote
 remote_schedule remote_log run_together retire_reason last_error on_islands_merged
+world_directory
 """.split())
 
 EVENTS = set("""

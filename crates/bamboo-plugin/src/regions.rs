@@ -35,6 +35,16 @@ impl Api {
         let f = self.0.server_metrics.ok_or(Status::TOO_OLD)?;
         sized(|out, size| unsafe { f(out, size) })
     }
+    /// 跟着这个世界走的数据目录，绝对路径；备份、恢复、换世界都带着它，领地、余额这类放这里。
+    /// `on_load` 里只能读，目录可能还没有；`on_enable` 起能写。世界不存盘是 `UNAVAILABLE`。
+    ///
+    /// Your data directory inside this world as an absolute path. Backups, restores and world
+    /// changes carry it, so claims and balances belong here. During `on_load` only read, it may not
+    /// exist yet; write from `on_enable` on. `UNAVAILABLE` for a world that is not saved.
+    pub fn world_directory(self) -> Result<std::path::PathBuf, Status> {
+        let f = self.0.world_directory.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(out) }).map(Into::into)
+    }
 }
 
 impl Api {

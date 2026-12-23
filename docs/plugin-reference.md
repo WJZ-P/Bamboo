@@ -521,6 +521,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `when_loaded` | 等一片区块到齐 | `api.when_loaded(dim, 0, 0, 2, 200, 1)?` | 半径 0–32，等多少刻。到齐后在拥有它的岛上 `on_task`，超时进 `on_retired`。想接着占住用 `when_loaded_and_hold`，它返回票。 |
 | `acquire_chunk_ticket_at` | 申请带半径和档位的区块票 | `api.acquire_chunk_ticket_at(dim, 0, 0, 1, abi::TICKET_BLOCKS, false)?` | 只加载、方块照走、实体也走三档。最后一项写进存档，重启后用 `chunk_tickets` 找回。用 `release_chunk_ticket` 放。 |
 | `chunk_tickets` | 列出自己的区块票 | `api.chunk_tickets()?` | 返回 `ChunkTicket` 列表，重启前存下的也在。 |
+| `world_directory` | 取跟着世界走的数据目录 | `api.world_directory()?` | 任何线程，`on_load` 里也行。返回 `<世界>/data/bamboo_plugins/<插件 id>` 的绝对路径，备份、恢复、换世界都带着它。`on_load` 里只能读，`on_enable` 起能写。世界不存盘 `UNAVAILABLE`。 |
 | `watch_region` | 圈一片区域 | `api.watch_region(area, abi::WATCH_CROSSING, 1)?` | 多大都行，下一刻生效，返回句柄。`WATCH_ASK` 是进出之前先问，可以拦；`WATCH_LISTEN_ONLY` 只给 `listen_in` 用，不能和别的一起。 |
 | `unwatch_region` | 撤掉区域 | `api.unwatch_region(region)?` | 插件停用时宿主会替你撤。 |
 | `listen_in` | 只听自己区域里的事件 | `registrar.listen_in(abi::BLOCK_BREAK, abi::NORMAL, false, 1)?` | 只在 `on_load`，参数和 `registrar.event` 一样，进 `on_event`。没有坐标的事件 `INVALID`。 |

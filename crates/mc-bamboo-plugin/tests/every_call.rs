@@ -18,7 +18,7 @@ use std::{
 };
 
 const ABI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mc-bamboo-plugin-abi");
-const NEW: usize = 124;
+const NEW: usize = 125;
 
 /// 头文件里 1.3 快照没有的函数。 / Functions the header has and the 1.3 snapshot lacks.
 fn new_functions() -> BTreeSet<String> {
@@ -358,6 +358,7 @@ impl Plugin for Everything {
             api.send_map(1, 0, pixel, &[4]);
             api.island_time_left();
             api.server_metrics();
+            api.world_directory();
             api.read_chunk(0, 0, 0, abi::READ_FROM_DISK, 0);
             api.regenerate_chunk(0, 0, 0, 0);
             api.reply("hello");

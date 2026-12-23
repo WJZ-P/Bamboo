@@ -62,6 +62,12 @@ defaults! {
         fn dimension_info(dim: Handle) -> abi::DimensionInfo;
         /// 运行状况。 / How the server is doing.
         fn server_metrics() -> abi::ServerMetrics;
+        /// `<世界>/data/bamboo_plugins/<插件 id>` 的绝对路径，`plugin` 是插件 id。目录由宿主锁好世界后
+        /// 建，还没建过的当场建；世界不存盘返回 `UNAVAILABLE`。
+        /// Absolute path of `<world>/data/bamboo_plugins/<plugin id>`, with `plugin` the id. The host
+        /// creates it once the world is locked, or here on first use; `UNAVAILABLE` for a world
+        /// that is not saved.
+        fn world_directory(plugin: &str) -> String;
     }
 }
 
@@ -106,6 +112,22 @@ pub(crate) unsafe extern "C" fn server_metrics(out: *mut abi::ServerMetrics, siz
     unsafe {
         sized(out, size, || {
             anywhere(|hooks, _| hooks.regions().server_metrics())
+        })
+    }
+}
+pub(crate) unsafe extern "C" fn world_directory(out: *mut abi::TextBuffer) -> Status {
+    unsafe {
+        args::blob(out, || {
+            // `on_load` 里还没有 `HookTable`，世界目录要由装载器带进来，和这一项一起接。
+            // There is no `HookTable` during `on_load`; the loader has to carry the world directory,
+            // wired up together with the rest.
+            match args::loading(|_| Err(Status::UNAVAILABLE)) {
+                Err(Status::NO_CONTEXT) => anywhere(|hooks, plugin| {
+                    let id = hooks.plugins()[plugin].id();
+                    hooks.regions().world_directory(id)
+                }),
+                answer => answer,
+            }
         })
     }
 }
@@ -343,6 +365,7 @@ mod tests {
             dimensions(null_mut(), 0, count);
             dimension_info(0, info, 48);
             server_metrics(metrics, 64);
+            world_directory(buffer);
             game_rule(0, str("keep_inventory"), buffer);
             set_game_rule(0, str("keep_inventory"), str("true"));
             world_spawn(at);
@@ -362,6 +385,7 @@ mod tests {
             dimensions(null_mut(), 1, count);
             dimension_info(0, info, 0);
             server_metrics(null_mut(), 64);
+            world_directory(null_mut());
             game_rule(0, str(""), buffer);
             set_game_rule(0, str("keep_inventory"), str(""));
             set_world_spawn(lost);
@@ -384,12 +408,14 @@ mod tests {
         judge!(None, passes {
             listen_in(abi::BLOCK_BREAK, abi::NORMAL, abi::IGNORE_CANCELLED, Some(event), 0);
             on_islands_merged(3, Some(merge), 0);
+            world_directory(buffer);
         } fails {
             listen_in(abi::EVENT_COUNT as u16, 0, 0, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, abi::MONITOR + 1, 0, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, 0, 2, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, 0, 0, None, 0);
             on_islands_merged(3, None, 0);
+            world_directory(null_mut());
         });
         inside(TASK, &mut (), || unsafe {
             // 只在 `retired` 里和只在 `on_load` 里的，在普通任务里都没有。

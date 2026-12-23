@@ -12,7 +12,7 @@
 #define EXPORT __attribute__((visibility("default")))
 #endif
 
-#define CALLS 124
+#define CALLS 125
 enum { LOADING, ENABLING, EVENT, BACKGROUND, PLACES };
 
 typedef struct Call {
@@ -220,6 +220,7 @@ static void everything(int place) {
     CALL(retire_reason(&small));
     CALL(last_error(&text));
     CALL(on_islands_merged(0, on_merge, 0));
+    CALL(world_directory(&text));
 #undef CALL
     every_call_done[place] = at_call;
 }

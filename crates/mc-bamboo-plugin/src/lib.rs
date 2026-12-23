@@ -945,6 +945,7 @@ static HOST: abi::HostTable = abi::HostTable {
     retire_reason: Some(runtime::regions::retire_reason),
     last_error: Some(runtime::server::last_error),
     on_islands_merged: Some(runtime::regions::on_islands_merged),
+    world_directory: Some(runtime::regions::world_directory),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。

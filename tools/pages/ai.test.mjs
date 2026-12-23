@@ -86,7 +86,7 @@ test("native navigation, world controls, services and ledger keep their examples
 });
 
 test("the component catalog has one real import per shared function and one WIT payload per shared event", () => {
-  assert.equal(api.methods.length, 348);
+  assert.equal(api.methods.length, 349);
   assert.equal(catalog.events.length, 217);
   const shared = api.methods.filter(m => !pendingFunctions.has(m.name));
   assert.equal(shared.length, api.methods.length - pendingFunctions.size);
