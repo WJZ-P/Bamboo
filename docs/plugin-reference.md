@@ -607,7 +607,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 | `remote_log` | 从自己的线程写日志 | `remote.log(abi::LOG_INFO, "connected")?` | 停用以后 `NO_CONTEXT`。 |
 | `run_together` | 把几名玩家的岛合在一起借一次 | `api.run_together(&[a, b], 1, 1)?` | 1–8 人。只等这几座岛，到期进 `on_task`，里面能同时动这几个人，适合面对面交易。有人不在线进 `on_retired`；有人正在换维度或看片尾就等他，超过 200 刻也进 `on_retired`。 |
 | `retire_reason` | 问为什么没办成 | `api.retire_reason()?` | 只在 `on_retired` 里，别处 `NO_CONTEXT`。`RETIRED_*`：没加载、不在线、被拒绝、被替换、超时、目标没了、关服。关服时还在等的都会收到最后这一种，早于 `on_disable`。 |
-| `last_error` | 读最近一次失败的原因 | `api.last_error()?` | 这条线程上最近一次失败的宿主调用叫什么、错在哪，写日志调试用。 |
+| `last_error` | 读最近一次失败的原因 | `api.last_error()?` | 这条线程上最近一次失败的宿主调用叫什么、错在哪，写日志调试用。没有失败过是 `NOT_FOUND`。 |
 | `on_islands_merged` | 合岛时怎么并一个槽 | `registrar.on_islands_merged(7, 1)?` | 只在 `on_load`。两座岛都写过这个槽时进 `Plugin::on_islands_merged`，返回留下的值；只有一边写过就留那一边的。回调里只能算，不能调别的函数读写世界。 |
 
 ## 从进服到延迟问候
@@ -937,7 +937,8 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `sync_currency` | `NOT_FOUND` `UNAVAILABLE` | 只在后台任务里，别处是 `NO_CONTEXT`。`UNAVAILABLE`：账本写不进去 |
 | `provide_call` | `REFUSED` `UNAVAILABLE` | `REFUSED`：名字被占，或发布得太多 |
 | `call_service` | `NOT_FOUND` `REFUSED` `BUSY` `TOO_OLD` `UNAVAILABLE` | `NOT_FOUND`：没人提供。`REFUSED`：对方出错，或套得太深。`BUSY`：对方正忙。`TOO_OLD`：版本不对 |
-| `remote` `last_error` | — | 任何回调 |
+| `remote` | — | 任何回调 |
+| `last_error` | `NOT_FOUND` | `NOT_FOUND`：这次回调里还没有失败过 |
 | `remote_schedule` `remote_log` | `REFUSED` | 插件停用或关服以后是 `NO_CONTEXT`。`REFUSED`：等着的太多 |
 | `run_together` | `REFUSED` `UNAVAILABLE` | 有人不在线走 `on_retired` |
 | `retire_reason` | — | 只在 `on_retired` 里，别处是 `NO_CONTEXT` |
