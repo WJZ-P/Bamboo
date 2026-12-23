@@ -17,7 +17,28 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本（Rust 用 `export_plugin!(P, min_abi = 2)`，不写就是编译时的 SDK 版本，见[装到更老的服务端](#装到更老的服务端)）。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.1 在 1.0 的 `world_stats` 之后追加 17 个函数，以 `player_channel` 结尾；1.2 在 1.1 的 `player_channel` 之后追加 6 个函数，以 `set_event_items` 结尾；1.3 在 1.2 的 `set_event_items` 之后追加 124 个函数，以 `currency_supply` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+
+### 装到更老的服务端
+
+用新 SDK 编的插件缺省只能装在同样新的服务端上。插件用到的新函数有别的办法可以代替时，声明低一些的版本，再在运行时问一下：
+
+```rust,ignore
+bamboo_plugin::export_plugin!(MyPlugin, min_abi = 2);
+
+fn look_at(api: Api, player: u64) -> Result<(), Status> {
+    if !api.supports(3) {
+        return api.message(player, "这台服务端太旧，看不了");
+    }
+    // 1.3 才有的函数
+    api.show_dialog(player, DIALOG)
+}
+```
+
+- 宿主的版本低于 `min_abi` 时拒绝装载，日志写明两边的版本。
+- 宿主没有的函数返回 `TOO_OLD`，不会崩，也不会停用插件。`api.supports(minor)` 为真时，这个小版本为止的函数都在。
+- 宿主没有的事件监听不上：`on_load` 里登记前同样先问 `supports`。
+- 以后的版本会加新事件，`match event.data()` 时要留一条 `_ =>`，升级 SDK 才不用改代码。
 
 改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
 

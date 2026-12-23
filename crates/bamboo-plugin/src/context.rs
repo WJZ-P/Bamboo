@@ -70,6 +70,15 @@ pub(crate) fn with_bytes<T>(
     read(filled.get(..len).ok_or(Status::INVALID)?)
 }
 impl Api {
+    /// 宿主有没有 1.`minor` 为止的全部函数和事件。插件用 `export_plugin!(P, min_abi = …)`
+    /// 声明了更低的版本时，先问这个再用新函数；直接调也行，没有的返回 [`Status::TOO_OLD`]。
+    ///
+    /// Whether the host has every function and event up to 1.`minor`. A plugin that declares a
+    /// lower version with `export_plugin!(P, min_abi = …)` asks this before using newer ones.
+    /// Calling anyway is safe: a missing function returns [`Status::TOO_OLD`].
+    pub fn supports(self, minor: u16) -> bool {
+        abi::supports_minor(self.0.abi_minor, minor)
+    }
     /// 查询在线玩家的命名权限。 / Check an online player's named permission.
     pub fn has_permission(self, player: Handle, node: &str) -> Result<bool, Status> {
         let f = self.0.has_permission.ok_or(Status::TOO_OLD)?;
@@ -628,8 +637,10 @@ impl<'a> BookPages<'a> {
     }
 }
 
-/// 事件的只读载荷。 / Read-only event payload.
+/// 事件的只读载荷。以后的版本会加新的事件，`match` 时留一条 `_ =>`。
+/// Read-only event payload. Later versions add events, so keep a `_ =>` arm when matching.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum EventData<'a> {
     /// 通道名和原始字节 / Channel and raw payload.
     PluginMessage(&'a str, &'a [u8]),
