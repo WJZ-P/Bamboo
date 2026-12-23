@@ -325,14 +325,19 @@ impl<'a> Input<'a> {
                 Tag::List(all)
             }
             COMPOUND => {
-                let mut fields = Vec::new();
+                let mut fields: Vec<(String, Tag)> = Vec::new();
                 loop {
                     let kind = self.byte()?;
                     if kind == 0 {
                         break Tag::Compound(fields);
                     }
                     let key = self.text()?;
-                    fields.push((key, self.tag(kind, depth + 1)?));
+                    let value = self.tag(kind, depth + 1)?;
+                    // 键重复时和原版一样，后面的算数。 / Of repeated keys the last counts, as in vanilla.
+                    match fields.iter_mut().find(|(name, _)| *name == key) {
+                        Some(field) => field.1 = value,
+                        None => fields.push((key, value)),
+                    }
                 }
             }
             11 => {
@@ -391,44 +396,47 @@ mod tests {
         (key.to_owned(), value.into())
     }
 
+    fn dice(mut random: u64) -> impl FnMut(u64) -> u64 {
+        move |n| {
+            random = random.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(9);
+            (random >> 33) % n
+        }
+    }
+    fn grow(roll: &mut impl FnMut(u64) -> u64, depth: u32) -> Tag {
+        let kinds = if depth > 4 { 10 } else { 12 };
+        let len = roll(4) as usize;
+        match roll(kinds) {
+            0 => Tag::Byte(roll(256) as u8 as i8),
+            1 => Tag::Short(roll(65536) as u16 as i16),
+            2 => Tag::Int(roll(1 << 31) as i32 - 5),
+            3 => Tag::Long(roll(1 << 31) as i64 * -977),
+            4 => Tag::Float(roll(999) as f32 / 7.),
+            5 => Tag::Double(roll(999) as f64 / -7.),
+            6 => Tag::ByteArray(vec![-3; len]),
+            7 => ["", "普通", "a\0b", "竹\u{1F43C}子"][len].into(),
+            8 => Tag::IntArray(vec![-7; len]),
+            9 => Tag::LongArray(vec![1 << 40; len]),
+            10 => Tag::List((0..len).map(|_| grow(roll, depth + 1)).collect()),
+            _ => {
+                let key = |at: usize| {
+                    if at == 0 {
+                        String::new()
+                    } else {
+                        at.to_string()
+                    }
+                };
+                let all = (0..len).map(|at| (key(at), grow(roll, depth + 1)));
+                Tag::Compound(all.collect())
+            }
+        }
+    }
+
     /// 每个种类、混着的列表、长得像包装的复合、零字符和表情，写出来的字节和宿主一样。
     /// Every kind, mixed lists, compounds that look like wrappers, NUL and emoji: same bytes.
     #[test]
     fn bytes_agree_with_the_host_both_ways() {
         let wrapper = Tag::Compound(vec![field("", 5)]);
-        let mut random = 7u64;
-        let mut roll = |n: u64| {
-            random = random.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(9);
-            (random >> 33) % n
-        };
-        fn grow(roll: &mut impl FnMut(u64) -> u64, depth: u32) -> Tag {
-            let kinds = if depth > 4 { 10 } else { 12 };
-            let len = roll(4) as usize;
-            match roll(kinds) {
-                0 => Tag::Byte(roll(256) as u8 as i8),
-                1 => Tag::Short(roll(65536) as u16 as i16),
-                2 => Tag::Int(roll(1 << 31) as i32 - 5),
-                3 => Tag::Long(roll(1 << 31) as i64 * -977),
-                4 => Tag::Float(roll(999) as f32 / 7.),
-                5 => Tag::Double(roll(999) as f64 / -7.),
-                6 => Tag::ByteArray(vec![-3; len]),
-                7 => ["", "普通", "a\0b", "竹\u{1F43C}子"][len].into(),
-                8 => Tag::IntArray(vec![-7; len]),
-                9 => Tag::LongArray(vec![1 << 40; len]),
-                10 => Tag::List((0..len).map(|_| grow(roll, depth + 1)).collect()),
-                _ => {
-                    let key = |at: usize| {
-                        if at == 0 {
-                            String::new()
-                        } else {
-                            at.to_string()
-                        }
-                    };
-                    let all = (0..len).map(|at| (key(at), grow(roll, depth + 1)));
-                    Tag::Compound(all.collect())
-                }
-            }
-        }
+        let mut roll = dice(7);
         let mut all: Vec<_> = (0..3000).map(|_| grow(&mut roll, 0)).collect();
         all.push(Tag::List(vec![
             wrapper.clone(),
@@ -448,6 +456,41 @@ mod tests {
                 assert_eq!(Tag::decode(&ours[..cut]), None, "{cut} of {ours:?}");
             }
         }
+    }
+
+    /// 改坏几个字节：宿主收的我们都收、读成一样的，宿主不收的我们也不收。
+    /// With a few bytes damaged, both accept the same input, read the same and refuse the rest.
+    #[test]
+    fn damaged_bytes_mean_the_same_to_both() {
+        let mut roll = dice(11);
+        let mut taken = 0;
+        for _ in 0..60_000 {
+            let mut bytes = grow(&mut roll, 0).encode();
+            for _ in 0..=roll(3) {
+                let at = roll(bytes.len() as u64) as usize;
+                match roll(4) {
+                    // 多半改成种类编号和小的个数。 / Mostly kinds and small counts.
+                    0 => bytes[at] = roll(14) as u8,
+                    1 => bytes[at] = roll(256) as u8,
+                    2 => bytes.insert(at, roll(14) as u8),
+                    _ if bytes.len() > 1 => drop(bytes.remove(at)),
+                    _ => {}
+                }
+            }
+            let mut reader = host::Reader::new(&bytes, host::Accounter::default_quota());
+            let read = reader.tag().ok().filter(|_| reader.read() == bytes.len());
+            let ours = Tag::decode(&bytes);
+            taken += u32::from(ours.is_some());
+            let [ours, theirs] = [ours.map(|tag| theirs(&tag)), read]
+                // 原版读到负零给的是零。 / Vanilla reads a negative zero as zero.
+                .map(|tag| format!("{tag:?}").replace("(-0.0)", "(0.0)"));
+            // 落单的代理项宿主不收，我们换成替换字符，见 `read_text`。
+            // The host refuses a lone surrogate and `read_text` replaces it.
+            if theirs != "None" || !ours.contains('\u{FFFD}') {
+                assert_eq!(ours, theirs, "{bytes:?}");
+            }
+        }
+        assert!((5_000..55_000).contains(&taken), "{taken}");
     }
 
     #[test]
