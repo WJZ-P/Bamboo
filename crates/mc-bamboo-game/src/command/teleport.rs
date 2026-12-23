@@ -970,6 +970,23 @@ pub(crate) fn teleport_keeping_rotation_into(
     move_across(region, target, to, absolute, plan);
 }
 
+/// 和 `/tp` 一样把玩家放到同一维度的 `absolute`：先问插件，被拒就什么都不动；通过了才回到
+/// 自己的镜头、下车、搬人、清浮空计时。
+///
+/// Put a player at `absolute` in the same dimension the way `/tp` does: plugins are asked
+/// first and a refusal changes nothing; only then the player's own camera returns, they get
+/// off, are moved, and the flying counters reset.
+pub(crate) fn teleport_player(
+    region: &mut Region,
+    id: PlayerId,
+    absolute: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> bool {
+    let plan = RotationPlan::Absolute { yaw, pitch };
+    move_target(region, Target::Player(id), absolute, plan)
+}
+
 /// 官方 `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`：绝对坐标、
 /// 绝对朝向的一次传送，不下车、不换镜头。`ServerPlayer.setCamera` 用它。
 ///

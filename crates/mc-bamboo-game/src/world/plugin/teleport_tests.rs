@@ -236,3 +236,165 @@ fn spawn_guard_protects_visitors_and_announces_death_across_islands() {
         h.shut_down();
     }
 }
+
+/// 骑着东西时的 `request_teleport`。 / `request_teleport` while riding something.
+mod riders {
+    use super::{Event, EventData, Harness, PlayRequest, Plugin, Registrar, Status, abi};
+    use bamboo_plugin::Api;
+    use mc_bamboo_blocks::entity::{Entity, minecart::MinecartKind, mob::MobType};
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::registries::entity_type;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        /// 上车为真，下车为假。 / True getting on, false getting off.
+        Ride(bool),
+        Landed(f64),
+        Retired,
+    }
+    static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+    static REFUSE: AtomicBool = AtomicBool::new(false);
+
+    struct Ferry(Api);
+    impl Plugin for Ferry {
+        fn on_load(reg: &Registrar) -> Result<Self, Status> {
+            reg.command("hop", 0, 0)?;
+            reg.event(abi::PLAYER_TELEPORT, abi::NORMAL, false, 0)?;
+            reg.event(abi::ENTITY_RIDE, abi::NORMAL, false, 0)?;
+            Ok(Self(reg.api()))
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            Status::OK
+        }
+        fn on_command(&self, player: abi::Handle, _: &str, _: u64) -> Result<(), Status> {
+            let mut to = self.0.player(player)?;
+            to.x += 6.0;
+            let to = abi::Location {
+                dimension: to.dimension,
+                x: to.x,
+                y: to.y,
+                z: to.z,
+            };
+            self.0.request_teleport(player, to, 0.0, 0.0, 0)
+        }
+        fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            match event.data {
+                EventData::PlayerTeleport(_) => {
+                    event.set_cancelled(REFUSE.load(Relaxed));
+                }
+                EventData::EntityRide(e) => SEEN.lock().unwrap().push(Seen::Ride(e.mounting != 0)),
+                _ => {}
+            }
+            Ok(())
+        }
+        fn on_task(&self, player: abi::Handle, _: u64) -> Result<(), Status> {
+            let x = self.0.player(player)?.x;
+            SEEN.lock().unwrap().push(Seen::Landed(x));
+            Ok(())
+        }
+        fn on_retired(&self, _: u64) -> Result<(), Status> {
+            SEEN.lock().unwrap().push(Seen::Retired);
+            Ok(())
+        }
+    }
+    bamboo_plugin::export_plugin!(Ferry, static_when = test);
+
+    /// 坐船、骑马、坐矿车都传得走：先问 14，被拒时坐骑和人都不动；通过了先下来、到那边，
+    /// 之后几刻不会被坐骑拉回去，浮空计时清零。
+    ///
+    /// A boat, a horse and a minecart all let go: event 14 is asked first and a refusal moves
+    /// neither rider nor mount; otherwise the rider gets off, arrives, is not pulled back over
+    /// the next ticks, and the flying counter restarts.
+    #[test]
+    fn a_requested_teleport_gets_the_rider_off_first() {
+        for threads in [0, 2] {
+            let mut h = Harness::new_islands(2, threads);
+            if let Some(session) = h.world.plugins.take() {
+                session.hooks.disable();
+                h.world.master.global.plugin_timers = Default::default();
+            }
+            let mut loader = mc_bamboo_plugin::Loader::default();
+            unsafe {
+                loader
+                    .register("ferry", std::path::Path::new("."), bamboo_plugin_v1())
+                    .unwrap();
+            }
+            h.world.install_plugins(loader.freeze().unwrap(), true);
+            let c = h.join_and_settle("Guest");
+            for vehicle in ["boat", "horse", "minecart"] {
+                let start = h.player(&c).position();
+                let region = h.player_region(&c);
+                let vehicle_at = start.add(Vec3::new(0.0, 0.0, 1.0));
+                let mut entity = match vehicle {
+                    "boat" => Entity::boat(entity_type::OAK_BOAT, vehicle_at),
+                    "horse" => Entity::by_mob_type(MobType::Horse, vehicle_at),
+                    _ => Entity::minecart(MinecartKind::Rideable, vehicle_at),
+                };
+                entity.with_mob(|_, mob| mob.no_ai = true);
+                let uid = region.entities.spawn(entity);
+                // 矿车先落到地上。 / Let the minecart settle on the ground.
+                for _ in 0..10 {
+                    h.tick();
+                }
+                for refuse in [true, false] {
+                    REFUSE.store(refuse, Relaxed);
+                    let region = h.player_region(&c);
+                    if refuse {
+                        crate::riding::mount(region, c.id, uid);
+                    }
+                    region
+                        .players
+                        .get_mut(&c.id)
+                        .unwrap()
+                        .motion
+                        .above_ground_ticks = 70;
+                    h.tick();
+                    assert_eq!(h.player(&c).riding.vehicle, Some(uid), "{vehicle}");
+                    let (rider, mount) = (
+                        h.player(&c).position(),
+                        h.player_region(&c)
+                            .entities
+                            .public_at(uid)
+                            .unwrap()
+                            .position,
+                    );
+                    SEEN.lock().unwrap().clear();
+                    h.request(&c, PlayRequest::unsigned_command("hop"));
+                    for _ in 0..6 {
+                        h.tick();
+                    }
+                    let seen = std::mem::take(&mut *SEEN.lock().unwrap());
+                    let player = h.player(&c);
+                    let (at, riding, flying) = (
+                        player.position(),
+                        player.riding.vehicle,
+                        player.motion.above_ground_ticks,
+                    );
+                    let public = h.player_region(&c).entities.public_at(uid).unwrap().clone();
+                    let case = format!("threads {threads}, {vehicle}, refuse {refuse}");
+                    assert_eq!(public.position, mount, "{case}");
+                    if refuse {
+                        assert_eq!(seen, [Seen::Retired], "{case}");
+                        assert_eq!((at, riding), (rider, Some(uid)), "{case}");
+                        assert_eq!(public.passengers.to_vec(), [c.id.0], "{case}");
+                    } else {
+                        let there = rider.add(Vec3::new(6.0, 0.0, 0.0));
+                        assert_eq!(seen, [Seen::Ride(false), Seen::Landed(there.x)], "{case}");
+                        assert_eq!((at, riding), (there, None), "{case}");
+                        assert!(public.passengers.is_empty(), "{case}");
+                        assert!(flying < 70, "{case}: {flying}");
+                    }
+                }
+                h.player_region(&c).entities.remove(uid);
+            }
+            h.shut_down();
+        }
+    }
+}

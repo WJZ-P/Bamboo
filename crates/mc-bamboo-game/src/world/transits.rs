@@ -427,11 +427,13 @@ impl World {
                     return Landing::Done;
                 }
                 if dim_of(from) == transit.to {
-                    // 同一个维度：就是一次普通的传送（命令层不会这样请求，留个兜底）。
-                    // The same dimension: a plain teleport (commands never ask
-                    // for this; a fallback).
+                    // 同一个维度：插件的 `request_teleport`，和 `/tp` 走同一条路。跨维度的请求
+                    // 等的时候人自己到了那边，也从这里落地。
+                    // The same dimension: a plugin's `request_teleport`, on the road `/tp`
+                    // takes. A request across dimensions also lands here when the player got
+                    // there on their own while it waited.
                     let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                    if !crate::command::snap_player(region, id, pos, yaw, pitch) {
+                    if !crate::command::teleport_player(region, id, pos, yaw, pitch) {
                         return Landing::Refused;
                     }
                     if transit.completion.is_some() {

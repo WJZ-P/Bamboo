@@ -162,6 +162,10 @@ version = "0.4.0"
 dependencies = [
  "bamboo-plugin",
  "bamboo-plugin-test",
+ "mc-bamboo-core",
+ "mc-bamboo-game",
+ "mc-bamboo-plugin",
+ "mc-bamboo-protocol",
 ]
 
 [[package]]
