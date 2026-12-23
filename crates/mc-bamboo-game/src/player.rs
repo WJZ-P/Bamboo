@@ -99,6 +99,8 @@ pub(crate) struct Player {
     pub(crate) chunks: ChunkTracker,
     pub(crate) sync: EntitySync,
     pub(crate) hidden: crate::plugin::Hidden,
+    /// 插件给他的命令权限，问过一次就存着。 / What plugins let him use, kept once asked.
+    pub(crate) rights: crate::command::rights::Kept,
     /// 连续滑翔的刻数，对应 `LivingEntity.fallFlyTicks`。
     /// Consecutive gliding ticks, corresponding to `LivingEntity.fallFlyTicks`.
     pub(crate) fall_fly_ticks: i32,
@@ -512,6 +514,7 @@ impl Player {
             motion: Motion::new(position),
             sync: EntitySync::new(position, &client),
             hidden: Default::default(),
+            rights: Default::default(),
             fall_fly_ticks: 0,
             client,
             teleport: Teleport::default(),

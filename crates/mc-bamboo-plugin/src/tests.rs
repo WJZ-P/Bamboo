@@ -1028,7 +1028,7 @@ fn the_default_level_decides_when_the_provider_abstains_fails_or_is_disabled() {
     };
     unsafe { loader.register("ranks", Path::new("."), &descriptor) }.unwrap();
     let table = loader.freeze().unwrap();
-    let allows = |level, node| table.allows(1, abi::Uuid::default(), "Alex", level, node);
+    let allows = |level, node| table.allows(1, abi::Uuid::default(), "Alex", level, 0, node);
     // 答了就听它的，和等级无关。 / A plain answer wins over the level.
     assert!(allows(0, "yes.admin"));
     assert!(!allows(4, "no.open"));

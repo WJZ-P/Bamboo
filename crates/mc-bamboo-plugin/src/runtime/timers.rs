@@ -90,6 +90,7 @@ pub(crate) unsafe extern "C" fn schedule(
                 Err(s) => return s,
             };
             let status = ctx.schedule(Scheduled {
+                counted: false,
                 goal: false,
                 plugin,
                 target,

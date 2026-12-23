@@ -70,15 +70,21 @@ pub struct PermissionPlayer<'a> {
 
 /// 插件自己的状态必须能由多个岛同时访问。 / State must support concurrent island callbacks.
 pub trait Plugin: Send + Sync + Sized + 'static {
-    /// 权限提供者回答一次玩家节点检查。 / Answer one named permission query as the provider.
+    /// 权限提供者回答一次玩家节点检查。只会问插件登记的节点；原版命令和选择器
+    /// （`minecraft.command.…`）要由 [`Self::on_permission_query`] 来管，否则照原来的等级。
+    /// Answer one named permission query as the provider. Only nodes of plugins are asked here;
+    /// vanilla commands and selectors (`minecraft.command.…`) keep their levels unless
+    /// [`Self::on_permission_query`] takes them.
     fn on_permission(&self, _: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
         Ok(false)
     }
     /// 同 [`Self::on_permission`]，能答 `None` 表示没有意见，按登记的缺省等级算，没登记过的节点就是
-    /// 不允许。写了它就不用再写上面那个。返回错误也按缺省等级算，要拒绝就答 `Some(false)`。
+    /// 不允许。原版命令的 `minecraft.command.<根>` 和选择器的 `minecraft.command.selector` 也问它。
+    /// 写了它就不用再写上面那个。返回错误也按缺省等级算，要拒绝就答 `Some(false)`。
     ///
     /// As [`Self::on_permission`], but `None` abstains and leaves it to the registered default level,
-    /// which denies nodes nobody registered. Implement this one instead of the above, not both. An
+    /// which denies nodes nobody registered. Vanilla commands (`minecraft.command.<root>`) and
+    /// selectors (`minecraft.command.selector`) are asked here too. Implement this one instead of the above, not both. An
     /// error also falls back to the default level, so answer `Some(false)` to deny.
     fn on_permission_query(
         &self,
@@ -86,6 +92,9 @@ pub trait Plugin: Send + Sync + Sized + 'static {
         node: &str,
         user: u64,
     ) -> Result<Option<bool>, Status> {
+        if node.starts_with("minecraft.command.") {
+            return Ok(None);
+        }
         self.on_permission(player, node, user).map(Some)
     }
 

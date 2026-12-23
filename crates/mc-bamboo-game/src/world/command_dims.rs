@@ -164,6 +164,15 @@ impl World {
             }));
             return;
         }
+        if self.wants_whole_world(&effects) {
+            self.run_or_hold(Box::new(move |world| {
+                let whole = Borrow::World(BorrowClass::Other);
+                world.on_master_world(id, whole, |global, world| {
+                    crate::global_port::apply_all(global, world, effects);
+                });
+            }));
+            return;
+        }
         let dim = dim_of(id);
         let across = effects.iter().any(|effect| {
             matches!(effect, GlobalEffect::Deferred { bound, .. }
@@ -188,6 +197,23 @@ impl World {
         self.on_master(id, borrow, |global, region| {
             crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
         });
+    }
+
+    /// 里面有没有岛上的函数、命令方块交来的、要整个世界的插件命令。
+    ///
+    /// Whether an island's functions or command blocks handed over a plugin command that needs the
+    /// whole world.
+    fn wants_whole_world(&self, effects: &[GlobalEffect]) -> bool {
+        let Some(session) = &self.plugins else {
+            return false;
+        };
+        let Some(commands) = session.commands.as_deref() else {
+            return false;
+        };
+        effects.iter().any(|effect| {
+            matches!(effect, GlobalEffect::Deferred { command, .. }
+                if crate::command::needs_world(commands, &session.hooks, command.parsed()))
+        })
     }
 
     /// [`World::with_players`] 的命令版：只有一个岛时经岛的端口，否则经

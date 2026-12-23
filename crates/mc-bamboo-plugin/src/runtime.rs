@@ -67,6 +67,8 @@ pub struct Scheduled {
     pub delay: u32,
     /// 入口和不透明值 / Callbacks and cookie.
     task: abi::Task,
+    /// 占着插件「在等」的一个名额，轮到时归还。 / Holds one of the plugin's waiting slots.
+    counted: bool,
 }
 
 /// 交回后生效的插件区块票操作。 / Plugin chunk ticket change applied on hand-back.
@@ -150,6 +152,7 @@ pub(super) mod players;
 #[cfg(test)]
 mod probe;
 pub(super) mod regions;
+mod remote;
 pub(super) mod server;
 pub(super) mod stacks;
 pub(super) use anywhere::Sources;
@@ -1396,21 +1399,35 @@ impl HookTable {
         uuid: abi::Uuid,
         name: &str,
         level: u8,
+        dimension: Handle,
         key: &str,
     ) -> bool {
+        self.ask_provider(player, uuid, name, level, dimension, key)
+            .unwrap_or_else(|| {
+                self.permission_level(key)
+                    .is_some_and(|needed| level >= needed)
+            })
+    }
+
+    /// 只问权限提供者。没有提供者，或者它没有意见、出错、已停用，都是 `None`：调用方按缺省等级算。
+    /// Ask the provider alone. `None` without one, or when it abstains, fails or is disabled; the
+    /// caller then falls back to the default level.
+    pub fn ask_provider(
+        &self,
+        player: Handle,
+        uuid: abi::Uuid,
+        name: &str,
+        level: u8,
+        dimension: Handle,
+        key: &str,
+    ) -> Option<bool> {
+        let provider = self.frozen.provider.as_ref()?;
         let subject = abi::PermissionSubject {
             player,
             uuid,
             name: abi::Str::borrowed(name),
             level,
-            dimension: 0,
-        };
-        let by_level = || {
-            self.permission_level(key)
-                .is_some_and(|needed| level >= needed)
-        };
-        let Some(provider) = &self.frozen.provider else {
-            return by_level();
+            dimension,
         };
         let mut answer = 0;
         let status = self.labelled(
@@ -1430,10 +1447,7 @@ impl HookTable {
         );
         // 没有意见、出错、已经停用，都按登记的缺省等级算。
         // An abstaining, failing or disabled provider leaves it to the registered default level.
-        if status != Status::OK || answer == abi::PERMISSION_DEFAULT {
-            return by_level();
-        }
-        answer == 1
+        (status == Status::OK && answer != abi::PERMISSION_DEFAULT).then_some(answer == 1)
     }
 
     /// 缺省的最低 OP 等级。 / The registered default OP level.
@@ -1805,6 +1819,7 @@ impl HookTable {
         task.retired = None;
         Ok((
             Scheduled {
+                counted: false,
                 timer,
                 plugin,
                 goal: true,
@@ -1835,6 +1850,9 @@ impl HookTable {
         let Some(plugin) = self.frozen.plugins.get(task.plugin) else {
             return;
         };
+        if task.counted {
+            plugin.settled();
+        }
         let period = if task.timer == 0 {
             0
         } else {
@@ -1877,6 +1895,7 @@ impl HookTable {
                 || !plugin.timers.pending(task.timer)
                 || ctx.schedule(Scheduled {
                     delay: period,
+                    counted: false,
                     ..task
                 }) != Status::OK
             {
@@ -2262,6 +2281,7 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
             return Status::INVALID;
         }
         let pending = Scheduled {
+            counted: false,
             timer: 0,
             goal: false,
             plugin: f.index,
@@ -2473,6 +2493,7 @@ pub(super) extern "C" fn request_teleport(
             yaw,
             pitch,
             Scheduled {
+                counted: false,
                 timer: 0,
                 goal: false,
                 plugin,

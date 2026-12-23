@@ -14,7 +14,7 @@ use mc_bamboo_protocol::text::Component;
 use crate::command::CommandWorld;
 use crate::{
     command::{
-        self, commands,
+        self,
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
         select, source,
@@ -420,7 +420,7 @@ pub(crate) fn return_run(
     let tail: &ParsedCommand = match (&parsed.run_parsed, parsed.run_command.as_deref()) {
         (Some(tail), _) => tail,
         (None, Some(line)) => {
-            reparsed = commands()
+            reparsed = command::region_commands(region)
                 .graph
                 .parse(line, source::level(region, id))
                 .map_err(|failure| feedback::fail_parse(line, &failure.error, failure.cursor))?;

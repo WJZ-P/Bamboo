@@ -729,53 +729,25 @@ impl Context for Call<'_, '_> {
         Ok(())
     }
     fn has_permission(&self, player: Handle, key: &str) -> Result<bool, Status> {
-        use super::permissions::{View, allows};
+        use super::permissions::{Subject, View};
         let id = player_id(player).ok_or(Status::INVALID)?;
         let query = |view: Option<&View>| -> Result<bool, Status> {
             let Some(view) = view else { return Ok(false) };
             view.allows(id, key).ok_or(Status::NOT_FOUND)
         };
+        let here = |region: &Region| {
+            if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id)) {
+                return Ok(Subject::of(player, region.dim).allows(&local.session.hooks, key));
+            }
+            query(region.global.plugin_permissions.as_ref())
+        };
         match &self.access {
             Access::Global(snapshot) => query(snapshot.permissions.as_ref()),
-            Access::Island(region) => {
-                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
-                {
-                    return Ok(allows(
-                        &local.session.hooks,
-                        id,
-                        player.uuid,
-                        &player.name,
-                        player.permission_level,
-                        key,
-                    ));
-                }
-                query(region.global.plugin_permissions.as_ref())
-            }
-            Access::World(world) => {
-                let region = world.holder(crate::command::select::Target::Player(id));
-                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
-                {
-                    return Ok(allows(
-                        &local.session.hooks,
-                        id,
-                        player.uuid,
-                        &player.name,
-                        player.permission_level,
-                        key,
-                    ));
-                }
-                query(region.global.plugin_permissions.as_ref())
-            }
+            Access::Island(region) => here(region),
+            Access::World(world) => here(world.holder(crate::command::select::Target::Player(id))),
             Access::Subject(player, _) if player.id == id => {
                 let local = self.local.ok_or(Status::UNAVAILABLE)?;
-                Ok(allows(
-                    &local.session().hooks,
-                    id,
-                    player.uuid,
-                    &player.name,
-                    player.permission_level,
-                    key,
-                ))
+                Ok(Subject::of(player, player.dim).allows(&local.session().hooks, key))
             }
             _ => self
                 .local

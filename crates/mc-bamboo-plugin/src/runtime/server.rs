@@ -2,10 +2,10 @@
 //! 1.4 commands, permissions, announcements, login, chat, hiding, name tags and returning from
 //! other threads.
 use super::{
-    COMMAND, Lease, Scheduled,
+    COMMAND, Lease, NAMES, Scheduled,
     anywhere::anywhere,
     args::{self, Receipt, Result, act, check, one, sized},
-    frame, timers,
+    frame, remote,
 };
 use crate::abi::{self, Handle, Status};
 use mc_bamboo_protocol::text::Component;
@@ -148,7 +148,12 @@ pub(crate) unsafe extern "C" fn deny_login_json(json: abi::Str) -> Status {
     // 登录检查的帧没有世界，`context` 不认。 / Login checks run without a world, which `context` refuses.
     let result = frame(|f| {
         let f = f
-            .filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked))
+            .filter(|f| {
+                [abi::PRE_LOGIN, abi::LOGIN_VERDICT]
+                    .iter()
+                    .any(|kind| f.callback == NAMES[usize::from(*kind)])
+                    && !f.lease.is_some_and(Lease::revoked)
+            })
             .ok_or(Status::NO_CONTEXT)?;
         let reason = unsafe { args::component(json) }?;
         f.context
@@ -216,29 +221,39 @@ pub(crate) unsafe extern "C" fn override_command(root: abi::Str) -> Status {
         let own = frame.commands.iter().any(|command| command.name == root)
             || frame.trees.iter().any(|tree| tree.nodes[0].name == root);
         check(own, ())?;
-        Err(Status::UNAVAILABLE)
+        if frame.taken.iter().any(|known| known == root) {
+            tracing::warn!(
+                plugin = frame.plugin.id(),
+                command = root,
+                "another plugin already took over this command"
+            );
+            return Err(Status::REFUSED);
+        }
+        if !frame.overrides.iter().any(|known| known == root) {
+            frame.overrides.push(root.to_owned());
+        }
+        Ok(())
     }))
 }
 
 pub(crate) unsafe extern "C" fn remote(out: *mut Handle) -> Status {
-    unsafe { one(out, || anywhere(|_, _| Err(Status::UNAVAILABLE))) }
+    unsafe {
+        one(out, || {
+            anywhere(|hooks, plugin| Ok(remote::issue(hooks, plugin)))
+        })
+    }
 }
 pub(crate) extern "C" fn remote_schedule(
-    _remote: Handle,
+    remote: Handle,
     plan: abi::TaskPlan,
     task: abi::Task,
 ) -> Status {
-    if task.call.is_none() || timers::target(&plan).is_none() {
-        return Status::INVALID;
-    }
-    // 还没发出过句柄，收到的都是失效的。 / No handle was ever issued, so any is a dead one.
-    Status::NO_CONTEXT
+    args::status(check(task.call.is_some(), ()).and_then(|()| remote::schedule(remote, plan, task)))
 }
-pub(crate) unsafe extern "C" fn remote_log(_remote: Handle, level: u8, text: abi::Str) -> Status {
-    if level > abi::LOG_TRACE || unsafe { text.as_str() }.is_none() {
-        return Status::INVALID;
-    }
-    Status::NO_CONTEXT
+pub(crate) unsafe extern "C" fn remote_log(remote: Handle, level: u8, text: abi::Str) -> Status {
+    let text = check(level <= abi::LOG_TRACE, ())
+        .and_then(|()| unsafe { text.as_str() }.ok_or(Status::INVALID));
+    args::status(text.and_then(|text| remote::log(remote, level, text)))
 }
 pub(crate) unsafe extern "C" fn last_error(out: *mut abi::TextBuffer) -> Status {
     unsafe { args::blob(out, || -> Result<&str> { Err(Status::UNAVAILABLE) }) }
@@ -284,8 +299,6 @@ mod tests {
         let level: *mut u8 = &mut level;
         let mut buffer = abi::TextBuffer::default();
         let buffer: *mut abi::TextBuffer = &mut buffer;
-        let mut handle = 0u64;
-        let handle: *mut Handle = &mut handle;
         judge!(Some(TASK), passes {
             set_hidden(1, 15);
             set_hidden(1, 0);
@@ -302,7 +315,6 @@ mod tests {
             run_command(1, 0, str("say hi"), 0, None);
             permission_node_at(0, buffer, level);
             refresh_commands(0);
-            remote(handle);
         } fails {
             set_hidden(1, 16);
             set_sees_hidden(1, 2);
@@ -359,9 +371,124 @@ mod tests {
             assert_eq!(override_command(str("home")), Status::INVALID);
             let registered = crate::register_command(str("home"), 0, Some(run), 0);
             assert_eq!(registered, Status::OK);
-            assert_eq!(override_command(str("home")), Status::UNAVAILABLE);
+            assert_eq!(override_command(str("home")), Status::OK);
+            assert_eq!(override_command(str("home")), Status::OK);
         });
         assert_eq!(unsafe { override_command(str("home")) }, Status::NO_CONTEXT);
+    }
+
+    #[test]
+    fn the_first_plugin_keeps_a_name_it_took_over() {
+        unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+            unsafe extern "C" fn run(_: Handle, _: abi::Str, _: u64) -> Status {
+                Status::OK
+            }
+            let host = unsafe { &*h };
+            unsafe {
+                host.command.unwrap()(str("tpa"), 0, Some(run), 0);
+                let status = host.override_command.unwrap()(str("tpa"));
+                LAST.store(status.0, std::sync::atomic::Ordering::SeqCst);
+            }
+            Status::OK
+        }
+        extern "C" fn nothing() -> Status {
+            Status::OK
+        }
+        static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(99);
+        let last = || Status(LAST.load(std::sync::atomic::Ordering::SeqCst));
+        let descriptor = abi::PluginDescriptor {
+            size: size_of::<abi::PluginDescriptor>() as u32,
+            abi_major: abi::ABI_MAJOR,
+            abi_minor: abi::ABI_MINOR,
+            on_load: Some(load),
+            on_enable: Some(nothing),
+            on_disable: Some(nothing),
+        };
+        let mut loader = crate::Loader::default();
+        for (id, expected) in [("first", Status::OK), ("second", Status::REFUSED)] {
+            unsafe { loader.register(id, std::path::Path::new("."), &descriptor) }.unwrap();
+            assert_eq!(last(), expected, "{id}");
+        }
+        let hooks = loader.freeze().unwrap();
+        assert_eq!(hooks.overrides("tpa"), Some(0));
+        assert_eq!(hooks.overrides("home"), None);
+        assert_eq!(hooks.overridden().collect::<Vec<_>>(), [("tpa", 0)]);
+    }
+
+    #[test]
+    fn a_remote_works_from_any_thread_until_its_plugin_stops() {
+        let global = abi::TaskPlan {
+            kind: abi::TASK_GLOBAL,
+            ..Default::default()
+        };
+        let task = |user| abi::Task {
+            call: Some(done),
+            user,
+            ..Default::default()
+        };
+        let take = |hooks: &crate::HookTable| {
+            let mut handle = 0;
+            hooks.callback(0, TASK, &mut (), None, || unsafe { remote(&mut handle) });
+            handle
+        };
+        let hooks = super::super::probe::table();
+        hooks.enable();
+        let handle = take(&hooks);
+        assert_ne!(handle, 0);
+        assert_eq!(take(&hooks), handle, "one plugin has one handle");
+        let elsewhere = |work: &(dyn Fn() -> Status + Sync)| {
+            std::thread::scope(|scope| scope.spawn(work).join().unwrap())
+        };
+        assert_eq!(
+            elsewhere(&|| remote_schedule(handle, global, task(1))),
+            Status::OK
+        );
+        assert_eq!(
+            elsewhere(&|| unsafe { remote_log(handle, abi::LOG_DEBUG, str("a")) }),
+            Status::OK
+        );
+        // 到了世界里才归还名额。 / A slot is returned once the world had the task.
+        let waiting = || {
+            hooks.plugins()[0]
+                .waiting
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!(waiting(), 1);
+        let mut arrived = Vec::new();
+        hooks.drain_async_tasks(|task| arrived.push(task));
+        assert_eq!((arrived.len(), waiting()), (1, 1));
+        hooks.task(arrived[0], 0, false, &mut (), None);
+        assert_eq!(waiting(), 0);
+        // 一个插件最多排这么多，满了只拒绝它自己的。
+        // One plugin queues this much; beyond it only its own calls are refused.
+        for _ in 0..super::remote::WAITING {
+            assert_eq!(remote_schedule(handle, global, task(0)), Status::OK);
+        }
+        assert_eq!(remote_schedule(handle, global, task(0)), Status::REFUSED);
+        hooks.drain_async_tasks(|task| hooks.task(task, 0, true, &mut (), None));
+        assert_eq!(waiting(), 0);
+
+        let other = super::super::probe::table();
+        other.enable();
+        let second = take(&other);
+        assert_ne!(second, handle);
+        // 关服以后、整张表没了以后，旧句柄都只是失效。
+        // After shutdown and after the whole table is gone, old handles are merely dead.
+        hooks.disable();
+        assert_eq!(remote_schedule(handle, global, task(0)), Status::NO_CONTEXT);
+        assert_eq!(
+            unsafe { remote_log(handle, abi::LOG_INFO, str("a")) },
+            Status::NO_CONTEXT
+        );
+        drop(hooks);
+        assert_eq!(remote_schedule(handle, global, task(0)), Status::NO_CONTEXT);
+        assert_eq!(remote_schedule(second, global, task(0)), Status::OK);
+        other.plugins()[0].stop("test", "stopped".into());
+        assert_eq!(remote_schedule(second, global, task(0)), Status::NO_CONTEXT);
+        assert_eq!(
+            remote_schedule(u64::MAX, global, task(0)),
+            Status::NO_CONTEXT
+        );
     }
 
     #[test]

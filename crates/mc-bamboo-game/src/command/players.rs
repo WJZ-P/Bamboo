@@ -327,7 +327,7 @@ pub(crate) fn help(
 ) -> Result<(), CommandFail> {
     let _ = global;
     let level = level_of(region, id);
-    let graph = &crate::command::commands().graph;
+    let graph = &*super::player_graph(region, id, level);
     let (node, prefix) = if let Some(command) = parsed.get("command").and_then(Value::as_str) {
         let Some(node) = graph.parse_last_node(command, level) else {
             return Err(fail("commands.help.failed"));

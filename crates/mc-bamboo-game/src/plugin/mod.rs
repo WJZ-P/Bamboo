@@ -27,7 +27,10 @@ pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
 pub(crate) struct Session {
     pub controls_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
-    pub commands: Option<Commands>,
+    pub commands: Option<Arc<Commands>>,
+    /// 全部权限节点和缺省等级：插件登记的在前，原版的在后。
+    /// Every permission node with its default level, those of plugins first.
+    pub nodes: Vec<(String, u8)>,
     pub names: Option<Names>,
 }
 
@@ -64,6 +67,7 @@ mod persistent;
 mod players;
 mod regions;
 mod server;
+pub(crate) use server::{Desk, Errand, Nodes, ServerChange, during_command, typist};
 mod stacks;
 pub(crate) use entity_events::{
     EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
@@ -752,7 +756,10 @@ pub(crate) fn command(
     args: &str,
 ) -> Result<(), crate::command::feedback::CommandFail> {
     if let Some(index) = index {
-        let status = scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
+        let sender = typist(r, source);
+        let status = during_command(source, || {
+            scoped(r, |s, c, _| s.hooks.command(index, sender, args, c))
+        });
         command_result(status.unwrap_or(Status::OK))?;
     } else if let Some(local) = &r.plugins {
         let ids = local
@@ -760,7 +767,19 @@ pub(crate) fn command(
             .hooks
             .plugins()
             .iter()
-            .map(|p| p.id())
+            .enumerate()
+            .map(|(index, plugin)| {
+                // 占了哪些原版命令的短名，服主在这里看得到。
+                // Which vanilla names a plugin took over is visible to the server owner here.
+                let hooks = &local.session.hooks;
+                let taken = hooks.overridden().filter(|&(_, owner)| owner == index);
+                let taken: Vec<_> = taken.map(|(name, _)| format!("/{name}")).collect();
+                if taken.is_empty() {
+                    plugin.id().to_owned()
+                } else {
+                    format!("{} ({})", plugin.id(), taken.join(" "))
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         crate::command::feedback::success(r, source, Component::text(ids), false);

@@ -12,10 +12,28 @@ use crate::inbound::PlayerId;
 
 pub(super) fn build(hooks: &HookTable) -> Commands {
     let mut commands = catalog::build();
+    if hooks.provider_abstains() {
+        commands.vanilla = super::rights::vanilla_roots();
+    }
     if let Some(root) = root(&mut commands, "plugins", 0, false) {
         action(&mut commands, root, Action::Plugin(None));
     }
+    // 原版那条改名在先，短名就空出来给声明过的那个插件；别的插件登记的同名命令只留全名。
+    // Vanilla roots are renamed first, which frees the short names for the plugins that asked;
+    // the same command of another plugin only keeps its full name.
+    let mut reserved = std::collections::BTreeMap::new();
+    for (name, plugin) in hooks.overridden() {
+        if commands.graph.rename_root(name) {
+            tracing::info!(
+                command = name,
+                plugin = hooks.plugins()[plugin].id(),
+                "a plugin took over this command; the vanilla one is minecraft:{name}"
+            );
+        }
+        reserved.insert(name, plugin);
+    }
     for (plugin, descriptor) in hooks.plugins().iter().enumerate() {
+        let taken = |name: &str| reserved.get(name).is_some_and(|&owner| owner != plugin);
         for (index, legacy) in hooks
             .commands()
             .iter()
@@ -26,6 +44,9 @@ pub(super) fn build(hooks: &HookTable) -> Commands {
                 format!("{}:{}", descriptor.id(), legacy.name),
                 legacy.name.clone(),
             ] {
+                if taken(&name) {
+                    continue;
+                }
                 let Some(root) = root(&mut commands, &name, legacy.level, false) else {
                     continue;
                 };
@@ -55,6 +76,9 @@ pub(super) fn build(hooks: &HookTable) -> Commands {
                 format!("{}:{}", descriptor.id(), head.name),
                 head.name.clone(),
             ] {
+                if taken(&name) {
+                    continue;
+                }
                 let Some(root) = root(&mut commands, &name, numeric(head), tree.world) else {
                     continue;
                 };
@@ -156,21 +180,23 @@ pub(super) fn execute(
         .session
         .clone();
     let level = source::level(world, id);
-    let source = world.holder(select::Target::Player(id)).players.get(&id);
+    let home = world.holder(select::Target::Player(id));
+    // 换过等级的来源（告示牌、奖励函数、`run_command`）只看等级，不是玩家自己的权限。
+    // A source with a level of its own (signs, reward functions, `run_command`) is judged by that
+    // level alone; it is not the player's own permission.
+    let own = source::bound_permission(id).is_none();
+    let (source, dim) = (home.players.get(&id).filter(|_| own), home.dim);
     let nodes = &session.hooks.command_trees()[tree].nodes;
     let mut check = Some(node);
     while let Some(index) = check {
         let entry = &nodes[index];
         if let Some(key) = &entry.permission {
             let allowed = match source {
-                Some(player) => crate::plugin::permissions::allows(
-                    &session.hooks,
-                    id,
-                    player.uuid,
-                    &player.name,
+                Some(player) => crate::plugin::permissions::Subject {
                     level,
-                    key,
-                ),
+                    ..crate::plugin::permissions::Subject::of(player, dim)
+                }
+                .allows(&session.hooks, key),
                 None => session
                     .hooks
                     .permission_level(key)
@@ -185,18 +211,20 @@ pub(super) fn execute(
     let args = arguments(world, id, level, &parsed.arguments, |name| {
         argument_kind(&session.hooks, tree, node, name)
     })?;
-    let sender = crate::plugin::handle(id);
+    let sender = crate::plugin::typist(world, id);
     let mut status = abi::Status::OK;
-    if session.hooks.command_trees()[tree].world {
-        let effects = crate::plugin::with_world(world, |ctx| {
-            status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
-        });
-        world.plugins.as_ref().unwrap().bridge.append(effects);
-    } else {
-        crate::plugin::scoped(world, |_, ctx, _| {
-            status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
-        });
-    }
+    crate::plugin::during_command(id, || {
+        if session.hooks.command_trees()[tree].world {
+            let effects = crate::plugin::with_world(world, |ctx| {
+                status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
+            });
+            world.plugins.as_ref().unwrap().bridge.append(effects);
+        } else {
+            crate::plugin::scoped(world, |_, ctx, _| {
+                status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
+            });
+        }
+    });
     crate::plugin::command_result(status)
 }
 

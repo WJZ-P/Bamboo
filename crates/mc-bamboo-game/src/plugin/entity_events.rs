@@ -1028,6 +1028,7 @@ mod label_tests {
             controls_used: Default::default(),
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
+            nodes: Vec::new(),
             names: None,
         }));
         let first = Arc::new(Lease::default());

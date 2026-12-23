@@ -10,18 +10,15 @@
 
 pub(crate) use players::{change_own_mode, set_mode};
 
-/// 权限等级 `level` 够不够用这一行命令的顶层字面量（另见 [`borrow::plan_borrow`]）。
+/// 这名来源用不用得了这一行命令的顶层字面量（另见 [`borrow::plan_borrow`]）。
 ///
-/// Whether `level` may use this line's root literal (see also
-/// [`borrow::plan_borrow`]).
-pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
+/// Whether this source may use the line's root literal (see also [`borrow::plan_borrow`]).
+pub(crate) fn may_use_root(graph: &CommandGraph, line: &str, level: u8) -> bool {
     let line = line.strip_prefix('/').unwrap_or(line);
     let root = line.split_whitespace().next().unwrap_or("");
-    let graph = &commands().graph;
-    graph.node(graph.root()).children.iter().any(|&child| {
-        let node = graph.node(child);
-        matches!(&node.kind, NodeKind::Literal(name) if name == root) && node.requires <= level
-    })
+    graph
+        .root_literal(root)
+        .is_some_and(|node| graph.can_use(node, level))
 }
 
 pub(crate) mod admin;
@@ -95,6 +92,7 @@ pub(crate) mod rcon_text;
 mod recipe;
 mod response;
 pub(crate) mod ride;
+pub(crate) mod rights;
 mod rotate;
 mod save;
 mod scoreboard;
@@ -212,6 +210,9 @@ pub(crate) struct Commands {
     pub(crate) rules: Vec<Option<u16>>,
     plugin_roots: std::collections::BTreeMap<String, bool>,
     node_permissions: std::collections::BTreeMap<usize, String>,
+    /// 要问权限提供者的原版命令，没有提供者时是空的。
+    /// Vanilla roots the permission provider is asked about; empty without one.
+    vanilla: Vec<rights::Vanilla>,
     trees: TreeFrames,
 }
 
@@ -229,7 +230,7 @@ struct TreeFrames(Mutex<HashMap<TreeKey, Arc<SharedFrames>>>);
 /// 权限等级，和按节点先后排的插件决定（没有时是空的）。
 ///
 /// The permission level and the plugins' decisions in node order (empty without any).
-type TreeKey = (u8, Vec<bool>);
+type TreeKey = (u8, Vec<u8>);
 
 impl TreeFrames {
     /// 每种插件决定各占一份，最多留这么多。
@@ -291,60 +292,25 @@ pub(crate) fn region_commands(region: &Region) -> &Commands {
     region
         .plugins
         .as_ref()
-        .and_then(|p| p.session.commands.as_ref())
+        .and_then(|p| p.session.commands.as_deref())
         .unwrap_or_else(|| commands())
 }
 
 fn player_graph(region: &Region, id: PlayerId, level: u8) -> std::borrow::Cow<'_, CommandGraph> {
+    use std::borrow::Cow;
     let identity = region
         .players
         .get(&id)
         .map(|player| (player.uuid, player.name.as_str()));
-    permission_graph(region, id, level, identity)
-}
-
-fn permission_graph<'a>(
-    region: &'a Region,
-    id: PlayerId,
-    level: u8,
-    identity: Option<(uuid::Uuid, &str)>,
-) -> std::borrow::Cow<'a, CommandGraph> {
-    use std::borrow::Cow;
-    let graph = &region_commands(region).graph;
-    match permission_decisions(region, id, level, identity) {
-        Some(decisions) => Cow::Owned(graph.with_permissions(decisions)),
-        None => Cow::Borrowed(graph),
+    match rights::of(region, id, level, identity) {
+        Some(rights) => Cow::Owned(rights.graph.clone()),
+        None => Cow::Borrowed(&region_commands(region).graph),
     }
 }
 
-/// 有权限名的节点这名玩家各能不能用。没有这种节点、或者认不出是谁时是 `None`，全看等级。
-///
-/// Whether this player may use each node that names a permission. `None` without such nodes or
-/// without an identity: the level alone decides.
-fn permission_decisions(
-    region: &Region,
-    id: PlayerId,
-    level: u8,
-    identity: Option<(uuid::Uuid, &str)>,
-) -> Option<std::collections::BTreeMap<usize, bool>> {
-    let commands = region_commands(region);
-    if commands.node_permissions.is_empty() {
-        return None;
-    }
-    let ((uuid, name), local) = identity.zip(region.plugins.as_ref())?;
-    let hooks = &local.session.hooks;
-    let mut checked = std::collections::BTreeMap::new();
-    let decisions = commands
-        .node_permissions
-        .iter()
-        .map(|(&node, key)| {
-            let answer = checked.entry(key.as_str()).or_insert_with(|| {
-                crate::plugin::permissions::allows(hooks, id, uuid, name, level, key)
-            });
-            (node, *answer)
-        })
-        .collect();
-    Some(decisions)
+#[cfg(test)]
+pub(crate) fn may_use_line(region: &Region, id: PlayerId, line: &str, level: u8) -> bool {
+    player_graph(region, id, level).parse(line, level).is_ok()
 }
 
 /// 集成测试用：另建一棵树，不经过 `OnceLock`，方便对比官方的命令树报告。
@@ -371,7 +337,7 @@ pub(crate) fn send_session(region: &mut Region, id: PlayerId, level: u8, entity_
     let identity = region
         .players
         .get(&id)
-        .filter(|_| !region_commands(region).node_permissions.is_empty())
+        .filter(|_| region.plugins.is_some())
         .map(|player| (player.uuid, player.name.clone()));
     send_session_tree(
         region,
@@ -408,24 +374,20 @@ fn send_session_tree(
             event: PERMISSION_LEVEL_ALL + level,
         },
     );
-    let decisions = permission_decisions(region, id, level, identity);
+    if let Some(view) = &region.global.plugin_permissions {
+        view.entered(id, region.dim);
+    }
+    let rights = rights::of(region, id, level, identity);
     let commands = region_commands(region);
-    let key = decisions
-        .iter()
-        .flat_map(|decisions| decisions.values().copied())
-        .collect();
+    let graph = rights
+        .as_ref()
+        .map_or(&commands.graph, |rights| &rights.graph);
+    let key = rights
+        .as_ref()
+        .map_or_else(Vec::new, |rights| rights.answers.clone());
     let frames = commands.trees.get_or_encode((level, key), || {
         let mut frames = Vec::new();
-        match decisions {
-            Some(decisions) => {
-                encode_tree(
-                    &mut frames,
-                    &commands.graph.with_permissions(decisions),
-                    level,
-                )?;
-            }
-            None => encode_tree(&mut frames, &commands.graph, level)?,
-        }
+        encode_tree(&mut frames, graph, level)?;
         Ok(frames)
     });
     match frames {
@@ -610,13 +572,15 @@ fn dispatch_ready(
         }
         Some(Action::Plugin(index)) => {
             let arguments = command.split_once(' ').map_or("", |(_, s)| s);
-            if let Err(error) = crate::plugin::command(region, index, source, arguments) {
-                feedback::report(region, source, command, &error);
+            match crate::plugin::command(region, index, source, arguments) {
+                Ok(()) => crate::base_command_block::record_success(source),
+                Err(error) => feedback::report(region, source, command, &error),
             }
         }
         Some(Action::PluginTree(tree, node)) => {
-            if let Err(error) = plugin_tree::execute(region, source, &parsed, tree, node) {
-                feedback::report(region, source, command, &error);
+            match plugin_tree::execute(region, source, &parsed, tree, node) {
+                Ok(()) => crate::base_command_block::record_success(source),
+                Err(error) => feedback::report(region, source, command, &error),
             }
         }
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
@@ -654,7 +618,8 @@ pub(crate) fn run_compiled(
     // 只碰玩家的命令在主控上借了几个维度时合池：别的维度的玩家临时并进当前维度那一份。
     // Player-only commands run pooled when the master lent several dimensions: the other
     // dimensions' players join the current share for the duration.
-    if class::pools(&parsed.input) {
+    let plugin = matches!(action, Some(Action::Plugin(_) | Action::PluginTree(..)));
+    if !plugin && class::pools(&parsed.input) {
         return region.pooled(|region| run_compiled_here(port, region, source, parsed, action));
     }
     run_compiled_here(port, region, source, parsed, action)
@@ -670,6 +635,34 @@ fn run_compiled_here(
     parsed: &ParsedCommand,
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
+    if let (GlobalPort::Queued(queue), Some(Action::Plugin(_) | Action::PluginTree(..))) =
+        (&mut *port, action)
+    {
+        // 和全局类命令一样：每个岛都跑一遍的函数，没有执行实体的来源只算主岛那一次。
+        // Like global commands: of a function every island runs, only the primary island's run
+        // counts for a source without an executing entity.
+        if !crate::datapack::exec::keeps_global(region, source) {
+            return Ok(());
+        }
+        // 要整个世界的命令，岛上借不出来，交给主控。
+        // A command that needs the whole world cannot get it on an island and goes to the master.
+        let whole = region.plugins.as_ref().is_some_and(|local| {
+            needs_world(region_commands(region), &local.session.hooks, parsed)
+        });
+        if whole {
+            let token = crate::datapack::exec::tail_mode()
+                .wants_result
+                .then(|| feedback::mark_pending(false));
+            queue.push(GlobalEffect::Deferred {
+                bound: crate::datapack::exec::Bound::current(region, source),
+                command: crate::datapack::exec::share(parsed),
+                receiver: crate::command_block::QueuedOutput::bind(region, source, true),
+                action: run_resolved,
+                token,
+            });
+            return Ok(());
+        }
+    }
     match action {
         Some(Action::Plugin(index)) => crate::plugin::command(
             region,
@@ -712,6 +705,24 @@ fn run_compiled_here(
     }
 }
 
+/// 这条是不是插件的命令，名字和原版一样的也认得出来：插件的节点接在原版的后面。
+/// Whether this is a plugin command, even under a vanilla name: plugin nodes come after vanilla's.
+pub(crate) fn is_plugin(parsed: &ParsedCommand) -> bool {
+    parsed.action >= commands().graph.nodes().len()
+}
+
+/// 这条是不是要整个世界的插件命令。 / Whether this is a plugin command that needs the whole world.
+pub(crate) fn needs_world(
+    commands: &Commands,
+    hooks: &mc_bamboo_plugin::HookTable,
+    parsed: &ParsedCommand,
+) -> bool {
+    matches!(
+        commands.actions.get(parsed.action),
+        Some(Some(Action::PluginTree(tree, _))) if hooks.command_trees()[*tree].world
+    )
+}
+
 /// 在主控执行全局命令后提交队伍变更产生的定位栏报告。
 /// Commit team waypoint reports after applying a global command on the master.
 pub(crate) fn apply_global_action(
@@ -739,7 +750,7 @@ pub(crate) fn run_resolved(
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let action = commands()
+    let action = region_commands(region)
         .actions
         .get(parsed.action)
         .and_then(|action| *action);
@@ -823,10 +834,11 @@ fn run_queued(
 /// Commands whose success, result and output follow from local settings alone.
 /// The master samples actual weather durations.
 pub(crate) fn previews_settings(parsed: &ParsedCommand) -> bool {
-    matches!(
-        parsed.input.split_whitespace().next(),
-        Some("time" | "difficulty" | "gamerule" | "seed" | "weather")
-    )
+    !is_plugin(parsed)
+        && matches!(
+            parsed.input.split_whitespace().next(),
+            Some("time" | "difficulty" | "gamerule" | "seed" | "weather")
+        )
 }
 
 /// 这条全局类命令在快照里只碰计分板（含队伍）和命令存储时，返回它的第一个词。名单是手写
@@ -838,6 +850,9 @@ pub(crate) fn previews_settings(parsed: &ParsedCommand) -> bool {
 /// test `shared_commands_touch_nothing_else` checks the sources: every access to `Global`
 /// in those files lands on these two.
 fn shared_root(parsed: &ParsedCommand) -> Option<&'static str> {
+    if is_plugin(parsed) {
+        return None;
+    }
     let root = parsed.input.split(' ').next().unwrap_or("");
     SHARED_ROOTS.iter().copied().find(|name| *name == root)
 }
@@ -890,6 +905,46 @@ pub(crate) fn run_prefixed(
     }
 }
 
+/// 插件排的一条命令（`run_command`）：在主控上当场跑完，交出结果值，没做成是 0。来源的等级由
+/// 调用方绑好。
+///
+/// A command queued by a plugin (`run_command`): run it to the end on the master and hand back its
+/// result value, zero when it failed. The caller has bound the source's level.
+pub(crate) fn run_errand(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    line: &str,
+) -> i32 {
+    let command = line.strip_prefix('/').unwrap_or(line);
+    let level = source::level(region, id);
+    let parsed = match region
+        .global
+        .data
+        .with_parser(|| player_graph(region, id, level).parse(command, level))
+    {
+        Ok(parsed) => parsed,
+        Err(failure) => {
+            let failure = feedback::fail_parse(command, &failure.error, failure.cursor);
+            feedback::report(region, id, command, &failure);
+            return 0;
+        }
+    };
+    if crate::structure_editor::defer_place(region, id, &parsed) {
+        return 1;
+    }
+    let action = region_commands(region)
+        .actions
+        .get(parsed.action)
+        .copied()
+        .flatten();
+    let port = &mut GlobalPort::Direct(global);
+    execute::run_for_result(port, region, id, &parsed, action).unwrap_or_else(|failure| {
+        feedback::report(region, id, command, &failure);
+        0
+    })
+}
+
 /// 命令方块的 `Commands.performPrefixedCommand`。直接端口下和 [`run_prefixed`] 一样。
 /// 排队端口（多岛，岛在自己的线程上跑计划刻）下全局类命令走 [`run_compiled`]：和岛上跑函数
 /// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上按可见状态判定；`run` 的
@@ -912,16 +967,15 @@ pub(crate) fn run_block_command(
         return;
     }
     let command = line.strip_prefix('/').unwrap_or(line);
-    match region
-        .global
-        .data
-        .with_parser(|| commands().graph.parse(command, source::level(region, id)))
-    {
+    match region.global.data.with_parser(|| {
+        let level = source::level(region, id);
+        player_graph(region, id, level).parse(command, level)
+    }) {
         Ok(parsed) => {
             if crate::structure_editor::defer_place(region, id, &parsed) {
                 return;
             }
-            let action = commands()
+            let action = region_commands(region)
                 .actions
                 .get(parsed.action)
                 .and_then(|action| *action);

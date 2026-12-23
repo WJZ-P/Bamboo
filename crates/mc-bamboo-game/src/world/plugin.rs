@@ -2,6 +2,8 @@ use super::*;
 use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target};
 use std::collections::BTreeMap;
+#[path = "plugin/server.rs"]
+mod server;
 type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
@@ -15,13 +17,25 @@ impl World {
         }
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
+        // 开世界时函数已经按这棵树编译过。 / Functions were compiled with this tree at world open.
+        let packs = &mut self.master.global.packs;
+        if !public_commands {
+            packs.commands = None;
+        } else if packs.commands.is_none() {
+            packs.commands = Some(Arc::new(crate::command::plugin_commands(&hooks)));
+        }
+        let commands = packs.commands.clone();
         let session = Arc::new(Session {
             controls_used: Default::default(),
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
                 .then(|| self.master.global.share_plugin_names()),
-            commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
+            commands,
+            nodes: crate::plugin::permissions::nodes(&hooks),
             hooks,
         });
+        session
+            .hooks
+            .serve_server(Arc::new(crate::plugin::Nodes(session.nodes.clone())));
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
             r.extended_hooks = session.hooks.extended_hooks();
@@ -132,6 +146,7 @@ impl World {
                         }
                     }));
                 }
+                GlobalEffect::PluginServer(change) => self.apply_plugin_server(*change),
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
@@ -163,6 +178,7 @@ impl World {
     }
 
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
+        self.serve_plugin_desk();
         let now = self.master.global.time().0.saturating_add(i64::from(
             self.master.global.tick_rate.snapshot.runs_normally,
         ));
@@ -625,6 +641,10 @@ mod tab_tests;
 #[cfg(test)]
 #[path = "plugin/boss_tests.rs"]
 mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/command_tests.rs"]
+mod command_tests;
 
 #[cfg(test)]
 #[path = "plugin/permission_tests.rs"]

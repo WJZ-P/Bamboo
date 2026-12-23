@@ -76,6 +76,10 @@ pub struct Plugin {
     /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
     started: AtomicBool,
     timers: runtime::timers::Timers,
+    /// `remote` 给它的句柄。 / The handle `remote` issued to it.
+    remote: OnceLock<abi::Handle>,
+    /// 从自己的线程排进来、还没轮到的任务。 / Tasks from its own threads still waiting.
+    waiting: AtomicUsize,
     next_ticket: std::sync::atomic::AtomicU64,
     meters: Meters,
     abi_minor: u16,
@@ -247,6 +251,11 @@ impl Plugin {
         self.disabled.load(Ordering::Acquire)
     }
 
+    /// 从别的线程排进来的一件轮到了。 / A task from another thread had its turn.
+    fn settled(&self) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+
     /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
     pub fn abi_minor(&self) -> u16 {
         self.abi_minor
@@ -368,6 +377,10 @@ struct Frame {
     registrations: Option<Vec<Registration>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 要占住原版短名的命令。 / Commands taking over a vanilla short name.
+    overrides: Vec<String>,
+    /// 别的插件已经占了的短名。 / Short names other plugins already took over.
+    taken: Vec<String>,
     permissions: std::collections::BTreeMap<String, u8>,
     providing: Option<permissions::Provider>,
     provider_taken: bool,
@@ -441,6 +454,8 @@ fn load_frame(
         errors: OnceLock::new(),
         started: AtomicBool::new(false),
         timers: Default::default(),
+        remote: OnceLock::new(),
+        waiting: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
         meters: Meters::default(),
         abi_minor: minor,
@@ -458,6 +473,8 @@ fn load_frame(
         registrations: Some(Vec::new()),
         commands: Vec::new(),
         trees: Vec::new(),
+        overrides: Vec::new(),
+        taken: Vec::new(),
         permissions: Default::default(),
         providing: None,
         provider_taken,
@@ -491,7 +508,7 @@ unsafe extern "C" fn register_component(
             .parent()?
             .join("components")
             .join(name);
-        Some(load_frame(
+        let mut child = load_frame(
             &id,
             dir.to_str()?,
             parent.plugin.abi_minor,
@@ -501,7 +518,16 @@ unsafe extern "C" fn register_component(
             parent.index + 1 + parent.children.len(),
             provider_taken,
             Some(instance),
-        ))
+        );
+        child.taken = parent
+            .children
+            .iter()
+            .flat_map(|child| &child.overrides)
+            .chain(&parent.overrides)
+            .chain(&parent.taken)
+            .cloned()
+            .collect();
+        Some(child)
     });
     let Some(child) = child else {
         return abi::Status::REFUSED;
@@ -957,6 +983,8 @@ pub struct Loader {
     listeners: Vec<Registration>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 短名归哪个插件，先装的得到。 / Who took over a short name; the first loaded wins.
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     directory: Option<PathBuf>,
@@ -1061,7 +1089,7 @@ impl Loader {
             register: register_component,
             current: runtime::current_component,
         };
-        let frame = load_frame(
+        let mut frame = load_frame(
             id,
             dir,
             minor,
@@ -1072,6 +1100,7 @@ impl Loader {
             self.provider.is_some(),
             None,
         );
+        frame.taken = self.overrides.keys().cloned().collect();
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
@@ -1128,6 +1157,19 @@ impl Loader {
         }
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
+        for root in frame.overrides {
+            match self.overrides.entry(root) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(frame.index);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => tracing::warn!(
+                    plugin = id,
+                    command = entry.key(),
+                    owner = self.plugins[*entry.get()].id(),
+                    "another plugin already took over this command"
+                ),
+            }
+        }
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
     }
@@ -1195,6 +1237,7 @@ impl Loader {
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
             trees: self.trees.into_boxed_slice(),
+            overrides: self.overrides,
             permissions: self.permissions,
             provider: self.provider,
             enabled: AtomicBool::new(false),
@@ -1410,6 +1453,7 @@ struct Frozen {
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
     trees: Box<[CommandTree]>,
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     enabled: AtomicBool,
@@ -1495,6 +1539,37 @@ impl HookTable {
         }
         self.frozen.ready.store(true, Ordering::Release);
     }
+    /// 登记过的权限节点和缺省等级，按名字排。 / Registered nodes with their default levels, by name.
+    pub fn permission_nodes(&self) -> impl Iterator<Item = (&str, u8)> {
+        self.frozen
+            .permissions
+            .iter()
+            .map(|(node, level)| (node.as_str(), *level))
+    }
+    /// 有答得出「没有意见」的权限提供者。1.4 以前的和组件写的只会答是或否，不拿原版命令去问，免得
+    /// 它们没见过的节点一律答否、把原版命令全关掉。
+    ///
+    /// Whether a provider that can abstain is registered. Providers older than 1.4 and components
+    /// only answer yes or no and are not asked about vanilla commands, or their "no" to nodes they
+    /// never heard of would switch every one off.
+    pub fn provider_abstains(&self) -> bool {
+        self.frozen.provider.as_ref().is_some_and(|provider| {
+            let plugin = &self.frozen.plugins[provider.owner];
+            plugin.abi_minor() >= 4 && plugin.component.is_none()
+        })
+    }
+    /// 用 `override_command` 占住这个短名的插件。 / The plugin that took over this short name.
+    pub fn overrides(&self, root: &str) -> Option<usize> {
+        self.frozen.overrides.get(root).copied()
+    }
+    /// 全部占住的短名和占它的插件。 / Every name taken over, with the plugin behind it.
+    pub fn overridden(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.frozen
+            .overrides
+            .iter()
+            .map(|(root, plugin)| (root.as_str(), *plugin))
+    }
+
     /// 停用已启用的插件。 / Disable enabled plugins.
     pub fn disable(&self) {
         self.disable_with(&mut ());

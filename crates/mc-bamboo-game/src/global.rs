@@ -91,6 +91,7 @@ pub(crate) struct Global {
     pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
+    pub(crate) plugin_desk: crate::plugin::Desk,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
     pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
     plugin_names: Option<crate::plugin::Names>,
@@ -408,6 +409,7 @@ impl Default for Global {
         Self {
             plugin_timers:Default::default(),
             plugin_session: None,
+            plugin_desk: Default::default(),
             plugin_world_effects: Vec::new(),
             plugin_ticket_changes: Vec::new(),
             plugin_names: None,
@@ -1279,9 +1281,10 @@ impl Global {
     pub(crate) fn set_roster_permission(&mut self, uuid: Uuid, level: u8) {
         if let Some((&id, entry)) = self.roster.iter_mut().find(|(_, entry)| entry.uuid == uuid) {
             entry.permission_level = level;
-            if let Some(players) = &mut self.permission_players {
-                Arc::make_mut(players)
-                    .insert(id, crate::plugin::permissions::Profile::from(&*entry));
+            if let Some(players) = &mut self.permission_players
+                && let Some(profile) = Arc::make_mut(players).get_mut(&id)
+            {
+                profile.set_level(level);
             }
         }
     }

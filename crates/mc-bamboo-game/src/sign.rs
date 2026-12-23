@@ -223,6 +223,7 @@ fn run_sign_command(region: &mut Region, player: PlayerId, pos: BlockPos, comman
         silent: true,
         traced: false,
         permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+        function: false,
     };
     let mut pending = std::mem::take(&mut region.riding_global_effects);
     bound.enter(|| {
@@ -306,6 +307,7 @@ pub(crate) fn resolve_op_lines(region: &mut Region, pos: BlockPos) {
         silent: true,
         traced: false,
         permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+        function: false,
     };
     bound.enter(|| {
         for text in [&mut content.front, &mut content.back] {

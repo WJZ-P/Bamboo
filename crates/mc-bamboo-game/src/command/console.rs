@@ -101,22 +101,32 @@ pub(crate) fn on_console_command_in(global: &mut Global, world: &mut CommandWorl
 }
 
 fn run_console(global: &mut Global, world: &mut CommandWorld<'_>, source: PlayerId, line: &str) {
-    // 控制台命令在主控执行：写给玩家的帧经岛的出站信箱（见 `global_port::apply`）。借了
-    // 几个维度时不开信箱：合池要在几份之间搬玩家，信箱开着搬不了；这时岛都停放着，直接写
-    // 和信箱交付的先后、时点一样。
-    // A console command runs on the master: frames go through the island's
-    // outbound mailbox (see `global_port::apply`). With several dimensions lent the
-    // mailbox stays closed: pooling moves players between shares, which an open mailbox
-    // forbids; every island is parked then, so direct writes land in the same order and
-    // at the same point.
+    with_mailbox(world, |world| {
+        run_prefixed(&mut GlobalPort::Direct(global), world, source, line);
+    });
+}
+
+/// 控制台命令在主控执行：写给玩家的帧经岛的出站信箱（见 `global_port::apply`）。借了几个维度时
+/// 不开信箱：合池要在几份之间搬玩家，信箱开着搬不了；这时岛都停放着，直接写和信箱交付的先后、
+/// 时点一样。
+///
+/// A console command runs on the master: frames go through the island's outbound mailbox (see
+/// `global_port::apply`). With several dimensions lent the mailbox stays closed: pooling moves
+/// players between shares, which an open mailbox forbids; every island is parked then, so direct
+/// writes land in the same order and at the same point.
+pub(crate) fn with_mailbox<R>(
+    world: &mut CommandWorld<'_>,
+    work: impl FnOnce(&mut CommandWorld<'_>) -> R,
+) -> R {
     let several = world.dims().nth(1).is_some();
     if !several {
         world.links.open_mailbox();
     }
-    run_prefixed(&mut GlobalPort::Direct(global), world, source, line);
+    let result = work(world);
     if !several {
         world.links.deliver_mailbox();
     }
+    result
 }
 
 #[cfg(test)]

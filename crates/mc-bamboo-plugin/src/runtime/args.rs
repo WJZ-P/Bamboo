@@ -351,6 +351,7 @@ impl Receipt {
     /// The kind that only wants a result and has no failure side: `done(result, user)` on the master.
     pub(super) fn answer(plugin: usize, user: u64, done: abi::TaskFn) -> Scheduled {
         Scheduled {
+            counted: false,
             timer: 0,
             goal: false,
             plugin,
@@ -374,6 +375,7 @@ impl Receipt {
     /// calls `retired`.
     pub fn schedule(self, target: Target, delay: u32) -> Scheduled {
         Scheduled {
+            counted: false,
             timer: 0,
             goal: false,
             plugin: self.plugin,

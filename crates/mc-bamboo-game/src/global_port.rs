@@ -60,6 +60,8 @@ pub(crate) enum GlobalEffect {
         player: PlayerId,
         name: Option<mc_bamboo_protocol::text::Component>,
     },
+    /// 命令、隐身、名牌这些主控管的事。 / Commands, hiding and name tags, owned by the master.
+    PluginServer(Box<crate::plugin::ServerChange>),
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -616,6 +618,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             crate::plugin::deliver(region, target, &content)
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
+        GlobalEffect::PluginServer(_) => unreachable!("the master takes these before they land"),
         GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),

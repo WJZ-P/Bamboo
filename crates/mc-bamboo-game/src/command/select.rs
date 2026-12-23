@@ -163,10 +163,10 @@ pub(crate) fn score_holders_with(
     region: &impl Dims,
     board: &crate::scoreboard::Scoreboard,
     source: source::Source,
-    level: u8,
+    reach: Reach,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
-    let found = find_with_source(region, Some(board), source, level, selector)?;
+    let found = find_with_source(region, Some(board), source, reach, selector)?;
     if found.is_empty() {
         Err(fail("argument.entity.notfound.entity"))
     } else {
@@ -272,6 +272,29 @@ pub(crate) fn candidates(
     found
 }
 
+/// 敲命令的人能选到什么。 / What whoever typed the command may select.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Reach {
+    /// 能不能写选择器。 / Whether selectors may be used at all.
+    pub selectors: bool,
+}
+
+impl Reach {
+    /// 没有人在敲命令，结果谁都看得到。 / Nobody typed it and everyone sees the outcome.
+    pub(crate) const PUBLIC: Self = Self { selectors: true };
+
+    pub(crate) fn of(world: &impl Dims, id: PlayerId, level: u8) -> Self {
+        Self {
+            selectors: super::rights::may_select(world, id, level),
+        }
+    }
+
+    /// 语法已经查过权限的地方用。 / For places where the permission was settled while parsing.
+    pub(crate) fn granted(world: &impl Dims, id: PlayerId) -> Self {
+        Self::of(world, id, permission::OWNERS)
+    }
+}
+
 /// 官方 `EntitySelector.findEntities`：先按名字/UUID 短路，再收集候选、排序、截断。
 ///
 /// Official `EntitySelector.findEntities`: short-circuit on a name/UUID, then
@@ -284,7 +307,13 @@ fn find(
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
     let source = source::of(region.here(), id);
-    find_with_source(region, board, source, level, selector)
+    find_with_source(
+        region,
+        board,
+        source,
+        Reach::of(region, id, level),
+        selector,
+    )
 }
 
 /// 给 `/execute` 用：从已经改过的执行上下文（位置/朝向/执行者）出发选实体。
@@ -297,14 +326,14 @@ fn find(
 pub(crate) fn targets_with(
     region: &impl Dims,
     source: source::Source,
-    level: u8,
+    reach: Reach,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
     find_with_source(
         region,
         Some(&region.here().global.scoreboard),
         source,
-        level,
+        reach,
         selector,
     )
 }
@@ -313,10 +342,10 @@ fn find_with_source(
     world: &impl Dims,
     board: Option<&crate::scoreboard::Scoreboard>,
     source: source::Source,
-    level: u8,
+    reach: Reach,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
-    if selector.uses_selectors && level < permission::GAMEMASTERS {
+    if selector.uses_selectors && !reach.selectors {
         return Err(fail("argument.entity.selector.not_allowed"));
     }
     let origin = selector.position(source.position);
@@ -1203,8 +1232,13 @@ mod predicate_tests {
             "@s[tag=absent,predicate=test:roll]",
         ] {
             assert!(
-                targets_with(&region, source, 2, parse(text).as_entity().unwrap())
-                    .is_ok_and(|found| found.is_empty())
+                targets_with(
+                    &region,
+                    source,
+                    Reach { selectors: true },
+                    parse(text).as_entity().unwrap()
+                )
+                .is_ok_and(|found| found.is_empty())
             );
             assert_eq!(region.random.source().seed(), before);
         }
@@ -1212,14 +1246,17 @@ mod predicate_tests {
         let selector = after_roll.as_entity().unwrap();
         let _ = candidates(&region, source, selector, source.position);
         assert_eq!(region.random.source().seed(), before);
-        assert!(targets_with(&region, source, 2, selector).is_ok_and(|found| found.is_empty()));
+        assert!(
+            targets_with(&region, source, Reach { selectors: true }, selector)
+                .is_ok_and(|found| found.is_empty())
+        );
         assert_ne!(region.random.source().seed(), before);
         region.global.data = Default::default();
         assert!(
             targets_with(
                 &region,
                 source,
-                2,
+                Reach { selectors: true },
                 parse("@s[predicate=!test:roll]").as_entity().unwrap()
             )
             .is_ok_and(|found| found.is_empty())

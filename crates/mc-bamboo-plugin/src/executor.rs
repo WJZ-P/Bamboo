@@ -54,7 +54,14 @@ impl Pool {
 pub(super) struct Executor {
     closed: AtomicBool,
     workers: Mutex<Option<Pool>>,
-    returning: Mutex<VecDeque<Scheduled>>,
+    returning: Mutex<Returning>,
+}
+
+#[derive(Default)]
+struct Returning {
+    queue: VecDeque<Scheduled>,
+    /// 其中后台任务排的，最多 [`CAPACITY`]。 / How many came from background tasks.
+    background: usize,
 }
 
 impl HookTable {
@@ -84,21 +91,30 @@ impl HookTable {
         if self.frozen.executor.closed.load(Ordering::SeqCst) {
             return Status::NO_CONTEXT;
         }
-        if queue.len() >= CAPACITY {
+        if queue.background >= CAPACITY {
             return Status::REFUSED;
         }
-        queue.push_back(task);
+        queue.background += 1;
+        queue.queue.push_back(task);
+        Status::OK
+    }
+
+    /// 同上，件数由插件自己的上限管，不占后台任务那 256 个。
+    /// As above, bounded by the plugin's own limit instead of the 256 shared with background work.
+    pub(super) fn queue_return(&self, task: Scheduled) -> Status {
+        let mut queue = self.frozen.executor.returning.lock().unwrap();
+        if self.frozen.executor.closed.load(Ordering::SeqCst) {
+            return Status::NO_CONTEXT;
+        }
+        queue.queue.push_back(task);
         Status::OK
     }
 
     /// 主控在冻结本刻的任务批次前接过异步续作。 / Deliver continuations before freezing the tick batch.
     pub fn drain_async_tasks(&self, accept: impl FnMut(Scheduled)) {
-        self.frozen
-            .executor
-            .returning
-            .lock()
-            .unwrap()
-            .drain(..)
+        std::mem::take(&mut *self.frozen.executor.returning.lock().unwrap())
+            .queue
+            .into_iter()
             .for_each(accept);
     }
 
@@ -106,7 +122,7 @@ impl HookTable {
     pub fn stop_async(&self) {
         self.frozen.executor.closed.store(true, Ordering::SeqCst);
         let workers = self.frozen.executor.workers.lock().unwrap().take();
-        self.frozen.executor.returning.lock().unwrap().clear();
+        *self.frozen.executor.returning.lock().unwrap() = Returning::default();
         if let Some(Pool {
             sender,
             queue,

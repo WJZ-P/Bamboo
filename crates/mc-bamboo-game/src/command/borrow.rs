@@ -12,14 +12,14 @@
 use std::collections::BTreeSet;
 
 use mc_bamboo_command::{
-    Coordinates, EntitySelector, ParsedCommand, ScoreHolderSpec, SelectorFilter, Value, permission,
+    Coordinates, EntitySelector, ParsedCommand, ScoreHolderSpec, SelectorFilter, Value,
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::director::RegionId;
 
 use crate::{
-    command::{class, commands, select, source},
+    command::{class, select, source},
     datapack::exec::Bound,
     inbound::PlayerId,
     island::{Borrow, BorrowClass, Islands},
@@ -64,6 +64,10 @@ struct Planner<'a> {
     home_dim: mc_bamboo_core::DimId,
     /// 来源的权限等级。
     level: u8,
+    /// 他能不能写选择器。 / Whether he may use selectors.
+    selectors: bool,
+    /// 他用得了的命令树。 / The command tree he may use.
+    graph: &'a mc_bamboo_command::CommandGraph,
     /// 借进来的岛（恒含发起人的岛）。
     set: BTreeSet<RegionId>,
     /// 算不出来的形态退全拼。
@@ -79,7 +83,6 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
         return Borrow::All;
     }
     let command = line.strip_prefix('/').unwrap_or(line);
-    let root = command.split_whitespace().next().unwrap_or("");
     // `into` 一定停放着（混合驱动下玩家自己的岛不在时请求排队），只查停放着的岛，
     // 免得 `iter()` / `get()` 碰到不在主控手里的槽位。
     // `into` is always parked (a request waits when its own island is away);
@@ -101,27 +104,27 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     // 权限门（4.5 原文）：不够的解析一定失败，不能让没有权限的玩家随手让全服顿一下。
     // Permission gate (plan 4.5): such a line cannot parse, and a player
     // without permission must not stall the whole server at will.
-    if !crate::command::may_use_root(command, level) {
+    let graph = super::player_graph(&home.region, id, level);
+    if !crate::command::may_use_root(&graph, command, level) {
         return Borrow::All;
     }
     // 只碰玩家的命令和解析失败的命令都不借岛：它们本来就看全部玩家，
     // 混合驱动下也照旧走 `gather` 的延后投递。
     // Player-only commands and failed parses do not borrow islands: they
     // already see every player and keep the hybrid drive's deferred delivery.
-    if class::scope_of(command) == class::CommandScope::Players {
+    if class::scope_of(graph.canonical(command)) == class::CommandScope::Players {
         return Borrow::All;
     }
     // `run` 后面可能是插件的命令，要用这名玩家的整棵树解析。规划器不认得它，会借整个世界。
     // A plugin command may follow `run`, which takes this player's whole tree to parse. The planner
     // does not know it and borrows the whole world.
-    let parsed = if matches!(root, "execute" | "return") {
-        super::player_graph(&home.region, id, level).parse(command, level)
-    } else {
-        commands().graph.parse(command, level)
-    };
-    let Ok(parsed) = parsed else {
+    let Ok(parsed) = graph.parse(command, level) else {
         return Borrow::All;
     };
+    // 被插件占了短名的原版命令按它本来的名字归类。
+    // A vanilla command whose short name a plugin took is classed under its own name.
+    let command = graph.canonical(command);
+    let root = command.split_whitespace().next().unwrap_or("");
     // 命令类别只用来给剖析指标分组。
     // The command class only groups the profiler samples.
     let class = class_of(root);
@@ -135,6 +138,8 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
         islands,
         home_dim: home.region.dim,
         level,
+        selectors: super::rights::may_select(&home.region, id, level),
+        graph: &graph,
         set: BTreeSet::from([into]),
         fallback: false,
     };
@@ -353,7 +358,7 @@ impl Planner<'_> {
     /// Planning-time permission gate: selector syntax needs gamemasters; a
     /// lower level makes execution fail at this step, so nothing is borrowed.
     fn selector_denied(&self, selector: &EntitySelector) -> bool {
-        selector.uses_selectors && self.level < permission::GAMEMASTERS
+        selector.uses_selectors && !self.selectors
     }
 
     /// 逐岛只读求候选（计划 4.5.1 第 3 节）：和执行期共用 `select::candidates`，
@@ -820,15 +825,16 @@ impl Planner<'_> {
             self.fallback = true;
             return;
         };
-        let tail = match commands().graph.parse(line, self.level) {
+        let tail = match self.graph.parse(line, self.level) {
             Ok(parsed) => parsed,
             Err(_) => {
                 self.fallback = true;
                 return;
             }
         };
-        let tail_root = line.split_whitespace().next().unwrap_or("");
-        if tail_root == "execute" {
+        let tail_root = tail.input.split_whitespace().next().unwrap_or("");
+        // 插件的命令会碰什么，规划器说不出来。 / The planner cannot tell what a plugin command touches.
+        if tail_root == "execute" || super::is_plugin(&tail) {
             self.fallback = true;
             return;
         }
@@ -995,7 +1001,7 @@ impl Planner<'_> {
                 return;
             }
         }
-        if class::scope_of(line) == class::CommandScope::World {
+        if class::scope_of(&tail.input) == class::CommandScope::World {
             for branch in branches {
                 self.command(&tail, tail_root, branch, depth + 1);
             }
