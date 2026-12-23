@@ -161,9 +161,9 @@ fn hide_quiet(&self, e: On<PlayerChat>) -> Result {
 
 ## 配置文件
 
-把写好注释的默认配置放在项目里，例如 `default.toml`，用 `settings::load` 读。第一次启动写出这份默认的；以后升级插件，新加的选项连同注释会自动补进服主的文件，他改过的值、注释和顺序都不动。
+把写好注释的默认配置放在项目里，例如 `default.toml`，照[高层写法](plugin-kit.md#配置和数据)用 `app.config` 读，照这一页的写法用 `settings::load`，规矩是同一套。第一次启动写出这份默认的；以后升级插件，新加的选项连同注释会自动补进服主的文件，他改过的值、注释和顺序都不动。
 
-先在 `Cargo.toml` 的 `[dependencies]` 里加一行 `serde = { version = "1", features = ["derive"] }`：
+`Cargo.toml` 的 `[dependencies]` 里要有 `serde = { version = "1", features = ["derive"] }`，模板已经写好。下面是旧写法的例子：
 
 ```rust,ignore
 use bamboo_plugin::{Registrar, Status, abi, settings};
@@ -193,7 +193,7 @@ fn load(reg: &Registrar) -> Result<Config, Status> {
 - 加上 `deny_unknown_fields`，写错的名字才会被指出来。这里它不让整份配置作废：不认识的选项略过，别的照常生效。所以服主装回旧版也读得了新版的文件。
 - 服主删掉的选项不会补回来。靠的是旁边的 `.config.toml.options`，里面记着给过哪些选项；第一次用上这个函数的版本只记，下一版起才补。
 - `default.toml` 里写的值要和代码里的缺省值一样，不然升级会悄悄改掉服主那边的效果。
-- 成组的例子（`[[表]]`）和服主写成一行的表不补。拿不准该放在哪、文件是只读的，原文件都一个字不动，`notes()` 里会说。
+- 成组的例子（`[[表]]`）和服主写成一行的表不补。拿不准该放在哪、文件是只读的，原文件都一个字不动，`notes()` 里会说。`app.config` 已经替你把这些写进日志。
 - 自己解析的，用 `settings::add_new_options` 只做补选项这一步。
 
 ## 你的代码会在哪条线程上跑

@@ -50,7 +50,7 @@ pub struct Loaded<T> {
     pub unknown: Vec<Unknown>,
     /// 有新选项，但文件写不进去。 / There were new options but the file could not be written.
     pub unwritten: Option<String>,
-    file: String,
+    pub(crate) file: String,
 }
 
 impl<T> Loaded<T> {
@@ -65,22 +65,7 @@ impl<T> Loaded<T> {
                 "{file} 补进了这一版的新选项：{added}。原来写的都没有动 / new options were added to {file}: {added}; nothing you wrote was changed"
             ));
         }
-        for unknown in &self.unknown {
-            let Unknown { line, key, meant } = unknown;
-            let (zh, en) = match meant {
-                Some(meant) => (
-                    format!("是不是想写 {meant}"),
-                    format!("did you mean {meant}"),
-                ),
-                None => (
-                    "没有起作用，可能是别的版本的".to_owned(),
-                    "it has no effect and may belong to another version".to_owned(),
-                ),
-            };
-            notes.push(format!(
-                "{file}:{line} 不认识 {key}，{zh} / unknown option {key}, {en}"
-            ));
-        }
+        notes.extend(self.unknown.iter().map(|unknown| unknown.note(file)));
         if let Some(why) = &self.unwritten {
             notes.push(format!(
                 "{file} 写不进去，这一版的新选项没有补上：{why} / {file} cannot be written, so new options were not added: {why}"
@@ -97,6 +82,22 @@ pub struct Unknown {
     pub key: String,
     /// 差几个字母的那个，多半是写错了。 / A near miss, most likely what was meant.
     pub meant: Option<String>,
+}
+impl Unknown {
+    pub(crate) fn note(&self, file: &str) -> String {
+        let Self { line, key, meant } = self;
+        let (zh, en) = match meant {
+            Some(meant) => (
+                format!("是不是想写 {meant}"),
+                format!("did you mean {meant}"),
+            ),
+            None => (
+                "没有起作用，可能是别的版本的".to_owned(),
+                "it has no effect and may belong to another version".to_owned(),
+            ),
+        };
+        format!("{file}:{line} 不认识 {key}，{zh} / unknown option {key}, {en}")
+    }
 }
 
 /// 配置读不了，写成 `config.toml:3: ……`。文件原样留着。
@@ -168,7 +169,7 @@ pub fn load<T: DeserializeOwned>(path: &Path, default: &str) -> Result<Loaded<T>
     })
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
@@ -549,7 +550,10 @@ pub fn parse<T: DeserializeOwned>(
         let Some((key, span, expected)) = taken else {
             // 缺的那一项往往就是写错了名字的那一项。 / A missing option is often one misspelt.
             let missing = error.message().starts_with("missing field");
-            let line = place(&error).filter(|_| !missing);
+            // 里层的表缺了东西就指到那张表；整个文件缺的没有行可指。
+            // An inner table that lacks something is named by its line; the whole file has none.
+            let whole = missing && error.span().is_none_or(|span| span == table.span());
+            let line = place(&error).filter(|_| !whole);
             let mut why = error.message().to_owned();
             for Unknown { line, key, .. } in unknown.iter().filter(|_| missing) {
                 why.push_str(&format!("; line {line} has an unknown option `{key}`"));

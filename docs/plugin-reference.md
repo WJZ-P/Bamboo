@@ -23,7 +23,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `permission_tree` | 给命令树逐节点指定权限 | `registrar.command_tree_with_permissions(scope, nodes, permissions)?` | 权限数组和节点等长。`None` 沿用等级，指定节点名时等级填 0。执行时检查从根到当前节点的权限。 |
 | `has_permission` | 查询玩家是否有权限 | `api.has_permission(player, "home.use")?` | 返回布尔值。查询在线玩家，跨岛时可读取名单快照。无提供者时未知节点返回假。 |
 
-Rust 里读配置用 `settings::load::<T>(&path, include_str!("../default.toml"))?`：没有就写出默认的，升级时补上新选项，服主写的不动。返回值的 `notes()` 是该写进日志的几句。自己解析的用 `settings::add_new_options`。见[配置文件](plugin-guide.md#配置文件)。
+Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&path, include_str!("../default.toml"))?`：没有就写出默认的，升级时补上新选项，服主写的不动。返回值的 `notes()` 是该写进日志的几句。自己解析的用 `settings::add_new_options`。见[配置文件](plugin-guide.md#配置文件)。
 
 ## 回调范围与调度
 

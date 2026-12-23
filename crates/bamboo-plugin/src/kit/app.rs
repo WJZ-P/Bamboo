@@ -217,13 +217,21 @@ impl<P: Plugin> App<P> {
     ) {
         self.provider = Some(Box::new(answer));
     }
-    /// 读配置。文件不存在就先把 `default` 原样写下去，注释都在。
+    /// 读配置。文件不存在就先把 `default` 原样写下去，注释都在；升级后 `default` 里新加的选项连同注释
+    /// 补进去，服主写的不动。补了什么、不认识哪一项写进日志。规矩见 [`settings::load`](crate::settings::load)。
+    ///
     /// Reads settings from the plugin's directory. A missing file is first written as `default`,
-    /// comments and all.
+    /// comments and all; after an upgrade the options new in `default` are added with their comments,
+    /// leaving what the owner wrote alone. The log says what was added and which options are unknown.
+    /// The rules are those of [`settings::load`](crate::settings::load).
     #[cfg(feature = "config")]
     #[track_caller]
     pub fn config<T: Config>(&mut self, file: &str, default: &str) -> Result<Live<T>> {
-        blame!(Live::open(self.dir().join(file), default))
+        blame!(Live::open_in(
+            self.dir().join(file),
+            default,
+            Some(self.core.log)
+        ))
     }
     /// 按语言的文字，每种语言一份 TOML：`app.messages(&[("zh_cn", include_str!("zh_cn.toml")), ..])`。
     /// 文件在 `lang/<语言>.toml`，服主可以改，写法见 [`Messages`]。
