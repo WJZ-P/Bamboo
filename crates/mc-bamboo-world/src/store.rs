@@ -9,6 +9,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Deref,
+    sync::{Mutex, PoisonError},
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
@@ -163,22 +164,40 @@ impl ChunkStore {
     /// 和无限模式的区别在光照存储：没加载的位置没有光照柱，方块变化引起的邻居计数
     /// 更新不会给它建柱；加载进来时由 `rebind_area` 按当时的方块重算。
     pub fn loaded() -> Self {
-        Self::into_loaded(Self::new(flat::generate_chunk()))
+        Self::loaded_in(LevelHeight::OVERWORLD, true)
     }
 
     /// 已加载模式的一个维度：世界高度 `height`，`has_skylight` 指定有没有天空光。
     /// 主世界（−64..320、有天空光）和 [`loaded`](Self::loaded) 完全相同；别的高度用全空气的
     /// 模板（已加载模式下没加载的位置不读模板）。
     ///
+    /// 空表只由这两个参数决定，建一张却要给模板算一遍光照（约 0.2 ms），所以每种只建一次，
+    /// 之后照抄：每名玩家换维度时装他的小岛都要一张。
+    ///
     /// Loaded mode for one dimension. The overworld shape is exactly
     /// [`loaded`](Self::loaded); other heights use an all-air template (loaded
     /// mode never reads the template for unloaded positions).
+    ///
+    /// An empty store depends on these two arguments only, yet building one lights
+    /// the template (about 0.2 ms), so each kind is built once and copied after
+    /// that: the carrier of every player changing dimension needs one.
     pub fn loaded_in(height: LevelHeight, has_skylight: bool) -> Self {
-        if height == LevelHeight::OVERWORLD && has_skylight {
-            return Self::loaded();
+        static EMPTY: Mutex<Vec<ChunkStore>> = Mutex::new(Vec::new());
+        let mut built = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = built
+            .iter()
+            .find(|store| store.height() == height && store.has_skylight() == has_skylight)
+        {
+            return store.clone();
         }
-        let template = Chunk::empty_in(height, mc_bamboo_data::registries::biome::PLAINS as u32);
-        Self::into_loaded(Self::new_in(template, has_skylight))
+        let template = if height == LevelHeight::OVERWORLD && has_skylight {
+            flat::generate_chunk()
+        } else {
+            Chunk::empty_in(height, mc_bamboo_data::registries::biome::PLAINS as u32)
+        };
+        let store = Self::into_loaded(Self::new_in(template, has_skylight));
+        built.push(store.clone());
+        store
     }
 
     /// 已加载模式的一个维度，高度和天空光照维度事实表。

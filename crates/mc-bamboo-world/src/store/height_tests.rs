@@ -306,6 +306,36 @@ fn low_columns_round_trip_through_their_parts() {
     }
 }
 
+/// 空表每种只建一次，之后照抄：前一份用过、改过，后一份照样是空的，光照和从头建的一样。
+///
+/// Each kind of empty store is built once and copied: using and editing one copy leaves the
+/// next one empty, with the light a store built from scratch has.
+#[test]
+fn an_empty_loaded_store_is_never_affected_by_an_earlier_one() {
+    for has_skylight in [true, false] {
+        let mut source = air_world(LOW, has_skylight);
+        build_scene(&mut source, 0);
+        let pos = ChunkPos::new(0, 0);
+        let mut used = ChunkStore::loaded_in(LOW, has_skylight);
+        used.load(pos, source.take_column(pos).expect("光照已算完"));
+        used.set_block(BlockPos::new(5, 140, 5), blocks::GLOWSTONE);
+        used.finish_light_updates();
+
+        let next = ChunkStore::loaded_in(LOW, has_skylight);
+        let fresh = ChunkStore::into_loaded(air_world(LOW, has_skylight));
+        assert_eq!(next.loaded_count(), Some(0));
+        assert_eq!(next.height(), LOW);
+        assert_eq!(next.has_skylight(), has_skylight);
+        assert_eq!(next.edited_chunks().count(), 0);
+        for y in [0, 100, 140, 255] {
+            for layer in [LightLayer::Sky, LightLayer::Block] {
+                let at = BlockPos::new(5, y, 5);
+                assert_eq!(next.light_value(layer, at), fresh.light_value(layer, at));
+            }
+        }
+    }
+}
+
 /// 区块束搬进另一张同样高度的区块表以后，段状态按目标表重算（`rebind_area`）：一整片搬过去，
 /// 中间那一柱的段状态和原来一样；搬完再改方块，光照和没搬过的世界一样。0..256 的段在光照柱
 /// 的段号框里从第 5 项（方块段）开始，算错了这里就对不上。
