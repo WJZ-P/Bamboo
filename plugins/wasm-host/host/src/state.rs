@@ -213,7 +213,7 @@ pub(crate) struct Edits {
 pub(crate) struct Meter {
     budget_ms: u64,
     start_tick: u64,
-    cpu_mark: Option<u64>,
+    cpu_mark: Option<(u64, Instant)>,
     /// 在宿主函数里度过的时钟周期，不算 guest 的。 / Ticks spent inside host functions.
     pub import_ticks: u64,
     /// 打断那一刻的用时，写进停用原因。 / Times at the interruption, for the reason text.
@@ -248,14 +248,17 @@ impl Meter {
     /// of its budget while preemption is not charged. A loose wall-clock cap also applies.
     pub(crate) fn tick(&mut self) -> UpdateDeadline {
         let cpu = clock::thread_cpu_nanos();
-        let Some(mark) = self.cpu_mark else {
-            self.cpu_mark = Some(cpu);
+        let Some((mark, since)) = self.cpu_mark else {
+            self.cpu_mark = Some((cpu, Instant::now()));
             self.import_ticks = 0;
             return UpdateDeadline::Continue(1);
         };
         let tick = clock::TICK.as_nanos() as u64;
+        // 一条线程用掉的 CPU 时间不会比过去的时间多；Windows 上换算偏大时由这里压住。
+        // A thread cannot use more CPU time than has passed; this bounds an overestimate on Windows.
         let used = cpu
             .saturating_sub(mark)
+            .min(since.elapsed().as_nanos() as u64)
             .saturating_sub(self.import_ticks.saturating_mul(tick));
         let wall = clock::ticks().saturating_sub(self.start_tick);
         if over_limit(self.budget_ms, used, wall) {
