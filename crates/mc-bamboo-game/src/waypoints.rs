@@ -662,14 +662,12 @@ fn distance(source: Vec3, receiver: Vec3) -> f32 {
 /// Official `WaypointTransmitter.doesSourceIgnoreReceiver`. A player cannot ride a
 /// player, so `hasIndirectPassenger` is always false.
 fn ignores(source: &Beacon, receiver: &Receiver) -> bool {
-    if source.visibility == Visibility::Veiled && !receiver.sees_hidden {
-        return true;
-    }
     if receiver.spectator {
-        return false;
+        return source.visibility == Visibility::Veiled && !receiver.sees_hidden;
     }
     if match &source.visibility {
-        Visibility::Normal | Visibility::Veiled => false,
+        Visibility::Normal => false,
+        Visibility::Veiled => !receiver.sees_hidden,
         Visibility::Spectator => true,
         Visibility::Passengers(players) => players.contains(&receiver.id.0),
     } {
