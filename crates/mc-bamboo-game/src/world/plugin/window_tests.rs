@@ -444,6 +444,11 @@ fn no_way_of_closing_duplicates_or_loses_items() {
                 let case = format!("{how}, full {full}, threads {threads}");
                 let [gone, gone_dirt] = std::mem::take(&mut *SAVED.lock().unwrap());
                 assert_eq!(s.total(items::DIRT) + gone_dirt, dirt, "{case}");
+                if how == "leave" && !full {
+                    // 放得下的都赶在存档前回了背包，没有掉在地上。
+                    // Whatever fits made it into the inventory before the save, not onto the ground.
+                    assert_eq!(gone, gems - mine, "{case}");
+                }
                 assert_eq!(s.total(items::DIAMOND) + gone, gems - mine, "{case}");
                 assert_eq!(REASON.load(SeqCst), reason as i32, "{case}");
             }
