@@ -710,6 +710,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             source.attacker = Some(shooter.uid);
             source.attacker_is_player = true;
             source.creative_player = shooter.creative;
+            source.attacker_may_build = matches!(shooter.game_mode, 0 | 1);
             source.attacker_uuid = shooter.uuid;
             source.attacker_type = Some(mc_bamboo_data::registries::entity_type::PLAYER);
         }
@@ -731,15 +732,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
                     | KindPublic::ItemFrame(_)
                     | KindPublic::Cushion(_)
                     | KindPublic::LeashKnot { .. },
-                ) => world.hurt_hanging(
-                    target,
-                    super::hanging::HangingHurt::from_damage_kind(
-                        source.kind,
-                        source.creative_player,
-                        source.scale_when_non_player,
-                    )
-                    .with_source(source.attacker),
-                ),
+                ) => super::hanging::hurt_from_damage_source(world, target, &source),
                 _ => world.hurt_mob(target, source, DAMAGE),
             }
         };
