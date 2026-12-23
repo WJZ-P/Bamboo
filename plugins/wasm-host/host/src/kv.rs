@@ -101,9 +101,11 @@ impl Table {
         true
     }
 
-    /// 文件内容：开头八个字节，项数，每项是两个长度、键、值，最后是前面全部内容的校验和。
+    /// 文件内容：开头八个字节，项数，每项是两个长度、键、值，最后是前面全部内容的校验和。校验和由
+    /// [`write`] 放开表以后再补：16 MiB 要算十几毫秒，各岛的读写都等着这把锁。
     /// The file: eight leading bytes, the entry count, two lengths with key and value per entry,
-    /// then a checksum of all of it.
+    /// then a checksum of all of it. [`write`] appends the checksum after letting go of the table:
+    /// over 16 MiB it takes more than ten milliseconds, while every island waits for this lock.
     fn encode(&self) -> Vec<u8> {
         let kept = || self.values.iter().filter(|(_, value)| value.keep);
         let mut out = Vec::with_capacity(self.bytes + 64);
@@ -115,8 +117,6 @@ impl Table {
             out.extend_from_slice(key.as_bytes());
             out.extend_from_slice(&value.data);
         }
-        let sum = checksum(&out);
-        out.extend_from_slice(&sum.to_le_bytes());
         out
     }
 
@@ -321,7 +321,7 @@ fn report(text: &str) {
 /// Write what is pending to a temporary file, sync it, then rename. Tells whether to retry.
 fn write(table: &Mutex<Table>, writing: &Mutex<()>) -> bool {
     let _one = writing.lock();
-    let (data, version, file) = {
+    let (mut data, version, file) = {
         let table = table.lock();
         let Some(file) = &table.file else {
             return false;
@@ -331,6 +331,8 @@ fn write(table: &Mutex<Table>, writing: &Mutex<()>) -> bool {
         }
         (table.encode(), table.version, file.clone())
     };
+    let sum = checksum(&data);
+    data.extend_from_slice(&sum.to_le_bytes());
     let partial = file.with_extension("partial");
     let result = (|| {
         if let Some(directory) = file.parent() {
