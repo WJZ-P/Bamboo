@@ -374,6 +374,67 @@ fn hitting_a_thing_comes_with_a_uuid_too() {
     }
 }
 
+/// 点了 TNT 就下线：炸的时候他已经不在名单上，UUID 照样是他的，连锁点着的那块也是；
+/// 名下没有人的 TNT 两样都没有。
+///
+/// Light the TNT and leave: he is off the roster by the time it blows, yet the UUID is still
+/// his, for the TNT it sets off as well. TNT that nobody lit has neither.
+#[test]
+fn tnt_still_names_a_player_who_has_left() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    SPARED.store(0, Relaxed);
+    for threads in [0, 2] {
+        for (lit, leaves) in [(true, false), (true, true), (false, false)] {
+            let mut arena = Arena::new(threads);
+            arena.face_off(items::AIR, -6.0);
+            let bob = arena.bob.id;
+            let at = arena.at.add(Vec3::new(4.0, 0.0, 0.0));
+            // 旁边再放一块，由这一炸点着。 / One more beside it, set off by this blast.
+            let beside = BlockPos::containing(at.add(Vec3::new(2.0, 0.0, 0.0)));
+            let region = arena.h.player_region(&arena.alice);
+            region.chunks.set_block(beside, mc_bamboo_data::blocks::TNT);
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let tnt = world.spawn_tnt(BlockPos::containing(at), lit.then_some(bob.0));
+            assert!(world.with_entity_mut(tnt, &mut |tnt| tnt.set_fuse(4)));
+            if leaves {
+                arena.h.leave(&arena.bob);
+            }
+            let mut sources = Vec::new();
+            for _ in 0..60 {
+                // 每一炸都要有东西挨到。 / Something for each blast to hit.
+                arena.villager(1.0);
+                arena.h.tick();
+                for seen in std::mem::take(&mut *SEEN.lock().unwrap()) {
+                    // 村民挤在一起也会掉血，那种没有直接来源。
+                    // The crowd of villagers squeezes itself too, with no direct source.
+                    if let Seen::Hurt(_, source, uuid) = seen
+                        && source.direct != 0
+                    {
+                        assert_eq!(uuid, source.attacker_uuid);
+                        sources.push(source);
+                    }
+                }
+            }
+            let (high, low) = arena.bob.uuid.as_u64_pair();
+            let mut blasts: Vec<_> = sources.iter().map(|source| source.direct).collect();
+            blasts.sort_unstable();
+            blasts.dedup();
+            assert_eq!(blasts.len(), 2, "{sources:?}");
+            for source in &sources {
+                assert_eq!(source.attacker_is_player, u8::from(lit), "{source:?}");
+                let want = if lit {
+                    (crate::plugin::handle(bob), abi::Uuid { high, low })
+                } else {
+                    (0, abi::Uuid::default())
+                };
+                assert_eq!((source.attacker, source.attacker_uuid), want, "{source:?}");
+            }
+            arena.h.shut_down();
+        }
+    }
+}
+
 /// 左键、右键、横扫和长矛点到玩家都派发，写法和点生物一样；取消左键就不打他。够不着、
 /// 点自己不派发。
 ///

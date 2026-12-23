@@ -77,7 +77,14 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, false, false);
+        self.explode_tnt_inner(
+            center,
+            radius,
+            source,
+            owner.map(|uid| (uid, None)),
+            false,
+            false,
+        );
     }
 
     /// `MinecartTNT.explode`：已点燃的 TNT 矿车不破坏铁轨和上方是铁轨的方块
@@ -92,7 +99,14 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, true, false);
+        self.explode_tnt_inner(
+            center,
+            radius,
+            source,
+            owner.map(|uid| (uid, None)),
+            true,
+            false,
+        );
     }
 
     pub(super) fn explode_tnt_inner(
@@ -100,7 +114,7 @@ impl World<'_> {
         center: Vec3,
         radius: f32,
         source: Box<EntityPublic>,
-        owner: Option<EntityUid>,
+        owner: Option<(EntityUid, Option<[u8; 16]>)>,
         preserve_rails: bool,
         used_portal: bool,
     ) {
@@ -132,7 +146,11 @@ impl World<'_> {
             .block_state(BlockPos::containing(source.position))
             .fluid()
             .is_water();
+        let (owner, owner_uuid) = owner.unzip();
         let mut damage = tnt_blast_source(&source, owner);
+        if damage.attacker_is_player {
+            damage.owner_credit = owner_uuid.flatten();
+        }
         damage.position = Some(center);
         // `Explosion.getIndirectSourceEntity`：`PrimedTnt` 返回 `getOwner()`，`MinecartTNT` 恒空。
         // `Explosion.getIndirectSourceEntity` returns `getOwner()` for `PrimedTnt` and `null`
@@ -1054,6 +1072,13 @@ impl World<'_> {
         // 循环外查一次间接来源玩家，没有特殊方块的爆炸零额外开销。
         // Resolve the indirect player once outside the loop so plain blasts pay nothing extra.
         let indirect = resolve_blast_indirect(self, indirect_owner);
+        // 点燃者已经下线时，连锁点着的仍记在他名下，插件才说得出是谁炸的。
+        // Chained TNT stays in the name of an igniter who has left, so that plugins can tell
+        // whose blast it is.
+        let igniter = indirect.player.or_else(|| {
+            let uid = damage.attacker.filter(|_| damage.attacker_is_player)?;
+            Some((uid, Some(damage.owner_credit?)))
+        });
         // `interactWithBlocks`：先收齐掉落，整圈方块处理完才 `popResource`。
         // `interactWithBlocks` collects drops, then `popResource`s them after every block.
         let mut drops = Vec::new();
@@ -1157,7 +1182,7 @@ impl World<'_> {
                         crate::block_hooks::PrimeCause::Explosion,
                     ))
             {
-                self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
+                self.spawn_short_fuse_tnt_with_owner(pos, igniter);
             }
             // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂。刚放出的蜂
             // 当场入表，和官方 `addFreshEntity` 一样一起被查到。

@@ -48,7 +48,10 @@ impl Session {
     /// that field also decides who owns the drops, where empty means something of its own, so
     /// it is looked up on the roster here, on the way to plugins, and never filled in there.
     fn attacker_uuid(&self, source: &mc_bamboo_blocks::entity::mob::DamageSource) -> abi::Uuid {
-        let known = source.attacker_uuid.map(uuid::Uuid::from_bytes);
+        let known = source
+            .attacker_uuid
+            .or(source.owner_credit.filter(|_| source.attacker_is_player))
+            .map(uuid::Uuid::from_bytes);
         let (high, low) = known
             .or_else(|| {
                 let id = source.attacker.filter(|_| source.attacker_is_player)?;

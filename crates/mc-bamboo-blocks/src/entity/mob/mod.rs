@@ -3437,6 +3437,11 @@ pub struct DamageSource<Program = crate::enchantment::killer::ValueProgram> {
     /// 攻击者是驯服的狼时它主人的 UUID：`resolvePlayerResponsibleForDamage` 记到主人头上。
     ///
     /// The owner of a tamed wolf attacker, credited as the responsible player.
+    ///
+    /// 攻击者本来就是玩家时它不参与结算，只告诉插件他是谁：点了 TNT 的人可能已经下线，
+    /// 按编号查不到了。
+    /// When the attacker is a player it settles nothing and only tells plugins who that is:
+    /// whoever lit the TNT may have left, and the id no longer finds them.
     pub owner_credit: Option<[u8; 16]>,
     /// 攻击者装备上的 `equipment_drops` 效果（原版抢夺），命中时求好条件。
     /// The attacker's `equipment_drops` effects (vanilla Looting), conditions fixed at the hit.
