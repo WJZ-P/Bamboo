@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { getRosters, type RosterChange, type Rosters } from "../api/bamboo";
+import { link } from "../api/panel";
 import { useServer } from "./ServerContext";
 import { errorText, toastStore } from "./toastStore";
 
-/** 管理名单。`enabled` 时才去读；开服、停服之后重读一次。 */
+/** 管理名单。`enabled` 时才去读；开服、停服、和面板重新连上之后重读一次。 */
 export function useRosters(enabled: boolean) {
   const { phase, snapshot } = useServer();
   const [rosters, setRosters] = useState<Rosters | null>(null);
@@ -26,9 +27,10 @@ export function useRosters(enabled: boolean) {
 
   const settled = phase === "running" || phase === "stopped";
   const generation = snapshot?.startedAtMs;
+  const connected = useSyncExternalStore(link.subscribe, link.getSnapshot);
   useEffect(() => {
-    if (enabled && settled) void load();
-  }, [enabled, settled, generation, load]);
+    if (enabled && settled && connected) void load();
+  }, [enabled, settled, generation, connected, load]);
 
   /** 改一条，成功返回 true。`done` 是成功时的提示。 */
   const change = useCallback(async (next: RosterChange, done: { title: string; body: string; avatar?: string }) => {
