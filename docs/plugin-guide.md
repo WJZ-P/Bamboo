@@ -119,7 +119,7 @@ if matches!(event.data, EventData::Chat("quiet")) {
 世界按玩家聚集的地方切成一座座**岛**，各岛在自己的线程上同时往前走。所以：
 
 - **回调会同时进来。** 两座岛上的玩家可以同时触发同一个监听器。`self` 里要改的东西放进 `Mutex` 或原子变量，编译器会拦住忘了的（插件类型要实现 `Send + Sync`）。
-- **同一个玩家的回调一次只跑一个，而且按他发送的顺序来。** 他说一句话再敲一条命令，一定先收到聊天、再收到命令，换岛也一样。只按玩家分开存的数据不会自己和自己抢。
+- **同一个玩家的回调一次只跑一个，而且按他发送的顺序来。** 他说一句话再敲一条命令，一定先收到聊天、再收到命令，换岛也一样。只按玩家分开存的数据不会自己和自己抢。例外是 `on_suggestion`、`PreLogin`、`run_async`：它们在别的线程上，可能和这个玩家的其他回调同时跑，和它们共用的数据要上锁。
 - **一次回调只碰得到它那座岛。** 别的岛上的玩家和方块返回 `NOT_OWNED`：对人用 `run_on_player`，对地方用 `run_at`，对实体用 `run_on_entity`，把活送过去做。`message`、`kick` 不受这个限制。
 - **自己开的线程碰不到世界**，全部宿主函数返回 `NO_CONTEXT`。慢活（查数据库、发请求）交给 `run_async`：先在命令里把玩家的 UUID 记进 `self`，后台做完把结果放进 `self`，再从后台直接排一个 `run_on_player`，在那里取出来用。
 
@@ -138,7 +138,7 @@ if matches!(event.data, EventData::Chat("quiet")) {
 | `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
 | `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
-| `PreLogin` | 都碰不到 | `bamboo-plugin-login-*` |
+| `PreLogin` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
 | `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
 | `on_suggestion` | 都碰不到 | 每个插件自己一条 |
 
@@ -401,6 +401,7 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 写 guest 时记住三件事：
 
 - 缺省每个线程用自己的实例，`self` 里的数据不跨岛共享。要共享就用 `PersistentKey`、`IslandLocal`，或者在清单上加 `.single()`。
+- `PersistentKey` 能存的种类和原生 SDK 一样，列表是 `Vec<Tag>`，复合是 `Compound`；嵌套最多 128 层，因为组件的调用栈小。
 - 事件、任务和命令回调的预算是 5 ms，超出就被打断并停用。
 - 没有文件、网络、环境变量和线程；`println!` 会 trap，日志用 `api::log`。
 

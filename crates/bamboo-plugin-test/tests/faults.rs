@@ -1,7 +1,7 @@
 //! 回调出错时，日志写明是哪个宿主函数、为什么。
 //! When a callback fails, the log names the host function and the reason.
 use bamboo_plugin::{
-    Api, Compound, DataTarget, PersistentKey, Plugin, Registrar, Status, Tag, abi,
+    Api, Compound, DataTarget, ItemCopy, PersistentKey, Plugin, Registrar, Status, Tag, abi,
 };
 use bamboo_plugin_test::{Mode, World};
 use std::{io, sync::Mutex};
@@ -23,16 +23,24 @@ impl io::Write for Capture {
 const LIST: PersistentKey<Vec<Tag>> = PersistentKey::new("saved");
 const SAVED: PersistentKey<Compound> = PersistentKey::new("saved");
 
+static STALE: Mutex<Option<ItemCopy>> = Mutex::new(None);
+
 struct Clumsy(Api);
 impl Plugin for Clumsy {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for name in [
             "json", "part", "state", "lookup", "field", "own", "handled", "kind", "text", "deep",
-            "console", "earlier",
+            "console", "earlier", "channel", "stale",
         ] {
             reg.command(name, 0, name.len() as u64)?;
         }
         Ok(Self(reg.api()))
+    }
+    fn on_enable(&self) -> Status {
+        // 留到别的回调里用，那时已经过期。 / Kept for a later callback, where it has expired.
+        let item = self.0.new_item(1, 1).unwrap();
+        *STALE.lock().unwrap() = Some(item);
+        Status::OK
     }
     fn on_command(&self, player: u64, step: &str, _: u64) -> Result<(), Status> {
         let api = self.0;
@@ -82,6 +90,18 @@ impl Plugin for Clumsy {
                 failed.map(drop)
             }
             "console" => api.player(0).map(drop),
+            "channel" => {
+                let undeclared = "clumsy:undeclared";
+                let sent = api.send_payload(player, undeclared, b"");
+                assert_eq!(sent, Err(Status::NOT_OWNED));
+                api.player_channel(player, undeclared).map(drop)
+            }
+            "stale" => {
+                let item = STALE.lock().unwrap().unwrap();
+                assert_eq!(item.set_count(api, 2), Err(Status::NO_CONTEXT));
+                assert_eq!(item.encode(api), Err(Status::NO_CONTEXT));
+                item.info(api).map(drop)
+            }
             "own" => Err(Status::REFUSED),
             _ => {
                 let _ = api.parse_state("minecraft:nothing");
@@ -144,6 +164,11 @@ fn a_failed_callback_names_the_call_and_the_reason() {
                 "console",
                 Some("player_info returned NOT_OWNED: handle 0 is no player; commands from the"),
             ),
+            (
+                "channel",
+                Some("player_channel returned NOT_OWNED: this plugin did not register channel"),
+            ),
+            ("stale", Some("item_info returned NO_CONTEXT: item ")),
             ("handled", None),
         ] {
             // 每一步都用新的世界，这样日志间隔不会压下后面几条。

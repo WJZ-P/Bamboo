@@ -468,7 +468,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `request_teleport` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：玩家已经死了。目标维度或坐标不对是 `INVALID` |
 | `message` `kick` | `NOT_OWNED` | `NOT_OWNED`：这个编号此刻没有人在线，在别的岛上不算。`message` 的 0 是广播，`kick` 的 0 没有人 |
 | `title` `action_bar` `sound` `particles` `show_dialog` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线，或在别的岛 |
-| `send_payload` `player_channel` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线，或在别的岛。通道没在 `on_load` 声明是 `INVALID` |
+| `send_payload` `player_channel` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线、在别的岛，或通道没在 `on_load` 声明 |
 | `has_permission` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：不在线。没装权限提供者时按默认规则答，不算错误 |
 | `tab_header_footer` `tab_display_name` | `UNAVAILABLE` | `UNAVAILABLE`：这种回调改不了显示 |
 | `scoreboard_read` `boss_bar_read` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个目标、队伍或 Boss 栏 |
@@ -545,7 +545,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | 函数 | 会返回 | 什么时候 |
 |---|---|---|
 | `item_new` `item_decode` | `UNAVAILABLE` | `UNAVAILABLE`：世界还没打开 |
-| `item_info` `item_count` `item_encode` `item_matches` | — | 句柄只在这次回调里有效，过期是 `INVALID` |
+| `item_info` `item_count` `item_encode` `item_matches` | — | 句柄只在这次回调里有效，过期是 `NO_CONTEXT` |
 | `item_component` `set_item_component` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个组件 |
 | `item_from_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：这一格没有容器。`NOT_OWNED`：对象不在本岛 |
 | `item_to_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | 同上。`REFUSED`：这一格放不下这种物品 |
