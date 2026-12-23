@@ -14,6 +14,8 @@ mod ledger;
 mod players;
 mod regions;
 mod server;
+#[cfg(feature = "config")]
+pub mod settings;
 mod stacks;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
