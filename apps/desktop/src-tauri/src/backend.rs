@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use mc_bamboo_server::timeline::{Event, Timeline};
+use mc_bamboo_server::{
+    timeline::{Event, Timeline},
+    world_map::WorldMap,
+};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
@@ -30,6 +33,7 @@ pub struct Backend {
     pub jobs: Arc<Jobs>,
     pub watchers: Watchers,
     pub world: WorldHub,
+    pub map: WorldMap,
     timeline: OnceLock<Timeline>,
 }
 

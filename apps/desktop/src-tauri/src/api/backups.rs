@@ -191,8 +191,11 @@ pub async fn restore(cx: Context<'_>, name: String, world: String) -> Answer<Job
         .await?;
     let root = server_directory(cx.host)?;
     let timeline = cx.backend.timeline(cx.host)?.clone();
+    let map = cx.backend.map.clone();
     start(cx, JobKind::Restore, JobStep::Unpacking, move |mut job| {
         let _guard = guard;
+        // Windows 上目录里有文件开着就换不了。 / Windows cannot move a folder with open files.
+        let _still = map.pause();
         let restored = backup::restore(&root, &name, Some(&world), &mut job);
         if let Ok(done) = &restored {
             info!(world = %done.world, kept = ?done.kept, "world restored from a backup");
