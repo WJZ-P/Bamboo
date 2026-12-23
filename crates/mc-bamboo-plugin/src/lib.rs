@@ -60,6 +60,32 @@ pub struct Registration {
     pub call: abi::ListenerFn,
     /// 插件自己的值 / Opaque plugin cookie.
     pub user: u64,
+    /// 只听自己圈的区域里的。 / Only what happens inside the plugin's own regions.
+    pub within: bool,
+}
+
+/// 一个插件用 `listen_in` 听的事件，岛上有它的区域时才算进岛的监听位。
+/// Events one plugin takes through `listen_in`; they join an island's bits only while the
+/// island holds one of its regions.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedHooks {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 事件 0–127 / Events 0–127.
+    pub low: HookMask,
+    /// 事件 128–255 / Events 128–255.
+    pub high: ExtendedHooks,
+}
+
+/// 合岛时怎么并一个槽。 / How one slot is combined when islands merge.
+#[derive(Clone, Copy, Debug)]
+pub struct Merge {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 槽号 / Slot number.
+    pub slot: u64,
+    call: abi::MergeFn,
+    user: u64,
 }
 
 /// 成功完成装载的插件。 / A plugin that completed load.
@@ -122,6 +148,21 @@ impl ExtendedHooks {
     pub fn requires_precise(&self) -> bool {
         let mask = abi::PRECISE_EXTENDED_EVENTS;
         self.0[0] & mask as u64 != 0 || self.0[1] & (mask >> 64) as u64 != 0
+    }
+
+    /// 两边的位都要。 / Bits of both.
+    #[inline]
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self([self.0[0] | other.0[0], self.0[1] | other.0[1]])
+    }
+
+    /// 去掉一个事件的位。 / Without one event's bit.
+    #[must_use]
+    pub fn without(mut self, kind: u16) -> Self {
+        let index = usize::from(kind) - 128;
+        self.0[index / 64] &= !(1 << (index % 64));
+        self
     }
 
     fn insert(&mut self, kind: u16) {
@@ -366,6 +407,9 @@ struct Frame {
     index: usize,
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
+    merges: Vec<Merge>,
+    /// 世界目录，不存盘的世界没有。 / The world directory, absent for unsaved worlds.
+    world: Option<Arc<Path>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
@@ -429,6 +473,7 @@ fn load_frame(
     index: usize,
     provider_taken: bool,
     component: Option<abi::component::Instance>,
+    world: Option<Arc<Path>>,
 ) -> Frame {
     let plugin = Arc::new(Plugin {
         component,
@@ -456,6 +501,8 @@ fn load_frame(
         index,
         callback: "on_load",
         registrations: Some(Vec::new()),
+        merges: Vec::new(),
+        world,
         commands: Vec::new(),
         trees: Vec::new(),
         permissions: Default::default(),
@@ -501,6 +548,7 @@ unsafe extern "C" fn register_component(
             parent.index + 1 + parent.children.len(),
             provider_taken,
             Some(instance),
+            parent.world.clone(),
         ))
     });
     let Some(child) = child else {
@@ -589,6 +637,7 @@ unsafe extern "C" fn listen(
             flags,
             call,
             user,
+            within: false,
         });
         abi::Status::OK
     })
@@ -955,11 +1004,13 @@ pub struct Loader {
     channels: channels::Channels,
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
+    merges: Vec<Merge>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     directory: Option<PathBuf>,
+    world: Option<Arc<Path>>,
 }
 
 /// 装载被拒的原因。 / Why loading was refused.
@@ -997,6 +1048,13 @@ impl Loader {
     /// statically registered tests set it to exercise a dev restart.
     pub fn set_directory(&mut self, plugins: &Path) {
         self.directory = Some(plugins.to_owned());
+    }
+
+    /// 指定世界目录，`on_load` 里的 `world_directory` 按它算。不设就是不存盘的世界。
+    /// Set the world directory that `world_directory` answers from during `on_load`; without one
+    /// the world is not saved.
+    pub fn set_world(&mut self, world: &Path) {
+        self.world = std::path::absolute(world).ok().map(Into::into);
     }
 
     /// 使用同一个登记过程装载一个静态或动态描述符。
@@ -1071,6 +1129,7 @@ impl Loader {
             self.plugins.len(),
             self.provider.is_some(),
             None,
+            self.world.clone(),
         );
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
@@ -1130,6 +1189,7 @@ impl Loader {
         self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
+        self.merges.extend(frame.merges);
     }
 
     fn open(
@@ -1176,13 +1236,30 @@ impl Loader {
         });
         let mut hook_mask = self.channels.mask();
         let mut extended = ExtendedHooks::default();
+        let mut scoped: Vec<ScopedHooks> = Vec::new();
         for listener in &self.listeners {
-            if listener.kind < 128 {
-                hook_mask |= 1 << listener.kind;
+            let (low, high) = if listener.within {
+                let found = scoped.iter().position(|s| s.plugin == listener.plugin);
+                let index = found.unwrap_or_else(|| {
+                    scoped.push(ScopedHooks {
+                        plugin: listener.plugin,
+                        low: 0,
+                        high: ExtendedHooks::default(),
+                    });
+                    scoped.len() - 1
+                });
+                let scope = &mut scoped[index];
+                (&mut scope.low, &mut scope.high)
             } else {
-                extended.insert(listener.kind);
+                (&mut hook_mask, &mut extended)
+            };
+            if listener.kind < 128 {
+                *low |= 1 << listener.kind;
+            } else {
+                high.insert(listener.kind);
             }
         }
+        scoped.sort_by_key(|scope| scope.plugin);
         let frozen = Arc::new(Frozen {
             platform: Default::default(),
             anywhere: Default::default(),
@@ -1191,6 +1268,8 @@ impl Loader {
             offsets,
             hook_mask,
             extended,
+            scoped: scoped.into_boxed_slice(),
+            merges: self.merges.into_boxed_slice(),
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
@@ -1232,7 +1311,7 @@ pub struct Discovery {
 /// `None`，不分配。
 /// Like [`discover`], also reporting every package; both are `None` without packages.
 pub fn discover_all(directory: &Path) -> Discovery {
-    discover_with(directory, false)
+    discover_with(directory, None, false)
 }
 
 /// 开发重启在同一进程里重新装载：每个库先拷到新路径再打开，改过的代码才会生效；旧映像留在
@@ -1240,10 +1319,30 @@ pub fn discover_all(directory: &Path) -> Discovery {
 /// Reload within one process for a dev restart: every library is copied to a fresh path so
 /// changed code takes effect. The old images stay mapped (a leak); for development only.
 pub fn discover_fresh(directory: &Path) -> Discovery {
-    discover_with(directory, true)
+    discover_with(directory, None, true)
 }
 
-fn discover_with(directory: &Path, fresh: bool) -> Discovery {
+/// 同 [`discover_all`]（`fresh` 时同 [`discover_fresh`]），并让插件在 `on_load` 里就查得到
+/// `world` 里自己的数据目录。
+/// As [`discover_all`], or [`discover_fresh`] when `fresh`, with plugins able to find their data
+/// directory inside `world` from `on_load` on.
+pub fn discover_for_world(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
+    discover_with(directory, world, fresh)
+}
+
+/// 世界里存着各插件数据的目录，相对世界目录。 / Where plugins keep their data, relative to the world.
+pub const WORLD_DATA: &str = "data/bamboo_plugins";
+
+/// `world` 里插件 `id` 的数据目录。插件 ID 只有小写字母、数字、下划线，组件前面多一段 `wasm.`，
+/// 都走不出这个目录。
+/// The data directory of plugin `id` inside `world`. IDs hold only lowercase letters, digits and
+/// underscores, components with `wasm.` in front, so none can leave it.
+pub fn world_directory(world: &Path, id: &str) -> PathBuf {
+    debug_assert!(manifest::valid_id(id.strip_prefix("wasm.").unwrap_or(id)));
+    world.join(WORLD_DATA).join(id)
+}
+
+fn discover_with(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
     let manifest::Found {
         candidates,
         skipped,
@@ -1258,6 +1357,9 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
     let carried = dev::State::open(directory);
     let mut loader = Loader::default();
     loader.set_directory(directory);
+    if let Some(world) = world {
+        loader.set_world(world);
+    }
     let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
@@ -1406,6 +1508,8 @@ struct Frozen {
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: HookMask,
     extended: ExtendedHooks,
+    scoped: Box<[ScopedHooks]>,
+    merges: Box<[Merge]>,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
@@ -1448,7 +1552,9 @@ impl HookTable {
         &self.frozen.listeners
     }
 
-    /// 低 128 位，在建岛时复制。 / Low 128 bits, copied when creating a region.
+    /// 低 128 位里全服都听的那些，在建岛时复制；按区域听的见 [`Self::scoped_hooks`]。
+    /// Low 128 bits heard everywhere, copied when creating a region; see [`Self::scoped_hooks`]
+    /// for the rest.
     pub fn hook_mask(&self) -> HookMask {
         self.frozen.hook_mask
     }
@@ -1458,14 +1564,23 @@ impl HookTable {
         self.frozen.extended
     }
 
-    /// 查询任意事件的监听位。 / Test a subscription by event number.
+    /// 用 `listen_in` 的插件，每个一条。 / One entry per plugin using `listen_in`.
+    pub fn scoped_hooks(&self) -> &[ScopedHooks] {
+        &self.frozen.scoped
+    }
+
+    /// 合岛时要插件来并的槽。 / Slots plugins combine when islands merge.
+    pub fn merges(&self) -> &[Merge] {
+        &self.frozen.merges
+    }
+
+    /// 有没有插件听这种事件，按区域听的也算。
+    /// Whether any plugin takes this event, inside regions or everywhere.
     #[inline]
     pub fn listens(&self, kind: u16) -> bool {
-        if kind < 128 {
-            self.frozen.hook_mask & (1 << kind) != 0
-        } else {
-            self.frozen.extended.contains(kind)
-        }
+        !self.listeners_for(kind).is_empty()
+            // 网络通道不登记监听器也占一位。 / Channels take a bit without a listener.
+            || kind < 128 && self.frozen.hook_mask & (1 << kind) != 0
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。

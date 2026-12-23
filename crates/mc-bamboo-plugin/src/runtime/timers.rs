@@ -96,6 +96,8 @@ pub(crate) unsafe extern "C" fn schedule(
                 delay,
                 task,
                 timer,
+                reason: 0,
+                promised: false,
             });
             if status == Status::OK {
                 unsafe { out.write(timer) }

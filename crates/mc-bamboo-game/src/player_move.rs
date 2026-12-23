@@ -2080,6 +2080,17 @@ fn apply_change<const CONFIRM: bool>(
                 change.target,
                 region.hook_mask,
             ))
+        || (crossed
+            && region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+            && crate::plugin::regions::refuses_region(
+                &region.plugins,
+                region.global.time.0,
+                player,
+                change.target,
+                mc_bamboo_plugin::abi::CROSS_WALK,
+            ))
     {
         set_rotation(player, change.yaw, change.pitch);
         movement::teleport(player, links, grid, now, start);

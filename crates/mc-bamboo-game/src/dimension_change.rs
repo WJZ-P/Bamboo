@@ -423,6 +423,11 @@ pub(crate) fn arrive(
     if record_nether && from == DimId::Overworld && to == DimId::Nether {
         player.entered_nether_position = Some(player.position());
     }
+    if from != to {
+        player
+            .presence
+            .expect(mc_bamboo_plugin::abi::CROSS_DIMENSION);
+    }
     player.dim = to;
     // `isChangingDimension = true`（在重生包之前），等新维度的传送确认才清掉。
     // `isChangingDimension = true` (before the respawn packet), cleared by the confirmation of

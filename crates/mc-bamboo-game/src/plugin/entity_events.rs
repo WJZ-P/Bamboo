@@ -48,6 +48,8 @@ pub(crate) struct EntityBridge {
     pub(super) state: Mutex<super::island_state::IslandState>,
     /// 本窗里各插件抽中回调的自身耗时之和，按装载序。 / Sampled time per plugin this window.
     charges: Box<[AtomicU64]>,
+    /// 这座岛的区域表，给 `listen_in` 筛事件。 / This island's region table, filtering `listen_in`.
+    index: parking_lot::RwLock<Arc<super::regions::Index>>,
     island: AtomicU32,
 }
 impl EntityBridge {
@@ -59,6 +61,7 @@ impl EntityBridge {
                 .iter()
                 .map(|_| AtomicU64::new(0))
                 .collect(),
+            index: Default::default(),
             island: AtomicU32::new(NO_IDENTITY),
             session,
             now: AtomicI64::new(0),
@@ -70,6 +73,12 @@ impl EntityBridge {
     }
     pub(super) fn session(&self) -> &Session {
         &self.session
+    }
+    pub(super) fn index(&self) -> Arc<super::regions::Index> {
+        self.index.read().clone()
+    }
+    pub(super) fn set_index(&self, index: Arc<super::regions::Index>) {
+        *self.index.write() = index;
     }
     pub(super) fn charge(&self, plugin: usize, nanos: u64) {
         if let Some(sum) = self.charges.get(plugin) {
@@ -232,6 +241,15 @@ pub(crate) fn bind_borrowed_entities(
     )>,
 ) {
     let Some(local) = &r.plugins else { return };
+    // 按岛自己的监听位：只在区域里听的，别的岛不受影响。
+    // By the island's own bits, so listeners bounded by regions leave other islands alone.
+    let listens = |kind: u16| {
+        if kind < 128 {
+            r.hook_mask & (1 << kind) != 0
+        } else {
+            r.extended_hooks.contains(kind)
+        }
+    };
     let mut mask = 0;
     for (kind, bit) in [
         (abi::ENTITY_RIDE, hooks::RIDE),
@@ -279,7 +297,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_RESURRECT, hooks::RESURRECT),
         (abi::PLAYER_FISH, hooks::FISH),
     ] {
-        if local.session.hooks.listens(kind) {
+        if listens(kind) {
             mask |= bit;
         }
     }
@@ -351,7 +369,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::PLAYER_ITEM_DAMAGE, block_hooks::ITEM_DAMAGE),
         (abi::PLAYER_ITEM_BREAK, block_hooks::ITEM_BREAK),
     ] {
-        if local.session.hooks.listens(kind) {
+        if listens(kind) {
             blocks |= bit;
         }
     }
@@ -1024,9 +1042,11 @@ mod label_tests {
 
     #[test]
     fn bridge_first_lease_read_and_replacement_do_not_allocate() {
+        let hooks = mc_bamboo_plugin::noop();
         let bridge = EntityBridge::new(Arc::new(Session {
             controls_used: Default::default(),
-            hooks: mc_bamboo_plugin::noop(),
+            regions: super::super::regions::Shared::new(&hooks, None),
+            hooks,
             commands: None,
             names: None,
         }));

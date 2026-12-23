@@ -361,6 +361,8 @@ impl Receipt {
                 retired: None,
                 user,
             },
+            reason: 0,
+            promised: false,
         }
     }
 
@@ -384,6 +386,8 @@ impl Receipt {
                 retired: Some(self.retired),
                 user: self.user,
             },
+            reason: 0,
+            promised: true,
         }
     }
 }

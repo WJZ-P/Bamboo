@@ -182,7 +182,7 @@ impl crate::world::Master {
         spectator_use: bool,
         completion: Option<mc_bamboo_plugin::Scheduled>,
     ) {
-        self.cancel_player_transit(player);
+        self.void_player_transit(player, mc_bamboo_plugin::abi::RETIRED_REPLACED);
         let since = self.director_tick;
         let transits = &mut self.dim_transits.players;
 
@@ -214,6 +214,12 @@ impl crate::world::Master {
     ///
     /// A player left or died: their transit is void.
     pub(crate) fn cancel_player_transit(&mut self, player: PlayerId) {
+        self.void_player_transit(player, mc_bamboo_plugin::abi::RETIRED_GONE);
+    }
+
+    /// 作废在途，`reason` 是插件问得到的原因 `RETIRED_*`。
+    /// Void a transit; `reason` is the `RETIRED_*` plugins can ask for.
+    pub(crate) fn void_player_transit(&mut self, player: PlayerId, reason: u8) {
         if let Some(index) = self
             .dim_transits
             .players
@@ -221,7 +227,7 @@ impl crate::world::Master {
             .position(|t| t.player == player)
         {
             let old = self.dim_transits.players.remove(index);
-            self.finish_teleport(old.completion, false);
+            self.finish_teleport(old.completion.map(|task| task.because(reason)), false);
         }
     }
     fn finish_teleport(&mut self, completion: Option<mc_bamboo_plugin::Scheduled>, arrived: bool) {
@@ -273,7 +279,9 @@ impl World {
                     if transit.spawn_finder.is_none()
                         && now.saturating_sub(transit.since) > TRANSIT_TIMEOUT =>
                 {
-                    self.master.finish_teleport(transit.completion, false);
+                    let late = mc_bamboo_plugin::abi::RETIRED_TIMEOUT;
+                    let completion = transit.completion.map(|task| task.because(late));
+                    self.master.finish_teleport(completion, false);
                     warn!(
                         player = transit.player.0,
                         to = %transit.to,

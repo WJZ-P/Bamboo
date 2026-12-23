@@ -29,6 +29,7 @@ pub(crate) struct Session {
     pub hooks: HookTable,
     pub commands: Option<Commands>,
     pub names: Option<Names>,
+    pub regions: regions::Shared,
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -62,7 +63,7 @@ mod entities;
 mod entity_events;
 mod persistent;
 mod players;
-mod regions;
+pub(crate) mod regions;
 mod server;
 mod stacks;
 pub(crate) use entity_events::{
@@ -78,6 +79,12 @@ pub(crate) struct IslandPlugins {
     pub chunk_events: Vec<world_events::ChunkNotice>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
+    /// 这座岛正按哪一份区域表办事。 / The region table this island goes by.
+    index: Arc<regions::Index>,
+    /// 有插件只听自己区域里的区块来去：岛还没碰到区域时也得先记着。
+    /// Some plugin hears chunk arrivals inside its regions only, so they are noted even before the
+    /// island touches one.
+    pub chunk_scopes: bool,
     changes: Option<Box<changes::Changes>>,
     cleaned: Vec<usize>,
     searches: (i64, u32),
@@ -86,7 +93,10 @@ pub(crate) struct IslandPlugins {
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
+        let chunks =
+            |scope: &mc_bamboo_plugin::ScopedHooks| scope.low & world_events::CHUNK_EVENTS != 0;
         Box::new(Self {
+            chunk_scopes: session.hooks.scoped_hooks().iter().any(chunks),
             changes: changes::Changes::new(&session.hooks),
             cleaned: Vec::new(),
             searches: Default::default(),
@@ -97,11 +107,15 @@ impl IslandPlugins {
             due: Vec::new(),
             chunk_events: Vec::new(),
             opening_chest: false,
+            index: Arc::default(),
             window: 0,
         })
     }
     pub fn blank(&self) -> Box<Self> {
-        Self::new(self.session.clone())
+        let mut blank = Self::new(self.session.clone());
+        blank.index = self.index.clone();
+        blank.bridge.set_index(self.index.clone());
+        blank
     }
 }
 
@@ -158,6 +172,10 @@ pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
+    facts: regions::Facts,
+    /// 只有主控的有，岛上的从岛桥拿。 / The master's only; islands use their bridge.
+    session: Option<Arc<Session>>,
+    regions: Option<Arc<regions::Index>>,
 }
 
 impl GlobalSnapshot {
@@ -166,6 +184,9 @@ impl GlobalSnapshot {
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
+            facts: global.plugin_facts(),
+            session: global.plugin_session.clone(),
+            regions: global.plugin_regions.clone(),
         }
     }
 
@@ -174,6 +195,9 @@ impl GlobalSnapshot {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
+            facts: regions::Facts::of(view),
+            session: None,
+            regions: view.plugin_regions.clone(),
         }
     }
 }
@@ -408,9 +432,18 @@ pub(crate) fn join(r: &mut Region, id: PlayerId) {
         },
     );
 }
+/// 玩家离开时有没有插件要知道。 / Whether any plugin wants to know about players leaving.
+pub(crate) fn hears_quits(r: &Region) -> bool {
+    r.hook_mask & (1 << abi::PLAYER_QUIT) != 0
+        || r.extended_hooks.contains(abi::PLAYER_KICK)
+        || r.extended_hooks.contains(abi::REGION_CROSS)
+}
 #[cold]
 #[inline(never)]
 pub(crate) fn quit(r: &mut Region, id: PlayerId) {
+    if r.extended_hooks.contains(abi::REGION_CROSS) {
+        regions::leave_regions(r, id);
+    }
     if r.extended_hooks.contains(abi::PLAYER_KICK)
         && let Some(body) = r.links.take_kick_reason(id)
     {

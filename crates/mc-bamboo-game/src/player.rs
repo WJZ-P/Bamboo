@@ -54,6 +54,8 @@ pub(crate) struct Player {
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     pub(crate) plugin_channels: std::collections::BTreeSet<String>,
+    /// 插件听说他在哪、在哪些区域里。 / Where plugins were told they are, and in which regions.
+    pub(crate) presence: crate::plugin::regions::Presence,
     /// 玩家和普通实体共用最近一次入段的顺序。
     /// Order of the last section entry, shared with non-player entities.
     pub(crate) push_order: u64,
@@ -489,6 +491,7 @@ impl Player {
         let mut player = Self {
             plugin_channels: Default::default(),
             in_block_state: Default::default(),
+            presence: Default::default(),
             id,
             push_order: 0,
             join_order: 0,

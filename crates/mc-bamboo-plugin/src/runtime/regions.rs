@@ -4,8 +4,13 @@
 use super::{
     anywhere::anywhere,
     args::{self, Receipt, Result, act, bits, check, one, rows, run, sized},
+    places,
 };
-use crate::abi::{self, Handle, Status};
+use crate::{
+    HookTable, Merge, Registration,
+    abi::{self, Handle, Status},
+};
+use std::sync::atomic::Ordering;
 
 /// 一张票、一次等待最多这么大的半径，边长 65 块。 / Radius of one ticket or wait, 65 chunks across.
 const RADIUS: i32 = 32;
@@ -13,11 +18,13 @@ const RADIUS: i32 = 32;
 const PATIENCE: u32 = 72_000;
 /// 一次最多合这么多人的岛。 / Players whose islands are borrowed together.
 const TOGETHER: u32 = 8;
+/// 合岛时并出来的一个值最多这么长。 / Length limit of one value combined at a merge.
+const MERGED: usize = 1 << 20;
 
 defaults! {
-    /// 契约七里维度、规则、区块票、区域那几个，和十里的 `run_together`、`retire_reason`。
-    /// The dimension, rule, ticket and region part of section 7, plus `run_together` and
-    /// `retire_reason` of section 10.
+    /// 契约七里维度、规则、区块票、区域那几个，和十里的 `run_together`。
+    /// The dimension, rule, ticket and region part of section 7, plus `run_together` of
+    /// section 10.
     pub trait RegionsContext(&mut self) {
         /// 读主控快照，任何回调。名字不认识返回 `NOT_FOUND`。
         /// Reads the master's snapshot in any callback; `NOT_FOUND` for an unknown name.
@@ -39,12 +46,14 @@ defaults! {
         fn watch_region(plugin: usize, area: abi::Area, flags: u32, user: u64) -> Handle;
         /// 只认自己的。 / Own regions only.
         fn unwatch_region(plugin: usize, region: Handle) -> ();
+        /// 从 `low` 到 `high`（都含）碰不碰得到这个插件圈的区域，给 `listen_in` 筛事件。
+        /// Whether `low` to `high`, both inclusive, touches one of this plugin's regions; filters
+        /// `listen_in` events.
+        fn in_region(plugin: usize, dim: Handle, low: abi::BlockPos, high: abi::BlockPos) -> bool;
         /// 微秒。 / Microseconds.
         fn island_time_left() -> u32;
         /// 只等这几个人的岛。 / Waits for these players' islands only.
         fn run_together(players: &[abi::Uuid], delay: u32, receipt: Receipt) -> ();
-        /// `RETIRED_*`，只在 `retired` 回调里。 / `RETIRED_*`, inside a `retired` callback only.
-        fn retire_reason() -> u8;
     }
 }
 
@@ -118,10 +127,16 @@ pub(crate) unsafe extern "C" fn server_metrics(out: *mut abi::ServerMetrics, siz
 pub(crate) unsafe extern "C" fn world_directory(out: *mut abi::TextBuffer) -> Status {
     unsafe {
         args::blob(out, || {
-            // `on_load` 里还没有 `HookTable`，世界目录要由装载器带进来，和这一项一起接。
-            // There is no `HookTable` during `on_load`; the loader has to carry the world directory,
-            // wired up together with the rest.
-            match args::loading(|_| Err(Status::UNAVAILABLE)) {
+            // `on_load` 里还没有 `HookTable`，世界目录由装载器带进来。
+            // There is no `HookTable` during `on_load`; the loader carries the world directory.
+            let loading = args::loading(|frame| {
+                let world = frame.world.as_deref().ok_or(Status::UNAVAILABLE)?;
+                let path = crate::world_directory(world, frame.plugin.id());
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| Status::UNAVAILABLE)
+            });
+            match loading {
                 Err(Status::NO_CONTEXT) => anywhere(|hooks, plugin| {
                     let id = hooks.plugins()[plugin].id();
                     hooks.regions().world_directory(id)
@@ -250,19 +265,31 @@ pub(crate) unsafe extern "C" fn listen_in(
     priority: u8,
     flags: u8,
     call: Option<abi::ListenerFn>,
-    _user: u64,
+    user: u64,
 ) -> Status {
-    args::status(args::loading(|_| {
+    args::status(args::loading(|frame| {
+        // 进出区域本来就只报给圈的人，照平常的登记。
+        // Crossings already go to the region's owner only, so they register as usual.
+        let within = kind != abi::REGION_CROSS;
+        let call = call.ok_or(Status::INVALID)?;
         check(
-            call.is_some()
-                && usize::from(kind) < abi::EVENT_COUNT
+            places::located(kind)
                 && priority <= abi::MONITOR
                 && flags & !abi::IGNORE_CANCELLED == 0,
             (),
         )?;
-        // 先不登记：没有按区域筛的分发，登记了就会收到全服的事件。
-        // Not registered yet: without dispatch by region it would receive the whole server's events.
-        Err(Status::UNAVAILABLE)
+        let registration = Registration {
+            plugin: frame.index,
+            kind,
+            priority,
+            flags,
+            call,
+            user,
+            within,
+        };
+        let pending = frame.registrations.as_mut().ok_or(Status::NO_CONTEXT)?;
+        pending.push(registration);
+        Ok(())
     }))
 }
 pub(crate) unsafe extern "C" fn island_time_left(micros: *mut u32) -> Status {
@@ -287,19 +314,120 @@ pub(crate) unsafe extern "C" fn run_together(
 pub(crate) unsafe extern "C" fn retire_reason(out: *mut u8) -> Status {
     unsafe {
         one(out, || {
-            args::inside(super::RETIRED, |ctx, _| ctx.retire_reason())
+            args::inside(super::RETIRED, |_, _| Ok(super::RETIREMENT.get()))
         })
     }
 }
 pub(crate) unsafe extern "C" fn on_islands_merged(
-    _slot: u64,
+    slot: u64,
     call: Option<abi::MergeFn>,
-    _user: u64,
+    user: u64,
 ) -> Status {
-    args::status(args::loading(|_| {
-        check(call.is_some(), ())?;
-        Err(Status::UNAVAILABLE)
+    args::status(args::loading(|frame| {
+        let call = call.ok_or(Status::INVALID)?;
+        // 一个槽只有一种并法。 / One slot has one way to be combined.
+        check(frame.merges.iter().all(|merge| merge.slot != slot), ())?;
+        frame.merges.push(Merge {
+            plugin: frame.index,
+            slot,
+            call,
+            user,
+        });
+        Ok(())
     }))
+}
+
+/// 这条记录里有没有哪一处在 `plugin` 圈的区域里，爆炸、活塞这类带格子列表的把列表也算上。
+/// Whether any position of this record is inside a region of `plugin`, including the cell list of
+/// explosions, pistons and the like.
+///
+/// # Safety
+/// `event` 指向一份完整的 `kind` 记录。 / `event` points to a whole record of `kind`.
+pub(super) unsafe fn reaches(
+    kind: u16,
+    event: *const u8,
+    plugin: usize,
+    ctx: &mut dyn super::Context,
+) -> bool {
+    let mut dimension = 0;
+    let here = unsafe {
+        places::any(kind, event, |dim, low, high| {
+            dimension = dim;
+            ctx.in_region(plugin, dim, low, high).unwrap_or(false)
+        })
+    };
+    if here {
+        return true;
+    }
+    let cells: Vec<_> = (0..ctx.event_block_count().unwrap_or(0))
+        .filter_map(|index| ctx.event_block(index))
+        .collect();
+    let mut inside = |low, high| ctx.in_region(plugin, dimension, low, high).unwrap_or(false);
+    let edge = |pick: fn(i32, i32) -> i32| {
+        cells.iter().copied().reduce(|a, b| abi::BlockPos {
+            x: pick(a.x, b.x),
+            y: pick(a.y, b.y),
+            z: pick(a.z, b.z),
+        })
+    };
+    // 整片都不沾边的，不用一格格问。 / Skip the cells when even their bounds touch nothing.
+    match (edge(i32::min), edge(i32::max)) {
+        (Some(low), Some(high)) => inside(low, high) && cells.iter().any(|&at| inside(at, at)),
+        _ => false,
+    }
+}
+
+impl HookTable {
+    /// 给插件 `plugin` 编一个新的区块票句柄，编完了是 `None`。
+    /// A new chunk ticket handle for `plugin`, `None` once they run out.
+    pub fn next_ticket(&self, plugin: usize) -> Option<Handle> {
+        let owner = u32::try_from(plugin).ok()?.checked_add(1)?;
+        let serials = &self.plugins().get(plugin)?.next_ticket;
+        let serial = u32::try_from(serials.fetch_add(1, Ordering::Relaxed)).ok()?;
+        Some((u64::from(owner) << 32) | u64::from(serial.checked_add(1)?))
+    }
+
+    /// 合岛时问插件一个槽留什么。没答上来是 `None`，留接收岛的。
+    /// Ask a plugin what one slot keeps when islands merge; `None` when it gave no answer and the
+    /// receiving island's value stays.
+    pub fn merge_slot(&self, merge: Merge, kept: &str, dropped: &str) -> Option<String> {
+        let mut bytes = vec![0u8; (kept.len() + dropped.len()).max(256)];
+        let mut len = 0;
+        // 岛正拼到一半，什么都借不出去。 / The islands are half joined; there is nothing to lend.
+        let status = self.callback(merge.plugin, super::MERGE, &mut (), None, || {
+            loop {
+                let mut out = abi::TextBuffer {
+                    ptr: bytes.as_mut_ptr(),
+                    capacity: bytes.len(),
+                    len: 0,
+                };
+                let status = unsafe {
+                    (merge.call)(
+                        merge.slot,
+                        abi::Str::borrowed(kept),
+                        abi::Str::borrowed(dropped),
+                        &mut out,
+                        merge.user,
+                    )
+                };
+                if status == Status::TOO_SMALL && out.len > bytes.len() && out.len <= MERGED {
+                    bytes.resize(out.len, 0);
+                    continue;
+                }
+                len = out.len;
+                return if status == Status::OK && len > bytes.len() {
+                    Status::INVALID
+                } else {
+                    status
+                };
+            }
+        });
+        if status != Status::OK {
+            return None;
+        }
+        bytes.truncate(len);
+        String::from_utf8(bytes).ok()
+    }
 }
 
 #[cfg(test)]
@@ -308,7 +436,7 @@ mod tests {
     use super::{
         super::{
             ASYNC, RETIRED, TASK,
-            probe::{done, inside, judge, str, table},
+            probe::{done, inside, judge, loading, str, table},
         },
         *,
     };
@@ -404,13 +532,20 @@ mod tests {
             run_together(players.as_ptr(), 9, 0, 0, both.0, both.1);
             run_together(players.as_ptr(), 1, 0, 0, None, both.1);
         });
-        judge!(Some(RETIRED), passes { retire_reason(reason); } fails { retire_reason(null_mut()); });
-        judge!(None, passes {
-            listen_in(abi::BLOCK_BREAK, abi::NORMAL, abi::IGNORE_CANCELLED, Some(event), 0);
-            on_islands_merged(3, Some(merge), 0);
-            world_directory(buffer);
-        } fails {
+        inside(RETIRED, &mut (), || unsafe {
+            assert_eq!(retire_reason(null_mut()), Status::INVALID);
+            assert_eq!(retire_reason(reason), Status::OK);
+        });
+        loading(|| unsafe {
+            let listening =
+                |kind| listen_in(kind, abi::NORMAL, abi::IGNORE_CANCELLED, Some(event), 0);
+            assert_eq!(listening(abi::BLOCK_BREAK), Status::OK);
+            assert_eq!(listening(abi::REGION_CROSS), Status::OK);
+            assert_eq!(on_islands_merged(3, Some(merge), 0), Status::OK);
+        });
+        judge!(None, passes { world_directory(buffer); } fails {
             listen_in(abi::EVENT_COUNT as u16, 0, 0, Some(event), 0);
+            listen_in(abi::PLAYER_CHAT, 0, 0, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, abi::MONITOR + 1, 0, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, 0, 2, Some(event), 0);
             listen_in(abi::BLOCK_BREAK, 0, 0, None, 0);
@@ -479,6 +614,201 @@ mod tests {
                 (Status::OK, all),
                 (Status::OK, all),
                 (Status::NO_CONTEXT, none),
+            ]
+        );
+    }
+
+    /// 只有 x 在 0–15 的格子是自己的。 / Only cells with x from 0 to 15 are the plugin's.
+    #[derive(Default)]
+    struct Ground {
+        cells: Vec<abi::BlockPos>,
+    }
+    impl RegionsContext for Ground {
+        fn in_region(
+            &mut self,
+            plugin: usize,
+            dim: Handle,
+            low: abi::BlockPos,
+            high: abi::BlockPos,
+        ) -> Result<bool> {
+            Ok((plugin, dim) == (0, 0) && high.x >= 0 && low.x < 16)
+        }
+    }
+    impl super::super::PlayersContext for Ground {}
+    impl super::super::EntitiesContext for Ground {}
+    impl super::super::StacksContext for Ground {}
+    impl super::super::BlocksContext for Ground {}
+    impl super::super::ServerContext for Ground {}
+    impl super::super::Context for Ground {
+        fn event_block_count(&self) -> Result<usize> {
+            Ok(self.cells.len())
+        }
+        fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
+            self.cells.get(index).copied()
+        }
+    }
+
+    static HEARD: Mutex<Vec<(u16, u64)>> = Mutex::new(Vec::new());
+    static WHY: Mutex<Vec<(u64, Status, u8)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn hear(event: *mut abi::EventHeader, user: u64) -> Status {
+        HEARD.lock().unwrap().push((unsafe { (*event).kind }, user));
+        Status::OK
+    }
+    unsafe extern "C" fn why(_: Handle, user: u64) -> Status {
+        let mut reason = 0;
+        let status = unsafe { retire_reason(&mut reason) };
+        WHY.lock().unwrap().push((user, status, reason));
+        Status::OK
+    }
+    /// 0 号槽写得比缓冲长，1 号报错，别的接起来。
+    /// Slot 0 outgrows the buffer, slot 1 fails and the others are joined.
+    unsafe extern "C" fn combine(
+        slot: u64,
+        kept: abi::Str,
+        dropped: abi::Str,
+        out: *mut abi::TextBuffer,
+        user: u64,
+    ) -> Status {
+        let (kept, dropped) = unsafe { (kept.as_str().unwrap(), dropped.as_str().unwrap()) };
+        let text = match slot {
+            0 => "x".repeat(5000),
+            1 => return Status::REFUSED,
+            _ => format!("{kept}+{dropped}#{user}"),
+        };
+        let out = unsafe { &mut *out };
+        out.len = text.len();
+        if text.len() > out.capacity {
+            return Status::TOO_SMALL;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out.ptr, text.len()) };
+        Status::OK
+    }
+    unsafe extern "C" fn load(_: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe {
+            let listen = |kind, user| listen_in(kind, abi::NORMAL, 0, Some(hear), user);
+            assert_eq!(listen(abi::BLOCK_BREAK, 1), Status::OK);
+            assert_eq!(listen(abi::BLOCK_EXPLODE, 2), Status::OK);
+            assert_eq!(listen(abi::ENTITY_DROPS, 3), Status::OK);
+            assert_eq!(listen(abi::REGION_CROSS, 4), Status::OK);
+            for slot in 0..3 {
+                assert_eq!(on_islands_merged(slot, Some(combine), 7), Status::OK);
+            }
+            assert_eq!(on_islands_merged(2, Some(combine), 7), Status::INVALID);
+            let mut bytes = [0; 512];
+            let mut path = abi::TextBuffer {
+                ptr: bytes.as_mut_ptr(),
+                capacity: 512,
+                len: 0,
+            };
+            assert_eq!(world_directory(&mut path), Status::OK);
+            let path = std::path::Path::new(str::from_utf8(&bytes[..path.len]).unwrap());
+            assert!(path.is_absolute() && path.ends_with("a world/data/bamboo_plugins/ground"));
+        }
+        Status::OK
+    }
+    extern "C" fn lifecycle() -> Status {
+        Status::OK
+    }
+
+    fn ground() -> HookTable {
+        let descriptor = abi::PluginDescriptor {
+            size: size_of::<abi::PluginDescriptor>() as u32,
+            abi_major: abi::ABI_MAJOR,
+            abi_minor: abi::ABI_MINOR,
+            on_load: Some(load),
+            on_enable: Some(lifecycle),
+            on_disable: Some(lifecycle),
+        };
+        let mut loader = crate::Loader::default();
+        let here = std::path::Path::new(".");
+        loader.set_world(std::path::Path::new("a world"));
+        unsafe { loader.register("ground", here, &descriptor) }.unwrap();
+        loader.freeze().unwrap()
+    }
+
+    #[test]
+    fn bounded_listeners_hear_their_regions_only() {
+        let hooks = ground();
+        // 全服的监听位里没有它们，别的岛不受影响。
+        // They stay out of the server-wide bits, so other islands do not notice.
+        assert_eq!(hooks.hook_mask(), 0);
+        assert!(!hooks.extended_hooks().contains(abi::ENTITY_DROPS));
+        assert!(hooks.extended_hooks().contains(abi::REGION_CROSS));
+        assert!(hooks.listens(abi::BLOCK_BREAK) && !hooks.listens(abi::BLOCK_PLACE));
+        let [scope] = hooks.scoped_hooks() else {
+            panic!("one plugin listens inside regions")
+        };
+        assert_eq!(
+            (scope.plugin, scope.low),
+            (0, 1 << abi::BLOCK_BREAK | 1 << abi::BLOCK_EXPLODE)
+        );
+        assert!(scope.high.contains(abi::ENTITY_DROPS));
+
+        let mut ground = Ground::default();
+        let at = |x| abi::BlockPos { x, y: 0, z: 0 };
+        for (dimension, x) in [(0, 3), (0, 16), (1, 3), (0, -1)] {
+            let mut event = abi::BlockBreak {
+                dimension,
+                pos: at(x),
+                ..Default::default()
+            };
+            unsafe { hooks.dispatch(&mut event, &mut ground, None) };
+        }
+        assert_eq!(*HEARD.lock().unwrap(), [(abi::BLOCK_BREAK, 1)]);
+        HEARD.lock().unwrap().clear();
+        // 炸点在外面，炸到的格子有一格在里面才算。
+        // The blast starts outside and counts only once one of its cells is inside.
+        for cells in [vec![], vec![at(-3), at(40)], vec![at(40), at(15)]] {
+            ground.cells = cells;
+            let mut event = abi::BlockExplode {
+                location: abi::Location {
+                    x: 30.,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            unsafe { hooks.dispatch_listed(&mut event, &mut ground, None) };
+        }
+        assert_eq!(*HEARD.lock().unwrap(), [(abi::BLOCK_EXPLODE, 2)]);
+    }
+
+    #[test]
+    fn merging_asks_the_plugin_and_grows_the_buffer() {
+        let hooks = ground();
+        let ask = |slot: usize| hooks.merge_slot(hooks.merges()[slot], "a", "b");
+        assert_eq!(ask(0).unwrap().len(), 5000);
+        assert_eq!(ask(1), None);
+        assert_eq!(ask(2).as_deref(), Some("a+b#7"));
+        let plugin = &hooks.plugins()[0];
+        assert!(!plugin.disabled());
+        assert_eq!(plugin.errors(), 1);
+    }
+
+    #[test]
+    fn retired_callbacks_can_ask_why() {
+        use super::super::Target;
+        let hooks = table();
+        let receipt = |user| Receipt::new(0, user, Some(why), Some(why)).unwrap();
+        let uuid = abi::Uuid::default();
+        let run = |task, retired| hooks.task(task, 0, retired, &mut (), None);
+        run(receipt(1).schedule(Target::At(0, 0, 0), 1), true);
+        run(receipt(2).schedule(Target::Player(uuid), 1), true);
+        run(receipt(3).schedule(Target::Entity(uuid), 1), true);
+        run(receipt(4).schedule(Target::Retired, 1), true);
+        let late = receipt(5).schedule(Target::At(0, 0, 0), 1);
+        run(late.because(abi::RETIRED_TIMEOUT), true);
+        // 办成的那边问不到。 / Success has no reason to ask for.
+        run(receipt(6).schedule(Target::Global, 1), false);
+        assert_eq!(
+            *WHY.lock().unwrap(),
+            [
+                (1, Status::OK, abi::RETIRED_NOT_LOADED),
+                (2, Status::OK, abi::RETIRED_OFFLINE),
+                (3, Status::OK, abi::RETIRED_GONE),
+                (4, Status::OK, abi::RETIRED_REFUSED),
+                (5, Status::OK, abi::RETIRED_TIMEOUT),
+                (6, Status::NO_CONTEXT, 0),
             ]
         );
     }

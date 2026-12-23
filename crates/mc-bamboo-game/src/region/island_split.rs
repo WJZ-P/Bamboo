@@ -780,6 +780,11 @@ impl Region {
             },
         };
         crate::plugin::bind_entities(&mut region);
+        // 区域跟着区块走，两边各听各的。 / Regions follow their chunks, so each side hears its own.
+        crate::plugin::regions::rescope(&mut region);
+        if !chunks.is_empty() {
+            crate::plugin::regions::rescope(self);
+        }
         Ok(region)
     }
 
@@ -804,6 +809,7 @@ impl Region {
             local.due.append(&mut donor.due);
             local.chunk_events.append(&mut donor.chunk_events);
             local.bridge.append(donor.bridge.take());
+            crate::plugin::regions::merge_values(&local.bridge, &donor.bridge);
         }
     }
 
@@ -1003,8 +1009,8 @@ impl Region {
             enforce_secure_profile: _,
             service_keys: _,
             clock_millis: _,
-            hook_mask: _,
-            extended_hooks: _,
+            hook_mask,
+            extended_hooks,
             plugins,
             global: _,
             broadcast_console_to_ops: _,
@@ -1140,6 +1146,7 @@ impl Region {
         self.admin_changes.merge(admin_changes);
         lap("merge Players");
         self.partitioning = self.partitioning.fresh_like();
+        crate::plugin::regions::join_hooks(self, hook_mask, extended_hooks);
         identity
     }
 }

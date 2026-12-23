@@ -2713,6 +2713,12 @@ impl World {
         // them here as before, command for command like the official server.
         let on_islands = self.islands.several();
         self.master.global.functions_on_islands = on_islands;
+        if self.plugins.is_some() {
+            let planned = self.master.hybrid.deadline;
+            let interval = self.master.global.tick_rate.interval;
+            self.master.global.tick_deadline =
+                Some(planned.unwrap_or_else(|| Instant::now() + interval));
+        }
         let global = &self.master.global;
         if crate::datapack::has_work(global)
             || (!on_islands && global.packs.schedule.has_due(global.time().0))
@@ -2895,6 +2901,9 @@ impl World {
                 }
             }));
         }
+        if self.plugins.is_some() {
+            self.take_plugin_requests();
+        }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -2909,6 +2918,7 @@ impl World {
         self.consume_ticket_requests();
         if self.plugins.is_some() {
             self.consume_plugin_tickets(false);
+            self.advance_plugin_waits();
             self.purge_plugin_boss_bars(false);
         }
         self.sync_player_tickets();
@@ -5133,9 +5143,7 @@ impl World {
         let mut online: Vec<_> = self
             .islands
             .parked_mut()
-            .filter(|island| {
-                island.region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            })
+            .filter(|island| crate::plugin::hears_quits(&island.region))
             .flat_map(|island| {
                 let id = island.id;
                 island
@@ -5164,7 +5172,8 @@ impl World {
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
         self.master.transit.remove(&id);
-        self.master.cancel_player_transit(id);
+        self.master
+            .void_player_transit(id, mc_bamboo_plugin::abi::RETIRED_OFFLINE);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
@@ -5174,11 +5183,7 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            || region
-                .extended_hooks
-                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
-        {
+        if crate::plugin::hears_quits(region) {
             crate::plugin::quit(region, id);
             self.finish_plugin_borrow(island);
         }
@@ -6063,6 +6068,7 @@ impl World {
                 true,
             );
             self.drain_plugin_world_events();
+            self.retire_promised_tasks();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);
@@ -6400,7 +6406,12 @@ fn run_island_world(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
-    if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+    if island
+        .region
+        .plugins
+        .as_ref()
+        .is_some_and(|local| !local.chunk_events.is_empty())
+    {
         crate::plugin::world_events::run_chunk_events(&mut island.region);
     }
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
@@ -6640,6 +6651,12 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     crate::command::admin::tick_idle(region);
     crate::plugin::combat::cleanup(region, false);
     crate::plugin::observe(region);
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+    {
+        crate::plugin::regions::settle_regions(region);
+    }
     deferred_food
 }
 
@@ -7140,6 +7157,7 @@ mod map_wall_bench;
 mod other_version_tests;
 #[path = "world/plugin.rs"]
 mod plugin;
+pub(crate) use plugin::SAVED_PLUGIN_TICKETS;
 #[cfg(test)]
 mod registry_save_tests;
 #[cfg(test)]

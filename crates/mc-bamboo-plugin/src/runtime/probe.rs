@@ -50,6 +50,7 @@ pub(super) fn loading(work: impl FnOnce()) {
         0,
         false,
         None,
+        None,
     );
     crate::invoke(frame, || {
         work();

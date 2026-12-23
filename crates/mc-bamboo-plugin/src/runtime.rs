@@ -67,6 +67,46 @@ pub struct Scheduled {
     pub delay: u32,
     /// 入口和不透明值 / Callbacks and cookie.
     task: abi::Task,
+    /// 退役的原因，0 是按目标猜。 / Why it retired, 0 to tell from the target.
+    reason: u8,
+    /// 来自回执，办不成必须说一声，关服也一样。
+    /// From a receipt, whose failure must be reported even at shutdown.
+    promised: bool,
+}
+
+impl Scheduled {
+    /// 记下没办成的原因 `RETIRED_*`，退役回调里问得到。
+    /// Note why it failed, one of `RETIRED_*`, for the retired callback to read.
+    #[must_use]
+    pub fn because(mut self, reason: u8) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    /// 两个回调必须来一个，不能丢。 / One of its two callbacks must arrive; it cannot be dropped.
+    pub fn promised(&self) -> bool {
+        self.promised
+    }
+
+    /// 提交它的插件，装载序。 / Load index of the plugin that submitted it.
+    pub fn owner(&self) -> usize {
+        self.plugin
+    }
+
+    fn retirement(&self) -> u8 {
+        match (self.reason, self.target) {
+            (0, Target::At(..)) => abi::RETIRED_NOT_LOADED,
+            (0, Target::Player(_) | Target::Arrival(..)) => abi::RETIRED_OFFLINE,
+            (0, Target::Retired) => abi::RETIRED_REFUSED,
+            (0, Target::Entity(_) | Target::Global | Target::Exclusive) => abi::RETIRED_GONE,
+            (reason, _) => reason,
+        }
+    }
+}
+
+thread_local! {
+    /// 正在跑的退役回调的原因。 / Reason of the running retired callback.
+    static RETIREMENT: Cell<u8> = const { Cell::new(0) };
 }
 
 /// 交回后生效的插件区块票操作。 / Plugin chunk ticket change applied on hand-back.
@@ -85,13 +125,18 @@ pub enum TicketChange {
     },
     /// 释放自有票。 / Release an owned ticket.
     Release(Handle),
+    /// 申请带半径和档位的票，记录里的 `ticket` 是它的句柄。
+    /// Acquire a ticket with a radius and level; `ticket` in the record is its handle.
+    Place(abi::ChunkTicket),
 }
 
 impl TicketChange {
     /// 票归属插件的装载序。 / Owning plugin's load index.
     pub fn owner(self) -> usize {
         let id = match self {
-            Self::Acquire { ticket, .. } | Self::Release(ticket) => ticket,
+            Self::Acquire { ticket, .. }
+            | Self::Release(ticket)
+            | Self::Place(abi::ChunkTicket { ticket, .. }) => ticket,
         };
         ((id >> 32) as usize).saturating_sub(1)
     }
@@ -146,6 +191,7 @@ mod args;
 pub(super) mod blocks;
 pub(super) mod entities;
 pub(super) mod ledger;
+mod places;
 pub(super) mod players;
 #[cfg(test)]
 mod probe;
@@ -1125,7 +1171,8 @@ pub(super) const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
 const CHUNK_VIEW: usize = ASYNC + 1;
-pub(super) const CALLBACK_COUNT: usize = CHUNK_VIEW + 1;
+const MERGE: usize = CHUNK_VIEW + 1;
+pub(super) const CALLBACK_COUNT: usize = MERGE + 1;
 pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -1353,6 +1400,7 @@ pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "permission",
     "async task",
     "chunk view",
+    "on_islands_merged",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     active_callbacks(p).next().map(|(name, _)| name)
@@ -1638,9 +1686,20 @@ impl HookTable {
         mut finish: impl FnMut(&mut dyn Context, bool, &mut u16),
     ) -> Status {
         let kind = E::KIND;
+        // 种类是编译期的常量，没有坐标的事件不会有按区域听的登记。
+        // The kind is a compile-time constant; events without coordinates have no such listener.
+        let located = const { places::located(E::KIND) };
         let mut flags = event.header().flags;
         for listener in self.listeners_for(kind) {
             if flags & abi::CANCELLED != 0 && listener.flags & abi::IGNORE_CANCELLED != 0 {
+                continue;
+            }
+            if located
+                && listener.within
+                && !unsafe {
+                    regions::reaches(kind, (&raw const *event).cast(), listener.plugin, ctx)
+                }
+            {
                 continue;
             }
             let mut copy = *event;
@@ -1811,6 +1870,8 @@ impl HookTable {
                 target: Target::Entity(uuid),
                 delay: 1,
                 task,
+                reason: 0,
+                promised: false,
             },
             timer,
         ))
@@ -1860,6 +1921,13 @@ impl HookTable {
         };
         // 周期任务这一次没做成也接着排下一次。 / A failed run does not end a repeating task.
         if run {
+            struct Reason(u8);
+            impl Drop for Reason {
+                fn drop(&mut self) {
+                    RETIREMENT.set(self.0);
+                }
+            }
+            let _reason = retired.then(|| Reason(RETIREMENT.replace(task.retirement())));
             self.callback(
                 task.plugin,
                 if retired { RETIRED } else { TASK },
@@ -2268,6 +2336,8 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
             target,
             delay: delay.max(1),
             task,
+            reason: 0,
+            promised: false,
         };
         if f.world {
             context(|ctx, _| ctx.schedule(pending))
@@ -2479,6 +2549,8 @@ pub(super) extern "C" fn request_teleport(
                 target: Target::Arrival(uuid, player),
                 delay: 1,
                 task,
+                reason: 0,
+                promised: false,
             },
         )
     })
@@ -2883,10 +2955,7 @@ pub(super) unsafe extern "C" fn acquire_chunk_ticket(
     }
     let ticket = active(|frame| {
         let frame = frame?;
-        let owner = u32::try_from(frame.index).ok()?.checked_add(1)?;
-        let serial = frame.plugin.next_ticket.fetch_add(1, Ordering::Relaxed);
-        let serial = u32::try_from(serial).ok()?.checked_add(1)?;
-        Some((u64::from(owner) << 32) | u64::from(serial))
+        frame.hooks.next_ticket(frame.index)
     });
     let Some(ticket) = ticket else {
         return active(|frame| {

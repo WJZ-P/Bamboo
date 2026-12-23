@@ -283,7 +283,7 @@ pub(crate) fn death(
     );
 }
 
-fn location(dim: DimId, pos: Vec3) -> abi::Location {
+pub(super) fn location(dim: DimId, pos: Vec3) -> abi::Location {
     abi::Location {
         dimension: dim.index() as u64,
         x: pos.x,
@@ -322,6 +322,12 @@ pub(crate) fn player_move(
             on_ground: u8::from(on_ground),
         },
     )
+}
+
+/// 骑手换格之前有没有插件要问。 / Whether any plugin is asked before riders change cells.
+#[inline]
+pub(crate) fn hears_steps(r: &Region) -> bool {
+    r.hook_mask & STEPS != 0 || r.extended_hooks.contains(abi::REGION_CROSS)
 }
 
 /// 玩家自己走，或者被坐骑带着，从 `from` 到了另一格的 `to`。返回真表示不许去。
@@ -481,8 +487,14 @@ pub(crate) fn experience_change(
 
 #[inline]
 pub(crate) fn refuses_teleport(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+    hears_teleports(r) && teleport_events(r, id, to_dim, to)
+}
+
+/// 传送之前有没有插件要问。 / Whether any plugin is asked before a teleport.
+#[inline]
+pub(crate) fn hears_teleports(r: &Region) -> bool {
     r.hook_mask & ((1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION)) != 0
-        && teleport_events(r, id, to_dim, to)
+        || r.extended_hooks.contains(abi::REGION_CROSS)
 }
 
 #[cold]
@@ -510,8 +522,17 @@ fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> boo
     {
         return true;
     }
-    from.dimension != to.dimension
-        && r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
+    if from.dimension == to.dimension {
+        // 换维度拦不了区域，到了以后再报。
+        // Regions cannot stop a dimension change; it is reported on arrival.
+        let to = Vec3::new(to.x, to.y, to.z);
+        return r.extended_hooks.contains(abi::REGION_CROSS)
+            && r.players.get_mut(&id).is_some_and(|p| {
+                let now = r.global.time.0;
+                regions::refuses_region(&r.plugins, now, p, to, abi::CROSS_TELEPORT)
+            });
+    }
+    r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
         && subject_event(
             &mut r.plugins,
             r.global.time.0,

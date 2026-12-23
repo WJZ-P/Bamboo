@@ -221,6 +221,8 @@ pub enum TicketType {
     StructureEditor,
     /// 插件临时持有的加载票。 / A plugin-owned transient load ticket.
     Plugin,
+    /// 插件要方块或实体照跑的票。 / A plugin's ticket that keeps blocks or entities ticking.
+    PluginActive,
 }
 
 impl TicketType {
@@ -251,6 +253,7 @@ impl TicketType {
             Self::Unknown => "unknown",
             Self::StructureEditor => "structure_editor",
             Self::Plugin => "plugin",
+            Self::PluginActive => "plugin_active",
         }
     }
 
@@ -283,7 +286,9 @@ impl TicketType {
             Self::Forced | Self::Portal => {
                 flag::PERSIST | flag::LOADING | flag::SIMULATION | flag::KEEP_DIMENSION_ACTIVE
             }
-            Self::EnderPearl => flag::LOADING | flag::SIMULATION | flag::KEEP_DIMENSION_ACTIVE,
+            Self::EnderPearl | Self::PluginActive => {
+                flag::LOADING | flag::SIMULATION | flag::KEEP_DIMENSION_ACTIVE
+            }
             Self::Unknown => flag::LOADING | flag::CAN_EXPIRE_IF_UNLOADED,
         }
     }

@@ -389,7 +389,7 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             }
         }
         Target::World(uid) => {
-            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            if crate::plugin::hears_teleports(region)
                 && let Some(from) = region.entities.public_at(uid).map(|e| e.position)
                 && crate::plugin::refuses_passenger_teleport(
                     region,
@@ -833,6 +833,7 @@ pub(crate) fn place_player_at_respawn(
             position,
         );
         player.motion.sync_goods(position);
+        player.presence.expect(mc_bamboo_plugin::abi::CROSS_RESPAWN);
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_RESPAWN) != 0 {
             crate::plugin::respawn(region, id);
         }

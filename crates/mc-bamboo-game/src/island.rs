@@ -1010,7 +1010,13 @@ impl Islands {
         report: &mut MailReport,
     ) -> bool {
         let island = self.get(id).expect("停放着的岛");
-        if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+        if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0
+            || island
+                .region
+                .plugins
+                .as_ref()
+                .is_some_and(|local| local.chunk_scopes)
+        {
             self.take_mail_with_notices(id, posted, order, report)
         } else {
             self.take_mail_inner(id, posted, order, report)
@@ -1699,7 +1705,10 @@ impl Islands {
         if self.slots.len() <= 1 || islands.len() <= 1 {
             return unified;
         }
-        assert!(self.all_parked(), "要借岛的命令等全部岛停放");
+        assert!(
+            islands.iter().all(|&id| self.is_parked(id)),
+            "要拼的岛都得停放着"
+        );
         #[cfg(test)]
         {
             self.unified += 1;

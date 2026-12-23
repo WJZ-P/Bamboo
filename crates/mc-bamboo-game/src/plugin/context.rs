@@ -1023,6 +1023,7 @@ impl Context for Call<'_, '_> {
         {
             return Status::NOT_OWNED;
         }
+        self.note_ticket(&change);
         self.effects.push(GlobalEffect::PluginTicket(change));
         Status::OK
     }
