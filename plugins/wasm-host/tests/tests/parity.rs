@@ -39,8 +39,8 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     hooks.plugin_message(10, "bamboo:gate", &[0, 255, 1], &mut (), None);
     assert_eq!(ping().as_deref(), Some(r#"{"motd":"message"}"#));
     assert_eq!(hooks.permission_level("gate.enter"), Some(3));
-    assert!(hooks.allows(10, uuid, "Alice", 0, "gate.enter"));
-    assert!(!hooks.allows(10, uuid, "Bob", 4, "gate.enter"));
+    assert!(hooks.allows(10, uuid, "Alice", 0, 0, "gate.enter"));
+    assert!(!hooks.allows(10, uuid, "Bob", 4, 0, "gate.enter"));
     assert!(hooks.prepare_dev_restart().unwrap());
     hooks.disable();
     drop(hooks);
