@@ -247,11 +247,17 @@ export function WorldBackups() {
           <DialogHeader id={heading} icon={<Item name="folder" />} title="世界备份" busy={busy} onClose={close} />
           <Body>
             <p>
-              只备份已保存的配置中指定的世界{settings && <>「<code>{settings.levelName}</code>」</>}。
-              文件保存在服务器目录的 <code>backups/</code> 下，插件数据和服务器设置请另行备份。
+              只备份世界{settings && <>「<code>{settings.levelName}</code>」</>}，存在服务器目录的 <code>backups/</code> 里。插件数据和服务器设置不在内，要另外备份。
             </p>
-            {!stopped && <p>运行中会按设置自动备份，也可查看和校验已有备份。手动创建和恢复请先停止服务器。</p>}
-            {stopped && <p>世界越大，备份和恢复需要的时间越长，请耐心等待。</p>}
+            {!stopped && settings && (
+              <p>
+                {settings.backupIntervalHours > 0
+                  ? `开服期间每 ${settings.backupIntervalHours} 小时自动备份一次。`
+                  : "自动备份关着，可以在设置的「自动备份」里打开。"}
+                手动备份和恢复要先停服。
+              </p>
+            )}
+            {stopped && <p>世界越大，备份和恢复要的时间越长。</p>}
             <Controls>
               <Button type="button" disabled={busy || (!files && !error)} onClick={refresh}>刷新列表</Button>
               <Button type="button" $variant="bamboo" disabled={!stopped || !settings || !files || busy}

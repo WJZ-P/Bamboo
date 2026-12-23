@@ -39,8 +39,7 @@ export function useSettingsRepair(onRepaired: () => void) {
     <ConfirmDialog title="用默认设置重新生成？" confirm="重新生成" onCancel={() => setFiles(null)}
       onConfirm={() => void repair()}>
       <p>
-        会把读不懂的 <b>{files.join("、")}</b> 改名留在原处（名字后面加 .broken），再写一份默认的。
-        其他文件和世界不动。
+        会把读不懂的 <b>{files.join("、")}</b> 改名留在原处（名字后面加 .broken），再写一份默认的。其他文件和世界不动。
       </p>
       {files.includes("server.properties") && (
         <p>世界名字、端口、人数这些会变回默认值。世界不叫 world 的话，启动前先把世界名字改回来，不然会新建一个世界。</p>

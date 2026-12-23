@@ -250,7 +250,7 @@ function PerformanceStrip() {
           <>
             <LegendItem>
               <Swatch $color={theme.chart.memory} />
-              工作集
+              进程
             </LegendItem>
             <LegendItem>
               整机 {latest ? formatSystemMemory(latest.systemMemoryUsed, latest.systemMemoryTotal) : "--"}

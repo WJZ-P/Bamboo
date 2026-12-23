@@ -40,7 +40,7 @@ export const theme = {
     containerLight: "#ffffff",
     containerShade: "#555555",
     containerText: "#2c2c30",
-    containerTextDim: "#55555c",
+    containerTextDim: "#48484f",
     slot: "#8b8b8b",
     slotShade: "#373737",
 
