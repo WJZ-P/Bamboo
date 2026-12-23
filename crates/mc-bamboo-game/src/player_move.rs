@@ -1960,7 +1960,7 @@ fn apply_change<const CONFIRM: bool>(
         && player.motion.tick_count >= player.motion.last_supported_blocks_send.wrapping_add(200)
     {
         player.motion.last_supported_blocks_send = player.motion.tick_count;
-        send_support_blocks(player, &mut region.links, blocks);
+        send_support_blocks(player, &mut region.links, region.dim, blocks);
     }
     let simulated = simulate_move(player, from_last, blocks, &region.global.world_border);
     let end = start.add(simulated.movement);
@@ -2175,8 +2175,9 @@ fn apply_change<const CONFIRM: bool>(
 }
 
 fn send_support_blocks(
-    player: &Player,
+    player: &mut Player,
     links: &mut crate::links::Links,
+    dim: mc_bamboo_core::DimId,
     blocks: &PlayerBlocks<'_>,
 ) {
     let feet = player.position();
@@ -2201,6 +2202,7 @@ fn send_support_blocks(
             ) {
                 links.send_frames(player.id, &data);
             }
+            crate::plugin::ghosts::reveal(player, dim, pos);
         }
     }
 }

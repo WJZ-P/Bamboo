@@ -261,6 +261,19 @@ impl PalettedContainer {
         }
     }
 
+    /// 有几格是这种状态。 / How many cells hold this state.
+    pub fn count_of(&self, state: u32) -> usize {
+        if !self.may_have(|found| found == state) {
+            return 0;
+        }
+        if let PaletteView::Single(_) = self.palette() {
+            return BLOCKS_PER_SECTION;
+        }
+        (0..BLOCKS_PER_SECTION)
+            .filter(|&cell| self.get(cell) == state)
+            .count()
+    }
+
     /// 可能有满足条件的状态；没有时一定没有。
     /// Whether a matching state may be present; a `false` is certain.
     pub fn may_have(&self, predicate: impl Fn(u32) -> bool) -> bool {

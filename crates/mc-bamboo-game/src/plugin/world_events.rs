@@ -67,10 +67,11 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
         return;
     }
     let dimension = region.dim.index() as u64;
-    let mut context = Call::global(
-        region.tick.game_time(),
-        super::GlobalSnapshot::from_view(&region.global),
-    );
+    let snapshot = super::GlobalSnapshot {
+        blocks: Some(local.session.blocks.clone()),
+        ..super::GlobalSnapshot::from_view(&region.global)
+    };
+    let mut context = Call::global(region.tick.game_time(), snapshot);
     for ChunkNotice {
         pos,
         island,

@@ -147,7 +147,7 @@ fn fill_biomes(
     Ok(())
 }
 
-fn resend_biomes(region: &mut Region, chunks: &[ChunkPos]) {
+pub(crate) fn resend_biomes(region: &mut Region, chunks: &[ChunkPos]) {
     let data: Vec<_> = chunks
         .iter()
         .copied()

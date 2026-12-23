@@ -29,6 +29,7 @@ pub(crate) struct Session {
     pub hooks: HookTable,
     pub commands: Option<Commands>,
     pub names: Option<Names>,
+    pub blocks: Arc<blocks::Shared>,
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -54,7 +55,8 @@ impl Ownership {
     }
 }
 mod block_events;
-mod blocks;
+pub(crate) mod blocks;
+pub(crate) use blocks::ghosts;
 mod changes;
 pub(crate) use changes::observe;
 pub(crate) mod combat;
@@ -75,6 +77,8 @@ pub(crate) struct IslandPlugins {
     pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
+    /// 主控这一刻交来的放模板的活。 / Structure work the master handed over this tick.
+    pub placing: Vec<blocks::place::Work>,
     pub chunk_events: Vec<world_events::ChunkNotice>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
@@ -95,6 +99,7 @@ impl IslandPlugins {
             lease: None,
             owner: None,
             due: Vec::new(),
+            placing: Vec::new(),
             chunk_events: Vec::new(),
             opening_chest: false,
             window: 0,
@@ -158,6 +163,7 @@ pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
+    blocks: Option<Arc<blocks::Shared>>,
 }
 
 impl GlobalSnapshot {
@@ -166,6 +172,7 @@ impl GlobalSnapshot {
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
+            blocks: global.plugin_session.as_ref().map(|s| s.blocks.clone()),
         }
     }
 
@@ -174,6 +181,7 @@ impl GlobalSnapshot {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
+            blocks: None,
         }
     }
 }
@@ -709,6 +717,7 @@ pub(crate) fn take_thread_estimates(
 }
 
 pub(crate) fn run_due(r: &mut Region) {
+    blocks::place::run(r);
     let Some(local) = &mut r.plugins else { return };
     if local.due.is_empty() {
         return;

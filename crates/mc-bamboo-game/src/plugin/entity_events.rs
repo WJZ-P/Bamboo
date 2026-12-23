@@ -1029,6 +1029,10 @@ mod label_tests {
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
             names: None,
+            blocks: Arc::new(super::super::blocks::Shared::new(
+                Default::default(),
+                Default::default(),
+            )),
         }));
         let first = Arc::new(Lease::default());
         let second = Arc::new(Lease::default());

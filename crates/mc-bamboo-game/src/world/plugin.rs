@@ -2,6 +2,8 @@ use super::*;
 use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target};
 use std::collections::BTreeMap;
+#[path = "plugin/placing.rs"]
+pub(super) mod placing;
 type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
@@ -15,10 +17,16 @@ impl World {
         }
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
+        let names = self.master.global.share_plugin_names();
+        let blocks = Arc::new(crate::plugin::blocks::Shared::new(
+            self.master.global.maps().index.clone(),
+            names.clone(),
+        ));
+        hooks.serve_blocks(blocks.clone());
         let session = Arc::new(Session {
             controls_used: Default::default(),
-            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
-                .then(|| self.master.global.share_plugin_names()),
+            names: Some(names),
+            blocks,
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             hooks,
         });
@@ -669,3 +677,11 @@ mod change_tests;
 #[cfg(test)]
 #[path = "plugin/visibility_tests.rs"]
 mod visibility_tests;
+
+#[cfg(test)]
+#[path = "plugin/block_api_tests.rs"]
+mod block_api_tests;
+
+#[cfg(test)]
+#[path = "plugin/placing_tests.rs"]
+mod placing_tests;

@@ -69,7 +69,7 @@ mod equip;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
-mod fillbiome;
+pub(crate) mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;

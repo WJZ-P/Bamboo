@@ -51,7 +51,7 @@ pub(super) fn format(state: Handle) -> Result<String, Status> {
 }
 
 // The ABI checks the bounds and the 16-column limit before dispatch.
-fn columns(area: abi::Area) -> impl Iterator<Item = ChunkPos> {
+pub(super) fn columns(area: abi::Area) -> impl Iterator<Item = ChunkPos> {
     let (lo, hi) = (area.min, area.max);
     ((lo.x >> 4)..=((hi.x - 1) >> 4))
         .flat_map(move |x| ((lo.z >> 4)..=((hi.z - 1) >> 4)).map(move |z| ChunkPos::new(x, z)))
