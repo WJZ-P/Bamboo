@@ -133,7 +133,8 @@ pub(crate) fn on_spectator_action(region: &mut Region, id: PlayerId, entity_id: 
             (
                 target.position(),
                 target.bounding_box(),
-                target.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator,
+                target.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+                    && !target.veiled_from(player),
             )
         })
     } else {
@@ -170,7 +171,14 @@ pub(crate) fn tick(region: &mut Region) {
         .filter_map(|(id, player)| player.camera.map(|camera| (*id, camera)))
         .collect();
     for (id, camera) in watching {
-        let Some((position, yaw, pitch)) = camera_pose(region, camera) else {
+        // 附着的人隐了身：镜头跟着走就等于看得见他。
+        // The one possessed went into hiding: following him would give him away.
+        let veiled = region
+            .players
+            .get(&PlayerId(camera))
+            .is_some_and(|target| target.veiled_from(&region.players[&id]));
+        let pose = (!veiled).then(|| camera_pose(region, camera)).flatten();
+        let Some((position, yaw, pitch)) = pose else {
             set_camera(region, id, None);
             continue;
         };
@@ -320,6 +328,21 @@ mod tests {
         scene.run("gamemode survival Mochi");
         super::on_spectator_action(&mut scene.region, id, Some(mochi.0));
         assert_eq!(scene.region.players[&id].camera, Some(mochi.0));
+
+        // 附着的人隐了身，镜头回到自己，也不能再附上去；看得见隐身的照旧。
+        // Once he hides, the camera returns and cannot go back, unless the viewer sees hidden players.
+        let hide = |scene: &mut Scene, sees: bool| {
+            let players = &mut scene.region.players;
+            players.get_mut(&mochi).unwrap().vanish = mc_bamboo_plugin::abi::HIDE_BODY as u8;
+            players.get_mut(&id).unwrap().vanish = if sees { 0x80 } else { 0 };
+            super::tick(&mut scene.region);
+        };
+        hide(&mut scene, true);
+        assert_eq!(scene.region.players[&id].camera, Some(mochi.0));
+        hide(&mut scene, false);
+        assert_eq!(scene.region.players[&id].camera, None);
+        super::on_spectator_action(&mut scene.region, id, Some(mochi.0));
+        assert_eq!(scene.region.players[&id].camera, None);
 
         scene.players[0].1.take_frames();
         super::on_spectator_action(&mut scene.region, id, Some(near));
