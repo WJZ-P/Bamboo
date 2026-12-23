@@ -317,21 +317,3 @@ pub(super) fn argument_kind(hooks: &HookTable, tree: usize, node: usize, name: &
     }
     abi::ARG_ENTITY
 }
-
-pub(super) fn world_tail(
-    region: &crate::region::Region,
-    line: &str,
-    player: PlayerId,
-    level: u8,
-) -> bool {
-    let commands = region_commands(region);
-    let Ok(parsed) = region
-        .global
-        .data
-        .with_parser(|| super::player_graph(region, player, level).parse(line, level))
-    else {
-        return false;
-    };
-    matches!(commands.actions.get(parsed.action).copied().flatten(), Some(Action::PluginTree(tree, _))
-        if region.plugins.as_ref().is_some_and(|local| local.session.hooks.command_trees()[tree].world))
-}
