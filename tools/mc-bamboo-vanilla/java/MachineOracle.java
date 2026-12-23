@@ -196,7 +196,12 @@ public final class MachineOracle {
         brushes.add(brush(Blocks.SUSPICIOUS_SAND, 31L, false));
         brushes.add(brush(Blocks.SUSPICIOUS_GRAVEL, 32L, true));
 
+        JsonArray bells = new JsonArray();
+        bells.add(bell("raid", new double[][] {{10.5, 1}, {44.5, 1}, {49.5, 1}, {5.5, 0}}));
+        bells.add(bell("far", new double[][] {{33.5, 1}, {5.5, 0}}));
+
         JsonObject root = new JsonObject();
+        root.add("bells", bells);
         root.add("runs", runs);
         root.add("beacons", beacons);
         root.add("conduits", conduits);
@@ -204,6 +209,96 @@ public final class MachineOracle {
         try (Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8))) {
             out.write(root.toString());
             out.write('\n');
+        }
+    }
+
+    /**
+     * 钟的计时：1、4、30、70、130 刻敲响，100 刻再来一个掠夺者。逐刻记共鸣声和被加上发光的生物
+     * （下标，时长）。`mobs` 是 {x, 是不是袭击者}。
+     *
+     * The bell's timers: rings on ticks 1, 4, 30, 70 and 130, and one more pillager arrives on tick
+     * 100. Each tick records the resonance and the mobs given glowing (index, duration). `mobs` is
+     * {x, raider or not}.
+     */
+    private static JsonObject bell(String kind, double[][] mobs) throws Exception {
+        MachineLevel level = MachineLevel.createMultiBlock(51L);
+        BlockState state = Blocks.BELL.defaultBlockState();
+        level.putBlock(CONDUIT_POS, state);
+        var entity = new net.minecraft.world.level.block.entity.BellBlockEntity(CONDUIT_POS, state);
+        entity.setLevel(level);
+        for (double[] mob : mobs) {
+            level.fakeEntities.add(FakeBellMob.create(level, level.fakeEntities.size(), mob[0], mob[1] == 1));
+        }
+        JsonArray ticks = new JsonArray();
+        for (int t = 1; t <= 200; t++) {
+            level.gameTime = 1000 + t;
+            if (t == 100) level.fakeEntities.add(FakeBellMob.create(level, level.fakeEntities.size(), 8.5, true));
+            if (t == 1 || t == 4 || t == 30 || t == 70 || t == 130) entity.triggerEvent(1, 2);
+            net.minecraft.world.level.block.entity.BellBlockEntity.serverTick(level, CONDUIT_POS, state, entity);
+            JsonObject frame = new JsonObject();
+            frame.addProperty("resonates", level.sounds.size());
+            for (String sound : level.sounds) {
+                if (!sound.equals("minecraft:block.bell.resonate")) throw new AssertionError(sound);
+            }
+            level.sounds.clear();
+            JsonArray glows = new JsonArray();
+            for (int[] row : level.receivedEffects) {
+                JsonArray item = new JsonArray();
+                for (int value : row) item.add(value);
+                glows.add(item);
+            }
+            level.receivedEffects.clear();
+            frame.add("glows", glows);
+            ticks.add(frame);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("kind", kind);
+        out.add("mobs", new com.google.gson.Gson().toJsonTree(mobs));
+        out.add("ticks", ticks);
+        return out;
+    }
+
+    /** 钟边的假生物：只有类型、位置和收到的效果。 / A fake mob by the bell: type, position and received effects. */
+    private static final class FakeBellMob extends net.minecraft.world.entity.monster.zombie.Zombie {
+        private MachineLevel ownerLevel;
+        private int index;
+
+        private FakeBellMob() {
+            super(EntityTypes.ZOMBIE, null);
+        }
+
+        static FakeBellMob create(MachineLevel level, int index, double x, boolean raider) throws Exception {
+            FakeBellMob mob = allocate(FakeBellMob.class);
+            mob.ownerLevel = level;
+            mob.index = index;
+            Field position = Entity.class.getDeclaredField("position");
+            position.setAccessible(true);
+            position.set(mob, new Vec3(x, 64.0, 0.5));
+            Field type = Entity.class.getDeclaredField("type");
+            type.setAccessible(true);
+            type.set(mob, raider ? EntityTypes.PILLAGER : EntityTypes.ZOMBIE);
+            mob.setBoundingBox(new AABB(x - 0.3, 64.0, 0.2, x + 0.3, 65.95, 0.8));
+            return mob;
+        }
+
+        @Override
+        public boolean isAlive() {
+            return true;
+        }
+
+        @Override
+        public net.minecraft.world.entity.ai.Brain<? extends net.minecraft.world.entity.LivingEntity> getBrain() {
+            return new net.minecraft.world.entity.ai.Brain<>() {
+                @Override
+                public <U> void setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType<U> type, U value) {}
+            };
+        }
+
+        @Override
+        public boolean addEffect(MobEffectInstance instance, @Nullable Entity source) {
+            if (!instance.getEffect().equals(net.minecraft.world.effect.MobEffects.GLOWING)) throw new AssertionError(instance);
+            this.ownerLevel.receivedEffects.add(new int[] {this.index, instance.getDuration()});
+            return true;
         }
     }
 

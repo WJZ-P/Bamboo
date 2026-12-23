@@ -1381,6 +1381,8 @@ impl Report {
                         None,
                         mc_bamboo_blocks::behaviour::attached::bell::Ringer::default(),
                     );
+                    // 官方一侧直接调 `triggerEvent`。 / The official side calls `triggerEvent`.
+                    world.run_block_events();
                 }
 
                 let mut world = World::new(&mut level, &mut ticks);

@@ -2943,6 +2943,8 @@ mod tests {
             None,
             crate::behaviour::attached::bell::Ringer::default(),
         );
+        // `updateEntities` 在方块事件里。 / `updateEntities` runs in the block event.
+        world.run_block_events();
         let near_heard = world.entity(near).and_then(|e| {
             e.kind
                 .mob()

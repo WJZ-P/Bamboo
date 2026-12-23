@@ -21,6 +21,7 @@ use mc_bamboo_blocks::{
     BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, EntityTables, Level,
     LevelRandom, LevelTables, RedstoneMemory, World,
     behaviour::{
+        attached::bell,
         machines::{BrewingStandEntity, CampfireEntity, FurnaceEntity},
         misc::{
             beacon::{
@@ -58,6 +59,22 @@ struct Document {
     #[serde(default)]
     conduits: Vec<ConduitRun>,
     brushes: Vec<BrushRun>,
+    bells: Vec<BellRun>,
+}
+
+/// 钟的计时：`mobs` 是 [x, 是不是袭击者]。 / A bell's timers: `mobs` is [x, raider or not].
+#[derive(Debug, Deserialize)]
+struct BellRun {
+    kind: String,
+    mobs: Vec<[f64; 2]>,
+    ticks: Vec<BellFrame>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct BellFrame {
+    resonates: usize,
+    /// 这一刻加上发光的生物：[下标, 时长]。 / Mobs given glowing this tick: [index, duration].
+    glows: Vec<[i32; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -561,12 +578,16 @@ fn compare(document: &Document, break_test: &str) -> Result<(), String> {
         replay_brush(run, &mut mismatches)?;
         brush_ticks += run.ticks.len();
     }
+    for run in &document.bells {
+        replay_bell(run, &mut mismatches, break_test);
+    }
     println!(
-        "machine: {} runs ({ticks} ticks), {} beacon runs ({beacon_ticks} ticks), {} conduit runs ({conduit_ticks} ticks), {} brush runs ({brush_ticks} ticks)",
+        "machine: {} runs ({ticks} ticks), {} beacon runs ({beacon_ticks} ticks), {} conduit runs ({conduit_ticks} ticks), {} brush runs ({brush_ticks} ticks), {} bell runs",
         document.runs.len(),
         document.beacons.len(),
         document.conduits.len(),
         document.brushes.len(),
+        document.bells.len(),
     );
     if mismatches.is_empty() {
         println!("MACHINE RESULT: 0 mismatches");
@@ -576,6 +597,65 @@ fn compare(document: &Document, break_test: &str) -> Result<(), String> {
             println!("MACHINE FAIL: {line}");
         }
         Err(format!("MACHINE RESULT: {} mismatches", mismatches.len()))
+    }
+}
+
+/// 照 `MachineOracle.bell` 的时间表敲钟，逐刻比共鸣声和发光。
+///
+/// Rings the bell on `MachineOracle.bell`'s schedule and compares the resonance and the glowing
+/// effects every tick.
+fn replay_bell(run: &BellRun, mismatches: &mut Vec<String>, break_test: &str) {
+    let mut level = MachineLevel::empty(51);
+    level.set_block(CONDUIT_POS, BlockState(blocks::BELL));
+    let mut scheduled = BlockTicks::new();
+    let spawn = |level: &mut MachineLevel, x: f64, raider: bool| {
+        let kind = if raider {
+            MobType::Pillager
+        } else {
+            MobType::Zombie
+        };
+        level
+            .entities
+            .spawn(Entity::by_mob_type(kind, Vec3::new(x, 64.0, 0.5)))
+    };
+    let mut mobs: Vec<i32> = run
+        .mobs
+        .iter()
+        .map(|[x, raider]| spawn(&mut level, *x, *raider == 1.0))
+        .collect();
+    for (tick, expected) in (1..).zip(&run.ticks) {
+        scheduled.set_time(1000 + tick);
+        if tick == 100 {
+            mobs.push(spawn(&mut level, 8.5, true));
+        }
+        let mut world = World::new(&mut level, &mut scheduled);
+        if [1, 4, 30, 70, 130].contains(&tick) && !(break_test == "bell" && tick == 30) {
+            bell::ring(&mut world, CONDUIT_POS, None, bell::Ringer::default());
+        }
+        world.run_block_events();
+        world.tick_block_entities();
+        let resonates = sound_names(&world.into_effects())
+            .iter()
+            .filter(|name| *name == "minecraft:block.bell.resonate")
+            .count();
+        let mut glows = Vec::new();
+        for (index, &id) in (0..).zip(&mobs) {
+            level.entities.with_mut(id, |entity: &mut Entity| {
+                if let Some(mob) = entity.kind.mob_mut()
+                    && let Some(glow) = mob.effects.get(mob_effect::GLOWING)
+                {
+                    glows.push([index, glow.duration]);
+                    mob.effects.remove(mob_effect::GLOWING);
+                }
+            });
+        }
+        let got = BellFrame { resonates, glows };
+        if got != *expected {
+            mismatches.push(format!(
+                "bell {} t={tick}: official {expected:?}, bamboo {got:?}",
+                run.kind
+            ));
+        }
     }
 }
 
