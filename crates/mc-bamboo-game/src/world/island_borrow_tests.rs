@@ -588,7 +588,7 @@ fn fuzzed_commands_match_a_full_join() {
                 let Some((seed, steps)) = rounds.get(round) else {
                     return;
                 };
-                compare(*seed, steps, BorrowBreak::None, round % 2 == 0);
+                compare(*seed, steps, BorrowBreak::None, round.is_multiple_of(2));
             }
         });
     });
