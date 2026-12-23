@@ -4,7 +4,7 @@ use super::super::combat;
 use crate::{inbound::PlayerId, menu, player::Player, region::Region};
 use mc_bamboo_blocks::entity::mob::{attributes::Attributes, effects::EffectMap, nbt};
 use mc_bamboo_core::DimId;
-use mc_bamboo_data::version::DATA_VERSION;
+use mc_bamboo_data::{registries::attribute, version::DATA_VERSION};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_plugin::abi::{self, Status};
 use mc_bamboo_protocol::{
@@ -41,6 +41,76 @@ const PARTS: [(u32, &[&str]); 8] = [
     (abi::PART_LOCATION, &["Pos", "Rotation", "Dimension"]),
 ];
 const ITEM_PARTS: u32 = abi::PART_INVENTORY | abi::PART_ENDER_CHEST;
+
+/// 没有这个键，或者是个有限的数。玩家存档读到别的类型会悄悄换成缺省值，这里不行。
+/// The key is absent or a finite number. Loading a player file silently replaces any other type with
+/// a default, which would lose something here.
+fn number_or_absent(tag: &Tag, key: &str) -> bool {
+    match field(tag, key) {
+        None | Some(Tag::Byte(_) | Tag::Short(_) | Tag::Int(_) | Tag::Long(_)) => true,
+        Some(Tag::Float(value)) => value.is_finite(),
+        Some(Tag::Double(value)) => value.is_finite(),
+        _ => false,
+    }
+}
+
+/// 物品上没有不认识的键。1.20.5 以前的数量在 `Count`、附魔这些在 `tag`，照新格式读会剩一件白板。
+/// The item has no unknown key. Before 1.20.5 the amount was in `Count` and enchantments and the like
+/// in `tag`; read as the current format that leaves one plain item.
+fn whole_item(tag: &Tag) -> bool {
+    matches!(tag, Tag::Compound(keys) if keys
+        .iter()
+        .all(|(key, _)| matches!(key.as_str(), "Slot" | "id" | "count" | "components")))
+}
+
+fn whole_items(list: Option<&Tag>) -> bool {
+    matches!(list, Some(Tag::List(items)) if items.iter().all(whole_item))
+}
+
+fn whole_effect(mut tag: &Tag) -> bool {
+    loop {
+        if !number_or_absent(tag, "duration") || !number_or_absent(tag, "amplifier") {
+            return false;
+        }
+        match field(tag, "hidden_effect") {
+            Some(hidden @ Tag::Compound(_)) => tag = hidden,
+            other => return other.is_none(),
+        }
+    }
+}
+
+/// 每一条都是玩家有的属性，修饰符也都认得。旧版本的名字（`generic.max_health`）不认。
+/// Every entry is an attribute players have, with readable modifiers. Names from older versions such
+/// as `generic.max_health` are not known.
+fn whole_attributes(tag: &Tag) -> bool {
+    fn text<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
+        match field(tag, key) {
+            Some(Tag::String(text)) => Some(text),
+            _ => None,
+        }
+    }
+    let known = Attributes::player();
+    let modifier = |tag: &Tag| {
+        text(tag, "id").is_some()
+            && matches!(
+                text(tag, "operation"),
+                Some("add_value" | "add_multiplied_base" | "add_multiplied_total")
+            )
+            && number_or_absent(tag, "amount")
+    };
+    let entry = |tag: &Tag| {
+        text(tag, "id")
+            .and_then(attribute::by_name)
+            .is_some_and(|id| known.get(id).is_some())
+            && number_or_absent(tag, "base")
+            && match field(tag, "modifiers") {
+                None => true,
+                Some(Tag::List(all)) => all.iter().all(modifier),
+                _ => false,
+            }
+    };
+    matches!(tag, Tag::List(entries) if entries.iter().all(entry))
+}
 
 /// 关掉开着的窗口，光标和合成格里的东西退回背包，放不下的掉在脚边。
 /// Close any open window; the cursor and crafting grid go back to the inventory, and what does not
@@ -171,12 +241,27 @@ impl Save {
             slots.dedup();
             slots.len()
         };
+        let numbers = PARTS
+            .iter()
+            .filter(|(part, _)| {
+                let plain = abi::PART_EXPERIENCE | abi::PART_HEALTH | abi::PART_GAME_MODE;
+                parts & part & plain != 0
+            })
+            .flat_map(|(_, keys)| *keys)
+            .all(|key| number_or_absent(tag, key));
         let items_readable = parts & ITEM_PARTS == 0 || data.problems.is_empty();
         let inventory = !has(abi::PART_INVENTORY)
             || distinct(&data.inventory) == listed("Inventory")
-                && data.inventory.iter().all(|item| item.slot < 36);
-        let ender =
-            !has(abi::PART_ENDER_CHEST) || distinct(&data.ender_items) == listed("EnderItems");
+                && whole_items(field(tag, "Inventory"))
+                && number_or_absent(tag, "SelectedItemSlot")
+                && data.equipment.preserved.is_empty()
+                && match field(tag, "equipment") {
+                    Some(Tag::Compound(worn)) => worn.iter().all(|(_, item)| whole_item(item)),
+                    other => other.is_none(),
+                };
+        let ender = !has(abi::PART_ENDER_CHEST)
+            || distinct(&data.ender_items) == listed("EnderItems")
+                && whole_items(field(tag, "EnderItems"));
         let experience = !has(abi::PART_EXPERIENCE)
             || data.xp_level >= 0 && data.xp_total >= 0 && (0.0..=1.0).contains(&data.xp_p);
         let health = !has(abi::PART_HEALTH)
@@ -186,12 +271,24 @@ impl Save {
                 && (0..=20).contains(&data.food_level)
                 && data.food_saturation.is_finite()
                 && data.food_exhaustion.is_finite();
-        let mode = !has(abi::PART_GAME_MODE) || !data.unread.game_type;
+        let mode = !has(abi::PART_GAME_MODE)
+            || matches!(
+                field(tag, "playerGameType"),
+                Some(Tag::Byte(0..=3) | Tag::Short(0..=3) | Tag::Int(0..=3))
+            );
         let location = !has(abi::PART_LOCATION)
             || !(data.unread.position || data.unread.rotation || data.unread.dimension)
                 && data.rotation.iter().all(|angle| angle.is_finite())
                 && DimId::from_key(&data.dimension).is_some();
-        if !(items_readable && inventory && ender && experience && health && mode && location) {
+        let modifiers =
+            !has(abi::PART_ATTRIBUTES) || data.attributes.as_ref().is_some_and(whole_attributes);
+        let effects = !has(abi::PART_EFFECTS)
+            || match &data.active_effects {
+                Some(Tag::List(list)) => list.iter().all(whole_effect),
+                other => other.is_none(),
+            };
+        let plain = numbers && experience && health && mode && location;
+        if !(items_readable && inventory && ender && modifiers && effects && plain) {
             return Err(Status::INVALID);
         }
         let mut attributes = Attributes::player();
@@ -315,13 +412,16 @@ impl Save {
         let data = &self.data;
         if self.parts & abi::PART_HEALTH != 0 {
             let health = &mut player.health;
-            health.absorption = data.absorption.max(0.0);
             health.food.food_level = data.food_level;
             health.food.saturation = data.food_saturation;
             health.food.exhaustion = data.food_exhaustion;
             health.food.tick_timer = data.food_tick_timer;
             let max = crate::player_effects::max_health(player);
             player.health.health = data.health.min(max);
+            // 和 `setAbsorptionAmount` 一样夹住：效果没跟着还回来就没有黄心。
+            // Clamped as `setAbsorptionAmount`: without the effect there are no golden hearts.
+            let max = crate::player_effects::max_absorption(player);
+            player.health.absorption = data.absorption.clamp(0.0, max.max(0.0));
         }
         if self.parts & abi::PART_EXPERIENCE != 0 {
             player.experience = crate::experience::Experience {
