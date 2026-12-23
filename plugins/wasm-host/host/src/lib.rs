@@ -1,13 +1,16 @@
 //! 组件适配器。服务端给每个加载成功的组件分配独立的 `wasm.<id>` 身份。
 //! Each successful component registration has a distinct server identity. Listeners,
 //! commands, tasks, permission checks and lifecycle callbacks execute under its owner.
-//! A fault disables that component while leaving the adapter and its peers running.
+//! A fault discards the instance it happened in; repeated ones disable that component while the
+//! adapter and its peers keep running.
 
 mod clock;
 mod convert;
+mod exports;
 mod guest;
 mod host;
 mod imports;
+mod kv;
 mod limits;
 mod restart;
 mod state;
@@ -17,7 +20,7 @@ mod wasi;
 /// 由契约生成的宿主侧绑定。 / Host bindings generated from the contract.
 #[allow(missing_docs, clippy::too_many_arguments)]
 pub(crate) mod wit {
-    wasmtime::component::bindgen!({ path: "../wit/1.3.0", world: "plugin" });
+    wasmtime::component::bindgen!({ path: "../wit/1.4.0", world: "plugin" });
 }
 
 use mc_bamboo_plugin_abi as abi;

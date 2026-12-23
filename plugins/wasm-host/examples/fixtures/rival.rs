@@ -15,7 +15,7 @@ struct Rival {
 }
 
 impl Plugin for Rival {
-    const MANIFEST: Manifest = Manifest::new("rival", "1.0.0");
+    const MANIFEST: Manifest = Manifest::new("rival", "1.0.0").pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         let hello = registrar.command("hello", 0, 0);

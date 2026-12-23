@@ -11,7 +11,7 @@ struct Lookup {
 }
 
 impl Plugin for Lookup {
-    const MANIFEST: Manifest = Manifest::new("lookup", "1.0.0");
+    const MANIFEST: Manifest = Manifest::new("lookup", "1.0.0").pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::USE_BLOCK, priority::NORMAL, false, 0)?;

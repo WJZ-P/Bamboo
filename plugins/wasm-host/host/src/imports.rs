@@ -1,8 +1,10 @@
 //! guest 的导入：逐个转到原生宿主的函数表，中间按 guest 隔离共享的原生身份。
 //! Guest imports, each forwarded to the native host table within a separate native registration frame per component.
 use crate::{
-    clock, convert, host, limits,
-    state::{Phase, State},
+    clock, convert,
+    exports::Entry,
+    host, limits,
+    state::{Phase, State, Warning},
     wit,
 };
 use mc_bamboo_plugin_abi::{self as abi, Status};
@@ -28,6 +30,37 @@ fn short(len: usize) -> Done {
         return Err(INVALID);
     }
     Ok(())
+}
+
+/// 一整个玩家、实体或结构文件的上限。 / The bound for whole players, entities and structure files.
+fn large(len: usize) -> Done {
+    if len > limits::LARGE_BYTES {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+/// 交给原生宿主的列表。 / A list handed to the native host.
+fn rows<T>(values: Vec<T>) -> Done<Vec<T>> {
+    short(size_of_val(&values[..])).map(|()| values)
+}
+
+fn texts(values: &[String]) -> Done<Vec<abi::Str>> {
+    short(values.iter().map(|value| value.len() + 16).sum())?;
+    Ok(values
+        .iter()
+        .map(|value| abi::Str::borrowed(value))
+        .collect())
+}
+
+/// 空列表给空指针，「没写」和「写了零项」在原生接口里是一回事。
+/// A null pointer for an empty list; the native interface treats none and zero entries alike.
+fn list_ptr<T>(values: &[T]) -> *const T {
+    if values.is_empty() {
+        std::ptr::null()
+    } else {
+        values.as_ptr()
+    }
 }
 
 fn text(value: &str) -> Done<abi::Str> {
@@ -57,6 +90,14 @@ fn location(l: wit::Location) -> abi::Location {
     }
 }
 
+fn area(a: wit::Area) -> abi::Area {
+    abi::Area {
+        dimension: a.dimension,
+        min: pos(a.min),
+        max: pos(a.max),
+    }
+}
+
 fn uuid(u: wit::Uuid) -> abi::Uuid {
     abi::Uuid {
         high: u.high,
@@ -72,11 +113,10 @@ fn target(t: wit::DataTarget) -> abi::DataTarget {
     }
 }
 
-fn item(i: abi::Item) -> wit::Item {
-    wit::Item {
-        id: i.id,
-        count: i.count,
-    }
+/// 原生宿主说缓冲不够长：1.4 的函数返回 `TOO_SMALL`，更早的返回 `TOO_OLD`。
+/// The native host found the buffer too short: `TOO_SMALL` since 1.4, `TOO_OLD` before.
+fn too_short(status: Status) -> bool {
+    status == Status::TOO_SMALL || status == Status::TOO_OLD
 }
 
 /// 向原生宿主要一段变长的字节：缓冲不够时按它报的长度重试。
@@ -90,7 +130,7 @@ fn buffer(read: impl Fn(*mut abi::TextBuffer) -> Status) -> Done<Vec<u8>> {
             len: 0,
         };
         let status = read(&mut out);
-        if status == Status::TOO_OLD && out.len > bytes.len() && out.len <= 16 << 20 {
+        if too_short(status) && out.len > bytes.len() && out.len <= limits::LARGE_BYTES {
             bytes.resize(out.len, 0);
             continue;
         }
@@ -103,19 +143,29 @@ fn buffer(read: impl Fn(*mut abi::TextBuffer) -> Status) -> Done<Vec<u8>> {
     }
 }
 
-/// 两段式读列表：先问个数，再按个数读。 / Read a list in two steps: count, then contents.
+/// 两段式读列表：先问个数，再按个数读。名单会在两次之间变长，再试几次。
+/// Read a list in two steps: count, then contents. A roster may grow in between, so try again.
 fn list<T: Default + Clone>(read: impl Fn(*mut T, u32, *mut u32) -> Status) -> Done<Vec<T>> {
     let mut count = 0;
-    match read(std::ptr::null_mut(), 0, &mut count) {
-        Status::OK => return Ok(Vec::new()),
-        Status::TOO_OLD => {}
-        status => return done(status).map(|()| Vec::new()),
+    let mut status = read(std::ptr::null_mut(), 0, &mut count);
+    for _ in 0..4 {
+        if status == Status::OK || !too_short(status) || count > ROWS {
+            break;
+        }
+        let mut values = vec![T::default(); count as usize];
+        let capacity = count;
+        status = read(values.as_mut_ptr(), capacity, &mut count);
+        if status == Status::OK {
+            values.truncate(count as usize);
+            return Ok(values);
+        }
     }
-    let mut values = vec![T::default(); count as usize];
-    done(read(values.as_mut_ptr(), count, &mut count))?;
-    values.truncate(count as usize);
-    Ok(values)
+    // 走到这里的 `OK` 是一项都没有。 / `OK` here means there was nothing to list.
+    done(status).map(|()| Vec::new())
 }
+
+/// 一个列表最多多少项，只防宿主报错数。 / Longest list, only against a nonsensical count.
+const ROWS: u32 = 1 << 20;
 
 fn guest_keys(bytes: &[u8], guest: &str) -> Done<Vec<String>> {
     let keys: Vec<String> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
@@ -126,10 +176,107 @@ fn guest_keys(bytes: &[u8], guest: &str) -> Done<Vec<String>> {
         .collect())
 }
 
+macro_rules! entry {
+    ($table:expr, $name:ident) => {
+        $table.$name.ok_or(TOO_OLD)?
+    };
+}
+
 impl State {
     fn charge_query(&mut self) -> Done {
-        self.queries_left = self.queries_left.checked_sub(1).ok_or(REFUSED)?;
+        let Some(left) = self.queries_left.checked_sub(1) else {
+            return self.used_up(Warning::Queries, "queries", limits::QUERIES);
+        };
+        self.queries_left = left;
         Ok(())
+    }
+    fn charge_permission(&mut self) -> Done {
+        let Some(left) = self.permissions_left.checked_sub(1) else {
+            let limit = limits::PERMISSION_CHECKS;
+            return self.used_up(Warning::Permissions, "permission checks", limit);
+        };
+        self.permissions_left = left;
+        Ok(())
+    }
+    /// 和「被别的插件拒绝」是同一个返回码，所以在日志里说清楚。
+    /// Shares its status with a refusal by another plugin, so the log says which it was.
+    #[cold]
+    fn used_up(&self, warning: Warning, what: &str, limit: u16) -> Done {
+        if self.shared.due(warning) {
+            let id = &self.shared.id;
+            host::log(
+                abi::LOG_WARN,
+                &format!("guest {id}: more than {limit} {what} in one callback, refused"),
+            );
+        }
+        Err(REFUSED)
+    }
+    /// 回来时要叫组件的 `entry`；没有这个导出就先说清楚，免得一直等不到。
+    /// A call that will come back through `entry`; without that export, say so now instead of
+    /// never calling back.
+    fn needs(&self, entry: Entry) -> Done {
+        if self.shared.exports.has(entry) {
+            return Ok(());
+        }
+        if self.shared.due(Warning::Export) {
+            host::log(
+                abi::LOG_WARN,
+                &format!(
+                    "guest {}: this call answers through `{}`, which the component does not \
+                     export",
+                    self.shared.id,
+                    entry.name()
+                ),
+            );
+        }
+        Err(TOO_OLD)
+    }
+    /// 写一行日志，带组件的名字，受每秒行数的限制。
+    /// Write one log line with the component's name, subject to the rate limit.
+    pub(crate) fn log_line(&mut self, level: u8, text: &str) -> Done {
+        let table = host::table().ok_or(NO_CONTEXT)?;
+        let Some(dropped) = self.shared.log_allowed() else {
+            return Err(REFUSED);
+        };
+        let text = &text[..text.floor_char_boundary(limits::LOG_LINE_BYTES)];
+        let id = &self.shared.id;
+        let line = if dropped > 0 {
+            format!("[{id}] ({dropped} lines dropped) {text}")
+        } else {
+            format!("[{id}] {text}")
+        };
+        let log = table.log.ok_or(TOO_OLD)?;
+        done(self.native(|| unsafe { log(level, abi::Str::borrowed(&line)) }))
+    }
+    /// 在组件自己的数据上做一件事。 / Work on the component's own data.
+    ///
+    /// 读在 `load` 里也行；写不行，`load` 每个实例都要跑一遍。
+    /// Reading works in `load` too; writing does not, since every instance runs `load`.
+    fn store<T>(
+        &mut self,
+        write: bool,
+        work: impl FnOnce(&mut crate::kv::View<'_>) -> Result<T, i32>,
+    ) -> Done<T> {
+        let table = if write {
+            self.run()?
+        } else {
+            self.tables(false)?
+        };
+        let directory = entry!(table, world_directory);
+        let shared = self.shared.clone();
+        self.native(|| {
+            shared.store.with(
+                || match buffer(|out| unsafe { directory(out) }) {
+                    Ok(path) => String::from_utf8(path)
+                        .map(|path| Some(path.into()))
+                        .map_err(|_| INVALID),
+                    // 世界不存盘，数据也就只在内存里。 / An unsaved world keeps the data in memory only.
+                    Err(UNAVAILABLE) => Ok(None),
+                    Err(status) => Err(status),
+                },
+                work,
+            )
+        })
     }
     fn area_query(
         &mut self,
@@ -138,11 +285,7 @@ impl State {
         read: abi::SnapshotBlocksFn,
     ) -> Done<Vec<u64>> {
         self.charge_query()?;
-        let bounds = abi::Area {
-            dimension: bounds.dimension,
-            min: pos(bounds.min),
-            max: pos(bounds.max),
-        };
+        let bounds = area(bounds);
         // 结果不会比格子多，小选区就少占些。 / Never more results than cells, so small boxes take less.
         let side = |lo: i32, hi: i32| u64::try_from(i64::from(hi) - i64::from(lo)).unwrap_or(0);
         let cells = side(bounds.min.x, bounds.max.x)
@@ -209,29 +352,32 @@ impl State {
     }
 
     fn task(&mut self, user: u64, schedule: impl FnOnce(abi::Task) -> Status) -> Done {
+        self.receipt(user, |user| {
+            schedule(abi::Task {
+                call: Some(host::task),
+                retired: Some(host::retired),
+                user,
+            })
+        })
+    }
+
+    /// 以后要么来 `on-task`、要么来 `on-retired` 的调用。`schedule` 收到交给原生宿主的数。
+    /// A call later answered by either `on-task` or `on-retired`. `schedule` gets the number to
+    /// hand to the native host.
+    fn receipt(&mut self, user: u64, schedule: impl FnOnce(u64) -> Status) -> Done {
+        self.needs(Entry::Task)?;
         let token = self
             .shared
             .tasks
             .lock()
             .insert(self.shared.index, user)
             .ok_or(REFUSED)?;
-        let task = abi::Task {
-            call: Some(host::task),
-            retired: Some(host::retired),
-            user: token,
-        };
-        let status = self.native(|| schedule(task));
+        let status = self.native(|| schedule(token));
         if status != Status::OK {
             self.shared.tasks.lock().take(token);
         }
         done(status)
     }
-}
-
-macro_rules! entry {
-    ($table:expr, $name:ident) => {
-        $table.$name.ok_or(TOO_OLD)?
-    };
 }
 
 // ByteBuffer and TextBuffer have distinct ABI types, even though both carry bytes.
@@ -250,6 +396,13 @@ fn block_buffer(read: impl Fn(*mut abi::ByteBuffer) -> Status) -> Done<Vec<u8>> 
 }
 
 impl State {
+    fn ticket_left(&self) -> Done {
+        let tickets = self.shared.tickets.lock();
+        if tickets.iter().filter(|(_, persist)| !persist).count() >= limits::CHUNK_TICKETS {
+            return Err(REFUSED);
+        }
+        Ok(())
+    }
     fn register(&self, call: impl FnOnce() -> Done) -> Done {
         match self.phase {
             Phase::Load => call(),
@@ -261,8 +414,253 @@ impl State {
 
 include!("forward.rs");
 
+impl wit::bamboo::plugin::types::Host for State {}
+
 impl wit::PluginImports for State {
     forward_imports!();
+
+    fn kv_get(&mut self, key: String) -> Done<Option<Vec<u8>>> {
+        self.store(false, |kv| kv.get(&key))
+    }
+    fn kv_set(&mut self, key: String, value: Vec<u8>, keep: bool) -> Done {
+        self.store(true, |kv| kv.set(&key, &value, keep))
+    }
+    fn kv_remove(&mut self, key: String) -> Done<bool> {
+        self.store(true, |kv| kv.remove(&key))
+    }
+    fn kv_add(&mut self, key: String, delta: i64, keep: bool) -> Done<i64> {
+        self.store(true, |kv| kv.add(&key, delta, keep))
+    }
+    fn kv_swap(
+        &mut self,
+        key: String,
+        old: Option<Vec<u8>>,
+        new: Vec<u8>,
+        keep: bool,
+    ) -> Done<bool> {
+        self.store(true, |kv| kv.swap(&key, old.as_deref(), &new, keep))
+    }
+    fn kv_list(&mut self, prefix: String, after: String, limit: u32) -> Done<Vec<wit::KvEntry>> {
+        let rows = self.store(false, |kv| kv.list(&prefix, &after, limit))?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, value)| wit::KvEntry { key, value })
+            .collect())
+    }
+
+    fn listen_in(&mut self, kind: u16, priority: u8, flags: u8, user: u64) -> Done {
+        self.register(|| host::listen_in(&self.shared, kind, priority, flags, user))
+    }
+    fn on_islands_merged(&mut self, slot: u64, user: u64) -> Done {
+        self.register(|| host::on_islands_merged(&self.shared, slot, user))
+    }
+    /// `load` 里和以后都能发布，和原生的一样。 / Works during `load` and later, as natively.
+    fn provide_call(&mut self, name: String, version: u32, user: u64) -> Done {
+        text(&name)?;
+        match self.phase {
+            Phase::Replay => Ok(()),
+            Phase::Load => host::provide_call(&self.shared, &name, version, user),
+            _ => {
+                self.run()?;
+                let shared = self.shared.clone();
+                self.native(|| host::provide_call(&shared, &name, version, user))
+            }
+        }
+    }
+    fn currency_top(
+        &mut self,
+        name: String,
+        offset: u32,
+        limit: u32,
+    ) -> Done<Vec<wit::AccountRow>> {
+        let f = entry!(self.run()?, currency_top);
+        let name = text(&name)?;
+        let mut rows = vec![abi::AccountRow::default(); limit.min(1024) as usize];
+        let mut count = 0;
+        done(self.native(|| unsafe {
+            f(
+                name,
+                offset,
+                rows.as_mut_ptr(),
+                rows.len() as u32,
+                &mut count,
+            )
+        }))?;
+        rows.truncate(count as usize);
+        Ok(rows
+            .into_iter()
+            .map(|row| wit::AccountRow {
+                player: convert::uuid(row.player),
+                balance: row.balance,
+            })
+            .collect())
+    }
+    fn count_items(&mut self, of: wit::DataTarget, sample: u64) -> Done<wit::ItemStock> {
+        let f = entry!(self.run()?, count_items);
+        let (mut count, mut room) = (0, 0);
+        done(self.native(|| unsafe { f(target(of), sample, &mut count, &mut room) }))?;
+        Ok(wit::ItemStock { count, room })
+    }
+    /// 一次抽完：先问个数再抽的话，`seed` 是 0 时两次抽出来的不一样。
+    /// Rolled in one go: asking for the count first would roll twice, differently when `seed` is 0.
+    fn roll_loot(
+        &mut self,
+        table: String,
+        at: wit::Location,
+        killer: u64,
+        tool: u64,
+        seed: u64,
+    ) -> Done<Vec<u64>> {
+        let f = entry!(self.run()?, roll_loot);
+        self.charge_query()?;
+        let table = text(&table)?;
+        let mut items = vec![0; 1024];
+        let mut count = 0;
+        done(self.native(|| unsafe {
+            f(
+                table,
+                location(at),
+                killer,
+                tool,
+                seed,
+                items.as_mut_ptr(),
+                items.len() as u32,
+                &mut count,
+            )
+        }))?;
+        items.truncate(count as usize);
+        Ok(items)
+    }
+    fn open_window(&mut self, player: u64, spec: wit::WindowSpec) -> Done<i32> {
+        let f = entry!(self.run()?, open_window);
+        let slots: Vec<_> = rows(spec.slots)?
+            .into_iter()
+            .map(|slot| abi::WindowSlot {
+                item: slot.item,
+                rule: slot.rule,
+                ..Default::default()
+            })
+            .collect();
+        let native = abi::WindowSpec {
+            size: size_of::<abi::WindowSpec>() as u32,
+            title: text(&spec.title)?,
+            kind: spec.kind,
+            flags: spec.flags,
+            count: slots.len() as u32,
+            slots: list_ptr(&slots),
+            user: spec.user,
+            ..Default::default()
+        };
+        let mut out = 0;
+        done(self.native(|| unsafe { f(player, &native, &mut out) }))?;
+        Ok(out)
+    }
+    fn write_area(&mut self, bounds: wit::Area, states: Vec<Option<u64>>, edit: u32) -> Done<u32> {
+        let f = entry!(self.run()?, write_area);
+        self.charge_query()?;
+        let states: Vec<_> = rows(states)?
+            .into_iter()
+            .map(|state| state.unwrap_or(abi::BLOCK_UNCHANGED))
+            .collect();
+        let mut out = 0;
+        done(self.native(|| unsafe {
+            f(
+                area(bounds),
+                list_ptr(&states),
+                states.len() as u32,
+                edit,
+                &mut out,
+            )
+        }))?;
+        Ok(out)
+    }
+    fn place_structure(&mut self, structure: u64, spec: wit::PlaceSpec, user: u64) -> Done {
+        let f = entry!(self.run()?, place_structure);
+        self.charge_query()?;
+        let native = abi::PlaceSpec {
+            size: size_of::<abi::PlaceSpec>() as u32,
+            dimension: spec.dimension,
+            at: pos(spec.at),
+            rotation: spec.rotation,
+            mirror: spec.mirror,
+            edit: spec.edit,
+            flags: spec.flags,
+            clip_min: pos(spec.clip_min),
+            clip_max: pos(spec.clip_max),
+            ..Default::default()
+        };
+        // 当场写完的没有回调，不占任务名额。 / Placing at once calls nothing back and takes no task.
+        if spec.flags & abi::PLACE_NOW != 0 {
+            return done(self.native(|| unsafe { f(structure, &native, user, None, None) }));
+        }
+        self.receipt(user, |user| unsafe {
+            f(
+                structure,
+                &native,
+                user,
+                Some(host::task),
+                Some(host::retired),
+            )
+        })
+    }
+    fn when_loaded(
+        &mut self,
+        dim: u64,
+        x: i32,
+        z: i32,
+        radius: i32,
+        timeout: u32,
+        hold: bool,
+        user: u64,
+    ) -> Done<u64> {
+        let f = entry!(self.run()?, when_loaded);
+        if hold {
+            self.ticket_left()?;
+        }
+        let mut ticket = 0;
+        let out = if hold {
+            &raw mut ticket
+        } else {
+            std::ptr::null_mut()
+        };
+        self.receipt(user, |user| unsafe {
+            f(
+                dim,
+                x,
+                z,
+                radius,
+                timeout,
+                out,
+                user,
+                Some(host::task),
+                Some(host::retired),
+            )
+        })?;
+        if hold {
+            self.shared.tickets.lock().push((ticket, false));
+        }
+        Ok(ticket)
+    }
+    fn acquire_chunk_ticket_at(
+        &mut self,
+        dim: u64,
+        x: i32,
+        z: i32,
+        radius: i32,
+        level: u8,
+        persist: bool,
+    ) -> Done<u64> {
+        let f = entry!(self.run()?, acquire_chunk_ticket_at);
+        if !persist {
+            self.ticket_left()?;
+        }
+        let mut ticket = 0;
+        done(
+            self.native(|| unsafe { f(dim, x, z, radius, level, u8::from(persist), &mut ticket) }),
+        )?;
+        self.shared.tickets.lock().push((ticket, persist));
+        Ok(ticket)
+    }
 
     fn register_channel(&mut self, channel: String) -> Done {
         short(channel.len())?;
@@ -311,6 +709,7 @@ impl wit::PluginImports for State {
     }
     fn add_goal(&mut self, entity: u64, priority: u8, interval: u32, user: u64) -> Done {
         let f = entry!(self.run()?, add_goal);
+        self.needs(Entry::Task)?;
         let task = abi::Task {
             call: Some(host::goal),
             retired: None,
@@ -337,14 +736,14 @@ impl wit::PluginImports for State {
         }))?;
         Ok(out)
     }
-    fn entities_in(&mut self, area: wit::Area, entity_type: i32) -> Done<Vec<wit::EntitySubject>> {
+    fn entities_in(
+        &mut self,
+        bounds: wit::Area,
+        entity_type: i32,
+    ) -> Done<Vec<wit::EntitySubject>> {
         let f = entry!(self.run()?, entities_in);
         self.charge_query()?;
-        let bounds = abi::Area {
-            dimension: area.dimension,
-            min: pos(area.min),
-            max: pos(area.max),
-        };
+        let bounds = area(bounds);
         let mut rows = vec![abi::EntitySubject::default(); 256];
         let mut count = 0;
         done(
@@ -394,22 +793,7 @@ impl wit::PluginImports for State {
         if level > abi::LOG_TRACE {
             return Err(INVALID);
         }
-        let table = host::table().ok_or(NO_CONTEXT)?;
-        let Some(dropped) = self.shared.log_allowed() else {
-            return Err(REFUSED);
-        };
-        let mut end = text.len().min(limits::LOG_LINE_BYTES);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let id = &self.shared.id;
-        let line = if dropped > 0 {
-            format!("[{id}] ({dropped} lines dropped) {}", &text[..end])
-        } else {
-            format!("[{id}] {}", &text[..end])
-        };
-        let log = entry!(table, log);
-        done(self.native(|| unsafe { log(level, abi::Str::borrowed(&line)) }))
+        self.log_line(level, &text)
     }
 
     fn player_info(&mut self, player: u64) -> Done<wit::PlayerDetails> {
@@ -464,7 +848,7 @@ impl wit::PluginImports for State {
         let read = entry!(self.run()?, inventory_slot);
         let mut out = abi::Item::default();
         done(self.native(|| unsafe { read(player, slot, &mut out) }))?;
-        Ok(item(out))
+        Ok(convert::item(out))
     }
 
     fn set_inventory_slot(&mut self, player: u64, slot: i32, value: wit::Item) -> Done {
@@ -642,7 +1026,7 @@ impl wit::PluginImports for State {
     fn has_permission(&mut self, player: u64, node: String) -> Done<bool> {
         let read = entry!(self.run()?, has_permission);
         let node = text(&node)?;
-        self.charge_query()?;
+        self.charge_permission()?;
         let mut out = 0;
         done(self.native(|| unsafe { read(player, node, &mut out) }))?;
         Ok(out != 0)
@@ -656,6 +1040,7 @@ impl wit::PluginImports for State {
 
     fn schedule(&mut self, plan: wit::TaskPlan, user: u64) -> Done<u64> {
         let schedule = entry!(self.run()?, schedule);
+        self.needs(Entry::Task)?;
         let shared = self.shared.clone();
         let mut tasks = shared.tasks.lock();
         let token = tasks.insert(shared.index, user).ok_or(REFUSED)?;
@@ -759,24 +1144,32 @@ impl wit::PluginImports for State {
 
     fn acquire_chunk_ticket(&mut self, dimension: u64, chunk_x: i32, chunk_z: i32) -> Done<u64> {
         let acquire = entry!(self.run()?, acquire_chunk_ticket);
-        if self.shared.tickets.lock().len() >= limits::CHUNK_TICKETS {
-            return Err(REFUSED);
-        }
+        self.ticket_left()?;
         let mut ticket = 0;
         done(self.native(|| unsafe { acquire(dimension, chunk_x, chunk_z, &mut ticket) }))?;
-        self.shared.tickets.lock().push(ticket);
+        self.shared.tickets.lock().push((ticket, false));
         Ok(ticket)
     }
 
     fn release_chunk_ticket(&mut self, ticket: u64) -> Done {
         let release = entry!(self.run()?, release_chunk_ticket);
-        // 只能交回自己取得的票。 / Only tickets this guest acquired can be released.
-        if !self.shared.tickets.lock().contains(&ticket) {
+        // 重启前留下的票没有记，问原生宿主；别的插件的和交回过的都是「没有」。
+        // Tickets kept over a restart are not recorded, so ask the native host. One of another
+        // plugin and one already released are both "not found".
+        let mut held = self.shared.tickets.lock();
+        let known = held.iter().position(|&(id, _)| id == ticket);
+        if let Some(at) = known {
+            held.swap_remove(at);
+        }
+        drop(held);
+        if known.is_none()
+            && !self
+                .chunk_tickets()
+                .is_ok_and(|own| own.iter().any(|own| own.ticket == ticket))
+        {
             return Err(Status::NOT_FOUND.0);
         }
-        done(self.native(|| unsafe { release(ticket) }))?;
-        self.shared.tickets.lock().retain(|held| *held != ticket);
-        Ok(())
+        done(self.native(|| unsafe { release(ticket) }))
     }
 
     fn island_value(&mut self, slot: u64) -> Done<String> {
@@ -818,7 +1211,7 @@ impl wit::PluginImports for State {
         let read = entry!(self.run()?, item_info);
         let mut out = abi::Item::default();
         done(self.native(|| unsafe { read(stack, &mut out) }))?;
-        Ok(item(out))
+        Ok(convert::item(out))
     }
 
     fn item_count(&mut self, stack: u64, count: i32) -> Done {
@@ -953,7 +1346,7 @@ impl wit::PluginImports for State {
         let read = entry!(self.run()?, event_items);
         let items =
             self.native(|| list(|out, capacity, count| unsafe { read(out, capacity, count) }))?;
-        Ok(items.into_iter().map(item).collect())
+        Ok(items.into_iter().map(convert::item).collect())
     }
 
     /// 同 [`Self::set_event_amount`]：立即写，失败时把原列表写回去。原生宿主按监听器开始时
@@ -996,6 +1389,41 @@ impl wit::PluginImports for State {
 
 #[cfg(test)]
 mod key_tests {
+    use super::{Done, Status, buffer, list};
+
+    #[test]
+    fn short_buffers_are_retried_whichever_way_the_host_says_so() {
+        for code in [Status::TOO_OLD, Status::TOO_SMALL] {
+            let bytes = buffer(|out| {
+                let out = unsafe { &mut *out };
+                out.len = 300;
+                if out.capacity < 300 {
+                    return code;
+                }
+                unsafe { out.ptr.write_bytes(7, 300) };
+                Status::OK
+            });
+            assert_eq!(bytes, Ok(vec![7; 300]));
+            // 第二次问的时候多了一项。 / One more entry by the second call.
+            let asked = std::cell::Cell::new(0);
+            let rows: Done<Vec<u32>> = list(|out: *mut u32, capacity, count| {
+                asked.set(asked.get() + 1);
+                let there = if asked.get() == 1 { 2 } else { 3 };
+                unsafe { count.write(there) };
+                if capacity < there {
+                    return code;
+                }
+                unsafe { out.write_bytes(1, there as usize) };
+                Status::OK
+            });
+            assert_eq!(rows, Ok(vec![0x0101_0101; 3]));
+        }
+        let none: Done<Vec<u32>> = list(|_, _, _| Status::OK);
+        assert_eq!(none, Ok(Vec::new()));
+        let refused: Done<Vec<u32>> = list(|_, _, _| Status::TOO_OLD);
+        assert_eq!(refused, Err(6));
+    }
+
     #[test]
     fn keys_are_relative_to_one_guest_only() {
         let keys = br#"["wasm.shop:a","wasm.shop:b","wasm.shop2:c","other:shop/d"]"#;

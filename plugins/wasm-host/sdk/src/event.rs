@@ -12,7 +12,7 @@ macro_rules! owner {
 }
 
 macro_rules! events {
-    ($($number:literal, $constant:ident, $name:ident, $guest:ident, $owner:ident;)*) => {
+    ($($number:literal, $constant:ident, $name:ident, $guest:ident, $owner:ident, $record:ident;)*) => {
         /// 事件编号，登记监听器时使用。 / Event numbers used to register listeners.
         pub mod kind {
             $(
@@ -28,7 +28,7 @@ macro_rules! events {
         pub enum EventData {
             $(
                 #[doc = concat!("事件 ", stringify!($number), "。 / Event ", stringify!($number), ".")]
-                $name(bindings::$name),
+                $name(bindings::$record),
             )*
         }
 
@@ -85,8 +85,19 @@ macro_rules! events {
             fn on_retired(user: u64) -> i32 {
                 Self::retired(user)
             }
+            fn on_islands_merged(
+                slot: u64,
+                kept: String,
+                dropped: String,
+                user: u64,
+            ) -> Result<String, i32> {
+                Self::merged(slot, &kept, &dropped, user)
+            }
+            fn on_service_call(caller: String, request: String, user: u64) -> Result<String, i32> {
+                Self::service(&caller, &request, user)
+            }
             $(
-                fn $guest(event: bindings::$name, flags: u16, user: u64) -> i32 {
+                fn $guest(event: bindings::$record, flags: u16, user: u64) -> i32 {
                     Self::event(Event::new(EventData::$name(event), flags), user)
                 }
             )*
@@ -94,7 +105,7 @@ macro_rules! events {
     };
 }
 
-include!("../../wit/1.3.0/events.rs");
+include!("../../wit/1.4.0/events.rs");
 
 /// 一次事件回调。 / One event callback.
 #[derive(Clone, Debug, PartialEq)]

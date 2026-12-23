@@ -3,9 +3,10 @@
 //! callback to its guest.
 use crate::{
     clock, convert,
+    exports::{Entry, Exports, event_name},
     guest::{self, Guest, Lease, Skip},
     limits,
-    state::{Edits, Shared, SuggestOut, token_guest},
+    state::{Edits, Shared, State, SuggestOut, Warning, token_guest},
     wit,
 };
 use mc_bamboo_plugin_abi::{self as abi, Status};
@@ -20,7 +21,7 @@ use std::{
     },
     time::Duration,
 };
-use wasmtime::{Config, Engine};
+use wasmtime::{Config, Engine, Store};
 
 /// 一条登记：原生回调的 `user` 是它在表里的下标。
 /// One registration; the native callback's `user` is its index in the table.
@@ -37,6 +38,13 @@ struct Binding {
 struct Host {
     guests: Box<[Option<Guest>]>,
     bindings: Box<[Binding]>,
+    failures: Box<[Failure]>,
+}
+
+/// 一个没装上的组件。 / A component that did not load.
+pub(crate) struct Failure {
+    pub id: String,
+    pub reason: String,
 }
 
 struct Loading {
@@ -52,6 +60,10 @@ static CURRENT_COMPONENT: OnceLock<extern "C" fn() -> u32> = OnceLock::new();
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static HOST: AtomicPtr<Host> = AtomicPtr::new(std::ptr::null_mut());
 static LOADING: Mutex<Option<Loading>> = Mutex::new(None);
+/// 装载以后才发布的服务。`user` 是下标加上 [`LATE_BIT`]。
+/// Services published after loading; their `user` is the index plus [`LATE_BIT`].
+static LATE: Mutex<Vec<Binding>> = Mutex::new(Vec::new());
+const LATE_BIT: u64 = 1 << 63;
 
 /// 原生宿主的函数表。 / The native host table.
 pub(crate) fn table() -> Option<&'static abi::HostTable> {
@@ -70,6 +82,11 @@ pub(crate) fn guests() -> impl Iterator<Item = &'static Guest> {
         .flat_map(|host| host.guests.iter().flatten())
 }
 
+/// 没装上的组件和原因。 / The components that did not load, with the reasons.
+pub(crate) fn failures() -> &'static [Failure] {
+    current().map_or(&[], |host| &host.failures)
+}
+
 fn activity() -> (u64, bool) {
     let mut calls = 0;
     let mut running = guest::busy();
@@ -80,7 +97,7 @@ fn activity() -> (u64, bool) {
     (calls, running)
 }
 
-fn log(level: u8, text: &str) {
+pub(crate) fn log(level: u8, text: &str) {
     if let Some(log) = table().and_then(|table| table.log) {
         unsafe { log(level, abi::Str::borrowed(text)) };
     }
@@ -254,6 +271,7 @@ fn load(directory: &Path, bridge: &abi::component::Bridge) -> Status {
         current: 0,
     });
     let mut guests = Vec::with_capacity(files.len());
+    let mut failures = Vec::new();
     for (index, file) in files.iter().enumerate() {
         let kept = {
             let mut loading = LOADING.lock();
@@ -277,12 +295,19 @@ fn load(directory: &Path, bridge: &abi::component::Bridge) -> Status {
             lifecycle,
             failed,
         };
-        let status =
-            unsafe { (bridge.register)(abi::Str::borrowed(stem), spec, (&raw mut pending).cast()) };
-        match pending
-            .result
-            .unwrap_or_else(|| Err(format!("component registration refused ({})", status.0)))
-        {
+        // 服务端不收这样的名字，而它只会答一个状态码，所以先在这里说清楚。
+        // The server refuses such a name with nothing but a status, so say it here first.
+        let result = if guest::valid_id(stem) {
+            let status = unsafe {
+                (bridge.register)(abi::Str::borrowed(stem), spec, (&raw mut pending).cast())
+            };
+            pending
+                .result
+                .unwrap_or_else(|| Err(format!("component registration returned {status}")))
+        } else {
+            Err("the file name must use lowercase letters, digits and underscores".into())
+        };
+        match result {
             Ok(guest) => {
                 log(
                     abi::LOG_INFO,
@@ -299,6 +324,11 @@ fn load(directory: &Path, bridge: &abi::component::Bridge) -> Status {
                     abi::LOG_ERROR,
                     &format!("cannot load guest {}: {reason}", file.display()),
                 );
+                let id = file.file_stem().unwrap_or_default().to_string_lossy();
+                failures.push(Failure {
+                    id: id.into_owned(),
+                    reason,
+                });
                 guests.push(None);
             }
         }
@@ -307,6 +337,7 @@ fn load(directory: &Path, bridge: &abi::component::Bridge) -> Status {
     let host = Box::new(Host {
         guests: guests.into_boxed_slice(),
         bindings: loading.bindings.into_boxed_slice(),
+        failures: failures.into_boxed_slice(),
     });
     HOST.store(Box::into_raw(host), Ordering::Release);
     Status::OK
@@ -342,6 +373,50 @@ fn status(status: Status) -> Result<(), i32> {
     }
 }
 
+/// 记一条登记，返回它的下标给 `register` 当 `user`；没登记成就不记。
+/// Record one registration, handing its index to `register` as `user`; nothing stays on failure.
+fn bind(shared: &Shared, user: u64, register: impl FnOnce(u64) -> Status) -> Result<(), i32> {
+    registering(shared, 1, |loading| {
+        status(register(loading.bindings.len() as u64))?;
+        loading.bindings.push(Binding {
+            guest: shared.index,
+            user,
+        });
+        Ok(())
+    })
+}
+
+/// 组件没有导出 `name`，登记了也叫不到。 / Without the export `name` nothing could be called.
+fn lacks(shared: &Shared, name: &str) -> Result<(), i32> {
+    log(
+        abi::LOG_WARN,
+        &format!(
+            "guest {}: the component does not export `{name}`, so nothing was registered",
+            shared.id
+        ),
+    );
+    Err(Status::TOO_OLD.0)
+}
+
+fn exported(shared: &Shared, entry: Entry) -> Result<(), i32> {
+    if shared.exports.has(entry) {
+        Ok(())
+    } else {
+        lacks(shared, entry.name())
+    }
+}
+
+/// 事件能不能监听：契约里有、组件也导出了。
+/// Whether an event can be listened to: it is in the contract and the component exports it.
+fn heard(shared: &Shared, kind: u16) -> Result<(), i32> {
+    let name = event_name(kind).ok_or(Status::UNAVAILABLE.0)?;
+    if shared.exports.hears(kind) {
+        Ok(())
+    } else {
+        lacks(shared, name)
+    }
+}
+
 /// 登记监听器。 / Register a listener.
 pub(crate) fn listen(
     shared: &Shared,
@@ -353,18 +428,78 @@ pub(crate) fn listen(
     let listen = table()
         .and_then(|table| table.listen)
         .ok_or(Status::TOO_OLD.0)?;
-    if !convert::supported(kind) {
-        return Err(Status::UNAVAILABLE.0);
-    }
-    registering(shared, 1, |loading| {
-        let index = loading.bindings.len() as u64;
-        status(unsafe { listen(kind, priority, flags, Some(listener), index) })?;
-        loading.bindings.push(Binding {
-            guest: shared.index,
-            user,
-        });
-        Ok(())
+    heard(shared, kind)?;
+    bind(shared, user, |index| unsafe {
+        listen(kind, priority, flags, Some(listener), index)
     })
+}
+
+/// 登记只听自己圈的区域里的监听器。 / Register a listener for this plugin's regions only.
+pub(crate) fn listen_in(
+    shared: &Shared,
+    kind: u16,
+    priority: u8,
+    flags: u8,
+    user: u64,
+) -> Result<(), i32> {
+    let listen = table()
+        .and_then(|table| table.listen_in)
+        .ok_or(Status::TOO_OLD.0)?;
+    heard(shared, kind)?;
+    bind(shared, user, |index| unsafe {
+        listen(kind, priority, flags, Some(listener), index)
+    })
+}
+
+/// 登记一个槽在合岛时怎么并。 / Register how one slot is combined when islands merge.
+pub(crate) fn on_islands_merged(shared: &Shared, slot: u64, user: u64) -> Result<(), i32> {
+    let register = table()
+        .and_then(|table| table.on_islands_merged)
+        .ok_or(Status::TOO_OLD.0)?;
+    exported(shared, Entry::IslandsMerged)?;
+    bind(shared, user, |index| unsafe {
+        register(slot, Some(merge), index)
+    })
+}
+
+/// 发布一个可以同步调用的服务，装载时和以后都行。
+/// Publish a service others can call synchronously, during loading or later.
+pub(crate) fn provide_call(
+    shared: &Shared,
+    name: &str,
+    version: u32,
+    user: u64,
+) -> Result<(), i32> {
+    let provide = table()
+        .and_then(|table| table.provide_call)
+        .ok_or(Status::TOO_OLD.0)?;
+    exported(shared, Entry::ServiceCall)?;
+    let publish =
+        |index| unsafe { provide(abi::Str::borrowed(name), version, Some(service), index) };
+    if current().is_none() {
+        return bind(shared, user, publish);
+    }
+    let index = {
+        let mut late = LATE.lock();
+        let own = |binding: &Binding| binding.guest == shared.index;
+        // 同一个数只占一项，反复发布不会越攒越多。
+        // One entry per number, so publishing again and again does not pile up.
+        let known = late.iter().position(|b| own(b) && b.user == user);
+        match known {
+            Some(index) => index,
+            None if late.iter().filter(|b| own(b)).count() >= limits::REGISTRATIONS => {
+                return Err(Status::REFUSED.0);
+            }
+            None => {
+                late.push(Binding {
+                    guest: shared.index,
+                    user,
+                });
+                late.len() - 1
+            }
+        }
+    };
+    status(publish(index as u64 | LATE_BIT))
 }
 
 /// 根命令名先到先得：别的 guest 已经登记过的名字拒绝并警告。
@@ -391,6 +526,7 @@ pub(crate) fn command(shared: &Shared, name: &str, level: u8, user: u64) -> Resu
     let register = table()
         .and_then(|table| table.command)
         .ok_or(Status::TOO_OLD.0)?;
+    exported(shared, Entry::Command)?;
     registering(shared, 1, |loading| {
         claim(loading, shared, name)?;
         let index = loading.bindings.len() as u64;
@@ -414,6 +550,12 @@ pub(crate) fn command_tree(
     let register = table()
         .and_then(|table| table.command_tree)
         .ok_or(Status::TOO_OLD.0)?;
+    if nodes.iter().any(|node| node.execute.is_some()) {
+        exported(shared, Entry::ParsedCommand)?;
+    }
+    if nodes.iter().any(|node| node.suggest.is_some()) {
+        exported(shared, Entry::Suggestion)?;
+    }
     let callbacks = nodes
         .iter()
         .map(|node| usize::from(node.execute.is_some()) + usize::from(node.suggest.is_some()))
@@ -484,10 +626,41 @@ fn fail(guest: &Guest, reason: &str) {
     release_tickets(guest);
 }
 
+/// 实例出了错（越界、panic、超时）：连同它的内存丢掉，下一次调用用新的。一分钟里次数太多才停用
+/// 整个 guest。
+/// An instance went wrong (a trap, a panic, a timeout): drop it with its memory and let the next
+/// call use a new one. Too many within a minute disable the whole guest.
+fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
+    if let Some(lease) = lease {
+        lease.discard();
+    }
+    let times = guest.shared.fault();
+    if times > limits::FAULTS {
+        fail(
+            guest,
+            &format!("{times} faults within a minute, the last one: {reason}"),
+        );
+        return;
+    }
+    let lost = match guest.instances {
+        guest::Instances::Single => "; everything it kept in memory is gone",
+        guest::Instances::Pooled => "",
+    };
+    log(
+        abi::LOG_ERROR,
+        &format!(
+            "guest {}: {reason}. The instance was discarded{lost} ({times} of {} faults \
+             allowed per minute)",
+            guest.shared.id,
+            limits::FAULTS
+        ),
+    );
+}
+
 fn release_tickets(guest: &Guest) {
     let tickets = std::mem::take(&mut *guest.shared.tickets.lock());
     if let Some(release) = table().and_then(|table| table.release_chunk_ticket) {
-        for ticket in tickets {
+        for (ticket, _) in tickets.into_iter().filter(|(_, persist)| !persist) {
             // 当前线程交不回的票留给原生宿主在停用 `wasm_host` 时回收。
             // Tickets this thread cannot release are reclaimed when `wasm_host` stops.
             unsafe { release(ticket) };
@@ -510,7 +683,7 @@ fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>>
     match guest.acquire(engine, wait) {
         Ok(lease) => Some(lease),
         Err(Skip::Busy) => {
-            if guest.shared.skip_log_due(false) {
+            if guest.shared.due(Warning::Busy) {
                 let stats = guest.stats();
                 log(
                     abi::LOG_WARN,
@@ -526,7 +699,7 @@ fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>>
             None
         }
         Err(Skip::Nested) => {
-            if guest.shared.skip_log_due(true) {
+            if guest.shared.due(Warning::Nested) {
                 let stats = guest.stats();
                 log(
                     abi::LOG_DEBUG,
@@ -540,21 +713,21 @@ fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>>
             None
         }
         Err(Skip::Failed(reason)) => {
-            fail(guest, &format!("a new instance {reason}"));
+            fault(guest, None, &format!("a new instance {reason}"));
             None
         }
     }
 }
 
-/// 在借到的实例上跑一个返回状态码的导出。它返回的错误只算这一次没做成；trap 和超时停用这个
-/// guest。
+/// 在借到的实例上跑一个返回状态码的导出。它返回的错误只算这一次没做成；trap 和超时丢掉这个
+/// 实例，见 [`fault`]。
 /// Run a status-returning export on a borrowed instance. An error it returns only fails this
-/// call; a trap or a timeout disables the guest.
+/// call; a trap or a timeout discards the instance, see [`fault`].
 fn run(
     guest: &'static Guest,
     what: &str,
     budget_ms: u64,
-    call: impl FnOnce(&wit::Plugin, &mut wasmtime::Store<crate::state::State>) -> wasmtime::Result<i32>,
+    call: impl FnOnce(&Exports, &mut Store<State>) -> wasmtime::Result<i32>,
 ) -> Status {
     let Some(mut lease) = lease(guest) else {
         return Status::OK;
@@ -570,15 +743,49 @@ fn run(
             status
         }
         Err(reason) => {
-            fail(guest, &format!("{what} {reason}"));
+            fault(guest, Some(lease), &format!("{what} {reason}"));
             Status::REFUSED
+        }
+    }
+}
+
+/// 同 [`run`]，要的是一段文本；借不到实例时返回 `BUSY`，对方可以稍后再问。
+/// As [`run`] for an answer in text; without a free instance it is `BUSY` and worth asking later.
+fn ask(
+    guest: &'static Guest,
+    what: &str,
+    call: impl FnOnce(&Exports, &mut Store<State>) -> wasmtime::Result<Result<String, i32>>,
+) -> Result<String, Status> {
+    let Some(mut lease) = lease(guest) else {
+        return Err(if guest.shared.disabled() {
+            Status::UNAVAILABLE
+        } else {
+            Status::BUSY
+        });
+    };
+    match guest::call(lease.instance(), limits::CALL_BUDGET_MS, call) {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(code)) => {
+            let status = Status(code.saturating_abs().max(1));
+            if status == Status::PANICKED {
+                fail(guest, &format!("{what} returned {status}"));
+            }
+            Err(status)
+        }
+        Err(reason) => {
+            fault(guest, Some(lease), &format!("{what} {reason}"));
+            Err(Status::REFUSED)
         }
     }
 }
 
 fn bound(user: u64) -> Option<(&'static Guest, u64)> {
     let host = current()?;
-    let binding = host.bindings.get(usize::try_from(user).ok()?)?;
+    let binding = if user & LATE_BIT == 0 {
+        *host.bindings.get(usize::try_from(user).ok()?)?
+    } else {
+        *LATE.lock().get(usize::try_from(user ^ LATE_BIT).ok()?)?
+    };
     let guest = host.guests.get(binding.guest as usize)?.as_ref()?;
     Some((guest, binding.user))
 }
@@ -626,6 +833,7 @@ unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
                     log(abi::LOG_WARN, &format!("{}: {reason}", guest.shared.id));
                 }
             }
+            guest.shared.store.flush();
             status
         }
     })
@@ -639,8 +847,11 @@ pub(crate) unsafe extern "C" fn on_disable() -> Status {
         if let Some(host) = unsafe { host.as_ref() } {
             for guest in host.guests.iter().flatten() {
                 guest.clear();
+                // 出错停用的不走上面的 `disable`。 / One disabled by a fault skips `disable` above.
+                guest.shared.store.flush();
             }
         }
+        LATE.lock().clear();
     })
 }
 
@@ -691,7 +902,8 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
                 status
             }
             Err(reason) => {
-                fail(guest, &format!("the listener of event {kind} {reason}"));
+                let name = event_name(kind).unwrap_or_default();
+                fault(guest, Some(lease), &format!("{name} {reason}"));
                 Status::REFUSED
             }
         };
@@ -830,7 +1042,7 @@ unsafe extern "C" fn suggestion(
         match result {
             Ok(code) => Status(code.unsigned_abs() as i32),
             Err(reason) => {
-                fail(guest, &format!("on-suggestion {reason}"));
+                fault(guest, Some(lease), &format!("on-suggestion {reason}"));
                 Status::REFUSED
             }
         }
@@ -902,14 +1114,60 @@ pub(crate) fn permission_provider(shared: &Shared, user: u64) -> Result<(), i32>
     let register = table()
         .and_then(|t| t.permission_provider)
         .ok_or(Status::TOO_OLD.0)?;
-    registering(shared, 1, |loading| {
-        let index = loading.bindings.len() as u64;
-        status(unsafe { register(Some(permission), index) })?;
-        loading.bindings.push(Binding {
-            guest: shared.index,
-            user,
+    exported(shared, Entry::PermissionCheck)?;
+    bind(shared, user, |index| unsafe {
+        register(Some(permission), index)
+    })
+}
+
+unsafe extern "C" fn merge(
+    slot: u64,
+    kept: abi::Str,
+    dropped: abi::Str,
+    out: *mut abi::TextBuffer,
+    user: u64,
+) -> Status {
+    answered("a merge of islands", || {
+        let (Some((guest, user)), Some(out)) = (bound(user), unsafe { out.as_mut() }) else {
+            return Status::INVALID;
+        };
+        let (kept, dropped) = (text(kept), text(dropped));
+        let combined = ask(guest, "on-islands-merged", |exports, store| {
+            exports.call_on_islands_merged(store, slot, &kept, &dropped, user)
         });
-        Ok(())
+        match combined {
+            Ok(text) => {
+                out.len = text.len();
+                if text.len() > out.capacity {
+                    return Status::TOO_SMALL;
+                }
+                unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), out.ptr, text.len()) };
+                Status::OK
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+unsafe extern "C" fn service(
+    caller: abi::Str,
+    request: abi::Str,
+    answer: abi::ServiceAnswerFn,
+    output: *mut u8,
+    user: u64,
+) -> Status {
+    answered("a service call", || {
+        let Some((guest, user)) = bound(user) else {
+            return Status::UNAVAILABLE;
+        };
+        let (caller, request) = (text(caller), text(request));
+        let reply = ask(guest, "on-service-call", |exports, store| {
+            exports.call_on_service_call(store, &caller, &request, user)
+        });
+        match reply {
+            Ok(text) => unsafe { answer(output, abi::Str::borrowed(&text)) },
+            Err(status) => status,
+        }
     })
 }
 
@@ -922,8 +1180,10 @@ unsafe extern "C" fn permission(
     if subject.is_null() || out.is_null() {
         return Status::INVALID;
     }
-    // Deny if the provider cannot be entered. Never reuse an earlier result.
-    unsafe { out.write(0) };
+    // 叫不进去和原生的提供者停用了一样，算没有意见，由节点的缺省等级定。
+    // A provider that cannot be entered has no opinion, as a disabled native one, and the node's
+    // default level decides.
+    unsafe { out.write(abi::PERMISSION_DEFAULT) };
     answered("permission check", || {
         let Some((guest, user)) = bound(user) else {
             return Status::OK;
@@ -944,13 +1204,13 @@ unsafe extern "C" fn permission(
             limits::CALL_BUDGET_MS,
             |exports, store| exports.call_permission_check(store, &query, &node, user),
         ) {
-            Ok(value @ 0..=1) => {
+            Ok(value @ 0..=2) => {
                 unsafe { out.write(value as u8) };
                 Status::OK
             }
             Ok(value) => Status(value.unsigned_abs() as i32),
             Err(reason) => {
-                fail(guest, &format!("permission-check {reason}"));
+                fault(guest, Some(lease), &format!("permission-check {reason}"));
                 Status::REFUSED
             }
         }

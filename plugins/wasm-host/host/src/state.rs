@@ -1,10 +1,10 @@
 //! 每个实例的宿主状态：所属 guest、调用阶段、计时和事件编辑。
 //! Per-instance host state: the owning guest, call phase, metering and event edits.
-use crate::{clock, limits};
+use crate::{clock, exports::Index, kv, limits};
 use mc_bamboo_plugin_abi as abi;
 use parking_lot::Mutex;
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Instant,
 };
 use wasmtime::{StoreLimits, StoreLimitsBuilder, UpdateDeadline};
@@ -18,9 +18,36 @@ pub(crate) struct Shared {
     disabled: AtomicBool,
     failure: Mutex<Option<String>>,
     pub tasks: Mutex<Tasks>,
-    pub tickets: Mutex<Vec<u64>>,
+    /// 这次运行取得的加载票；真的是要留过重启的，停用时不交回去。
+    /// Tickets acquired in this run; true for those kept over a restart, which stay when disabled.
+    pub tickets: Mutex<Vec<(u64, bool)>>,
+    /// 它有哪些导出。 / The exports it has.
+    pub exports: Index,
+    /// `kv-*` 的数据。 / The `kv-*` data.
+    pub store: kv::Store,
+    faults: Mutex<(Option<Instant>, u32)>,
+    faulted: AtomicU64,
     log: Mutex<LogWindow>,
-    skip_warned: [Mutex<Option<Instant>>; 2],
+    warned: [Mutex<Option<Instant>>; Warning::COUNT],
+}
+
+/// 各自限频的警告。 / Warnings, each limited on its own.
+#[derive(Clone, Copy)]
+pub(crate) enum Warning {
+    /// 顶层回调没等到实例。 / A top-level callback found no instance.
+    Busy,
+    /// 嵌套回调没有空闲实例。 / A nested callback found no instance.
+    Nested,
+    /// 空间查询用完了。 / Out of spatial queries.
+    Queries,
+    /// 权限查询用完了。 / Out of permission checks.
+    Permissions,
+    /// 要回调却没有导出。 / A callback was asked for without the export.
+    Export,
+}
+
+impl Warning {
+    const COUNT: usize = 5;
 }
 
 struct LogWindow {
@@ -30,7 +57,7 @@ struct LogWindow {
 }
 
 impl Shared {
-    pub(crate) fn new(index: u32, id: String) -> Self {
+    pub(crate) fn new(index: u32, id: String, exports: Index) -> Self {
         Self {
             index,
             id,
@@ -38,12 +65,16 @@ impl Shared {
             failure: Mutex::new(None),
             tasks: Mutex::new(Tasks::default()),
             tickets: Mutex::new(Vec::new()),
+            exports,
+            store: kv::Store::default(),
+            faults: Mutex::new((None, 0)),
+            faulted: AtomicU64::new(0),
             log: Mutex::new(LogWindow {
                 started: Instant::now(),
                 lines: 0,
                 dropped: 0,
             }),
-            skip_warned: [Mutex::new(None), Mutex::new(None)],
+            warned: Default::default(),
         }
     }
 
@@ -68,6 +99,26 @@ impl Shared {
         first
     }
 
+    /// 记一次 trap 或超时，返回这一分钟里的第几次。
+    /// Count a trap or a timeout; returns which one it is within the minute.
+    pub(crate) fn fault(&self) -> u32 {
+        self.faulted.fetch_add(1, Ordering::Relaxed);
+        let mut faults = self.faults.lock();
+        if faults
+            .0
+            .is_none_or(|started| started.elapsed() >= limits::FAULT_WINDOW)
+        {
+            *faults = (Some(Instant::now()), 0);
+        }
+        faults.1 += 1;
+        faults.1
+    }
+
+    /// 一共出过几次错。 / Faults so far.
+    pub(crate) fn faulted(&self) -> u64 {
+        self.faulted.load(Ordering::Relaxed)
+    }
+
     /// 这一行日志能不能写；能写时返回此前被丢掉的行数。
     /// Whether a log line may be written, with the number of lines dropped before it.
     pub(crate) fn log_allowed(&self) -> Option<u64> {
@@ -84,10 +135,9 @@ impl Shared {
         Some(std::mem::take(&mut window.dropped))
     }
 
-    /// 跳过日志是否到了可以再写一条的时候；顶层和嵌套各自限频。
-    /// Whether another skip log line is due; top-level and nested skips are limited apart.
-    pub(crate) fn skip_log_due(&self, nested: bool) -> bool {
-        let mut last = self.skip_warned[usize::from(nested)].lock();
+    /// 这种警告是否到了可以再写一条的时候。 / Whether another line of this warning is due.
+    pub(crate) fn due(&self, warning: Warning) -> bool {
+        let mut last = self.warned[warning as usize].lock();
         if last.is_some_and(|at| at.elapsed() < limits::SKIP_WARNING_EVERY) {
             return false;
         }
@@ -288,6 +338,9 @@ pub(crate) struct State {
     pub reply: Option<abi::NetworkReplyFn>,
     pub meter: Meter,
     pub queries_left: u16,
+    pub permissions_left: u16,
+    /// 标准输出和标准错误还没换行的部分。 / Unfinished lines of standard output and error.
+    pub lines: [Vec<u8>; 2],
     pub limits: StoreLimits,
 }
 
@@ -301,6 +354,8 @@ impl State {
             reply: None,
             meter: Meter::default(),
             queries_left: 0,
+            permissions_left: 0,
+            lines: Default::default(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits::MEMORY_BYTES)
                 .table_elements(limits::TABLE_ELEMENTS)
@@ -315,6 +370,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared() -> Shared {
+        Shared::new(0, "demo".into(), Index::empty())
+    }
+
+    #[test]
+    fn faults_are_counted_within_a_minute() {
+        let shared = shared();
+        assert_eq!([shared.fault(), shared.fault()], [1, 2]);
+        let past = Instant::now().checked_sub(limits::FAULT_WINDOW);
+        if let Some(past) = past {
+            shared.faults.lock().0 = Some(past);
+            assert_eq!(shared.fault(), 1);
+        }
+    }
 
     #[test]
     fn task_tokens_are_single_use_and_bounded() {
@@ -337,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_guest_keeps_its_first_failure() {
-        let shared = Shared::new(0, "demo".into());
+        let shared = shared();
         assert!(!shared.disabled());
         assert!(shared.disable("first"));
         assert!(!shared.disable("second"));
@@ -347,7 +417,7 @@ mod tests {
 
     #[test]
     fn log_lines_are_dropped_past_the_rate() {
-        let shared = Shared::new(0, "demo".into());
+        let shared = shared();
         for _ in 0..limits::LOG_LINES_PER_SECOND {
             assert_eq!(shared.log_allowed(), Some(0));
         }

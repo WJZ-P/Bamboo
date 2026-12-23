@@ -1,10 +1,12 @@
-//! 故障隔离：死循环、trap 和无效返回都只停用出故障的那个 guest；同时装着的其他 guest、
-//! 原生插件和 `wasm_host` 自己照常工作。
-//! Fault isolation: an endless loop, a trap and an invalid return each disable only the
-//! guest at fault while the other guests, a native plugin and `wasm_host` itself carry on.
+//! 故障隔离：死循环、trap 只丢掉出事的那个实例，一分钟里太多次才停用那个 guest；同时装着的其他
+//! guest、原生插件和 `wasm_host` 自己照常工作。
+//! Fault isolation: an endless loop or a trap discards just that instance, and only too many within
+//! a minute disable the guest; the others, a native plugin and `wasm_host` itself carry on.
 use bamboo_plugin::abi;
 use bamboo_plugin_test::{EventOutcome, Item, Mode, Player, World};
-use bamboo_wasm_host_tests::{Plugins, guest_stats, messages, native_guard, one_world};
+use bamboo_wasm_host_tests::{
+    Plugins, expect, guest_stats, loaded, logs, messages, native_guard, one_world, run,
+};
 use mc_bamboo_plugin::PluginState;
 use std::time::{Duration, Instant};
 
@@ -36,8 +38,9 @@ fn state(world: &World, id: &str) -> (String, String) {
 }
 
 #[test]
-fn a_failing_guest_is_disabled_alone() {
+fn a_failing_guest_goes_on_with_a_new_instance() {
     let _turn = one_world();
+    logs();
     let plugins = Plugins::new();
     plugins.native("guard", native_guard(), GUARD_MANIFEST);
     for guest in ["quiet", "rival", "spin", "trap", "invalid"] {
@@ -71,34 +74,69 @@ fn a_failing_guest_is_disabled_alone() {
     assert!(!cancelled);
     println!("interrupting the endless loop took {elapsed:?} for two ticks");
     assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
-    let (spin, reason) = state(&world, "spin");
-    assert_eq!(spin, "disabled");
+    // 日志说清超了什么、在哪个函数里。 / The log tells what was exceeded and in which function.
+    let fault = |what: &str| {
+        let lines = logs();
+        let found = lines.iter().find(|line| line.contains(what));
+        found
+            .unwrap_or_else(|| panic!("no {what:?} in {lines:?}"))
+            .clone()
+    };
+    let line = fault("guest spin: on-player-chat interrupted after exceeding its 5 ms budget");
+    assert!(line.contains("spin::Faulty"), "{line}");
     assert!(
-        reason.contains("interrupted after exceeding its 5 ms budget"),
-        "{reason}"
+        line.contains("(1 of 5 faults allowed per minute)"),
+        "{line}"
     );
+    assert_eq!(state(&world, "spin"), ("enabled".into(), String::new()));
+    assert_eq!(guest_stats(&world, "spin")["faults"], 1);
 
     let (heard, cancelled, _) = say(&mut world, alice, "trap");
-    assert_eq!(heard, ["invalid heard trap", "trap is about to fail"]);
+    assert_eq!(
+        heard,
+        [
+            "invalid heard trap",
+            "spin heard trap",
+            "trap is about to fail"
+        ]
+    );
     assert!(!cancelled);
-    let (trap, reason) = state(&world, "trap");
-    assert_eq!(trap, "disabled");
-    assert!(reason.contains("trapped"), "{reason}");
+    let line = fault("guest trap: on-player-chat trapped: ");
+    assert!(line.contains("trap::Faulty"), "{line}");
+    assert_eq!(state(&world, "trap"), ("enabled".into(), String::new()));
 
     // 返回约定外的值只算这一次没做成：取消位丢掉，组件没有停用。
     // A value outside the contract fails that call only: the cancelled flag is dropped and
     // the guest stays enabled.
     let (heard, cancelled, _) = say(&mut world, alice, "invalid");
-    assert_eq!(heard, ["invalid is about to fail"]);
+    assert_eq!(
+        heard,
+        [
+            "invalid is about to fail",
+            "spin heard invalid",
+            "trap heard invalid"
+        ]
+    );
     assert!(!cancelled);
 
-    // 停用的两个不再被调用。 / The two disabled guests are not called again.
-    let (heard, cancelled, _) = say(&mut world, alice, "spin trap invalid");
-    assert_eq!(heard, ["invalid heard spin trap invalid"]);
-    assert!(!cancelled);
+    // 一分钟里第六次才停用，之后不再被调用。
+    // The sixth within a minute disables it, and it is not called again.
+    for time in 2..=6 {
+        assert_eq!(state(&world, "trap").0, "enabled", "before fault {time}");
+        world.tick(60);
+        say(&mut world, alice, "trap");
+    }
+    let (trap, reason) = state(&world, "trap");
+    assert_eq!(trap, "disabled");
+    assert!(
+        reason.starts_with("6 faults within a minute, the last one: on-player-chat trapped"),
+        "{reason}"
+    );
+    let (heard, _, _) = say(&mut world, alice, "bye");
+    assert_eq!(heard, ["invalid heard bye", "spin heard bye"]);
 
     // 其余 guest 照常工作。 / The other guests keep working.
-    for guest in ["quiet", "rival", "invalid"] {
+    for guest in ["quiet", "rival", "invalid", "spin"] {
         assert_eq!(state(&world, guest), ("enabled".into(), String::new()));
     }
     assert!(world.command(alice, "/rival"));
@@ -117,9 +155,11 @@ fn a_failing_guest_is_disabled_alone() {
         // 组件返回的错误算在宿主名下，看得出是哪一个。
         // An error a component returned counts towards the host and names the component.
         if plugin.id == "wasm_host" {
-            assert_eq!(plugin.errors, 1, "{}", plugin.last_error);
+            // spin 一次、trap 五次（第六次是停用）、invalid 一次。
+            // One of spin, five of trap (the sixth disabled it), one of invalid.
+            assert_eq!(plugin.errors, 7, "{}", plugin.last_error);
             assert!(
-                plugin.last_error.starts_with("wasm.invalid (1): "),
+                plugin.last_error.contains("wasm.invalid (1): "),
                 "{}",
                 plugin.last_error
             );
@@ -168,4 +208,104 @@ fn a_command_another_guest_holds_is_refused() {
     assert_eq!(host.state, PluginState::Enabled);
     assert!(host.commands.iter().any(|command| command == "hello"));
     assert!(host.commands.iter().any(|command| command == "rival"));
+}
+
+/// 单实例的组件换了实例，内存从头来；越界和无限递归都说得出在哪个函数。
+/// A single-instance guest starts over with fresh memory; an index out of bounds and endless
+/// recursion both name their function.
+#[test]
+fn a_single_guest_starts_over_after_a_fault() {
+    let _turn = one_world();
+    logs();
+    let plugins = Plugins::new();
+    plugins.guest("solo", None);
+    let mut w = plugins.world(Mode::Lockstep);
+    let alice = w.join("Alice").unwrap();
+    w.tick(2);
+    assert_eq!(run(&mut w, alice, "solo visit"), ["visit 1"]);
+    assert_eq!(run(&mut w, alice, "solo visit"), ["visit 2"]);
+    run(&mut w, alice, "solo panic");
+    let lines = logs();
+    let has = |lines: &[String], parts: &[&str]| {
+        lines
+            .iter()
+            .any(|line| parts.iter().all(|part| line.contains(part)))
+    };
+    assert!(has(&lines, &["ERROR", "index out of bounds"]), "{lines:?}");
+    let parts = [
+        "guest solo: on-command trapped",
+        "in <bamboo_wasm::guest::Adapter<solo::Solo>",
+        "everything it kept in memory is gone",
+    ];
+    assert!(has(&lines, &parts), "{lines:?}");
+    assert_eq!(run(&mut w, alice, "solo visit"), ["visit 1"]);
+    run(&mut w, alice, "solo sink");
+    let lines = logs();
+    let parts = ["solo::sink (", "this looks like endless recursion"];
+    assert!(has(&lines, &parts), "{lines:?}");
+    assert_eq!(run(&mut w, alice, "solo visit"), ["visit 1"]);
+    let stats = guest_stats(&w, "solo");
+    assert_eq!(
+        (&stats["state"], &stats["faults"]),
+        (&"enabled".into(), &2.into())
+    );
+}
+
+/// 装不上的组件在统计里留着原因。 / Components that did not load stay listed with the reason.
+#[test]
+fn a_component_that_did_not_load_is_listed_with_its_reason() {
+    let _turn = one_world();
+    let plugins = Plugins::new();
+    plugins
+        .guest_as("quiet", "renamed", None)
+        .guest_as("quiet", "Bad-Name", None)
+        .guest("inspect", Some("nonsense"));
+    std::fs::write(
+        plugins.path().join("wasm_host/plugins/junk.wasm"),
+        "not wasm",
+    )
+    .unwrap();
+    let w = plugins.world(Mode::Lockstep);
+    for (id, reason) in [
+        ("renamed", "does not match the file name"),
+        ("Bad-Name", "the file name must use lowercase letters"),
+        ("inspect", "load returned INVALID (5)"),
+        ("junk", ""),
+    ] {
+        assert!(!loaded(&w, id), "{id}");
+        let (state, why) = state(&w, id);
+        assert_eq!(state, "failed", "{id}");
+        assert!(!why.is_empty() && why.contains(reason), "{id}: {why}");
+    }
+}
+
+/// 不用 SDK、只写了几个导出的组件照样能用，缺的只是登记不了，日志说缺哪个。
+/// A component without the SDK and with just a few exports works; what it lacks cannot be
+/// registered and the log names it.
+#[test]
+fn a_component_with_few_exports_works() {
+    let _turn = one_world();
+    logs();
+    let plugins = Plugins::new();
+    plugins.guest("tiny", None);
+    let mut w = plugins.world(Mode::Lockstep);
+    let alice = w.join("Alice").unwrap();
+    w.tick(2);
+    assert!(w.chat(alice, "hi"));
+    expect(&mut w, alice, "tiny heard hi Err(6)", 5);
+    let lines = logs();
+    for name in [
+        "on-block-break",
+        "on-command",
+        "permission-check",
+        "on-service-call",
+        "on-islands-merged",
+        "on-task",
+    ] {
+        let quoted = format!("`{name}`");
+        assert!(
+            lines.iter().any(|line| line.contains(&quoted)),
+            "{name}: {lines:?}"
+        );
+    }
 }

@@ -370,5 +370,15 @@ pub fn add_goal(entity: u64, priority: u8, interval: u32, user: u64) -> Result<(
     ok(bindings::add_goal(entity, priority, interval, user))
 }
 
+mod blocks;
 mod display;
+mod entities;
+mod players;
+mod regions;
+mod stacks;
+pub use blocks::*;
 pub use display::*;
+pub use entities::*;
+pub use players::*;
+pub use regions::*;
+pub use stacks::*;
