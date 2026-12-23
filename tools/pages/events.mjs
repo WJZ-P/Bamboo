@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import MarkdownIt from "markdown-it";
+import { folder, pendingEvents } from "./wit.mjs";
 
 const esc = new MarkdownIt().utils.escapeHtml;
 
@@ -15,6 +16,10 @@ const groups = {
 };
 
 function groupFor(id) {
+  if ([205, 206, 207].includes(id)) return "entity";
+  if (id === 213) return "network";
+  if (id === 215) return "world";
+  if ([209, 210, 214].includes(id)) return "item";
   if (id >= 192 && id <= 204) return "entity";
   if (id === 3 || (id >= 47 && id <= 50)) return "network";
   if (id >= 32 && id <= 37) return "world";
@@ -29,6 +34,7 @@ function groupFor(id) {
 }
 
 function sectionFor(id, group) {
+  if (id >= 205) return "14-的事件";
   if (id >= 181 && id <= 204) return "状态变化通知";
   if (id === 2) return "聊天格式";
   if (id === 31) return "实体事件和岛线程";
@@ -62,11 +68,11 @@ function comment(raw) {
   return bilingual(zh, en.join(" / ") || zh);
 }
 
-function readEvents(src, abi) {
+function readEvents(src) {
   const read = path => readFileSync(path, "utf8").replaceAll("\r", "");
   const lib = read("crates/mc-bamboo-plugin-abi/src/lib.rs");
-  const wasm = read(`plugins/wasm-host/wit/${abi}.0/events.rs`);
-  const wit = read(`plugins/wasm-host/wit/${abi}.0/plugin.wit`);
+  const wasm = read(folder + "events.rs");
+  const wit = read(folder + "plugin.wit");
   const countKey = lib.match(/EVENT_COUNT: usize = (\w+) as usize \+ 1/)[1];
   const veto = lib.match(/pub const fn cancellable\b[^}]+!matches!\(\s*kind,([^)]*)\)/)[1];
   const fixed = new Set(veto.trim().split(/\s*\|\s*/));
@@ -91,9 +97,10 @@ function readEvents(src, abi) {
       assert.equal(guest.name, name);
       assert.ok(wit.includes(`export ${guest.method.replaceAll("_", "-")}: func(`), name);
     }
+    assert.equal(Boolean(guest), !pendingEvents.has(key), "Check the WIT export or pending.py: " + name);
     const recordName = guest?.method.slice(3).replaceAll("_", "-");
-    const record = wit.split("\n").find(line => line.trim().startsWith("record " + recordName + " {"))?.trim();
-    assert.ok(record, "Missing WIT record for " + name);
+    const record = guest && wit.split("\n").find(line => line.trim().startsWith("record " + recordName + " {"))?.trim();
+    assert.ok(record || !guest, "Missing WIT record for " + name);
     events.push({
       record,
       id, key, name, doc, fields: fields.slice(1), group: groupFor(id),
@@ -106,7 +113,7 @@ function readEvents(src, abi) {
   events.forEach(({ id }, index) => assert.equal(id, index, "ABI event IDs must be contiguous"));
   assert.equal(events.filter(e => !e.cancel).length, fixed.size);
   assert.equal(events.filter(e => e.callback).length, exports.size);
-  assert.ok(events.every(e => e.callback), "Every native event must have a component export");
+  assert.equal(events.filter(e => !e.callback).length, pendingEvents.size);
   assert.ok(events.filter(e => e.id >= 181 && e.id <= 204).every(e => !e.cancel), "State changes are read-only");
   return events;
 }
@@ -114,11 +121,11 @@ function readEvents(src, abi) {
 function renderEvent({ id, key, name, group, label, doc, fields, callback, record, cancel }) {
   const code = `registrar.event(abi::${key}, abi::NORMAL, false, 0)?;`;
   return `<details class="event" id="${name}" data-id="${id}" data-key="${key}" data-group="${group}"
-      data-runtime="both" data-cancel="${cancel}">
+      data-runtime="${callback ? "both" : "native"}" data-cancel="${cancel}">
     <summary>
       <span class="event-id">#${id}</span>
       <span class="event-name"><strong>${name}</strong>${bilingual(label, name.replace(/([a-z])([A-Z])/g, "$1 $2"))}</span>
-      <span class="event-runtime">${bilingual("原生 + WASM", "Native + WASM")}</span>
+      <span class="event-runtime">${callback ? bilingual("原生 + WASM", "Native + WASM") : bilingual("仅原生", "Native only")}</span>
       <span class="event-status">${cancel ? bilingual("可取消", "Cancellable") : bilingual("不可取消", "No veto")}</span>
     </summary>
     <div class="event-body">
@@ -130,14 +137,14 @@ function renderEvent({ id, key, name, group, label, doc, fields, callback, recor
         `<tr><th scope="row"><code>${field}</code></th><td><code>${esc(type)}</code></td><td>${comment(note)}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
       </div>
-      <div data-sdk="wasm">
+      ${!callback ? `<p data-sdk="wasm">${bilingual("组件插件暂时收不到这个事件。", "Components do not receive this event yet.")}</p>` : `<div data-sdk="wasm">
         <h3>WASM Rust · ${callback}</h3>
         <pre><code>registrar.event(kind::${key}, priority::NORMAL, false, 0)?;</code></pre>
         <h3>WIT · ${name}</h3>
         <pre><code>${esc(record)}</code></pre>
         ${key === "PRE_LOGIN" ? '<p><code>event.deny_login("Closed")?</code></p>' : ""}
         ${key === "SERVER_LIST_PING" ? '<p><code>event.set_server_list(json)?</code></p>' : ""}
-      </div>
+      </div>`}
       <div class="event-links">
         <a href="docs/plugin-api.html#${sectionFor(id, group)}">${bilingual("查看相关 API", "Related API docs")}</a>
         <a href="#${name}">${bilingual("本条链接", "Permalink")} #${id}</a>
@@ -152,7 +159,7 @@ export function plugins(notice) {
   const minor = src.match(/ABI_MINOR: u16 = (\d+)/)?.[1];
   if (!major || !minor) throw new Error("Cannot read version from the plugin ABI contract");
   const abi = `${major}.${minor}`;
-  const events = readEvents(src, abi);
+  const events = readEvents(src);
   const total = events.length;
   const shared = events.filter(e => e.callback).length;
   const t = bilingual;
@@ -178,8 +185,8 @@ export function plugins(notice) {
         <h2>${t("事件分类", "Categories")}</h2>
         <div id="categories">${Object.entries({ all: ["全部事件", "All events"], ...groups }).map(([key, [zh, en]]) =>
           `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${t(zh, en)}<small>${events.filter(e => key === "all" || e.group === key).length}</small></button>`).join("")}</div>
-        <p>${t(`原生和 WASM 都可监听全部 ${total} 种事件。选择 SDK 查看对应的注册代码和字段。`,
-          `Both SDKs support all ${total} events. Choose an SDK to see registration code and fields.`)}</p>
+        <p>${t(`原生可监听全部 ${total} 种事件，WASM 可监听其中 ${shared} 种。选择 SDK 查看对应的注册代码和字段。`,
+          `The native SDK supports all ${total} events and WASM ${shared} of them. Choose an SDK to see registration code and fields.`)}</p>
       </aside>
       <section class="events">
         <h2>${t("事件速查", "Event reference")} <output id="event-count" aria-live="polite">${total} / ${total}</output></h2>

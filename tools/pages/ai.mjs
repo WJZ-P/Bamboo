@@ -1,5 +1,7 @@
 // Plain text for assistants that do not run the reference page's JavaScript.
 // Use the same checked ABI, WIT and SDK declarations as the interactive cards.
+import { folder, version } from "./wit.mjs";
+
 const base = "https://wjz-p.github.io/Bamboo/";
 const raw = "https://raw.githubusercontent.com/WJZ-P/Bamboo/main/";
 
@@ -32,13 +34,13 @@ export function pluginFiles(api, catalog, template, guest) {
   const supported = events.filter(e => e.callback).length;
   const index = `# Bamboo — Minecraft Java 服务端插件开发 / Plugin development
 
-> C ABI ${abi} · WASM WIT ${abi}.0。与本次 Pages 构建使用同一套源码。已有项目以目标服务器及其配套 SDK 为准。
+> C ABI ${abi} · WASM WIT ${version}。与本次 Pages 构建使用同一套源码。已有项目以目标服务器及其配套 SDK 为准。
 
 ## 开始前
 
 - 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
 - 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 使用 bamboo_plugin，在 on_load 注册，保存 registrar.api()。
-- WASM 组件支持全部 ${shared} 个接口和 ${supported} 个事件。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。
+- WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的暂时不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。
 - 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。更换契约后重新编译组件与宿主。
 - 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
 - 交付时说明依赖、文件位置、构建和测试步骤，区分实际运行的结果与尚未验证的步骤。
@@ -64,7 +66,7 @@ export function pluginFiles(api, catalog, template, guest) {
 - [WASM 网络与权限](${raw}plugins/wasm-host/examples/fixtures/gateway.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
-- [WIT](${raw}plugins/wasm-host/wit/${abi}.0/plugin.wit)`;
+- [WIT](${raw}${folder}plugin.wit)`;
 
   const examples = `# Bamboo ${abi} — 插件示例 / Examples
 

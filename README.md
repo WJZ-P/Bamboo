@@ -56,7 +56,7 @@ Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>原生 + WASM 插件</b><br />
-C ABI 1.3 开发版支持区域快照、可取消任务和背包多格原子更新，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
+C ABI 1.4 开发版支持区域快照、可取消任务和背包多格原子更新，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
 <a href="docs/plugin-guide.md">插件教程</a>
 </td>
 <td width="33%" valign="top">
@@ -215,16 +215,16 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [巡逻与返航](docs/plugin-api-1.3.md#导航与行为) · [时间、边界与可见性](docs/plugin-api-1.3.md#世界与观察者) · [插件通信](docs/plugin-api-1.3.md#跨插件服务协议) · [经济账本](docs/plugin-api-1.3.md#经济账本)
 
-原生和 WASM 插件可以同时运行。两套 SDK 共享全部 224 个宿主接口和 205 个事件。原生插件直接加载，适合高频事件。安装可选的 [`wasm_host`](docs/plugin-guide.md#装上宿主) 后，同一份 WASM 组件可以跨平台分发。Bamboo 使用自己的插件接口，Bukkit 和 Paper 插件需要适配。
+原生和 WASM 插件可以同时运行。原生 SDK 有 348 个宿主接口和 217 种事件，其中 224 个接口和 205 种事件 WASM 也能用，1.4 新加的还没接到组件上。原生插件直接加载，适合高频事件。安装可选的 [`wasm_host`](docs/plugin-guide.md#装上宿主) 后，同一份 WASM 组件可以跨平台分发。Bamboo 使用自己的插件接口，Bukkit 和 Paper 插件需要适配。
 
 | | 原生插件 | WASM 组件插件 |
 |---|---|---|
-| 接口 | [C ABI 1.3（开发版）](docs/plugin-api-1.3.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.3.0`，由 C ABI 生成 |
+| 接口 | [C ABI 1.4（开发版）](docs/plugin-reference.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.3.0`，由 C ABI 生成 |
 | 开发工具 | [Rust SDK](crates/bamboo-plugin)、[模板](tools/plugin-template)、[测试工具](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk)、[C 示例](plugins/wasm-host/examples/c)、[WIT 定义](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 分发 | 每个平台一份动态库 | 一份 `.wasm` 到处用 |
 | 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |
-| 宿主接口 | 224 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本 | 224 个，另有补全和网络回复两个辅助导入 |
-| 事件 | 205 种 | 205 种，含登录、服务器列表、插件消息和状态变化 |
+| 宿主接口 | 348 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 124 个正在分批接上 | 224 个，另有补全和网络回复两个辅助导入 |
+| 事件 | 217 种，1.4 的 12 种正在分批接上 | 205 种，含登录、服务器列表、插件消息和状态变化 |
 
 在牛群测试中，插件监听受伤和死亡时，每刻更新牛群的耗时从 7.18 毫秒降到 1.62 毫秒，和不装插件时的 1.61 毫秒接近：
 

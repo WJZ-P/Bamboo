@@ -17,8 +17,8 @@
 | 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 宿主接口 | 224 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本 | 224 个，另有补全和网络回复两个辅助导入 |
-| 事件 | 205 种 | 205 种，含登录、服务器列表、插件消息和状态变化 |
+| 宿主接口 | 348 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 124 个正在分批接上 | 224 个，另有补全和网络回复两个辅助导入 |
+| 事件 | 217 种，1.4 的 12 种正在分批接上 | 205 种，含登录、服务器列表、插件消息和状态变化 |
 
 第一次开发建议从 Rust 入手。两套 SDK 都能处理计分板和游戏网络事件。对高频实体回调，可先按实际负载测量 CPU 和延迟。
 聊天过滤、入服提示和常规命令适合 WASM。用其他语言需要生成匹配 `bamboo:plugin@1.3.0` 的
@@ -212,7 +212,7 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 ## 写一个 WASM 组件插件
 
-原生与 WASM 支持同一套 224 个宿主接口和 205 个事件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+WASM 支持 224 个宿主接口和 205 种事件，和 1.3 的原生接口是同一套；1.4 新加的 124 个接口和 12 种事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
 
 **请同时更新服务器和 wasm_host，并用配套 SDK 重新构建每个组件。** 开发版沿用 `bamboo:plugin@1.3.0` 包名，WIT 导出集合已变化。旧的二进制可能因缺少导出而无法装载。持久数据的插件命名空间变为 `wasm.<id>`，旧键不会自动迁移。
 

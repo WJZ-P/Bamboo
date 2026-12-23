@@ -17,7 +17,7 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.4。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)、[1.3](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_3.h)（随 0.1.0-beta.2 发布）。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时写回所需字节数并返回 `TOO_OLD`，1.4 加的函数返回 `TOO_SMALL`。1.4 从 `currency_supply` 之后追加 124 个入口，64 位的表共 2,792 字节。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
 
@@ -626,6 +626,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 163–169 | `SheepDyeWool`、`SheepRegrowWool`、`SlimeSplit`、`CreeperPower`、`PigZap`、`StriderTemperatureChange`、`BatToggleSleep` |
 | 170–176 | `PiglinBarter`、`VillagerCareerChange`、`VillagerAcquireTrade`、`VillagerReplenishTrade`、`HorseJump`、`EntityEnterLoveMode`、`EntitySpellCast` |
 | 177–180 | `PlayerChangedMainHand`、`PlayerReadyArrow`、`PlayerVelocity`、`PlayerFlowerPotManipulate` |
+| 181–204 | 见[状态变化通知](#状态变化通知) |
+| 205–216 | 见[1.4 的事件](#14-的事件) |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -836,6 +838,29 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 这些回调只借用主体视图，不能取消。需要改动时通过 `run_on_player` 或 `run_on_entity` 调度并重新确认状态。未订阅生物变化时不会为这些通知额外遍历生物。仅订阅玩家变化无需采集生物信息。字段类型和监听代码见[事件速查](https://wjz-p.github.io/Bamboo/plugins.html)。
 
 采样开销用 `cargo test --locked --release -p mc-bamboo-game --lib measure_state_notifications -- --ignored --nocapture` 量。一个岛上 5,000 只状态不变的牛，只计采样，不含生成、AI、物理和回调本身。7 轮里各轮 p50 的中位数：只订阅生命变化 0.101 ms，订阅全部 13 种生物变化 0.623 ms；p95 的中位数分别是 0.109 ms 和 0.995 ms。这组数不能用来推算整服 TPS 或大量回调的耗时。
+
+### 1.4 的事件
+
+编号 205–216，先提供给原生插件，组件插件暂时收不到。
+
+> 事件还在分批接上，接上之前可以登记，但不会来。
+
+| 编号 | 事件 | 什么时候来 | 能做什么 |
+|---|---|---|---|
+| 205 | `EntityDrops` | 玩家或生物的掉落算好、掉出来之前 | 用 `set_event_item_copies` 改物品，用 `set_event_amount` 改经验，不能取消 |
+| 206 | `EntityDamaged` | 玩家或生物扣完血之后 | 只读。给出扣掉多少、吸收多少、有没有打死 |
+| 207 | `EntityLoaded` | 带着本插件持久键的实体随区块载入 | 只读，给重启后找回自己的实体用 |
+| 208 | `CustomClick` | 玩家点了对话框或聊天里的自定义点击 | 只读，只发给命名空间等于插件 ID 的插件 |
+| 209 | `WindowClick` | 点了插件开的窗口，应用之前 | 可取消。`region` 说明点在窗口、自己背包还是窗外 |
+| 210 | `WindowClose` | 插件开的窗口关掉了 | 只读，回调里还能用 `window_item` |
+| 211 | `PlayerDying` | 血量归零、进入死亡流程之前，虚空和 `/kill` 也问 | 可取消，取消后停在 1 点血 |
+| 212 | `Announcement` | 进服、离服、死亡、进度广播之前 | 可取消，用 `set_event_text` 换文字 |
+| 213 | `LoginVerdict` | 原版的封禁、白名单、满员检查做完之后 | 取消位先按原版结论置好，清掉就放行，置上就拒绝，用 `deny_login_json` 写原因 |
+| 214 | `ContainerChange` | 点击以后容器里真变了一格 | 只读，完整物品用 `event_item_copy(0)` 和 `(1)` |
+| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因 |
+| 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
+
+1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
 
 ### 玩家状态事件
 
@@ -1195,9 +1220,9 @@ plugins/wasm_host/
     greeter.toml                     # 可选，原文作为 load(config) 的参数
 ```
 
-契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.3 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
+契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 的契约生成，1.4 里还没接到组件的部分列在 [`wit/pending.py`](../plugins/wasm-host/wit/pending.py)：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
 
-原生与 WASM 都提供 **224 个宿主接口、205 个事件**。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，不重复计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
+组件有 **224 个宿主接口、205 个事件**，和 1.3 的原生接口是同一套；原生 1.4 另有 124 个接口和 12 个事件。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，不重复计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
 
 | 场景 | WASM Rust 用法 | 执行边界 |
 |---|---|---|

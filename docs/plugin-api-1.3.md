@@ -1,12 +1,14 @@
-# 插件 API 1.3 开发版
+# 插件 API 1.3
+
+1.3 随 0.1.0-beta.2 发布，契约已经冻结。之后加的见[速查表](plugin-reference.md)里标着「1.4」的几节。
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-原生和 WASM 共用 224 个宿主入口和 205 个事件。所有操作都受调用阶段、目标归属和对应资源的权限检查。
+1.3 里原生和 WASM 共用 224 个宿主入口和 205 个事件。所有操作都受调用阶段、目标归属和对应资源的权限检查。
 64 位 `BambooHostTable` 共 224 个函数指针，大小 1,800 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
 [导航](#导航与行为)、[世界控制](#世界与观察者)、[服务](#跨插件服务协议)和[经济系统](#经济账本)同时支持两套 SDK。可直接切换到[组件调用示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
-使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
+用 1.3 SDK 编译的插件需要 1.3 或更新的宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
 - [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [Rust API](../crates/bamboo-plugin/src/context.rs) · [物品操作](../crates/bamboo-plugin/src/persistent.rs)
 - [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) · [组件 SDK](../plugins/wasm-host/sdk/src/api.rs) · [可运行的组件示例](../plugins/wasm-host/examples/fixtures/inspect.rs)

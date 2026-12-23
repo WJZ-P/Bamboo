@@ -6,6 +6,7 @@ import MarkdownIt from "markdown-it";
 import { pluginFiles } from "./ai.mjs";
 import { apiReference } from "./api.mjs";
 import { plugins } from "./events.mjs";
+import { pendingEvents, pendingFunctions } from "./wit.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const md = new MarkdownIt();
@@ -84,15 +85,17 @@ test("native navigation, world controls, services and ledger keep their examples
   }
 });
 
-test("the component catalog has one real import per host function and one WIT payload per event", () => {
-  assert.equal(api.methods.length, 224);
-  assert.equal(catalog.events.length, 205);
-  assert.equal(new Set(api.methods.map(m => m.wit)).size, api.methods.length);
-  for (const m of api.methods) {
+test("the component catalog has one real import per shared function and one WIT payload per shared event", () => {
+  assert.equal(api.methods.length, 348);
+  assert.equal(catalog.events.length, 217);
+  const shared = api.methods.filter(m => !pendingFunctions.has(m.name));
+  assert.equal(shared.length, api.methods.length - pendingFunctions.size);
+  assert.equal(new Set(shared.map(m => m.wit)).size, shared.length);
+  for (const m of shared) {
     assert.ok(m.wasm && m.wit && m.wasmCall, m.name);
     assert.ok(files["ai/api.txt"].includes("WASM example: " + m.wasmCall));
   }
-  for (const e of catalog.events) {
+  for (const e of catalog.events.filter(e => !pendingEvents.has(e.key))) {
     assert.ok(e.callback && e.record, e.key);
     assert.ok(files["ai/events.txt"].includes("WIT payload: " + e.record));
   }
@@ -104,5 +107,12 @@ test("the component catalog has one real import per host function and one WIT pa
   assert.match(api.reply, /network-reply/);
   assert.match(catalog.body, /event\.deny_login/);
   assert.match(catalog.body, /event\.set_server_list/);
-  assert.doesNotMatch(api.body + catalog.body, /原生独有|Native only/);
+  // 还没接到组件的，两张页面和给 AI 的文本都要说清楚。
+  for (const name of pendingFunctions) {
+    const method = api.methods.find(m => m.name === name);
+    assert.ok(!method.wit && !method.wasm, name);
+    assert.ok(files["ai/api.txt"].includes("## " + name + " — " + method.description + " [Native only]"));
+  }
+  assert.equal([...api.body.matchAll(/data-runtime="native"/g)].length, pendingFunctions.size);
+  assert.equal([...catalog.body.matchAll(/data-runtime="native"/g)].length, pendingEvents.size);
 });
