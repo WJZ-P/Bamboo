@@ -227,8 +227,10 @@ mod tests {
         let stuck = std::sync::Arc::new(Mutex::new(stuck));
         let hold = |lane: &Lane, plugin| {
             let stuck = stuck.clone();
-            lane.submit(plugin, move || drop(stuck.lock().unwrap().recv()))
-                .unwrap();
+            lane.submit(plugin, move || {
+                let _ = stuck.lock().unwrap().recv();
+            })
+            .unwrap();
         };
         let answers = |lane: &Lane, plugin| {
             let (sent, got) = std::sync::mpsc::channel();

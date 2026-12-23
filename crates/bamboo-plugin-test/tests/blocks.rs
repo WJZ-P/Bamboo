@@ -67,6 +67,14 @@ impl Reads {
             }
             assert_eq!(at.y, area.max.y);
             assert_eq!(blocks.get(area.max), None);
+            for far in [i32::MIN, i32::MAX] {
+                let far = abi::BlockPos {
+                    x: far,
+                    y: far,
+                    z: far,
+                };
+                assert_eq!(blocks.get(far), None);
+            }
             let copied: Vec<_> = blocks.iter().map(|cell| cell.1).collect();
             assert_eq!(api.snapshot_blocks(area)?, copied);
         }

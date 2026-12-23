@@ -2050,13 +2050,16 @@ impl Blocks {
         let inside = (lo.x..hi.x).contains(&pos.x)
             && (lo.y..hi.y).contains(&pos.y)
             && (lo.z..hi.z).contains(&pos.z);
+        if !inside {
+            return None;
+        }
         let step = |at: i32, lo: i32| (at - lo) as usize;
         let row = step(hi.x, lo.x);
         let layer = row * step(hi.z, lo.z);
         let at = step(pos.y, lo.y) * layer + step(pos.z, lo.z) * row + step(pos.x, lo.x);
-        inside
-            .then(|| self.cells.get(at).copied())
-            .flatten()
+        self.cells
+            .get(at)
+            .copied()
             .filter(|state| *state != Handle::MAX)
     }
     /// 每一格的坐标和状态，x 变化最快，再 z，再 y。
