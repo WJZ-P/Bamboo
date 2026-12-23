@@ -1,7 +1,7 @@
 //! 已发现插件的状态快照，供控制台和桌面端查询。 / Status snapshots of discovered plugins.
 use std::{path::PathBuf, sync::Arc};
 
-use crate::{Plugin, manifest::Manifest};
+use crate::{Plugin, facts::PluginFacts, manifest::Manifest, manifest::package};
 
 /// 插件从哪里来。 / Where a plugin was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub enum PluginSource {
         /// 目录的绝对路径。 / Absolute directory path.
         path: PathBuf,
     },
-    /// `plugins/<id>.zip`，库按编译目标从包里选。 / A zip whose library is chosen by target.
+    /// `plugins/` 下的 zip，库按编译目标从包里选。 / A zip whose library is chosen by target.
     Archive {
         /// 压缩包的绝对路径。 / Absolute archive path.
         path: PathBuf,
@@ -29,12 +29,20 @@ impl PluginSource {
     }
 }
 
+/// 相对 `plugins/` 的名字，同一个 id 的几份、读不出 id 的坏包靠它区分。
+/// The name under `plugins/`, which tells packages of one id and unreadable ones apart.
+pub(crate) fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
 /// 没有装上的原因分类。 / Why a plugin was not loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
-    /// `plugin.toml` 读不了、格式错，或目录名 / 包名和 id 不符。 / Unreadable or invalid manifest.
+    /// `plugin.toml` 读不了、格式错，或散装目录名和 id 不符。 / Unreadable or invalid manifest.
     Manifest,
-    /// 两个目录或包声明了同一个 id。 / Two packages declare the same id.
+    /// 同一个 id 已经用了版本更高的一份，或者几份版本一样分不出用哪份。
+    /// A newer package of the same id is used, or several of one version leave no choice.
     DuplicateId,
     /// 清单或描述符的 ABI 版本和宿主不符。 / Manifest or descriptor ABI mismatch.
     Abi,
@@ -46,6 +54,8 @@ pub enum SkipReason {
     Cycle,
     /// 库打不开、入口缺失或 `on_load` 失败。 / The library or `on_load` failed.
     LoadFailed,
+    /// 服主关掉的：`plugins/<id>.off`。 / Turned off by the owner with `plugins/<id>.off`.
+    TurnedOff,
 }
 
 /// 插件现在的状态。 / Current plugin state.
@@ -67,6 +77,16 @@ pub enum PluginState {
     },
     /// 只读扫描的结果：清单可用，启动时会尝试装载。 / Scan only: will be tried on start.
     Ready,
+}
+
+impl PluginState {
+    /// 没装上的话，是哪一类原因。 / The kind of reason, when it was not loaded.
+    pub fn skipped(&self) -> Option<SkipReason> {
+        match self {
+            Self::Skipped { reason, .. } => Some(*reason),
+            _ => None,
+        }
+    }
 }
 
 /// A declared requirement, including optional plugins not installed on this host.
@@ -101,6 +121,14 @@ pub struct PluginInfo {
     pub source: PluginSource,
     /// 状态。 / State.
     pub state: PluginState,
+    /// 没装上的具体情况，给界面拼句子用。 / Why it did not load, for a front end to word.
+    pub facts: Option<PluginFacts>,
+    /// 包里有哪些平台的库。 / The targets it has libraries for.
+    pub targets: Vec<String>,
+    /// 程序那一部分内容的 SHA-256，配置和数据不算；读不了时为空。拿它认出换过没有。
+    /// SHA-256 of the program part, without config and data; empty when unreadable. It tells
+    /// whether the plugin was replaced.
+    pub digest: String,
     /// 登记的根命令。 / Registered root commands.
     pub commands: Vec<String>,
     /// 登记的权限节点。 / Registered permission nodes.
@@ -128,6 +156,11 @@ pub struct PluginInfo {
 }
 
 impl PluginInfo {
+    /// 相对 `plugins/` 的名字。 / Its name under `plugins/`.
+    pub fn file(&self) -> String {
+        file_name(self.source.path())
+    }
+
     pub(crate) fn from_manifest(
         manifest: Option<&Manifest>,
         key: &str,
@@ -142,6 +175,9 @@ impl PluginInfo {
             authors: manifest.map_or_else(Vec::new, |m| m.authors.clone()),
             dependencies: manifest.map_or_else(Vec::new, Manifest::declared_dependencies),
             abi: manifest.map_or_else(String::new, |m| m.abi.to_string()),
+            targets: package::targets(&source),
+            digest: String::new(),
+            facts: None,
             source,
             state,
             commands: Vec::new(),
@@ -195,6 +231,38 @@ impl Report {
                 info
             })
             .collect()
+    }
+
+    /// 没装上的（服主自己关掉的不算）和装上以后停用的：在报告里排第几、id、原因。
+    /// Those that did not load, except turned off ones, and those that stopped since: position in
+    /// the report, id and reason.
+    pub fn failures(&self) -> impl Iterator<Item = (usize, &str, String)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let reason = match (&entry.live, &entry.info.state) {
+                    (Some(plugin), _) if plugin.disabled() => plugin.failure().unwrap_or_default(),
+                    (None, PluginState::Skipped { reason, detail })
+                        if *reason != SkipReason::TurnedOff =>
+                    {
+                        detail.clone()
+                    }
+                    _ => return None,
+                };
+                Some((index, entry.info.id.as_str(), reason))
+            })
+    }
+
+    /// 装上的插件和它们的回调累计用了多少纳秒，见 [`PluginInfo::callback_nanos`]。比整份快照便宜，
+    /// 不用问插件。
+    /// Loaded plugins and their total callback nanoseconds, see [`PluginInfo::callback_nanos`].
+    /// Cheaper than a snapshot, and no plugin is asked.
+    pub fn callback_nanos(&self) -> impl Iterator<Item = (&str, u64)> {
+        let live = |entry: &'_ Entry| entry.live.as_ref().map(|plugin| plugin.timing().0);
+        self.entries
+            .iter()
+            .filter_map(move |entry| Some((entry.info.id.as_str(), live(entry)?)))
     }
 
     /// 至少有一个插件装上了。 / Whether any plugin loaded.

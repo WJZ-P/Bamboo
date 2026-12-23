@@ -1,5 +1,5 @@
 //! Offline preflight of exactly the plugin directory used by the CLI.
-use mc_bamboo_server::{PluginSource, PluginState, try_scan_plugins};
+use mc_bamboo_server::{PluginSource, PluginState, SkipReason, try_scan_plugins};
 use std::{io, path::Path};
 
 // Keep one line per record, including diagnostics from malformed manifests.
@@ -23,10 +23,18 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
         "Plugin preflight: {}",
         printable(&directory.to_string_lossy())
     );
-    let mut issues = 0;
+    let (mut issues, mut off) = (0, 0);
     for plugin in &plugins {
         let outcome = match &plugin.state {
             PluginState::Ready => "ready".to_owned(),
+            // 服主自己关掉的不是毛病。 / One the owner turned off is no problem.
+            PluginState::Skipped {
+                reason: SkipReason::TurnedOff,
+                ..
+            } => {
+                off += 1;
+                "off".to_owned()
+            }
             PluginState::Skipped { reason, .. } => {
                 issues += 1;
                 format!("skipped: {reason:?}")
@@ -55,9 +63,13 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
             println!("  {kind} {} {}", printable(&dep.id), dep.requirement);
         }
     }
+    let turned_off = match off {
+        0 => String::new(),
+        off => format!(", {off} turned off"),
+    };
     println!(
-        "{} ready, {issues} skipped. No libraries loaded.",
-        plugins.len() - issues
+        "{} ready, {issues} skipped{turned_off}. No libraries loaded.",
+        plugins.len() - issues - off
     );
     if issues == 0 {
         Ok(())

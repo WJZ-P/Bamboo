@@ -28,6 +28,7 @@ mod management;
 mod ops;
 pub mod panel;
 mod players;
+mod plugin_watch;
 pub mod portable;
 mod query;
 mod rate;
@@ -52,7 +53,9 @@ pub use management::ManagementConfig;
 pub use management::ManagementStartError;
 #[cfg(feature = "oracle-samples")]
 pub use management::management_sample;
-pub use mc_bamboo_plugin::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
+pub use mc_bamboo_plugin::{
+    PluginDependency, PluginFacts, PluginInfo, PluginSource, PluginState, SkipReason, shelf,
+};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use roster::{Roster, RosterChange, RosterError, saved_rosters};
 pub use server::{Server, ServerHandle, SettingsInUse, StartError};

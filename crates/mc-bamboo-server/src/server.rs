@@ -827,6 +827,15 @@ impl ServerHandle {
             .map_or_else(Vec::new, mc_bamboo_plugin::Report::snapshot)
     }
 
+    /// 装上的插件回调累计用了多少纳秒。 / Total callback nanoseconds of each loaded plugin.
+    pub fn plugin_nanos(&self) -> Vec<(String, u64)> {
+        let plugins = self.shared.plugins.iter();
+        plugins
+            .flat_map(mc_bamboo_plugin::Report::callback_nanos)
+            .map(|(id, nanos)| (id.to_owned(), nanos))
+            .collect()
+    }
+
     /// 这次运行能不能做插件开发重启。 / Whether this run can do a plugin dev restart.
     pub fn dev_restart_available(&self) -> bool {
         self.shared
@@ -1271,6 +1280,13 @@ impl Server {
         let announce = stopping.clone();
         let stopping_journal = journal.clone();
         let attending = tokio::spawn(journal.clone().attend(ready.clone()));
+        let watching = tokio::spawn({
+            let (shared, ready) = (Arc::clone(&self.shared), ready.clone());
+            async move {
+                let plugins = shared.plugins.as_ref();
+                crate::plugin_watch::attend(plugins, &shared.journal, ready).await;
+            }
+        });
         let world_open = ready.clone();
         let (kept, stop) = self
             .serve_world(
@@ -1327,6 +1343,7 @@ impl Server {
             error!("the server stopped, but not everything was saved; see the errors above");
         }
         attending.abort();
+        watching.abort();
         let opened = world_open.is_none_or(|open| open.is_cancelled());
         let _ = tokio::task::spawn_blocking(move || {
             // 刚打开就停了的，那条「开服」还没来得及记。

@@ -1,15 +1,19 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
 mod channels;
+mod check;
 mod command;
 mod executor;
+mod facts;
 mod logging;
 mod manifest;
 mod network;
 mod noop;
 mod report;
 mod runtime;
+pub mod shelf;
 mod slow;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
+pub use facts::{BadLibrary, Layout, Need, PluginFacts};
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
@@ -724,6 +728,7 @@ pub struct Loader {
 /// 装载被拒的原因。 / Why loading was refused.
 struct Refusal {
     abi: bool,
+    facts: Option<PluginFacts>,
     message: String,
 }
 
@@ -731,6 +736,7 @@ impl From<String> for Refusal {
     fn from(message: String) -> Self {
         Self {
             abi: false,
+            facts: None,
             message,
         }
     }
@@ -798,6 +804,7 @@ impl Loader {
         if major != abi::ABI_MAJOR || !abi::supports_minor(abi::ABI_MINOR, minor) {
             return Err(Refusal {
                 abi: true,
+                facts: Some(PluginFacts::abi(format!("{major}.{minor}"))),
                 message: format!(
                     "plugin ABI {major}.{minor} does not match host {}.{}",
                     abi::ABI_MAJOR,
@@ -998,6 +1005,7 @@ pub fn discover_fresh(directory: &Path) -> Discovery {
 }
 
 fn discover_with(directory: &Path, fresh: bool) -> Discovery {
+    shelf::Shelf::new(directory).settle();
     let manifest::Found {
         candidates,
         skipped,
@@ -1013,6 +1021,7 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
     let mut loader = Loader::default();
     loader.set_directory(directory);
     let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
+    let mut libraries = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
         let mut info = report::PluginInfo::from_manifest(
@@ -1022,6 +1031,8 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
             PluginState::Enabled,
         )
         .with_pack(candidate.has_pack);
+        info.digest.clone_from(&candidate.digest);
+        libraries.push(candidate.library.clone());
         let loaded = if let Some(dep) = candidate
             .manifest
             .dependencies
@@ -1048,6 +1059,11 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
                     } else {
                         SkipReason::LoadFailed
                     };
+                    info.facts = refusal.facts.or_else(|| {
+                        let data = std::fs::read(&candidate.library).ok()?;
+                        let (why, found) = check::problem(&data)?;
+                        Some(PluginFacts::BadLibrary { why, found })
+                    });
                     (kind, refusal.message)
                 })
         };
@@ -1087,6 +1103,8 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
             .into_iter()
             .map(|info| report::Entry { info, live: None }),
     );
+    facts::explain(&mut entries.iter_mut().map(|e| &mut e.info).collect::<Vec<_>>());
+    manifest::package::tidy_cache(directory, &libraries);
     Discovery {
         hooks: loader.freeze(),
         report: Some(Report {
@@ -1100,13 +1118,17 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
 /// Read-only scan of `plugins/`: parse manifests, check dependencies and libraries without
 /// loading, extracting or writing anything. For the desktop while the server is stopped.
 pub fn scan(directory: &Path) -> Vec<PluginInfo> {
-    scan_info(manifest::find(directory, true))
+    try_scan(directory).unwrap_or_default()
 }
 
 /// Like `scan`, but report directory enumeration errors separately from
 /// skipped packages so a preflight never reports an unreadable folder as empty.
 pub fn try_scan(directory: &Path) -> std::io::Result<Vec<PluginInfo>> {
-    manifest::try_find(directory, true).map(scan_info)
+    // 界面隔几秒就看一次，同样的话不能每次都进日志；结果里都写着。
+    // The UI looks every few seconds and must not log the same each time; the result has it all.
+    tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
+        manifest::try_find(directory, true).map(scan_info)
+    })
 }
 
 fn scan_info(found: manifest::Found) -> Vec<PluginInfo> {
@@ -1117,18 +1139,21 @@ fn scan_info(found: manifest::Found) -> Vec<PluginInfo> {
     let mut infos: Vec<_> = candidates
         .into_iter()
         .map(|c| {
-            PluginInfo::from_manifest(
+            let mut info = PluginInfo::from_manifest(
                 Some(&c.manifest),
                 &c.manifest.id,
                 c.source,
                 PluginState::Ready,
             )
-            .with_pack(c.has_pack)
+            .with_pack(c.has_pack);
+            info.digest = c.digest;
+            info
         })
         .collect();
     let mut rest: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
     rest.sort_by(|a, b| a.id.cmp(&b.id));
     infos.extend(rest);
+    facts::explain(&mut infos.iter_mut().collect::<Vec<_>>());
     infos
 }
 

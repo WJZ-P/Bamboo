@@ -142,6 +142,7 @@ fn reason_code(reason: SkipReason) -> &'static str {
         SkipReason::Dependency => "dependency",
         SkipReason::Cycle => "cycle",
         SkipReason::LoadFailed => "loadFailed",
+        SkipReason::TurnedOff => "turnedOff",
     }
 }
 
@@ -347,6 +348,9 @@ mod tests {
             async_nanos: 64_000,
             async_calls: 2,
             stats: String::new(),
+            facts: None,
+            targets: vec!["x86_64-unknown-linux-gnu".into()],
+            digest: "a".into(),
         }
     }
 

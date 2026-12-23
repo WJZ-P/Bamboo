@@ -152,6 +152,9 @@ fn dynamic_plugins_survive_an_enable_panic_and_save_the_world() {
         && l.contains("broken")
         && l.contains("on_enable")));
     assert!(dir.join("plugins/packed").is_dir());
-    assert_eq!(fs::read_dir(dir.join(".plugin-cache")).unwrap().count(), 1);
+    // 散装的库也从缓存里打开，好让原文件随时能换；每个插件一份，免得共用全局变量。
+    // Loose libraries open from the cache too, so the originals can be replaced at any time.
+    // Each plugin has its own copy, or they would share their globals.
+    assert_eq!(fs::read_dir(dir.join(".plugin-cache")).unwrap().count(), 4);
     assert!(dir.join("world/level.dat").is_file());
 }

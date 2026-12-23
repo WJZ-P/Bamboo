@@ -1,8 +1,12 @@
-use crate::report::{PluginInfo, PluginSource, PluginState, SkipReason};
+use crate::{
+    facts::PluginFacts,
+    report::{PluginInfo, PluginSource, PluginState, SkipReason},
+    shelf::Mark,
+};
 use mc_bamboo_plugin_abi::ABI_MAJOR;
 use semver::{Version, VersionReq};
 use serde::Deserialize;
-mod package;
+pub(crate) mod package;
 pub(crate) use package::CACHE_DIR;
 
 use std::{
@@ -10,7 +14,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use tracing::error;
+use tracing::{error, warn};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -59,6 +63,8 @@ pub(crate) struct Candidate {
     pub extracted_pack: Option<std::sync::Arc<tempfile::TempDir>>,
     /// 包里带 `datapack/`。 / The package bundles a `datapack/`.
     pub has_pack: bool,
+    /// 见 [`PluginInfo::digest`]。 / See [`PluginInfo::digest`].
+    pub digest: String,
 }
 
 /// 发现阶段跳过的包。 / A package skipped during discovery.
@@ -68,11 +74,12 @@ pub(crate) struct Skipped {
     pub manifest: Option<Manifest>,
     pub reason: SkipReason,
     pub detail: String,
+    pub facts: Option<PluginFacts>,
 }
 
 impl Skipped {
     pub fn info(&self) -> PluginInfo {
-        PluginInfo::from_manifest(
+        let mut info = PluginInfo::from_manifest(
             self.manifest.as_ref(),
             &self.key,
             self.source.clone(),
@@ -80,7 +87,10 @@ impl Skipped {
                 reason: self.reason,
                 detail: self.detail.clone(),
             },
-        )
+        );
+        info.digest = package::digest(&self.source);
+        info.facts.clone_from(&self.facts);
+        info
     }
 }
 
@@ -92,6 +102,8 @@ impl Candidate {
             manifest: Some(self.manifest),
             reason,
             detail,
+            // 前置和成环的情况最后一起补，见 `facts::explain`。 / Filled in by `facts::explain`.
+            facts: None,
         }
     }
 }
@@ -131,6 +143,11 @@ impl Source {
         }
     }
 
+    /// 这就是插件的散装目录，也是它放数据的地方。 / The plugin's own loose directory.
+    fn is_home_of(&self, id: &str) -> bool {
+        matches!(self, Self::Directory(_)) && self.name() == Some(id)
+    }
+
     fn path(&self) -> &Path {
         match self {
             Self::Directory(path) | Self::Archive(path, _) => path,
@@ -160,9 +177,12 @@ type Refused = Box<(SkipReason, String, Manifest)>;
 // A read-only scan neither extracts nor creates directories.
 fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candidate, Refused> {
     let refuse = |reason, detail: String, manifest| Box::new((reason, detail, manifest));
-    if !valid_id(&manifest.id) || source.name() != Some(&manifest.id) {
+    // zip 的文件名随便；散装目录同时是数据目录，要和 id 一样。
+    // A zip may have any name. A loose directory also holds the data, so its name is the id.
+    let named = matches!(source, Source::Archive(..)) || source.name() == Some(&manifest.id);
+    if !valid_id(&manifest.id) || !named {
         let detail = format!(
-            "directory name or zip stem must match a valid plugin id: {}",
+            "the id must be a valid plugin id and match the directory name: {}",
             manifest.id
         );
         return Err(refuse(SkipReason::Manifest, detail, manifest));
@@ -190,12 +210,11 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
         return Err(refuse(SkipReason::Manifest, detail, manifest));
     }
     let name = libloading::library_filename(&manifest.id);
-    let (library, extracted_pack, has_pack) = match source {
-        Source::Directory(_) => (
-            dir.join("lib").join(crate::TARGET).join(name),
-            None,
-            dir.join("datapack").is_dir(),
-        ),
+    let (library, extracted_pack, has_pack, digest) = match source {
+        Source::Directory(_) => {
+            let library = dir.join("lib").join(crate::TARGET).join(name);
+            (library, None, dir.join("datapack").is_dir(), String::new())
+        }
         Source::Archive(_, mut archive) if scan => {
             if !archive.has_library(&name) {
                 let detail = format!("missing library for {}", crate::TARGET);
@@ -205,13 +224,14 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
                 manifest,
                 dir,
                 library: path,
+                digest: package::digest(&report),
                 source: report,
                 extracted_pack: None,
                 has_pack: archive.has_datapack(),
             });
         }
         Source::Archive(_, archive) => {
-            let (library, pack) = match archive.install(&path, &name) {
+            let (library, pack, digest) = match archive.install(&path, &name) {
                 Ok(installed) => installed,
                 Err(e) => return Err(refuse(archive_reason(&e), e, manifest)),
             };
@@ -219,7 +239,7 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
                 return Err(refuse(SkipReason::LoadFailed, e.to_string(), manifest));
             }
             let has_pack = pack.is_some();
-            (library, pack.map(std::sync::Arc::new), has_pack)
+            (library, pack.map(std::sync::Arc::new), has_pack, digest)
         }
     };
     if !library.is_file() {
@@ -230,7 +250,25 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
         );
         return Err(refuse(SkipReason::MissingLibrary, detail, manifest));
     }
+    // 散装的库也从缓存里打开：库装进来就不卸载，同一个路径再打开还是内存里那份旧的；Windows 上
+    // 还会占着文件，删不掉换不了。
+    // Loose libraries open from the cache as well. A library is never unloaded, so opening its path
+    // again yields the old one in memory, and on Windows the file could not be replaced or deleted.
+    let (library, digest) = if is_archive {
+        (library, digest)
+    } else {
+        let digest = package::digest(&report);
+        let cached = if scan {
+            None
+        } else {
+            package::cache_loose(&dir, &library)
+                .inspect_err(|e| warn!(plugin = %manifest.id, %e, "cannot copy the library to the cache; opening it in place"))
+                .ok()
+        };
+        (cached.unwrap_or(library), digest)
+    };
     Ok(Candidate {
+        digest,
         manifest,
         dir,
         library,
@@ -284,7 +322,11 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
                     .map(|manifest| manifest.map(|m| (Source::Directory(path.clone()), m)))
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())));
             }
-            if path.extension().is_some_and(|ext| ext == "zip") && meta.is_file() {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                && meta.is_file()
+            {
                 seen = Some((
                     PluginSource::Archive {
                         path: std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
@@ -309,6 +351,7 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
             Err(e) => {
                 error!(%e, "cannot read plugin manifest");
                 if let Some((source, path)) = seen {
+                    let facts = package::unreadable(&source, &e.to_string());
                     let key = match &source {
                         PluginSource::Directory { .. } => path.file_name(),
                         PluginSource::Archive { .. } => path.file_stem(),
@@ -319,6 +362,7 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
                         manifest: None,
                         reason: SkipReason::Manifest,
                         detail: e.to_string(),
+                        facts: Some(facts),
                     });
                 } else if scan {
                     return Err(e);
@@ -328,21 +372,34 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
     }
     let mut candidates = BTreeMap::new();
     for (id, mut entries) in found {
-        if entries.len() != 1 {
-            error!(plugin = %id, "duplicate plugin id");
-            for (source, manifest) in entries {
-                skipped.push(Skipped {
-                    key: id.clone(),
-                    source: source.report(),
-                    manifest: Some(manifest),
-                    reason: SkipReason::DuplicateId,
-                    detail: format!("another package also declares the id {id}"),
-                });
-            }
+        let mark = Mark::read(plugins, &id);
+        if mark.code && scan {
+            // 下次开服就删掉，当作已经没有了。散装的和 zip 都有时先删散装的，和真的删时一样。
+            // Gone at the next start, so it no longer shows. With both kinds present the loose one
+            // goes first, as when it is really removed.
+            let loose = entries.iter().any(|(source, _)| source.is_home_of(&id));
+            entries.retain(|(source, _)| loose && !source.is_home_of(&id));
+        }
+        let Some((source, manifest)) = choose(&id, entries, &mut skipped) else {
+            continue;
+        };
+        let report = source.report();
+        if mark.off || mark.code {
+            let detail = if mark.off {
+                format!("turned off by {id}.off")
+            } else {
+                format!("{id}.remove could not be carried out")
+            };
+            skipped.push(Skipped {
+                key: id,
+                source: report,
+                manifest: Some(manifest),
+                reason: SkipReason::TurnedOff,
+                detail,
+                facts: None,
+            });
             continue;
         }
-        let (source, manifest) = entries.pop().unwrap();
-        let report = source.report();
         match candidate_in(source, manifest, scan) {
             Ok(c) => {
                 candidates.insert(id, c);
@@ -352,6 +409,7 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
                 error!(plugin = %id, reason = %detail, "skipping plugin");
                 skipped.push(Skipped {
                     key: id,
+                    facts: facts_of(reason, &manifest, &report),
                     source: report,
                     manifest: Some(manifest),
                     reason,
@@ -365,6 +423,68 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
         candidates,
         skipped,
     })
+}
+
+/// 同一个 id 的几份里用哪一份：版本最高的。升级时忘了删旧包很常见，不该连新的也不装。版本一样
+/// 就分不出来，都不装。散装目录名字不对的本来就用不了，不参加。
+///
+/// Which of several packages with one id is used: the highest version, since a forgotten old
+/// package is common and must not take the new one down with it. Equal versions leave no choice and
+/// none is used. A misnamed directory never loads and does not take part.
+fn choose(
+    id: &str,
+    mut entries: Vec<(Source, Manifest)>,
+    skipped: &mut Vec<Skipped>,
+) -> Option<(Source, Manifest)> {
+    let rank = |(source, manifest): &(Source, Manifest)| {
+        let fits = matches!(source, Source::Archive(..)) || source.is_home_of(id);
+        (fits, manifest.version.clone())
+    };
+    entries.sort_by_cached_key(|entry| (rank(entry), entry.0.path().to_owned()));
+    let best = rank(entries.last()?);
+    let tie = entries.iter().filter(|entry| rank(entry) == best).count() > 1;
+    let chosen = if tie { None } else { entries.pop() };
+    let name = |source: &Source| crate::report::file_name(source.path());
+    let top: Vec<_> = match &chosen {
+        Some((source, _)) => vec![name(source)],
+        None => entries
+            .iter()
+            .filter(|entry| rank(entry) == best)
+            .map(|(source, _)| name(source))
+            .collect(),
+    };
+    for (source, manifest) in entries {
+        error!(plugin = %id, path = %source.path().display(), "duplicate plugin id");
+        let own = name(&source);
+        let other = top.iter().find(|name| **name != own).cloned();
+        skipped.push(Skipped {
+            key: id.to_owned(),
+            source: source.report(),
+            manifest: Some(manifest),
+            reason: SkipReason::DuplicateId,
+            detail: format!("another package also declares the id {id}"),
+            facts: Some(PluginFacts::DuplicateId {
+                other: other.unwrap_or_default(),
+                other_version: best.1.to_string(),
+            }),
+        });
+    }
+    chosen
+}
+
+fn facts_of(reason: SkipReason, manifest: &Manifest, source: &PluginSource) -> Option<PluginFacts> {
+    match reason {
+        SkipReason::Manifest => Some(PluginFacts::Manifest {
+            line: None,
+            key: Some("id".to_owned()),
+        }),
+        SkipReason::Abi => Some(PluginFacts::abi(manifest.abi)),
+        SkipReason::MissingLibrary => Some(PluginFacts::MissingLibrary {
+            wanted: crate::TARGET.to_owned(),
+            has: package::targets(source),
+        }),
+        _ => None,
+    }
 }
 
 type Candidates = BTreeMap<String, Candidate>;

@@ -119,11 +119,11 @@ fn sorts_whole_layers_in_byte_order() {
 }
 
 #[test]
-fn duplicate_id_rejects_both_directories() {
+fn a_misnamed_copy_does_not_take_the_real_plugin_down() {
     let p = Packages::new();
     p.put("alias", "guard", ABI_MAJOR, "", true);
     p.add("guard", "");
-    assert!(p.ids().is_empty());
+    assert_eq!(p.ids(), ["guard"]);
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn archive_with_bad_manifest_or_mismatched_id_is_skipped() {
     write_archive(
         &p,
         "alias",
-        &archive_manifest("different"),
+        &archive_manifest("Not an id"),
         &[(crate::TARGET, b"library")],
     );
     assert!(p.ids().is_empty());
@@ -376,10 +376,11 @@ fn every_skipped_package_is_reported_with_its_reason() {
             .join("lib")
             .join(target)
             .join(libloading::library_filename("nolib"));
-    assert_eq!(states[0].0, "empty");
+    // 名字对的那份会去装，另一份说清楚已经有了。 / The well-named one is tried, the other told.
+    assert_eq!((states[0].0, states[1].0), ("dup", "empty"));
     assert!(
         matches!(
-            &states[0].1,
+            &states[1].1,
             PluginState::Skipped {
                 reason: SkipReason::LoadFailed,
                 ..
@@ -388,18 +389,11 @@ fn every_skipped_package_is_reported_with_its_reason() {
         "{states:?}"
     );
     assert_eq!(
-        states[1..],
+        states[2..],
         [
             ("a", skipped(SkipReason::Cycle, "cyclic plugin dependency")),
             ("b", skipped(SkipReason::Cycle, "cyclic plugin dependency")),
-            ("broken", states[3].1.clone()),
-            (
-                "dup",
-                skipped(
-                    SkipReason::DuplicateId,
-                    "another package also declares the id dup"
-                )
-            ),
+            ("broken", states[4].1.clone()),
             (
                 "dup",
                 skipped(
@@ -421,7 +415,7 @@ fn every_skipped_package_is_reported_with_its_reason() {
                 "named",
                 skipped(
                     SkipReason::Manifest,
-                    "directory name or zip stem must match a valid plugin id: named"
+                    "the id must be a valid plugin id and match the directory name: named"
                 )
             ),
             (
@@ -438,12 +432,19 @@ fn every_skipped_package_is_reported_with_its_reason() {
         ]
     );
     assert!(matches!(
-        &states[3].1,
+        &states[4].1,
         PluginState::Skipped {
             reason: SkipReason::Manifest,
             ..
         }
     ));
+    assert_eq!(
+        infos[5].facts,
+        Some(crate::PluginFacts::DuplicateId {
+            other: "dup".into(),
+            other_version: "1.0.0".into(),
+        })
+    );
     let future = &infos[6];
     assert_eq!(
         (

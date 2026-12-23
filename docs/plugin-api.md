@@ -4,7 +4,7 @@
 
 便携版三个入口共用解压目录里的 `plugins/`，并读取 `desktop-plugins.json` 中相对于便携根目录的自选路径。单独安装的命令行或 [Web 面板](running.md#web-panel) 默认从服务器目录（`--server-dir`，缺省为工作目录）下的 `plugins/` 加载插件。
 
-每个散装插件放在插件目录下的 `<id>/` 里，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
+每个散装插件放在插件目录下的 `<id>/` 里，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同；zip 的文件名不限。库从 `.plugin-cache/` 里的副本打开，`plugins/` 里的原文件随时可以换。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
 从模板开始编写、测试、打包和安装插件，请参见[插件作者入门教程](plugin-guide.md)。
 
 插件作者可以从[生物巡逻与自定义目标](plugin-api-1.3.md#导航与行为)、[世界控制与可见性](plugin-api-1.3.md#世界与观察者)、[跨插件请求](plugin-api-1.3.md#跨插件服务协议)和[持久化账本](plugin-api-1.3.md#经济账本)查看原生接口的执行顺序和错误处理。
