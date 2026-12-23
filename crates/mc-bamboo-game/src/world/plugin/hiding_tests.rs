@@ -1040,6 +1040,16 @@ fn name_tags_compose_with_teams_without_touching_the_scoreboard() {
         watch(&mut h, &mut teams);
         assert!(!h.global().scoreboard().holders_can_push("Bob", "Alice"));
         assert!(h.global().scoreboard().holders_can_push("Bob", "Carol"));
+        // 没有名牌的人照旧看真队伍。 / Someone without a tag still follows his real team.
+        for line in [
+            "team add solo",
+            "team modify solo collisionRule never",
+            "team join solo Carol",
+        ] {
+            console(&mut h, line);
+        }
+        assert!(!h.global().scoreboard().holders_can_push("Bob", "Carol"));
+        console(&mut h, "team remove solo");
         h.leave(&alice);
         watch(&mut h, &mut teams);
         assert_eq!(teams.of("Alice"), None);

@@ -167,7 +167,10 @@ fn table(provided: bool) -> mc_bamboo_plugin::HookTable {
 }
 
 fn installed(threads: usize, provided: bool) -> Harness {
-    let mut h = Harness::new_islands(2, threads);
+    installed_on(Harness::new_islands(2, threads), provided)
+}
+
+fn installed_on(mut h: Harness, provided: bool) -> Harness {
     if let Some(session) = h.world.plugins.take() {
         session.hooks.disable();
         h.world.master.global.plugin_timers = Default::default();
@@ -309,6 +312,29 @@ fn replies_and_senders_follow_whoever_ran_the_command() {
     }
 }
 
+/// 单岛走直接执行的那条路，成功数照记，比较器才读得到。
+/// One island runs commands directly; the success count is kept there too, for comparators.
+#[test]
+fn a_command_block_counts_plugin_commands_that_worked() {
+    let _alone = alone();
+    let mut h = installed_on(Harness::new_with_island_threads(2, false, 0), false);
+    let alice = settle(&mut h, "Alice", 8.5);
+    for (line, worked) in [("who single", 1), ("everywhere", 1), ("errand run 9", 0)] {
+        console(
+            &mut h,
+            &format!("setblock 10 -58 8 repeating_command_block{{auto:1b,Command:\"{line}\"}}"),
+        );
+        for _ in 0..3 {
+            h.tick();
+        }
+        let region = h.player_region(&alice);
+        let record = &region.command_blocks[&mc_bamboo_core::BlockPos::new(10, -58, 8)];
+        assert_eq!(record.archive().success_count, worked, "{line}");
+        console(&mut h, "setblock 10 -58 8 air");
+    }
+    h.world.plugins.as_ref().unwrap().hooks.disable();
+}
+
 #[test]
 fn a_command_block_may_run_a_whole_world_command() {
     let _alone = alone();
@@ -380,7 +406,14 @@ fn functions_may_use_plugin_commands_at_their_own_level() {
         );
 
         let alice = h.join_and_settle("Alice");
-        let bob = h.join_and_settle("Bob");
+        let bob = settle(&mut h, "Bob", 648.5);
+        // 几座岛各跑一遍 `#tick`，没有实体的来源只算一次。
+        // Every island runs `#tick`; a source without an entity still counts once.
+        let before = heard(&tag("tick")).len();
+        for _ in 0..5 {
+            h.tick();
+        }
+        assert_eq!(heard(&tag("tick")).len(), before + 5);
         let me = crate::plugin::handle(alice.id);
         set_level(&mut h, &alice, 2);
         run(&mut h, &alice, "function counter:plain");
@@ -518,8 +551,15 @@ fn a_provider_governs_vanilla_commands_and_its_answers_are_kept() {
         h.tick();
         h.tick();
 
-        run(&mut h, &alice, "say @a hello");
-        assert!(!says(&alice, "command"), "选择器也用得了");
+        alice.take_frames();
+        h.request(&alice, PlayRequest::unsigned_command("say @a hello"));
+        h.tick();
+        let heard = alice.take_frames();
+        let said = |text: &str| {
+            let mut bodies = heard.iter().map(|frame| &frame.body[..]);
+            bodies.any(|body| body.windows(text.len()).any(|part| part == text.as_bytes()))
+        };
+        assert!(said("hello") && !said("@a"), "选择器也用得了，不是当成原文");
         run(&mut h, &olga, "say hello");
         assert!(says(&olga, "command.unknown.command"));
         // 没有意见的看等级。 / Where it abstains the level decides.
