@@ -255,4 +255,7 @@ test("a killed server is noticed, shown until the next start, and leaves its his
   assert.equal((await third.rpc("start_server", { settings })).problem, null);
   await third.rpc("stop_server", {});
   assert.equal((await third.rpc("get_snapshot")).problem, null);
+  // Windows cannot remove a directory that is in use.
+  third.child.kill("SIGKILL");
+  await third.exit;
 });

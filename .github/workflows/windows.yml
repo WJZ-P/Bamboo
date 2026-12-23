@@ -66,7 +66,7 @@ jobs:
           $env:BAMBOO_BUILT_PLUGINS = Join-Path $bundle 'optional-plugins'
           python tools/test-installed-cli.py "$bundle/bin/bamboo.exe" --plugins $env:BAMBOO_BUILT_PLUGINS
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test apps/desktop/scripts/test-panel.mjs apps/desktop/scripts/test-panel-restart.mjs
+          node --test --test-concurrency=2 "apps/desktop/scripts/test-panel*.mjs"
       - uses: actions/upload-artifact@v4
         with:
           name: bamboo-windows-x86_64
