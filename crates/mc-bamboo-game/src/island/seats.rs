@@ -38,6 +38,7 @@ use super::{
 };
 use crate::{
     command::CommandWorld,
+    inbound::PlayerId,
     region::{Region, island_split::LentViews},
 };
 
@@ -345,6 +346,15 @@ impl<'a> Seats<'a> {
             let hi = ChunkPos::new(pos.x.saturating_add(1), pos.z.saturating_add(1));
             self.range(dim).find(|&at| self.seats[at].reaches(lo, hi))
         })
+    }
+
+    /// 玩家记在哪个座位上：借他出来的那个，不是借来的就是家（拼进家的岛也算家）。
+    /// The seat a player is counted on: the one that lent them, else home (which islands joined
+    /// into it are part of).
+    pub(crate) fn owner_of(&self, dim: DimId, id: PlayerId) -> Option<usize> {
+        let home = self.dims[dim.index()]?.home;
+        let lender = self.range(dim).find(|&at| self.seats[at].lent.holds(id));
+        Some(lender.unwrap_or(home))
     }
 
     /// 把一个座位加进 `out`（不重复）。 / Add a seat to `out` once.

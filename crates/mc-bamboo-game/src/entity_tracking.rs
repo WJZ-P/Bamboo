@@ -296,6 +296,14 @@ impl EntityTracking {
             .any(|entry| entry.seen_by.contains(&player))
     }
 
+    /// 这名玩家看着的全部实体。 / Every entity this player watches.
+    pub(crate) fn seen_from(&self, player: PlayerId) -> impl Iterator<Item = i32> {
+        self.tracked
+            .iter()
+            .filter(move |(_, entry)| entry.seen_by.contains(&player))
+            .map(|(&id, _)| id)
+    }
+
     /// 有没有一个实体同时被 `players` 里和外的玩家看着（拆岛之前要等它为假）。
     ///
     /// Whether some entity is watched both by players in `players` and by

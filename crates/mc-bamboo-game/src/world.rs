@@ -7137,6 +7137,9 @@ mod island_pool_tests;
 #[cfg(test)]
 #[path = "world/island_review_tests.rs"]
 mod island_review_tests;
+#[cfg(test)]
+#[path = "world/island_riding_tests.rs"]
+mod island_riding_tests;
 #[path = "world/island_runtime.rs"]
 mod island_runtime;
 #[cfg(test)]

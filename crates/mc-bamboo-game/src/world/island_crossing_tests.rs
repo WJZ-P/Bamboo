@@ -36,7 +36,7 @@ pub(super) fn make_op(scene: &mut Scene, client: &Client) {
         .permission_level = 4;
 }
 
-fn island_of(scene: &Scene, client: &Client) -> RegionId {
+pub(super) fn island_of(scene: &Scene, client: &Client) -> RegionId {
     scene
         .server
         .world
@@ -564,7 +564,7 @@ fn borrowing_players_leaves_the_observer_index_in_place() {
 }
 
 /// 跑几刻，每刻断言不变量、每名在线玩家恰好在一个岛上。
-fn run_checked(scene: &mut Scene, ticks: usize, online: &[&Client]) {
+pub(super) fn run_checked(scene: &mut Scene, ticks: usize, online: &[&Client]) {
     for _ in 0..ticks {
         scene.server.tick();
         let world = &mut scene.server.world;

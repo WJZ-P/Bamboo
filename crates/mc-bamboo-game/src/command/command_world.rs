@@ -502,9 +502,45 @@ impl<'a> CommandWorld<'a> {
         targets: &[Target],
         boxes: &[(BlockPos, BlockPos)],
     ) {
-        let Some(seats) = &self.seats else {
+        if let Some(found) = self.among(dim, targets, boxes) {
+            self.stand(dim, &found);
+        }
+    }
+
+    /// 同 [`Self::stand_among`]，目标之间要连上骑乘关系：玩家记在哪个岛上，那个岛也要。刚被传送
+    /// 过来的人脚下是这里，做完却还给原来的岛，载具就留在了别处。
+    ///
+    /// Like [`Self::stand_among`] for targets about to ride one another: the island a player is
+    /// counted on is needed too. Someone teleported here a moment ago stands here but goes back
+    /// to their old island afterwards, leaving the vehicle elsewhere.
+    pub(crate) fn stand_to_ride(&mut self, dim: DimId, targets: &[Target]) {
+        let Some(mut found) = self.among(dim, targets, &[]) else {
             return;
         };
+        if let Some(seats) = &self.seats
+            && !island::broken(BorrowBreak::MissCandidatePlayer)
+        {
+            for &target in targets {
+                if let Target::Player(id) = target
+                    && self.dim_of(target) == Some(dim)
+                    && let Some(at) = seats.owner_of(dim, id)
+                {
+                    seats.add(at, &mut found);
+                }
+            }
+        }
+        self.stand(dim, &found);
+    }
+
+    /// [`Self::stand_among`] 要的座位；没坐着时是 `None`。
+    /// The seats [`Self::stand_among`] needs; `None` unless seated.
+    fn among(
+        &self,
+        dim: DimId,
+        targets: &[Target],
+        boxes: &[(BlockPos, BlockPos)],
+    ) -> Option<Vec<usize>> {
+        let seats = self.seats.as_ref()?;
         let mut found = Vec::new();
         for &target in targets {
             if self.dim_of(target) != Some(dim) {
@@ -538,7 +574,7 @@ impl<'a> CommandWorld<'a> {
                 seats.around(dim, from, to, &mut found);
             }
         }
-        self.stand(dim, &found);
+        Some(found)
     }
 
     /// 站到方块盒 `from`–`to` 碰得到的岛上（盒外扩两个区块，见 [`Seats::around`]）：一个岛就把

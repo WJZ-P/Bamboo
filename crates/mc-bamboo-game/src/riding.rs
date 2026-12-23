@@ -13,7 +13,7 @@
 //! This module keeps that shape: [`tick`] handles dismounting and rider
 //! placement, [`on_move_vehicle`] takes the position the client reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::entity::{
     EntityKind, EntityUid, FIRST_ENTITY_ID, KindPublic, enclosed_in_air, no_block_collision,
@@ -166,6 +166,21 @@ pub(crate) fn riding_entities(region: &Region, id: PlayerId) -> Vec<EntityUid> {
         return Vec::new();
     };
     riding_subtree(region, root_vehicle(region, vehicle))
+}
+
+/// 和玩家 `id` 在同一棵骑乘树上的玩家，含他自己；没骑着东西时只有他。
+/// The players on the riding tree of player `id`, themselves included; just them when they ride
+/// nothing.
+pub(crate) fn riders_with(region: &Region, id: PlayerId) -> BTreeSet<PlayerId> {
+    let mut riders: BTreeSet<PlayerId> = riding_entities(region, id)
+        .into_iter()
+        .filter_map(|uid| region.entities.public_at(uid))
+        .flat_map(|public| public.passengers.iter())
+        .map(|&passenger| PlayerId(passenger))
+        .filter(|rider| region.players.contains_key(rider))
+        .collect();
+    riders.insert(id);
+    riders
 }
 
 /// 取根和下面的全部非玩家乘客，挂载时整组跟着根走。

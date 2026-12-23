@@ -64,7 +64,7 @@ pub(crate) fn ride(
     let same = vehicle.is_none_or(|vehicle| region.dim_of(vehicle).unwrap_or(dim) == dim);
     let involved: Vec<Target> = std::iter::once(target).chain(vehicle).collect();
     region.with_dim(dim, |region| {
-        region.stand_among(dim, &involved, &[]);
+        region.stand_to_ride(dim, &involved);
         ride_in(region, id, target, vehicle, same)
     })
 }

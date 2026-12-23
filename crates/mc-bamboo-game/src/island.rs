@@ -1783,6 +1783,11 @@ impl Islands {
             let r = &mut self.get_mut(into).expect("joined island").region;
             crate::plugin::bind_entities(r);
         }
+        let mut unified = unified;
+        if !unified.0.is_empty() {
+            let joined = &mut self.get_mut(into).expect("发起人的岛在表里").region;
+            keep_riders_together(joined, &mut unified.0);
+        }
         #[cfg(test)]
         let break_identity = self.borrow_break == BorrowBreak::MissIdentity;
         #[cfg_attr(not(test), allow(unused_mut))]
@@ -1997,6 +2002,60 @@ struct UnifiedIsland {
     identity: crate::region::IslandIdentity,
     /// 发起人的岛的时钟减它的时钟（并进去时平移了这么多，拆回来时平移回去）。
     delta: i64,
+}
+
+/// 命令把几个岛的玩家放上了同一棵骑乘树：拆岛之前把他们都归到载具所在区块的那个岛，要换岛的
+/// 当场清场（[`Region::clear_for_crossing`]）。载具不在拼起来的地上时跟编号最小的骑手走。都在
+/// 一个岛的不动：连人带树留在他们的岛上，之后由 `World::relocate_players` 搬。
+///
+/// A command put players of several islands on one riding tree: before the split they all go to
+/// the island owning the vehicle's chunk, those switching islands being cleared at once
+/// ([`Region::clear_for_crossing`]). With the vehicle off the joined ground they follow the rider
+/// with the lowest id. Riders of a single island are left alone: they stay there with the tree
+/// until `World::relocate_players` moves them.
+fn keep_riders_together(joined: &mut Region, parts: &mut [UnifiedIsland]) {
+    let riding: Vec<_> = joined
+        .players
+        .values()
+        .filter_map(|player| Some((player.id, player.riding.vehicle?)))
+        .collect();
+    for (id, vehicle) in riding {
+        let riders = crate::riding::riders_with(joined, id);
+        // 每棵树只看一次。 / Each tree is looked at once.
+        if riders.len() < 2 || riders.first() != Some(&id) {
+            continue;
+        }
+        // `None` 是家。 / `None` is home.
+        let owner = |parts: &[UnifiedIsland], rider: &crate::inbound::PlayerId| {
+            parts.iter().position(|part| part.players.contains(rider))
+        };
+        let first = owner(parts, &id);
+        if riders.iter().all(|rider| owner(parts, rider) == first) {
+            continue;
+        }
+        let root = crate::riding::root_vehicle(joined, vehicle);
+        let chunk = joined
+            .entities
+            .public_at(root)
+            .map(|public| public.chunk_position());
+        let side = chunk
+            .filter(|&chunk| joined.chunks.is_loaded(chunk))
+            .map_or(first, |chunk| {
+                parts.iter().position(|part| part.chunks.contains(&chunk))
+            });
+        for rider in riders {
+            if owner(parts, &rider) == side {
+                continue;
+            }
+            joined.clear_for_crossing(rider);
+            for part in parts.iter_mut() {
+                part.players.remove(&rider);
+            }
+            if let Some(side) = side {
+                parts[side].players.insert(rider);
+            }
+        }
+    }
 }
 
 /// 把 `slot` 里停放着的岛的 `Region` 整个并进 `target`（同一个维度），返回拆回去要的东西。

@@ -976,26 +976,20 @@ fn islands_on_different_clocks_match_a_full_join() {
 /// 几类命令的步骤打散了重排，一共 `rounds` 轮：每一轮先放那群实体，再随机抽几步。把东西放到没
 /// 加载的地方的步骤除外：停在那里的实体谁也看不见，全部拼成一个时每拼一次就改归发起人的岛，
 /// 按需时留在原来的岛上，等那里加载了两边都交给加载它的岛（「off the ground」两类单独对照）。
-/// 骑船的玩家只留一名：两个岛的玩家先后被放上同一条船时，拆岛只能把船交给其中一名（全部拼成
-/// 一个时也一样）。
 ///
 /// `rounds` runs of steps drawn at random from every class, each spawning the herd first. Steps
 /// putting something where nothing is loaded are left out: nobody can see an entity there, and
 /// a full join hands it to each sender's island in turn while on demand it stays put; once the
 /// spot is loaded both hand it to the island that loaded it (the two "off the ground" classes
-/// compare those). Only one player rides the boat: when players of two islands are put on the
-/// same boat, a split can hand it to only one of them, joined or not.
+/// compare those).
 pub(super) fn shuffled(state: u64, rounds: usize) -> Vec<(u64, Vec<Step>)> {
     let mut next = super::island_split_tests::rng(state);
     let pools: BTreeMap<u64, Vec<Step>> = (51..57)
         .map(|seed| {
             let (centers, names) = layout(seed);
-            let boarding = [0, 2].map(|group| format!("ride {} mount", names[&group]));
-            let boards = |line: &String| boarding.iter().any(|start| line.starts_with(start));
             let all = wide_cases(&centers, &names).into_iter();
             let all = all.flat_map(|(_, steps)| steps);
-            let kept = all
-                .filter(|step| !off_the_ground(&centers, step) && !step.lines().iter().any(boards));
+            let kept = all.filter(|step| !off_the_ground(&centers, step));
             (seed, kept.collect())
         })
         .collect();

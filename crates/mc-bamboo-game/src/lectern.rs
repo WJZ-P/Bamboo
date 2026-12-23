@@ -464,6 +464,13 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     region.lecterns.pending.remove(&id);
 }
 
+/// 玩家要去别的岛，讲台留在这里：关掉他的菜单，告诉客户端。
+/// The player leaves for another island and the lectern stays: close their menu and tell them.
+pub(crate) fn close_for_crossing(region: &mut Region, id: PlayerId) {
+    close_view(region, id, true);
+    region.lecterns.pending.remove(&id);
+}
+
 /// `handleContainerButtonClick`。旁观者的按钮全部忽略。
 pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, button_id: i32) {
     let Some(player) = region.players.get(&id) else {
