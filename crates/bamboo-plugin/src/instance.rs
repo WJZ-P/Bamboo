@@ -381,6 +381,12 @@ mod tests {
                 .map(|round| {
                     let dropped = install(&INSTANCE);
                     std::thread::yield_now();
+                    // 机器太忙时三百轮跑完别的线程可能还没开工，先等到有人进来过。
+                    // On a busy machine all rounds could end before any thread starts, so wait for
+                    // the first one to get in.
+                    while MET.load(Ordering::Relaxed) == 0 {
+                        std::thread::yield_now();
+                    }
                     let start = std::time::Instant::now();
                     assert_eq!(INSTANCE.disable(), Status::OK);
                     let waited = start.elapsed();
@@ -398,7 +404,6 @@ mod tests {
         for (dropped, times) in drops {
             assert_eq!(dropped.load(Ordering::SeqCst), times);
         }
-        assert!(MET.load(Ordering::Relaxed) > 0);
         // 人都走了，在途数归零，这时一定析构。 / With everyone gone the counts are zero and it must be dropped.
         let dropped = install(&INSTANCE);
         assert_eq!(INSTANCE.disable(), Status::OK);
