@@ -563,7 +563,7 @@ pub(crate) unsafe extern "C" fn open_currency(name: abi::Str, decimals: u8) -> S
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.open_currency(f, name, decimals);
         value.map_or_else(|s| s, |()| Status::OK)
     })
@@ -581,7 +581,7 @@ pub(crate) unsafe extern "C" fn currency_provider(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_provider(f, name);
         unsafe { text(out, value.as_deref().map_err(|s| *s)) }
     })
@@ -596,7 +596,7 @@ pub(crate) unsafe extern "C" fn currency_decimals(name: abi::Str, out: *mut u8) 
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_decimals(f, name);
         unsafe { output(out, value) }
     })
@@ -615,7 +615,7 @@ pub(crate) unsafe extern "C" fn account(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.account(f, name, player);
         unsafe { output(out, value) }
     })
@@ -634,7 +634,7 @@ pub(crate) unsafe extern "C" fn balance(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.balance(f, name, player);
         unsafe { output(out, value) }
     })
@@ -654,7 +654,7 @@ pub(crate) unsafe extern "C" fn can_afford(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.can_afford(f, name, player, amount);
         unsafe { output(out, value.map(u8::from)) }
     })
@@ -675,7 +675,7 @@ pub(crate) unsafe extern "C" fn deposit(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -700,7 +700,7 @@ pub(crate) unsafe extern "C" fn withdraw(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -726,7 +726,7 @@ pub(crate) unsafe extern "C" fn transfer(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -749,7 +749,7 @@ pub(crate) unsafe extern "C" fn transaction_id(
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.transaction_id(f, name, reference);
         unsafe { output(out, value) }
     })
@@ -764,7 +764,7 @@ pub(crate) unsafe extern "C" fn currency_accounts(name: abi::Str, out: *mut u32)
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_accounts(f, name);
         unsafe { output(out, value) }
     })
@@ -779,7 +779,7 @@ pub(crate) unsafe extern "C" fn currency_supply(name: abi::Str, out: *mut i64) -
     let Some(name) = (unsafe { name.as_str() }) else {
         return Status::INVALID;
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_supply(f, name);
         unsafe { output(out, value) }
     })

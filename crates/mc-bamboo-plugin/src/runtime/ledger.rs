@@ -1,14 +1,14 @@
-//! 1.4 的共享货币、排行、落盘和插件之间的直接调用。现在只查参数，账本和名册那一侧由做经济的
-//! 一路接在 `platform` 里；都不经过游戏层，所以没有对应的 `Context` 方法。
+//! 1.4 的共享货币、排行、等落盘和插件之间的直接调用。账本和名册在 `platform` 里，都不经过游戏层，
+//! 所以没有对应的 `Context` 方法。
 //!
-//! 1.4 shared currencies, rankings, flushing and direct calls between plugins. Only arguments
-//! are checked for now; the economy work wires them up in `platform`. None of them reaches the
-//! game layer, so there are no matching `Context` methods.
+//! 1.4 shared currencies, rankings, waiting for the disk and direct calls between plugins. Ledgers
+//! and the registry live in `platform`. None of them reaches the game layer, so there are no
+//! matching `Context` methods.
 use super::{
     ASYNC,
     anywhere::anywhere,
     args::{self, Result, check, rows},
-    platform::{access, check_name},
+    platform::{self, check_name},
 };
 use crate::{
     abi::{self, Status},
@@ -24,38 +24,39 @@ unsafe fn registered<'a>(name: abi::Str) -> Result<&'a str> {
 }
 
 pub(crate) unsafe extern "C" fn share_currency(name: abi::Str, plugin: abi::Str) -> Status {
-    access(|_| {
-        args::status((|| {
-            unsafe { registered(name) }?;
-            let plugin = unsafe { args::name(plugin) }?;
-            let component = plugin.strip_prefix("wasm.").unwrap_or(plugin);
-            check(plugin == "*" || manifest::valid_id(component), ())?;
-            Err(Status::UNAVAILABLE)
-        })())
-    })
+    args::status(platform::anywhere(|f| {
+        let name = unsafe { registered(name) }?;
+        let plugin = unsafe { args::name(plugin) }?;
+        let component = plugin.strip_prefix("wasm.").unwrap_or(plugin);
+        check(plugin == "*" || manifest::valid_id(component), ())?;
+        f.hooks.frozen.platform.share_currency(f, name, plugin)
+    }))
 }
 pub(crate) unsafe extern "C" fn currency_top(
     name: abi::Str,
-    _offset: u32,
+    offset: u32,
     out: *mut abi::AccountRow,
     capacity: u32,
     count: *mut u32,
 ) -> Status {
-    access(|_| unsafe {
-        // 分页取的，后面还有人也不算装不下：接的时候最多交回 `capacity` 行。
-        // Paged: more accounts after this page is not a short buffer, so return at most `capacity`.
+    // 分页取的，后面还有人也不算装不下：最多交回 `capacity` 行。
+    // Paged: more accounts after this page is not a short buffer, so return at most `capacity`.
+    unsafe {
         rows(out, capacity, count, || {
-            registered(name)?;
-            Err(Status::UNAVAILABLE)
+            platform::anywhere(|f| {
+                let name = registered(name)?;
+                let limit = capacity.min(args::ROWS);
+                f.hooks.frozen.platform.currency_top(f, name, offset, limit)
+            })
         })
-    })
+    }
 }
 pub(crate) unsafe extern "C" fn sync_currency(name: abi::Str) -> Status {
     // 等落盘会停住这条线程，岛和主控都停不起。
     // Waiting for the disk blocks this thread, which islands and the master cannot afford.
     args::status(args::kind(ASYNC).and_then(|()| {
-        unsafe { registered(name) }?;
-        Err(Status::UNAVAILABLE)
+        let name = unsafe { registered(name) }?;
+        platform::anywhere(|f| f.hooks.frozen.platform.sync_currency(f, name))
     }))
 }
 pub(crate) unsafe extern "C" fn provide_call(
@@ -81,7 +82,7 @@ pub(crate) unsafe extern "C" fn call_service(
     request: abi::Str,
     reply: *mut abi::TextBuffer,
 ) -> Status {
-    access(|_| unsafe {
+    platform::access(|_| unsafe {
         args::blob(reply, || -> Result<Vec<u8>> {
             registered(name)?;
             args::text(request, MESSAGE)?;
@@ -120,9 +121,6 @@ mod tests {
         let mut buffer = abi::TextBuffer::default();
         let buffer: *mut abi::TextBuffer = &mut buffer;
         judge!(Some(TASK), passes {
-            share_currency(str("coins"), str("*"));
-            share_currency(str("coins"), str("wasm.shop"));
-            currency_top(str("coins"), 0, null_mut(), 0, count);
             provide_call(str("shop.price"), 1, Some(serve), 0);
             call_service(str("shop.price"), 1, str(""), buffer);
         } fails {
@@ -141,7 +139,7 @@ mod tests {
         } fails {
             provide_call(str("shop.price"), 0, Some(serve), 0);
         });
-        judge!(Some(ASYNC), passes { sync_currency(str("coins")); } fails { sync_currency(str("")); });
+        judge!(Some(ASYNC), passes {} fails { sync_currency(str("")); });
         inside(TASK, &mut (), || {
             let waited = unsafe { sync_currency(str("coins")) };
             assert_eq!(waited, Status::NO_CONTEXT);

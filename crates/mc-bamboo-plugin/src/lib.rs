@@ -1524,6 +1524,7 @@ impl HookTable {
                 self.lifecycle_context(i, false, ctx, p.disable);
             }
         }
+        self.frozen.platform.close();
     }
 }
 

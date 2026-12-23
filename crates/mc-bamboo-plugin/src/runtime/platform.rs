@@ -1,5 +1,5 @@
-//! World-local registry and bounded mailboxes. Calls never invoke another plugin inline.
-use super::{Active, Status, active};
+//! 插件之间的名册、信箱和账本。 / The registry, mailboxes and ledgers between plugins.
+use super::{Active, Status, active, frame};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -7,15 +7,24 @@ use std::{
 mod economy;
 
 pub(super) fn access(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
-    active(|entry| {
-        let Some(f) = entry else {
-            return Status::NO_CONTEXT;
-        };
-        if f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
-            return Status::NO_CONTEXT;
-        }
-        work(f)
-    })
+    active(|entry| allowed(entry).map_or_else(|status| status, work))
+}
+/// 同 [`access`]，后台任务和网络回调里也行：账本不碰世界。
+/// As [`access`], but also from background tasks and network callbacks: ledgers need no
+/// world.
+pub(super) fn anywhere<T>(
+    work: impl FnOnce(&Active<'_>) -> Result<T, Status>,
+) -> Result<T, Status> {
+    frame(|entry| allowed(entry).and_then(work))
+}
+/// 同 [`anywhere`]，结果就是状态码的。 / As [`anywhere`] when the result is a status.
+pub(super) fn ledger(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
+    anywhere(|f| Ok(work(f))).unwrap_or_else(|status| status)
+}
+fn allowed<'a, 'b>(entry: Option<&'a Active<'b>>) -> Result<&'a Active<'b>, Status> {
+    entry
+        .filter(|f| !f.lease.is_some_and(super::Lease::revoked) && !f.plugin.disabled())
+        .ok_or(Status::NO_CONTEXT)
 }
 pub(super) fn check_name(s: &str) -> Result<(), Status> {
     if s.is_empty()
