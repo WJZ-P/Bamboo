@@ -11,7 +11,11 @@
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    time::{Duration, Instant},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mc_bamboo_auth::Encryption;
@@ -307,10 +311,108 @@ struct Options {
     teleport_y: f64,
     settle: Duration,
     prefix: String,
+    together: Arc<Together>,
 }
 
-/// 一名玩家：进服、等视距里的区块到齐，再按需传送一次。
+/// 全员铺满以后，大家在同一时刻做的一件事。
+///
+/// One thing everyone does at the same moment once all of them have their terrain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// 全员同时断开；后面还有别的步骤时隔一段再一起进服。
+    /// Everyone disconnects at once, and joins again after a pause if steps are left.
+    Leave,
+    /// 第一名玩家发一条命令（例如 `tp @a …`）。
+    /// The first player runs one command, say `tp @a …`.
+    Command(String),
+    /// 每名玩家各发一条，`{i}` 换成他的序号。
+    /// Every player runs it, with `{i}` replaced by their number.
+    Each(String),
+}
+
+impl Step {
+    fn parse(text: &str) -> Self {
+        match text.strip_prefix("each:") {
+            Some(command) => Self::Each(command.trim().to_owned()),
+            None if text == "leave" => Self::Leave,
+            None => Self::Command(text.to_owned()),
+        }
+    }
+}
+
+/// 按先后做 [`Step`]，每步隔 `every`。每次进服后都等全员铺满才接着做。
+///
+/// The [`Step`]s in order, `every` apart; after each join they wait for everyone's terrain.
+#[derive(Debug, Default)]
+struct Together {
+    steps: Vec<Step>,
+    every: Duration,
+    players: usize,
+    /// 每一步各一格，只用一次进服后的第一步那格：到齐的人数，和这一步的时刻。
+    /// One slot per step, used by the first step after a join: who is ready, and its moment.
+    ready: Vec<(AtomicUsize, OnceLock<Instant>)>,
+    /// 每步发生的时刻（Unix 毫秒），拿去和服务端日志的时间戳对。
+    /// When each step happened (Unix milliseconds), to match the server log's timestamps.
+    happened: Mutex<Vec<Value>>,
+}
+
+impl Together {
+    fn new(steps: Vec<Step>, every: Duration, players: usize) -> Self {
+        Self {
+            ready: steps.iter().map(|_| Default::default()).collect(),
+            steps,
+            every,
+            players,
+            happened: Mutex::default(),
+        }
+    }
+
+    fn arrive(&self, step: usize) {
+        let (ready, start) = &self.ready[step];
+        if ready.fetch_add(1, Ordering::SeqCst) + 1 == self.players {
+            let _ = start.set(Instant::now() + Duration::from_secs(1));
+        }
+    }
+
+    fn started(&self, step: usize) -> Option<Instant> {
+        self.ready[step].1.get().copied()
+    }
+
+    fn note(&self, step: usize) {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64() * 1e3);
+        self.happened
+            .lock()
+            .expect("never poisoned")
+            .push(json!({ "step": format!("{:?}", self.steps[step]), "unix_ms": at }));
+    }
+}
+
+/// 一名玩家从头到尾：进服，一起做的事里有断开时断开再进，直到做完。报告取第一次进服的。
+///
+/// One player start to finish: joining, and joining again after each step that disconnects.
+/// The report is that of the first join.
 async fn player(options: Options, index: usize) -> Result<Value, String> {
+    let steps = options.together.steps.len();
+    let (report, mut step) = session(options.clone(), index, 0).await?;
+    while step < steps {
+        tokio::time::sleep(options.together.every).await;
+        step = session(options.clone(), index, step).await?.1;
+    }
+    Ok(report)
+}
+
+/// 进服、等视距里的区块到齐，再按需传送一次，然后从第 `step` 件一起做的事做起。返回报告和
+/// 下一次进服从第几件做起。
+///
+/// Join, wait for every chunk in view, teleport once if asked, then go on with the shared
+/// steps from `step`. Returns the report and the step the next join continues from.
+async fn session(
+    options: Options,
+    index: usize,
+    mut step: usize,
+) -> Result<(Value, usize), String> {
     let began = Instant::now();
     let mut times = serde_json::Map::new();
     let (read, write) = link::connect(&options.addr, options.link)
@@ -355,17 +457,54 @@ async fn player(options: Options, index: usize) -> Result<Value, String> {
     let mut teleport_sent: Option<Instant> = None;
     let mut finished: Option<Instant> = None;
     let mut report = json!({ "bot": index });
+    let together = Arc::clone(&options.together);
+    let first_step = step;
+    let mut waiting = false;
+    let mut next_step: Option<Instant> = None;
     loop {
         let packet = tokio::select! {
             biased;
+            () = async { tokio::time::sleep_until(next_step.expect("checked").into()).await },
+                if next_step.is_some() =>
+            {
+                let Some(current) = together.steps.get(step) else {
+                    break;
+                };
+                if index == 0 {
+                    together.note(step);
+                }
+                step += 1;
+                next_step = next_step.map(|at| at + together.every);
+                match current {
+                    Step::Leave => break,
+                    Step::Command(command) if index == 0 => {
+                        client.send(&wire::chat_command_frame(command)).await?;
+                    }
+                    Step::Command(_) => {}
+                    Step::Each(command) => {
+                        let command = command.replace("{i}", &index.to_string());
+                        client.send(&wire::chat_command_frame(&command)).await?;
+                    }
+                }
+                continue;
+            }
             _ = tick.tick() => {
                 let now = Instant::now();
-                if now >= deadline {
+                if waiting && next_step.is_none() {
+                    next_step = together.started(first_step);
+                }
+                if now >= deadline && next_step.is_none() {
                     let missing = terrain.as_ref().map_or(0, |terrain| terrain.wanted.len());
                     return Err(format!("timed out with {missing} chunks missing"));
                 }
                 if finished.is_some_and(|at| now >= at) {
-                    break;
+                    finished = None;
+                    if first_step >= together.steps.len() {
+                        break;
+                    }
+                    waiting = true;
+                    deadline = now + PHASE_LIMIT;
+                    together.arrive(first_step);
                 }
                 if teleport_at.is_some_and(|at| now >= at) {
                     teleport_at = None;
@@ -454,6 +593,7 @@ async fn player(options: Options, index: usize) -> Result<Value, String> {
                 body.extend_from_slice(&desired.to_be_bytes());
                 client.send(&wire::frame(&body)).await?;
             }
+            ServerPacket::PlayerCombatKill => client.send(&wire::perform_respawn_frame()).await?,
             ServerPacket::Disconnect(_) => {
                 return Err(format!(
                     "kicked: {}",
@@ -480,7 +620,7 @@ async fn player(options: Options, index: usize) -> Result<Value, String> {
     }
     report["loading_rtt"] = percentiles(loading_pings);
     report["idle_rtt"] = percentiles(idle_pings);
-    Ok(report)
+    Ok((report, step))
 }
 
 fn percentiles(mut samples: Vec<f64>) -> Value {
@@ -512,7 +652,15 @@ pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok::<_, Box<dyn Error>>((x.trim().parse::<f64>()?, z.trim().parse::<f64>()?))
         })
         .transpose()?;
+    let steps: Vec<Step> = option(args, "--together")?
+        .iter()
+        .flat_map(|steps| steps.split(';'))
+        .map(|step| Step::parse(step.trim()))
+        .collect();
+    let every = Duration::from_secs_f64(number_option(args, "--every")?.unwrap_or(4.0));
+    let together = Arc::new(Together::new(steps, every, bots));
     let options = Options {
+        together: Arc::clone(&together),
         addr: option(args, "--addr")?.unwrap_or_else(|| crate::DEFAULT_ADDR.to_owned()),
         view_distance: crate::client_view_distance(args)?,
         server_view_distance: number_option(args, "--server-view-distance")?.unwrap_or(32),
@@ -585,6 +733,7 @@ pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         "bots": bots,
         "failures": failures,
         "summary": summary,
+        "together": *together.happened.lock().expect("never poisoned"),
         "players": reports,
     });
     match option(args, "--json")? {
@@ -610,6 +759,28 @@ mod tests {
         }
         let mut slow = BatchCalculator::new();
         assert_eq!(slow.finished(9, Duration::from_secs(10)), 1.75);
+    }
+
+    #[test]
+    fn shared_steps_are_parsed_and_start_once_everyone_is_ready() {
+        let steps: Vec<Step> = "tp @a 0 150 0; each:tp @s ~ ~ ~;leave"
+            .split(';')
+            .map(|step| Step::parse(step.trim()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Command("tp @a 0 150 0".to_owned()),
+                Step::Each("tp @s ~ ~ ~".to_owned()),
+                Step::Leave,
+            ]
+        );
+        let together = Together::new(steps, Duration::from_secs(4), 2);
+        together.arrive(0);
+        assert!(together.started(0).is_none());
+        together.arrive(0);
+        assert!(together.started(0).is_some());
+        assert!(together.started(1).is_none());
     }
 
     #[test]

@@ -242,6 +242,10 @@ Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `
 - `--bots`、`--ramp`：人数，和多少秒内陆续连上（缺省 0，一起涌入）。
 - `--teleport x,z`：铺满视距后用 `/tp` 传送过去再量一遍，假玩家要先是管理员；`--teleport-spacing` 让每人落点隔开。
 - `--settle`：铺满以后再停几秒，量闲下来的往返。
+- `--together '<步骤>;<步骤>'`：全员都铺满以后在同一时刻做同一件事，每隔 `--every` 秒（缺省 4）一件。`leave` 是全员
+  同时断开（后面还有步骤就隔一段再一起进来），`each:<命令>` 是每人各发一条（`{i}` 换成他的序号），其余是第一名玩家发的命令，例如
+  `tp @a 3000 150 0`、`kill @a`（死了会自动重生）。每件事的时刻记在 JSON 的 `together` 里（Unix 毫秒），和服务端开着
+  `BAMBOO_PROFILE_SLOW_MS` 打的长刻时间戳一对，就是那一刻花在哪。
 - 要量加密，用 `serve --session-server http://127.0.0.1:<端口>/session/minecraft/hasJoined` 起服，假玩家会照正版
   登录加密。那个地址要自己起一个对谁都回档案的小服务。不要拿 `bamboo` 开着 `online-mode` 来量：它会把假玩家的
   名字拿去问 Mojang。

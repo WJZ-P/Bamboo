@@ -21,7 +21,9 @@
 //!     反复尝试进服，直到收到出生位置和第一个区块，打印一行 JSON（量冷启动用，任何服务端都行）
 //! bamboo-loadtest join-bench --addr 127.0.0.1:43001 [--bots 1] [--ramp 0] [--rtt 100] [--mbps 10] \
 //!                            [--client-view-distance 10] [--teleport 5000,5000] [--json <文件>]
-//!     按原版客户端的限速和模拟的时延、带宽进服，报登录各段、地形各圈到齐和传送后的耗时（毫秒）
+//!                            [--together 'tp @a 0 90 0;each:spawnpoint;leave' [--every 4]]
+//!     按原版客户端的限速和模拟的时延、带宽进服，报登录各段、地形各圈到齐和传送后的耗时（毫秒）；
+//!     `--together` 让全员铺满以后同一时刻做同一件事，隔 `--every` 秒做下一件
 //! ```
 //!
 //! 同机对比（`tools/bench-vs/`）另外用到的客户端选项，缺省都不打开、不改原有行为：
@@ -89,6 +91,8 @@ fn main() -> Result<(), Box<dyn Error>> {
   {name} join-bench [--addr <host:port>] [--bots <count>] [--ramp <seconds>] [--rtt <ms>] [--mbps <Mbit/s>]
              [--client-view-distance <chunks>] [--server-view-distance <chunks>] [--settle <seconds>]
              [--teleport <x>,<z>] [--teleport-spacing <blocks>] [--teleport-y <y>] [--json <file>]
+             [--together <step>;<step>...] [--every <seconds>]
+             steps: leave | <command run by the first bot> | each:<command run by every bot, {{i}} is its number>
 
 Common options for client and server
   --addr <host:port>  --scenario <name>  --dim-bots <n,n,n>
