@@ -627,37 +627,24 @@ impl IslandPartition {
     fn apply_deltas(&mut self, deltas: &[ChunkDelta], result: &mut TickResult) {
         let mut touched: HashMap<SectionPos, i32> = HashMap::new();
         for delta in deltas {
-            let section = SectionPos::of(delta.pos);
-            let (desired_before, held_before) = (
-                self.desired.contains(&delta.pos),
-                self.held.contains(&delta.pos),
-            );
-            let before = i32::from(desired_before) + i32::from(held_before);
-            match delta.desired {
-                Some(true) => {
-                    self.desired.insert(delta.pos);
-                }
-                Some(false) => {
-                    self.desired.remove(&delta.pos);
-                }
-                None => {}
+            let apply = |set: &mut BTreeSet<ChunkPos>, wanted| match wanted {
+                Some(true) => i32::from(set.insert(delta.pos)),
+                Some(false) => -i32::from(set.remove(&delta.pos)),
+                None => 0,
+            };
+            let change =
+                apply(&mut self.desired, delta.desired) + apply(&mut self.held, delta.held);
+            // 等级变了、进出没变的位置占大半（几十人同一刻传送时一批有三万多条）。
+            // Most positions only changed level without entering or leaving (a crowd
+            // teleporting in one tick brings over 30,000 of them).
+            if change != 0 {
+                *touched.entry(SectionPos::of(delta.pos)).or_default() += change;
             }
-            match delta.held {
-                Some(true) => {
-                    self.held.insert(delta.pos);
-                }
-                Some(false) => {
-                    self.held.remove(&delta.pos);
-                }
-                None => {}
-            }
-            let after = i32::from(self.desired.contains(&delta.pos))
-                + i32::from(self.held.contains(&delta.pos));
-            *touched.entry(section).or_default() += after - before;
         }
         let mut became_empty = Vec::new();
         let mut became_nonempty = Vec::new();
         for (section, change) in touched {
+            // 一个进、一个出的 section 合起来没变。 / One in and one out cancel each other.
             if change == 0 {
                 continue;
             }

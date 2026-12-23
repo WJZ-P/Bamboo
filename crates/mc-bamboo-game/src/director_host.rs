@@ -3436,7 +3436,9 @@ impl DirectorHost {
             "submitting chunk reads to the IO thread"
         );
         // 稳定排序：同等 rank 保持 Director 派任务的顺序（TaskId 升序），结果确定。
-        queued.sort_by_key(|&(pos, _, _)| self.demand_rank(pos));
+        // rank 每个位置只算一次，见 `Director::drive`。
+        // Each position is ranked once, see `Director::drive`.
+        queued.sort_by_cached_key(|&(pos, _, _)| self.demand_rank(pos));
         for (pos, id, generation) in queued {
             io.submit_read(pos, id, generation);
         }

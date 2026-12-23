@@ -5,14 +5,15 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet},
 };
 
 use mc_bamboo_core::{ChunkPos, scope_profile::scope};
 
+use crate::store::ChunkMap;
 use crate::ticket::{
-    ChunkStatus, LevelChange, TicketTable, TicketType, generation_status, is_block_ticking,
-    is_entity_ticking,
+    ChunkHasherBuilder, ChunkStatus, LevelChange, TicketTable, TicketType, generation_status,
+    is_block_ticking, is_entity_ticking,
 };
 
 use super::priority::{DemandKind, DemandSnapshot};
@@ -503,7 +504,11 @@ type QueueEntry = (QueueKey, TaskId);
 #[derive(Debug)]
 pub struct Director<C> {
     tickets: TicketTable,
-    chunks: BTreeMap<ChunkPos, ChunkRecord>,
+    /// 每次票变化、每个回执都要按位置查好几次，用便宜哈希的散列表；要按坐标出结果的地方
+    /// （关服收回、对照用的记录表）自己排。
+    /// Looked up by position several times per ticket change and reply, hence a hash table
+    /// with a cheap hash; the few places whose output is ordered by position sort it.
+    chunks: ChunkMap<ChunkRecord>,
     in_flight: BTreeMap<TaskId, InFlight>,
     /// 等着派出去的任务，按 TaskId 排序。
     pending: BTreeMap<TaskId, PendingTask<C>>,
@@ -516,7 +521,7 @@ pub struct Director<C> {
     pending_forgot: BTreeSet<ChunkPos>,
     /// 等着排 `Read` 的记录。只有刚进 `Full` 档、还没派任务的记录才在里面，
     /// 每次 `drive` 只取这一批，不扫整张记录表。
-    queued_reads: BTreeSet<ChunkPos>,
+    queued_reads: HashSet<ChunkPos, ChunkHasherBuilder>,
     /// 全部待派任务的小顶堆（`Reverse` 包大顶堆）。只在
     /// 新任务加入、玩家快照变化或者有任务被挡住后重试时才碰它。
     pending_order: BinaryHeap<Reverse<QueueEntry>>,
@@ -542,7 +547,7 @@ pub struct Director<C> {
     /// 每个在途任务归到哪名玩家、属于哪一类，`on_task_done` 收回时减计数。
     task_owners: HashMap<TaskId, (Option<u64>, DemandKind)>,
     /// 超时票的 `is_busy` 直接查这张表，不每刻重建。
-    busy: BTreeSet<ChunkPos>,
+    busy: HashSet<ChunkPos, ChunkHasherBuilder>,
     /// 已交付或正在交付的记录数，随 `Owner` 变化增量维护。
     loaded: usize,
     /// 统计：过滤掉的等级变化 / 真正动作的区块。
@@ -577,7 +582,7 @@ impl<C: ChunkBundle> Director<C> {
     pub fn new(config: DirectorConfig) -> Self {
         Self {
             tickets: TicketTable::new(),
-            chunks: BTreeMap::new(),
+            chunks: ChunkMap::default(),
             in_flight: BTreeMap::new(),
             pending: BTreeMap::new(),
             config,
@@ -586,7 +591,7 @@ impl<C: ChunkBundle> Director<C> {
             now_tick: 0,
             pending_ready: BTreeSet::new(),
             pending_forgot: BTreeSet::new(),
-            queued_reads: BTreeSet::new(),
+            queued_reads: HashSet::default(),
             pending_order: BinaryHeap::new(),
             skipped_scratch: Vec::new(),
             demand_epoch: 0,
@@ -597,7 +602,7 @@ impl<C: ChunkBundle> Director<C> {
             demand: DemandSnapshot::default(),
             demand_in_flight: HashMap::new(),
             task_owners: HashMap::new(),
-            busy: BTreeSet::new(),
+            busy: HashSet::default(),
             loaded: 0,
             filtered: 0,
             acted: 0,
@@ -701,13 +706,16 @@ impl<C: ChunkBundle> Director<C> {
     /// Every chunk record and its owner, sorted by (x, z). Used by the
     /// reference-check mode; the live path is incremental.
     pub fn owner_records(&self) -> Vec<OwnerRecord> {
-        self.chunks
+        let mut records: Vec<OwnerRecord> = self
+            .chunks
             .iter()
             .map(|(&pos, record)| OwnerRecord {
                 pos,
                 owner: record.owner,
             })
-            .collect()
+            .collect();
+        records.sort_unstable_by_key(|record| record.pos);
+        records
     }
 
     /// 岛拆合以后，已交付区块改记到新的岛名下（岛的实施计划第 10 步）。只改
@@ -1205,7 +1213,8 @@ impl<C: ChunkBundle> Director<C> {
         let mut reclaim = Vec::new();
         let mut cancels = Vec::new();
         let mut drop = Vec::new();
-        let positions: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+        let mut positions: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+        positions.sort_unstable();
         for pos in positions {
             let Some(record) = self.chunks.get_mut(&pos) else {
                 continue;
@@ -1815,18 +1824,24 @@ impl<C: ChunkBundle> Director<C> {
         reads.clear();
         // 新排的读任务先按玩家优先级排，TaskId 因此也是「急的先发」，
         // 后面所有按 TaskId 兜底的地方都跟着这个顺序走。
-        let mut queued: Vec<ChunkPos> =
-            std::mem::take(&mut self.queued_reads).into_iter().collect();
-        queued.sort_by_key(|&pos| (self.demand.rank(pos), pos.x, pos.z));
-        for pos in queued {
-            if self.chunks.get(&pos).is_some_and(|record| {
-                record.owner == Owner::Pipeline
-                    && record.task.is_none()
-                    && !record.dependency
-                    && record.desired.target == Some(ChunkStatus::Full)
-            }) {
-                let generation = self.chunks[&pos].generation;
-                reads.push((pos, generation));
+        // rank 每个位置只算一次：传送之后需求快照还是原来的位置，新的区块离所有玩家都很远，
+        // 每问一次都要把全部玩家比一遍，几十人同一刻散开传送时按比较次数算要十几毫秒。
+        // Each position is ranked once: right after a teleport the snapshot still has the old
+        // places, the new chunks are far from every player and one rank compares them all;
+        // ranking per comparison took over ten milliseconds when dozens scattered in one tick.
+        let mut queued: Vec<(i64, ChunkPos)> = std::mem::take(&mut self.queued_reads)
+            .into_iter()
+            .map(|pos| (self.demand.rank(pos), pos))
+            .collect();
+        queued.sort_unstable_by_key(|&(rank, pos)| (rank, pos.x, pos.z));
+        for (_, pos) in queued {
+            if let Some(record) = self.chunks.get(&pos)
+                && record.owner == Owner::Pipeline
+                && record.task.is_none()
+                && !record.dependency
+                && record.desired.target == Some(ChunkStatus::Full)
+            {
+                reads.push((pos, record.generation));
             }
         }
         for (pos, generation) in reads.drain(..) {
@@ -2203,6 +2218,40 @@ mod reheap {
         assert_eq!(after, before, "重算丢了任务或多出了任务");
         for Reverse((key, id)) in director.pending_order.iter() {
             assert_eq!(*key, director.task_key(*id), "任务 {id:?} 的键不是当下的");
+        }
+    }
+
+    /// 一大群人同一刻传送到相隔 100 格的各处：一批票操作在 Director 里要多久。
+    /// A crowd teleports to spots 100 blocks apart in one tick: how long the batch
+    /// of ticket operations takes in the Director.
+    #[test]
+    #[ignore = "手工基准，不进常规测试"]
+    fn scattered_teleport_cost() {
+        let spot = |id: u64, z: i32| ChunkPos::new(id as i32 * 100 / 16, z / 16);
+        let mut director = Director::<Fake>::new(DirectorConfig::default());
+        director.set_template(|| Fake(0));
+        for round in 0..12 {
+            let z = if round % 2 == 0 { 3000 } else { -3000 };
+            let ops = (1..=50)
+                .map(|id| TicketOp::PlayerMoved {
+                    id,
+                    to: Some(spot(id, z)),
+                })
+                .collect();
+            let started = Instant::now();
+            director.handle_effects(Event::Tickets { ops }, |_| ());
+            println!(
+                "第 {round:>2} 轮：{:>7.2} ms，变化 {} 格，在途 {}",
+                started.elapsed().as_secs_f64() * 1e3,
+                director.classified_level_changes().len(),
+                director.in_flight.len(),
+            );
+            let demand = (1..=50).map(|id| PlayerDemand {
+                id,
+                center: spot(id, z),
+                direction: (0, 0),
+            });
+            director.set_player_demand(DemandSnapshot::new(demand.collect()));
         }
     }
 
