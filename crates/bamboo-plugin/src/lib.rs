@@ -11,6 +11,7 @@ mod entities;
 mod extensions;
 mod instance;
 mod ledger;
+mod nbt;
 mod players;
 mod regions;
 mod server;

@@ -8,10 +8,12 @@ repository.workspace = true
 description = "Safe registration and lifecycle callbacks for native Bamboo plugins."
 
 [dependencies]
-mc-bamboo-nbt.workspace = true
 mc-bamboo-plugin-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# 只在测试里拿来对照，SDK 自己不能带 AGPL 的代码。
+# Only compared against in tests; the SDK itself carries no AGPL code.
+mc-bamboo-nbt.workspace = true
 tempfile = "3"
