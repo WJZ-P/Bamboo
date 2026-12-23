@@ -18,7 +18,7 @@ use super::{
 use crate::abi::Status;
 use std::{
     fs::{File, OpenOptions},
-    io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -132,6 +132,15 @@ impl Journal {
             tracing::error!(file = %path.display(), "the ledger is in use by another server");
             return Err(Status::REFUSED);
         }
+        // 1.3 的服务端锁的是账本自己；它开着的时候换掉文件，它后面记的账就全没了。只看一眼，不拿着。
+        // Servers before 1.4 lock the ledger itself. Replacing the file under one of them would
+        // lose everything it posts from then on. Only tested here, not held.
+        if let Ok(file) = File::open(&path)
+            && file.try_lock().is_err()
+        {
+            tracing::error!(file = %path.display(), "the ledger is in use by another, older server");
+            return Err(Status::REFUSED);
+        }
         let mut journal = Self {
             directory: directory.to_owned(),
             name: name.to_owned(),
@@ -177,6 +186,12 @@ impl Journal {
                     return Err(Trouble::Io(io::Error::other(format!(
                         "it is missing or empty, but the older {old} exists; restore the ledger, or move the .old files away to start from nothing"
                     ))));
+                }
+                // 里面没有账，不用留。留了的话，换到一半再断一次电就会被当成丢了账本。
+                // Holds no payments, so nothing to keep. Kept, it would look like a lost ledger if
+                // the power failed again halfway through the replacement.
+                if path.exists() {
+                    std::fs::remove_file(&path)?;
                 }
                 let books = Books::default();
                 self.replace(&books)?;
@@ -257,9 +272,11 @@ impl Journal {
 
     /// 截掉之前留一份，留不下也不要紧。 / Keep a copy of the tail being cut off if possible.
     fn keep_tail(&self, file: &mut File, from: u64) {
-        let path = self.beside(&format!(".{}.torn", now()));
+        let time = now();
+        let path = free(|n| self.beside(&format!(".{time}{n}.torn")));
         let copied = file.seek(SeekFrom::Start(from)).and_then(|_| {
             let mut copy = File::create_new(&path)?;
+            same_access(file, &copy);
             io::copy(file, &mut copy)?;
             flush(&copy)
         });
@@ -381,6 +398,11 @@ impl Journal {
             .read(true)
             .write(true)
             .open(new)?;
+        // 服主把账本改成只有自己能读的，换了文件也得是。
+        // Where the owner made the ledger private, its replacement has to be private too.
+        if let Ok(old) = File::open(&path) {
+            same_access(&old, &file);
+        }
         let mut out = BufWriter::with_capacity(1 << 16, Checked(&self.rules, &file));
         let header = lines::header(&self.name, self.decimals, 2);
         lines::snapshot(&mut out, &header, books, &self.history)?;
@@ -391,7 +413,7 @@ impl Journal {
         let end = file.metadata()?.len();
         if path.exists() {
             self.rules.step(Step::KeepOld, 0)?;
-            keep(&path, &self.beside(&format!(".{}.old", books.seq)))?;
+            keep(&path, |n| self.beside(&format!(".{}{n}.old", books.seq)))?;
             self.renamed = true;
             self.sync_directory()?;
         }
@@ -418,28 +440,73 @@ impl Journal {
     }
 }
 
-/// 给旧文件另起一个名字；文件系统不支持就拷一份。
-/// Give the old file a second name, or copy it where the file system has no such thing.
-fn keep(from: &Path, to: &Path) -> io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        // 上次断在这之后：序号一样，账就一样。 / Interrupted here before; same number, same payments.
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(_) => {
-            let part = to.with_extension("part");
-            std::fs::copy(from, &part)?;
-            flush(&OpenOptions::new().write(true).open(&part)?)?;
-            std::fs::rename(&part, to)
+/// 给旧文件另起一个名字；文件系统不支持就拷一份。名字被别的内容占着时换一个，从不覆盖：恢复过备份
+/// 以后，序号一样的两份账可以不一样。
+///
+/// Give the old file a second name, or copy it where the file system has no such thing. A name taken
+/// by other content is never overwritten, another one is used: once a backup was restored, two
+/// ledgers with the same number may differ.
+fn keep(from: &Path, name: impl Fn(&str) -> PathBuf) -> io::Result<()> {
+    let first = name("");
+    // 上次断在这之后，已经留好了。 / Interrupted here before, so it is kept already.
+    if first.exists() && same_content(from, &first)? {
+        return Ok(());
+    }
+    let to = free(name);
+    if std::fs::hard_link(from, &to).is_ok() {
+        return Ok(());
+    }
+    let part = to.with_extension("part");
+    std::fs::copy(from, &part)?;
+    flush(&OpenOptions::new().write(true).open(&part)?)?;
+    std::fs::rename(&part, to)
+}
+
+/// 第一个没人用的名字：先不加，再加 `-2`、`-3`。 / The first unused name: plain, then with `-2`, `-3`.
+fn free(name: impl Fn(&str) -> PathBuf) -> PathBuf {
+    let names = std::iter::once(String::new()).chain((2..).map(|n| format!("-{n}")));
+    let mut paths = names.map(|n| name(&n));
+    paths
+        .find(|path| !path.exists())
+        .expect("the names never run out")
+}
+
+fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    let (a, b) = (File::open(a)?, File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let len = left.len().min(right.len());
+        if len == 0 || left[..len] != right[..len] {
+            return Ok(left.is_empty() && right.is_empty());
         }
+        a.consume(len);
+        b.consume(len);
     }
 }
 
+/// 权限照旧文件的来；办不到也照样记账。 / Same permissions as the old file; payments go on if that fails.
+fn same_access(old: &File, new: &File) {
+    if let Err(error) = old
+        .metadata()
+        .and_then(|old| new.set_permissions(old.permissions()))
+    {
+        tracing::warn!(%error, "could not give the new ledger file the permissions of the old one");
+    }
+}
+
+/// 新建的每一层目录都落盘，不然断电后连同账本一起没了。
+/// Sync every directory level that is new; a power cut could otherwise take it and the ledger along.
 fn make_directory(directory: &Path) -> io::Result<()> {
-    if !directory.exists() {
-        std::fs::create_dir_all(directory)?;
-        for parent in directory.ancestors().skip(1).take(2) {
-            sync(parent)?;
-        }
+    let new = directory.ancestors().take_while(|path| !path.exists());
+    let new = new.filter(|path| !path.as_os_str().is_empty()).count();
+    std::fs::create_dir_all(directory)?;
+    for parent in directory.ancestors().skip(1).take(new) {
+        let here = parent.as_os_str().is_empty();
+        sync(if here { Path::new(".") } else { parent })?;
     }
     Ok(())
 }

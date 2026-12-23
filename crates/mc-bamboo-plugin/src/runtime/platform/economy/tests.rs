@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod random;
+
 type Plan = Box<dyn FnMut(Step, usize) -> io::Result<usize> + Send>;
 
 /// 替盘答话。 / Answers for the disk.
@@ -1001,4 +1003,104 @@ fn the_ranking_follows_every_payment() {
         expected[10..15].iter().map(|e| e.1).collect::<Vec<_>>()
     );
     assert!(books.top(1000, 5).is_empty());
+}
+
+fn beside(directory: &Path, suffix: &str) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(directory).unwrap();
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.retain(|path| path.to_str().unwrap().ends_with(suffix));
+    paths.sort();
+    paths
+}
+
+/// 恢复过备份，序号一样、账不一样的旧文件已经在了：两份都留。
+/// After a restored backup an older file has the same number but other payments: both are kept.
+#[test]
+fn files_already_kept_are_never_replaced() {
+    let (bytes, first, _) = two_batches();
+    let directory = holding(&bytes);
+    let other = directory.path().join("coins.jsonl.7.old");
+    std::fs::write(&other, "another history").unwrap();
+    for _ in 0..2 {
+        std::fs::write(file(directory.path()), &bytes).unwrap();
+        let (mut journal, _) = open(directory.path()).unwrap();
+        journal.shorten(Vec::new(), 2000).unwrap();
+    }
+    assert_eq!(std::fs::read(&other).unwrap(), b"another history");
+    let kept: Vec<_> = beside(directory.path(), ".old")
+        .iter()
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    assert_eq!(kept.iter().filter(|&kept| *kept == bytes).count(), 2);
+    assert_eq!(kept.len(), 3);
+
+    // 同一秒里截两次尾巴，也是两份。 / Two tails cut within the same second are two files as well.
+    for n in 1..=2 {
+        std::fs::write(file(directory.path()), &bytes[..first + 10 + n]).unwrap();
+        open(directory.path()).unwrap();
+        let mut torn = beside(directory.path(), ".torn");
+        torn.retain(|path| std::fs::read(path).unwrap() == bytes[first..first + 10 + n]);
+        assert_eq!(torn.len(), 1, "{n}");
+    }
+    assert_eq!(beside(directory.path(), ".torn").len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_ledger_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let (bytes, first, _) = two_batches();
+    let old = v1(&FIRST);
+    for bytes in [&old[..], &bytes[..first + 10], &bytes] {
+        let directory = holding(bytes);
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(file(directory.path()), private).unwrap();
+        let (mut journal, _) = open(directory.path()).unwrap();
+        journal.shorten(Vec::new(), 2000).unwrap();
+        for path in std::fs::read_dir(directory.path()).unwrap() {
+            let path = path.unwrap().path();
+            let mode = path.metadata().unwrap().permissions().mode() & 0o777;
+            let lock = path.extension().is_some_and(|end| end == "lock");
+            assert!(lock || mode == 0o600, "{} {mode:o}", path.display());
+        }
+    }
+}
+
+/// 建账本时断了电，再开时换到一半又断：还没有账，不能从此打不开。
+/// Cut short while being created and again while starting over: there are no payments, and it must
+/// not stay closed for good.
+#[test]
+fn an_empty_ledger_survives_two_power_cuts() {
+    for step in [Step::WriteNew, Step::SyncNew, Step::KeepOld, Step::Replace] {
+        let directory = holding(b"bamboo-ledger-v1 co");
+        let rules = Rules::default();
+        rules.faults.plan(move |at, len| {
+            if at == step {
+                return Err(io::Error::other("gone"));
+            }
+            Ok(len)
+        });
+        let _ = Journal::open(directory.path(), "coins", 2, rules);
+        assert_eq!(
+            open(directory.path()).map(|(_, books)| books.seq),
+            Ok(0),
+            "{step:?}"
+        );
+    }
+}
+
+/// 1.3 的服务端锁着账本自己：不能在它脚下把文件换掉。
+/// A server before 1.4 locks the ledger itself: its file must not be replaced underneath it.
+#[test]
+fn a_ledger_an_older_server_uses_is_left_alone() {
+    let old = v1(&FIRST);
+    let directory = holding(&old);
+    let mut options = std::fs::OpenOptions::new();
+    let held = options.append(true).open(file(directory.path())).unwrap();
+    held.try_lock().unwrap();
+    assert_eq!(open(directory.path()).err(), Some(Status::REFUSED));
+    assert!(beside(directory.path(), ".old").is_empty());
+    drop(held);
+    assert_eq!(read(directory.path()), old);
+    assert_eq!(open(directory.path()).unwrap().1.seq, 3);
 }
