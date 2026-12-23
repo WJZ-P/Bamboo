@@ -1429,6 +1429,12 @@ impl Level for RegionLevel<'_> {
                 .is_some_and(|old| !mc_bamboo_blocks::block_entity::keeps_block_entity(state, old))
             {
                 self.block_items.remove(&pos);
+                // 类型相同时区块里原样保留的那份还在，不去掉的话旧的图案、蜜蜂会跟着存盘回来。
+                // The chunk keeps the preserved entry when the type is the same; left there, old
+                // patterns or bees would come back through the save.
+                if state.has_block_entity() && previous.is_some_and(BlockState::has_block_entity) {
+                    self.chunks.take_preserved_block_entity(pos);
+                }
             }
         }
         if written {

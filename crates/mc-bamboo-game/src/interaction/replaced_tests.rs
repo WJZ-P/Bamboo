@@ -189,6 +189,153 @@ fn an_exploded_chest_does_not_come_back_filled() {
     assert_starts_empty((&mut global, &mut region, id), FROM, chest, "explosion");
 }
 
+/// 潜影盒带着东西掉下来：物品从战利品表里抄内容，要赶在内容跟着方块没掉之前。
+///
+/// A shulker box drops with what is in it: the loot table copies the contents, which has to
+/// happen before they go away with the block.
+#[test]
+fn a_shulker_box_drops_with_its_contents() {
+    let boxed = "red_shulker_box{Items:[{Slot:26b,id:\"minecraft:elytra\",count:1}]}";
+    for how in ["destroy", "explosion", "piston"] {
+        let (mut global, mut region, id) = fresh();
+        set(&mut global, &mut region, id, FROM, boxed);
+        let line = match how {
+            "destroy" => format!("setblock {} air destroy", at(FROM)),
+            "explosion" => format!("summon minecraft:tnt {} {{fuse:1}}", at(FROM.above())),
+            _ => {
+                let piston = at(FROM.offset(-1, 0, 0));
+                run(
+                    &mut global,
+                    &mut region,
+                    id,
+                    &format!("setblock {piston} piston[facing=east]"),
+                );
+                format!("setblock {} redstone_block", at(FROM.offset(-2, 0, 0)))
+            }
+        };
+        run(&mut global, &mut region, id, &line);
+        crate::interaction::run_block_events(&mut region);
+        if how == "explosion" {
+            for tick in 1..=3 {
+                region.start_clock(crate::global::GameTime(tick));
+                crate::interaction::run_entity_ticks(0, &mut region, None);
+            }
+        }
+        assert!(!region.containers.contains_key(&FROM), "{how}");
+        let boxes: Vec<_> = region
+            .entities
+            .ids()
+            .into_iter()
+            .filter_map(|uid| match &region.entities.public_at(uid)?.kind {
+                KindPublic::Item { stack, .. } => Some(format!("{:?}", stack.patch())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 1, "{how}: {boxes:?}");
+        let elytra = format!("item: {}", mc_bamboo_data::items::ELYTRA);
+        assert!(boxes[0].contains(&elytra), "{how}: {boxes:?}");
+    }
+}
+
+/// 换成用同一种方块实体的另一种方块：官方照样是新的一个，旧的内容、名字和没建模的键都不留。
+///
+/// Another block using the same block entity type: vanilla still makes a new entity, so nothing
+/// of the old contents, name or unmodelled keys stays.
+#[test]
+fn another_block_of_the_same_entity_type_starts_empty() {
+    let mut wrong = Vec::new();
+    for (from, to) in [
+        (
+            "chest{Items:[{Slot:4b,id:\"minecraft:diamond\",count:7}],K:1b}",
+            "copper_chest",
+        ),
+        (
+            "copper_chest{Items:[{Slot:4b,id:\"minecraft:diamond\",count:7}],K:1b}",
+            "chest",
+        ),
+        (
+            "red_shulker_box{Items:[{Slot:26b,id:\"minecraft:elytra\",count:1}],K:1b}",
+            "blue_shulker_box",
+        ),
+        (
+            "oak_shelf{align_items_to_bottom:1b,Items:[{Slot:1b,id:\"minecraft:apple\",count:2}],K:1b}",
+            "birch_shelf",
+        ),
+        (
+            "campfire{Items:[{Slot:0b,id:\"minecraft:beef\",count:1}],K:1b}",
+            "soul_campfire",
+        ),
+        (
+            "beehive{bees:[{entity_data:{id:\"minecraft:bee\"},ticks_in_hive:5,min_ticks_in_hive:600}],K:1b}",
+            "bee_nest",
+        ),
+        (
+            "white_banner{patterns:[{pattern:\"minecraft:creeper\",color:\"red\"}],K:1b}",
+            "red_banner",
+        ),
+        (
+            "player_head{note_block_sound:\"minecraft:entity.cat.ambient\",K:1b}",
+            "zombie_head",
+        ),
+        (
+            "oak_sign{front_text:{messages:[\"one\",\"\",\"\",\"\"]},K:1b}",
+            "birch_sign",
+        ),
+        (
+            "command_block{Command:\"say hi\",K:1b}",
+            "chain_command_block",
+        ),
+        (
+            "suspicious_sand{item:{id:\"minecraft:emerald\",count:1},K:1b}",
+            "suspicious_gravel",
+        ),
+    ] {
+        for (how, flags) in [("strict", None), ("plugin", Some(UPDATE_ALL))] {
+            let (mut global, mut region, id) = fresh();
+            let elsewhere = FROM.offset(4, 0, 4);
+            set(&mut global, &mut region, id, elsewhere, to);
+            set(&mut global, &mut region, id, FROM, from);
+            let state = BlockState(region.chunks.block(elsewhere).unwrap());
+            match flags {
+                None => set(&mut global, &mut region, id, FROM, to),
+                Some(flags) => place(&mut region, id, FROM, state, flags),
+            }
+            let (left, new) = (contents(&region, FROM), contents(&region, elsewhere));
+            if left != new {
+                wrong.push(format!("{} to {to} by {how}: {left:?}", name(from)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 命令方块的编辑界面换种类：官方把旧的方块实体放回去，没建模的键也留着。
+///
+/// The command block editor changing the kind: vanilla puts the old block entity back, keys the
+/// codec does not model included.
+#[test]
+fn the_command_block_editor_keeps_the_block_entity() {
+    let (mut global, mut region, id) = fresh();
+    let block = "command_block{Command:\"say hi\",K:1b}";
+    set(&mut global, &mut region, id, FROM, block);
+    crate::command_block::on_set(
+        &mut region,
+        id,
+        crate::command_block::CommandBlockEdit {
+            pos: FROM,
+            command: "say hi".to_owned(),
+            mode: mc_bamboo_protocol::packet::play::CommandBlockMode::Sequence,
+            track_output: true,
+            conditional: false,
+            automatic: false,
+        },
+    );
+    let state = region.chunks.block(FROM).map(BlockState);
+    assert!(state.unwrap().is(blocks::CHAIN_COMMAND_BLOCK));
+    let found = contents(&region, FROM).unwrap();
+    assert!(found.iter().any(|(key, _)| key == "K"), "{found:?}");
+}
+
 /// 铜箱子氧化、刮锈：方块实体留着，东西也留着。
 ///
 /// A copper chest that weathers or is scraped keeps its block entity and what is in it.
@@ -201,9 +348,9 @@ fn a_weathering_copper_chest_keeps_its_items() {
         ("copper_golem_statue", "exposed_copper_golem_statue"),
     ] {
         let nbt = if from.ends_with("chest") {
-            "{Items:[{Slot:0b,id:\"minecraft:dirt\",count:5}]}"
+            "{K:1b,Items:[{Slot:0b,id:\"minecraft:dirt\",count:5}]}"
         } else {
-            "{CustomName:\"Golem\"}"
+            "{K:1b,CustomName:\"Golem\"}"
         };
         set(&mut global, &mut region, id, FROM, &format!("{from}{nbt}"));
         let before = contents(&region, FROM);

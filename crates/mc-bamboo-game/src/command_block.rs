@@ -398,10 +398,16 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
         //
         // Official `setBlock(..., 2)`, which is `UPDATE_CLIENTS`; when the kind changed, the
         // entity the chunk created is replaced by the old one through `setBlockEntity`.
+        let chunk = region.chunks.chunk(pos.chunk());
+        let name = "minecraft:command_block";
+        let tag = crate::region::block_entity_cell::preserved(chunk, pos, name).cloned();
         with_packet_world(region, |world| {
             world.set_block(pos, next, UPDATE_CLIENTS);
         });
         region.command_blocks.insert(pos, kept);
+        if let Some(tag) = tag {
+            region.chunks.set_preserved_block_entity(pos, tag);
+        }
     }
     if let Some(record) = region.command_blocks.get_mut(&pos) {
         // `setCommand` 把 `successCount` 清零。

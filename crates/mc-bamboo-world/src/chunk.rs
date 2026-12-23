@@ -962,6 +962,20 @@ impl Chunk {
             .map(|(_, tag)| tag)
     }
 
+    /// 取走这一格原样保留的方块实体条目。
+    ///
+    /// Take this cell's preserved block entity entry.
+    pub(crate) fn take_preserved_block_entity(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+    ) -> Option<Tag> {
+        self.preserved_block_entities
+            .remove(&(y, z, x))
+            .map(|(_, tag)| tag)
+    }
+
     /// 读盘时挂上一条原样保留的方块实体条目。
     ///
     /// 坐标合法才收；类型要和当前类型表一致。坐标在别的区块、或者方块状态已经
