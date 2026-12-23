@@ -1107,9 +1107,18 @@ impl Region {
                 let content = part.content;
                 let mut column = part.finish();
                 column.content = content;
-                let emptied = column.entities.is_empty() && self.dirty.entity_file_holds_any(pos);
-                column.entities_changed = (self.dirty.forget_unloaded(pos) || emptied)
-                    && !self.dirty.misses(super::content_id::miss::ENTITIES);
+                // 空的只在上次存下的不空时才欠一次：来过又走了的不算。
+                // An empty list is owed only if the last one saved held something, not when
+                // entities merely passed through.
+                let emptied = self.dirty.entity_file_holds_any(pos);
+                let marked = self.dirty.forget_unloaded(pos);
+                let owed = if column.entities.is_empty() {
+                    emptied
+                } else {
+                    marked
+                };
+                column.entities_changed =
+                    owed && !self.dirty.misses(super::content_id::miss::ENTITIES);
                 (pos, column)
             })
             .collect())
@@ -1193,7 +1202,9 @@ impl Region {
             self.dirty
                 .set_content(pos, self.chunks.revision(pos), content);
         }
-        self.dirty.note_entity_file(pos, !entities.is_empty());
+        // 还欠着的，盘上那份里可能有。 / While a save is owed, the file may still hold some.
+        self.dirty
+            .note_entity_file(pos, entities_changed || !entities.is_empty());
         drop(poi_scope);
         self.profiler.end_sub();
 

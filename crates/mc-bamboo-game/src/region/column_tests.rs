@@ -972,6 +972,10 @@ fn a_column_owing_an_entity_save_is_not_pristine() {
     };
     server.region().entities.remove(uid);
     assert!(server.region().dirty.entity_marks().contains(&CHUNK));
+    // 存过一次有牛的：盘上那份要换成空的。上次存下的也是空的，来过又走了就不欠。
+    // Saved once with the cow in it, so the file must be emptied. Had the last save been empty
+    // too, an entity passing through would owe nothing.
+    server.region().dirty.note_entity_file(CHUNK, true);
     let column = server
         .region()
         .take_columns(&[CHUNK].into_iter().collect())

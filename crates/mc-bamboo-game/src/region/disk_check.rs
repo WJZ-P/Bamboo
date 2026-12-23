@@ -52,13 +52,21 @@ pub(crate) fn same_content(
 ) -> Result<(), String> {
     let read = crate::chunk_jobs::decode_packed(pos, &saved.pack(), facts)
         .map_err(|error| format!("盘上的读不出来：{error}"))?;
+    let saved_entities = saved.entities.clone();
     let saved = crate::chunk_jobs::encode_column(pos, &read.column)?;
     let mut parts = vec![
         ("region", saved.chunk, &now.chunk),
         ("poi", saved.poi, &now.poi),
     ];
     if entities {
-        parts.push(("entities", saved.entities, &now.entities));
+        // 不空的实体每次卸载都写，盘上就是刚编的那一份，直接比原文；空的可能是别人存的空列表。
+        // Entities, when there are any, are written at every unload: compare the bytes as they
+        // are. An empty side may be an empty list someone else saved.
+        let entities = now
+            .entities
+            .as_ref()
+            .map_or(saved.entities, |_| saved_entities);
+        parts.push(("entities", entities, &now.entities));
     }
     for (part, saved, now) in parts {
         compare(part, &parse(saved.as_deref()), &parse(now.as_deref()))?;
@@ -82,9 +90,6 @@ fn ignored(path: &str, key: &str) -> bool {
     match key {
         "InhabitedTime" => path == "region",
         "ticks_in_hive" | "TicksInHive" => path.contains("bees") || path.contains("Bees"),
-        // 读回来有职业数据就算定了型，官方也这样。
-        // Reading any villager data finalizes it, as in vanilla.
-        "VillagerDataFinalized" => path.starts_with("entities"),
         "Delay" | "Age" | "state_updating_resumes_at" => path.contains("block_entities"),
         _ => false,
     }
@@ -108,11 +113,6 @@ fn compare(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
                     (Some(saved), Some(now)) if key == "block_ticks" || key == "fluid_ticks" => {
                         compare_ticks(&at, &saved, &now)?;
                     }
-                    // 实体读回来重新编号，先后会变。
-                    // Entities are renumbered when read, which may reorder them.
-                    (Some(saved), Some(now)) if at == "entities.Entities" => {
-                        compare(&at, &by_uuid(saved), &by_uuid(now))?;
-                    }
                     (Some(saved), Some(now)) => compare(&at, &saved, &now)?,
                     (saved, now) => return Err(format!("{at}：盘上 {saved:?}，现在 {now:?}")),
                 }
@@ -134,19 +134,6 @@ fn compare(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
             ))
         }
     }
-}
-
-fn by_uuid(mut entities: Tag) -> Tag {
-    if let Tag::List(entities) = &mut entities {
-        entities.sort_by_cached_key(|entity| match entity {
-            Tag::Compound(fields) => fields
-                .iter()
-                .find(|(key, _)| key == "UUID")
-                .map(|(_, uuid)| format!("{uuid:?}")),
-            _ => None,
-        });
-    }
-    entities
 }
 
 /// 计划刻：剩下几刻不算。盘上多出来的是跑过了、什么都没改的（官方也不为它标脏）；现在有、盘上没有的
