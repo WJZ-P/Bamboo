@@ -10,6 +10,8 @@ mod dev_state;
 mod entities;
 mod extensions;
 mod instance;
+pub mod kit;
+pub use kit::prelude;
 mod ledger;
 mod nbt;
 mod players;

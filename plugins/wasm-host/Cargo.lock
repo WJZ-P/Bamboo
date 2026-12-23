@@ -86,6 +86,7 @@ dependencies = [
  "mc-bamboo-plugin-abi",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

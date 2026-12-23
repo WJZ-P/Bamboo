@@ -22,7 +22,7 @@ struct Live<P> {
 /// Island threads enter one plugin at the same time. In-flight counts sit on separate cache
 /// lines so entering never contends; disabling clears the pointer and frees the instance only
 /// once every count reads zero.
-const SHARDS: usize = 16;
+pub(crate) const SHARDS: usize = 16;
 
 #[derive(Debug)]
 #[repr(align(128))]
@@ -42,7 +42,7 @@ impl Drop for Entered<'_> {
     }
 }
 
-fn shard() -> usize {
+pub(crate) fn shard() -> usize {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     thread_local! { static MINE: Cell<usize> = const { Cell::new(usize::MAX) }; }
     MINE.with(|mine| {
