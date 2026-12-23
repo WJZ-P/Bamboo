@@ -1,7 +1,9 @@
 //! 玩家做的每件事插件都收得到。 / Plugins hear of everything a player does.
 use crate::probed;
 use bamboo_plugin::abi;
-use bamboo_plugin_test::{Click, Face, GameMode, Join, MenuClick, PlayRequest, Player, World};
+use bamboo_plugin_test::{
+    Click, Face, GameMode, Join, MenuClick, PlayRequest, Player, Received, World,
+};
 
 /// 这段时间里发出的事件。 / Events dispatched since the last look.
 fn kinds(world: &mut World) -> Vec<u16> {
@@ -117,6 +119,17 @@ fn hitting_and_clicking_players_and_entities() {
         let heard_kinds = kinds(world);
         assert!(heard_kinds.contains(&abi::PLAYER_HURT), "{heard_kinds:?}");
         assert_eq!(world.state(bob).health, 19.0);
+        let id = |player| (world.handle(player) - 1) as i32;
+        let (hurt, by) = (id(bob), Some(id(alice)));
+        let received = world.received(bob);
+        assert!(
+            received.contains(&Received::Hurt {
+                entity: hurt,
+                cause: by,
+                direct: by
+            }),
+            "{received:?}"
+        );
         world.interact(alice, bob);
         heard(world, abi::USE_ENTITY);
 

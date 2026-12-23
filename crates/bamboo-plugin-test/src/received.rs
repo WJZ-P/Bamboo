@@ -107,6 +107,14 @@ pub enum Received {
         radius: f32,
         knockback: Option<[f64; 3]>,
     },
+    /// 受了伤。`cause` 是算在谁头上（射箭的人），`direct` 是碰到他的东西（箭），都是网络编号。
+    /// Something was hurt. `cause` is who is to blame, such as the archer, and `direct` what
+    /// touched it, such as the arrow, both as network ids.
+    Hurt {
+        entity: i32,
+        cause: Option<i32>,
+        direct: Option<i32>,
+    },
     /// 实体事件，35 是图腾动画。 / An entity event; 35 is the totem animation.
     EntityEvent { entity: i32, event: u8 },
     /// 看得见一个实体了。 / An entity came into view.
@@ -452,6 +460,17 @@ pub(crate) fn decode(
                 center,
                 radius,
                 knockback: wire.optional(Wire::vector)?,
+            }
+        }
+        id::DAMAGE_EVENT => {
+            let entity = wire.varint()?;
+            wire.varint()?;
+            // 编号加一，0 是没有。 / Ids plus one, 0 for none.
+            let id = |id: i32| (id > 0).then(|| id - 1);
+            Received::Hurt {
+                entity,
+                cause: id(wire.varint()?),
+                direct: id(wire.varint()?),
             }
         }
         id::ENTITY_EVENT => Received::EntityEvent {

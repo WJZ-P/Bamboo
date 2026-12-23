@@ -266,7 +266,7 @@ fn hanging_while_loading_or_enabling_is_named() {
         );
         assert!(error.contains(id), "{error}");
         let error = World::builder().plugin(id, entry).build().err().unwrap();
-        assert!(error.contains("hanging inside a callback"), "{error}");
+        assert!(error.contains("hung or crashed"), "{error}");
     }
 }
 
@@ -334,7 +334,7 @@ fn a_hung_callback_fails_in_time_and_is_named() {
         );
         drop(world);
         let error = World::builder().plugin(id, entry).build().err().unwrap();
-        assert!(error.contains("hanging inside a callback"), "{error}");
+        assert!(error.contains("hung or crashed"), "{error}");
     }
 }
 

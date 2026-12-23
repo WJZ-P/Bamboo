@@ -29,7 +29,7 @@ struct Holder {
     claim: u64,
     thread: ThreadId,
     test: String,
-    /// 世界卡死了，永远不会还。 / Its world is stuck, so it never comes back.
+    /// 世界卡死或者崩了，永远不会还。 / Its world hung or crashed, so it never comes back.
     stuck: bool,
 }
 
@@ -111,8 +111,8 @@ fn take_within(keys: Vec<Key>, names: &str, limit: Duration) -> Result<Claim, St
         let owner = holder.test.clone();
         if holder.stuck {
             break Err(format!(
-                "{names}: `{owner}` left this plugin hanging inside a callback, so no other world \
-                 in this process can have it. Fix that test first"
+                "{names}: the world of `{owner}` hung or crashed with this plugin still in it, so no \
+                 other world in this process can have it. Fix that test first"
             ));
         }
         if holder.thread == me.id() {
@@ -152,7 +152,8 @@ fn take_within(keys: Vec<Key>, names: &str, limit: Duration) -> Result<Claim, St
 }
 
 impl Claim {
-    /// 世界卡死了，这些插件再也还不回来。 / The world is stuck; these plugins never come back.
+    /// 世界卡死或者崩了，插件没有停用，再也还不回来。
+    /// The world hung or crashed with its plugins still enabled; they never come back.
     pub(crate) fn abandon(self) {
         if let Some(claims) = claims().as_mut() {
             for holder in claims.held.values_mut().filter(|h| h.claim == self.0) {
@@ -255,6 +256,6 @@ mod tests {
         });
         claim.abandon();
         let error = take(key("stuck"), "stuck").unwrap_err();
-        assert!(error.contains("hanging inside a callback"), "{error}");
+        assert!(error.contains("hung or crashed"), "{error}");
     }
 }

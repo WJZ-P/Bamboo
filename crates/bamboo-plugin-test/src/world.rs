@@ -166,17 +166,26 @@ impl World {
                 *self.core.borrow_mut() = Some(core);
                 result
             }
-            Ok(Err(panic)) | Err(Failure::Panicked(panic)) => resume_unwind(panic),
+            Ok(Err(panic)) | Err(Failure::Panicked(panic)) => {
+                self.abandon();
+                resume_unwind(panic)
+            }
             Err(Failure::Stuck) => panic!("{}", self.stuck(what)),
+        }
+    }
+
+    /// 插件还在那个回不来的世界里，别再给别的世界。
+    /// The plugins are still in a world that is not coming back; keep them from others.
+    fn abandon(&mut self) {
+        if let Some(claim) = self.claim.take() {
+            claim.abandon();
         }
     }
 
     /// 世界卡死了：说清楚是谁，插件也别再借给别的世界。
     /// The world hangs: name the culprit and keep its plugins from other worlds.
     fn stuck(&mut self, what: &str) -> String {
-        if let Some(claim) = self.claim.take() {
-            claim.abandon();
-        }
+        self.abandon();
         let running = self.hooks.iter().flat_map(HookTable::running);
         let running = mc_bamboo_plugin::describe(running);
         let limit = self.builder.hang_limit_value();
@@ -470,7 +479,10 @@ impl World {
         match engine.run(limit, inside, move |_| drop(core)) {
             Ok(()) => None,
             Err(Failure::Stuck) => Some(self.stuck("shutting down")),
-            Err(Failure::Panicked(_)) => Some("the world panicked while shutting down".into()),
+            Err(Failure::Panicked(_)) => {
+                self.abandon();
+                Some("the world panicked while shutting down".into())
+            }
         }
     }
 }

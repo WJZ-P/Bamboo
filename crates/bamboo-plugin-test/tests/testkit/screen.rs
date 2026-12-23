@@ -1,15 +1,21 @@
 //! 插件做的事玩家都看得到。 / Players see what plugins do.
 use crate::probed;
-use bamboo_plugin_test::{Received, World};
+use bamboo_plugin_test::{Received, World, packets};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn text_reaches_every_place_it_can_appear() {
     probed(|world| {
         let alice = world.join("Alice").unwrap();
+        // 等脚下的区块发到了，之后的改动才单独成包。
+        // Once the chunk underfoot was sent, later changes come as packets of their own.
+        world.tick(40);
         world.received(alice);
         world.run(alice, "probe:do bar Ready");
         world.run(alice, "probe:do title");
+        let [x, _, z] = world.position(alice).unwrap().map(|v| v.floor() as i32);
+        world.console(&format!("setblock {} -60 {z} stone", x + 1));
+        world.tick(1);
         let received = world.received(alice);
         let has =
             |what: &dyn Fn(&Received) -> bool| assert!(received.iter().any(what), "{received:?}");
@@ -28,7 +34,9 @@ fn text_reaches_every_place_it_can_appear() {
         });
         has(&|r| matches!(r, Received::TitleCleared));
         // 没有类型的给原始包。 / Anything untyped comes raw.
-        has(&|r| matches!(r, Received::Raw { body, .. } if !body.0.is_empty()));
+        has(
+            &|r| matches!(r, Received::Raw { id, body } if *id == packets::BLOCK_UPDATE && !body.0.is_empty()),
+        );
         assert!(world.received(alice).is_empty());
     });
 }

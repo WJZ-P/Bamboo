@@ -49,51 +49,50 @@ export_plugin!(Greeter, static_when = test);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bamboo_plugin_test::{EventOutcome, Output, World};
+    use bamboo_plugin_test::{EventOutcome, Received, World};
+
+    /// 库名就是插件 id。 / The library is named after the plugin id.
+    const ID: &str = env!("CARGO_CRATE_NAME");
 
     #[test]
-    fn hides_quiet_chat_and_greets_on_command() {
+    fn manifest_matches_the_library_and_the_sdk() {
         let manifest: toml::Table = toml::from_str(include_str!("../plugin.toml")).unwrap();
         assert_eq!(
             manifest["abi"].as_integer(),
             Some(i64::from(abi::ABI_MAJOR))
         );
-        let id = manifest["id"].as_str().unwrap();
-        let mut builder = World::builder();
-        unsafe { builder.register(id, env!("CARGO_MANIFEST_DIR"), bamboo_plugin_v1) };
-        let mut world = builder.build().unwrap();
-        let player = world.join("Author").unwrap();
+        assert_eq!(manifest["id"].as_str(), Some(ID));
+    }
 
-        assert!(world.chat(player, "quiet"));
-        assert!(world.command(player, &format!("/{id}:hello Bamboo")));
-        world.tick(1);
+    #[test]
+    fn hides_quiet_chat_and_greets_on_command() {
+        World::both_modes(ID, bamboo_plugin_v1, |world| {
+            let author = world.join("Author").unwrap();
+            world.tick(1);
+            world.take_events();
+            world.received(author);
+            world.lines(author);
 
-        assert_eq!(
-            world.take_events(),
-            [EventOutcome {
+            world.chat(author, "quiet");
+            world.tick(1);
+            let hidden = EventOutcome {
                 kind: abi::PLAYER_CHAT,
-                cancelled: true
-            }]
-        );
-        let output = world.take_output(player);
-        let messages: Vec<_> = output
-            .iter()
-            .filter_map(|message| match message {
-                Output::SystemMessage {
-                    text,
-                    overlay: false,
-                } => text.literal(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(messages, ["Quiet message hidden.", "Hello, Bamboo!"]);
-        assert!(
-            output.iter().any(
-                |message| matches!(message, Output::Title(text) if text.literal() == Some("Hello, Bamboo!"))
-            )
-        );
-        assert!(output.iter().any(
-            |message| matches!(message, Output::Subtitle(text) if text.literal() == Some("Welcome"))
-        ));
+                cancelled: true,
+            };
+            assert_eq!(world.take_events(), [hidden]);
+            assert_eq!(world.lines(author), ["Quiet message hidden."]);
+
+            assert_eq!(world.run(author, "/hello Bamboo"), ["Hello, Bamboo!"]);
+            let titles: Vec<_> = world
+                .received(author)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    Received::Title(text) | Received::Subtitle(text) => Some(text.plain()),
+                    _ => None,
+                })
+                .collect();
+            assert!(titles.iter().any(|text| text == "Hello, Bamboo!"));
+            assert!(titles.iter().any(|text| text == "Welcome"));
+        });
     }
 }

@@ -287,10 +287,12 @@ impl World {
 
     /// 摆一个主世界方块，不通知邻格，必要时推进刻以加载区块。名字可以带状态：
     /// `oak_stairs[facing=east,half=top]`，没写的属性用缺省值，`minecraft:` 可以省。
+    /// 在线的玩家收不到更新包；要和游戏里放方块一样，用 `world.console("setblock ..")`。
     ///
     /// Set up an overworld block without telling its neighbours, ticking to load the chunk if
     /// needed. The name may carry properties, `oak_stairs[facing=east,half=top]`; those left out
-    /// take their defaults, and so may `minecraft:` be.
+    /// take their defaults, and so may `minecraft:` be. Online players get no update packet; to
+    /// place a block the way the game does, use `world.console("setblock ..")`.
     #[track_caller]
     pub fn set_block(&mut self, at: [i32; 3], name: &str) -> bool {
         self.set_block_in(Dimension::Overworld, at, name)
