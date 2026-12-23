@@ -45,7 +45,7 @@ fn logins_are_denied_and_let_through() {
         assert!(denied(w, "Griefer").contains("Go away"));
         assert!(denied(w, "Broken").contains("wasm.warden"));
         // 原版放行的拒掉，纯文字和组件两种写法。 / Allowed by vanilla, refused in both forms.
-        assert!(denied(w, "Mallory").contains("Not today"));
+        assert_eq!(denied(w, "Mallory"), "Not today");
         assert!(denied(w, "Trudy").contains("Go away"));
         // 原版拒掉的：没意见就还是原版的话，放行的真的进得来。
         // Refused by vanilla: it keeps its words without an opinion, and one let through gets in.

@@ -391,6 +391,9 @@ impl Connected {
 /// A refusal: the words of a component that is only text, and the JSON of any other.
 fn plain(reason: &str) -> String {
     let value: serde_json::Value = serde_json::from_str(reason).unwrap_or_default();
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
     match (value.as_object(), value["text"].as_str()) {
         (Some(fields), Some(text)) if fields.len() == 1 => text.to_owned(),
         _ => reason.to_owned(),
