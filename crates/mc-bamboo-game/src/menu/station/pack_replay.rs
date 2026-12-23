@@ -396,6 +396,7 @@ fn join(
         client: ClientInformation::default(),
         configuration_tags: Some(sent),
         transferred: false,
+        origin: Default::default(),
         permission_level: 0,
         is_op: false,
         peer_ip: String::new(),

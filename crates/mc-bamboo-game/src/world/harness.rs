@@ -267,6 +267,10 @@ impl Harness {
             permission_level: 0,
             is_op: false,
             transferred: false,
+            origin: crate::ClientOrigin {
+                host: "play.example.com".to_owned(),
+                brand: "vanilla".to_owned(),
+            },
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,
@@ -318,6 +322,10 @@ impl Harness {
             permission_level: 0,
             is_op: false,
             transferred: false,
+            origin: crate::ClientOrigin {
+                host: "play.example.com".to_owned(),
+                brand: "vanilla".to_owned(),
+            },
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,

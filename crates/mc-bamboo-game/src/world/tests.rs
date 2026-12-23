@@ -2356,6 +2356,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         permission_level: 0,
         is_op: false,
         transferred: false,
+        origin: Default::default(),
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
@@ -2453,6 +2454,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         permission_level: 0,
         is_op: false,
         transferred: false,
+        origin: Default::default(),
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
@@ -6297,7 +6299,7 @@ fn save_all_flush_persists_poi_in_its_own_region_file() {
 
 /// 进服 `player_abilities` 按游戏模式发送（官方 `PlayerList.placeNewPlayer` +
 /// `GameType.updatePlayerAbilities`），服务端 `sync.flying` 与之保持一致；
-/// 创造模式死亡重生清掉 `sync.flying`（匹配 `abilities_for(Creative)`）。
+/// 创造模式死亡重生清掉 `sync.flying`（和发出去的能力包一致）。
 ///
 /// Join `player_abilities` follows the player's game mode (`PlayerList.placeNewPlayer`
 /// and `GameType.updatePlayerAbilities`) and matches server `sync.flying`; respawning

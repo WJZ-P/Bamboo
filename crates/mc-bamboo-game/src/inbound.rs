@@ -99,6 +99,17 @@ pub trait Waking: Send {
     fn wake_all(&mut self, wakes: Vec<std::task::Waker>);
 }
 
+/// 客户端从哪来、是什么客户端，没报的是空串。
+/// Where the client came from and what it is; empty when not reported.
+#[derive(Debug, Clone, Default)]
+pub struct ClientOrigin {
+    /// 握手里的地址，去掉转发和模组附加的部分。
+    /// The handshake address without what forwarding and mod loaders append.
+    pub host: String,
+    /// `minecraft:brand`。
+    pub brand: String,
+}
+
 /// 一名玩家进入世界需要的全部信息。
 pub struct JoinRequest {
     pub id: PlayerId,
@@ -131,6 +142,9 @@ pub struct JoinRequest {
     ///
     /// The address for the join log line, `IP hidden` with `log-ips` off.
     pub address: String,
+    /// 连接时填的域名和客户端品牌，只给插件看。
+    /// The host name the client connected to and its brand, for plugins only.
+    pub origin: ClientOrigin,
     /// 连接层判断满员时那一刻的在线人数，供世界线程按权威名单复查。
     pub online_at_login: usize,
     /// 连接层读出并解析好的存档。

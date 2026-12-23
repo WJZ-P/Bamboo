@@ -426,6 +426,7 @@ async fn pre_play(
             Ok(None)
         }
         Intent::Login | Intent::Transfer => {
+            let host = typed_host(handshake.server_address);
             let identity =
                 match forwarding::identity(shared.config.forwarding, handshake.server_address) {
                     Ok(identity) => identity,
@@ -439,14 +440,28 @@ async fn pre_play(
                 return Ok(None);
             };
             session.transferred = handshake.intent == Intent::Transfer;
+            session.origin.host = host;
             // 还没进入 Play 时被同名玩家顶掉，连接直接结束就好，客户端看到的是连接断开。
-            let client = tokio::select! {
+            let (client, brand) = tokio::select! {
                 () = session.kicked() => return Err(ConnectionError::DuplicateLogin),
-                client = configure(connection, &session, shared, clock) => client?,
+                answers = configure(connection, &session, shared, clock) => answers?,
             };
+            session.origin.brand = brand;
             Ok(Some(Joined { session, client }))
         }
     }
+}
+
+/// 玩家填的域名：转发和 Forge 在 NUL 后面附加别的，经 SRV 记录来的末尾带点。
+/// The host name the player typed: forwarding and Forge append after a NUL, and an address
+/// reached through an SRV record ends with a dot.
+fn typed_host(address: &str) -> String {
+    let host = address.split('\0').next().unwrap_or_default();
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .chars()
+        .take(255)
+        .collect()
 }
 
 async fn configure(
@@ -454,7 +469,7 @@ async fn configure(
     session: &PlayerSession,
     shared: &Shared,
     clock: &PrePlayClock,
-) -> Result<ClientInformation, ConnectionError> {
+) -> Result<(ClientInformation, String), ConnectionError> {
     login::finish(connection, session, shared).await?;
     connection.phase = Phase::Configuration;
     configuration::serve(connection, shared, clock).await
@@ -745,5 +760,26 @@ impl Connection {
 
     async fn finish(&mut self) -> io::Result<()> {
         finish(&mut self.stream).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_host;
+
+    #[test]
+    fn the_typed_host_loses_what_others_append() {
+        for (address, host) in [
+            ("play.example.com", "play.example.com"),
+            ("play.example.com.", "play.example.com"),
+            ("play.example.com\0FML3\0", "play.example.com"),
+            (
+                "mc.example.com\u{0}203.0.113.7\u{0}uuid\u{0}[]",
+                "mc.example.com",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(typed_host(address), host);
+        }
     }
 }
