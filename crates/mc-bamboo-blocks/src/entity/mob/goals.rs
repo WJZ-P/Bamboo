@@ -7649,7 +7649,7 @@ pub(super) fn can_target_player(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         BlockTicks, World,
@@ -7837,7 +7837,7 @@ mod tests {
     }
 
     /// 一场对每一格都生效的进行中袭击。 / An active raid answered for every cell.
-    fn active_raid(id: i32) -> crate::entity::raid::RaidView {
+    pub(crate) fn active_raid(id: i32) -> crate::entity::raid::RaidView {
         crate::entity::raid::RaidView {
             id,
             center: BlockPos::new(0, 64, 0),

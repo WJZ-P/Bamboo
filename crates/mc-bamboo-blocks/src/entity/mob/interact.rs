@@ -968,6 +968,7 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
         MobType::Pig => pig::play_eating_sound(me, mob),
         MobType::Cat => super::cat::play_eating_sound(me, mob),
         MobType::Armadillo => living::make_sound(me, mob, "minecraft:entity.armadillo.eat"),
+        MobType::Fox => living::play_sound(me, mob, "minecraft:entity.fox.eat", 1.0, 1.0),
         // `Nautilus.playEatingSound` / `ZombieNautilus.playEatingSound`：`makeSound`（幼年鹦鹉螺
         // 是 `BABY_NAUTILUS_EAT`），音高取实体自己的随机源。
         // `Nautilus.playEatingSound` / `ZombieNautilus.playEatingSound`: `makeSound`
@@ -1276,6 +1277,29 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn feeding_a_fox_makes_it_chew() {
+        Entity::by_mob_type(MobType::Fox, Vec3::default())
+            .with_mob(|me, mob| {
+                play_eating_sound(me, mob, &mut || 0.5);
+                let [
+                    MobEvent::Sound {
+                        sound,
+                        volume,
+                        pitch,
+                        hostile,
+                        ..
+                    },
+                ] = mob.events[..]
+                else {
+                    panic!("one sound");
+                };
+                assert_eq!(sound, "minecraft:entity.fox.eat");
+                assert_eq!((volume, pitch, hostile), (1.0, 1.0, false));
+            })
+            .unwrap();
     }
 
     #[test]

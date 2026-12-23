@@ -79,6 +79,8 @@
 - **生物的声音和粒子补齐**（2026-12-23）：下面这些都由服务端发，此前缺失或用错。
   - 声音：交易中的村民闲叫用 `entity.villager.trade`。`Monster` 一支和疣猪兽的游泳声是 `entity.hostile.swim`，溺尸是 `entity.drowned.swim`；骷髅马踩着水底是涉水步声（音量 0.3），被骑着走过五步后每三步一次奔跑声，离地是游泳声（音量不超过 0.1）。驴、骡各有跳跃声，骷髅马在水里跳另有一种。海豚跃起时放 `entity.dolphin.jump`；官方不清 `breached`，一只海豚装入世界后只有第一次有声音，这里一样。
   - 走路声按谁重写了 `playStepSound` 分（`MobType::step_sound`，每一种都要写明）：没有重写的放脚下方块的声音，村民、流浪商人、兔子、狐狸、豹猫、猫、女巫、灾厄村民、雪傀儡、苦力怕、末影人、美西螈、史莱姆等都是，此前一部分错放成牛的脚步声；悦灵、开心恶魂、蜜蜂、鱼和鹦鹉螺重写成空方法，不出声，旋风人和潜影贝移动本来就不出声；铁傀儡音量是 1，监守者是 10（160 格内都听得到），此前都是 0.15。
+  - 着火的生物被水或雨浇灭时响一声 `entity.generic.extinguish_fire`；喂狐狸时放 `entity.fox.eat`。
+  - 袭击进行中的村民平均每 100 刻冒一次汗（实体事件 42）。
   - 粒子（`sendParticles`，32 格内的玩家收到）：喂过的幼崽每 4 刻一颗 `HAPPY_VILLAGER`；金蒲公英锁住 / 解开年龄后 40 刻里每 2 刻一颗 `PAUSE_MOB_GROWTH` / `RESET_MOB_GROWTH`；僵尸踩海龟蛋时每刻 3 片蛋的物品碎屑，踩掉时 20 团 `POOF`；往饰纹陶罐里放东西扬 7 团 `DUST_PLUME`（漏斗放入没有）。
   - 记仇：`#no_anger_from_wind_charge` 里的生物（僵尸、骷髅、蜘蛛、史莱姆、旋风人等）挨了风弹不找攻击者，经验和掉落的玩家归属照记。
   - 对拍：`mob-oracle` 的僵尸类场景逐刻比全部 `sendParticles`（`--break-self-test sent_particles`），末影人、溺尸下水和踩海龟蛋的场景逐刻比全部音效，`interact_baby` 和 `panda_dandelion_` 比整串包；`machine` 有两组敲钟（`--break-self-test bell`），逐刻比共鸣声和发光。驴、骡、海豚的跳跃声、骷髅马的水声、陶罐扬尘、交易闲叫和风弹记仇只有单元测试。

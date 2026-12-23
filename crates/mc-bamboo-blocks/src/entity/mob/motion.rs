@@ -894,9 +894,17 @@ fn apply_effects_for_segments(
     }
     let on_fire = living::is_on_fire(me.remaining_fire_ticks, mob);
     if (was_on_fire && !on_fire) || (was_freezing && mob.ticks_frozen <= 0) {
-        // `playEntityOnFireExtinguishedSound`：两个 `nextFloat`。
-        me.random.next_float();
-        me.random.next_float();
+        // `playEntityOnFireExtinguishedSound`：不看 `isSilent`。
+        // `playEntityOnFireExtinguishedSound` ignores `isSilent`.
+        let pitch = 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4;
+        mob.events.push(super::MobEvent::Sound {
+            sound: "minecraft:entity.generic.extinguish_fire",
+            volume: 0.7,
+            pitch,
+            position: me.position,
+            hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
+            seed: None,
+        });
     }
     // `!isOnFire() && !increased` → `setRemainingFireTicks(-getFireImmuneTicks())`（生物是 0）。
     // 防火的类型 `isOnFire()` 恒假，烈焰人蓄力时恒真。
@@ -1825,6 +1833,55 @@ mod tests {
         world::World,
     };
     use mc_bamboo_data::blocks;
+
+    /// 着火的生物掉进水里，熄灭时响一声；没着火的不响。
+    ///
+    /// A burning mob hisses once when water puts it out; one that is not burning does not.
+    #[test]
+    fn water_putting_out_a_mob_hisses_once() {
+        use crate::entity::mob::{MobEvent, MobType};
+        let hisses = |fire: i32| {
+            let mut level = crate::testing::TestLevel::new();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    let floor = mc_bamboo_core::BlockPos::new(x, 63, z);
+                    level.set(floor, BlockState(blocks::STONE));
+                    for y in 1..=3 {
+                        level.set(floor.offset(0, y, 0), BlockState(blocks::WATER));
+                    }
+                }
+            }
+            let mut schedule = crate::BlockTicks::new();
+            let mut world = crate::World::new(&mut level, &mut schedule);
+            let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+            zombie.remaining_fire_ticks = fire;
+            world.spawn_entity(zombie);
+            let mut heard = Vec::new();
+            for _ in 0..5 {
+                world.tick_entities();
+                let events = world.level_mut().entities_table_mut().take_mob_events();
+                for (_, events) in events {
+                    heard.extend(events.into_iter().filter_map(|event| match event {
+                        MobEvent::Sound {
+                            sound: "minecraft:entity.generic.extinguish_fire",
+                            volume,
+                            pitch,
+                            hostile,
+                            ..
+                        } => Some((volume, pitch, hostile)),
+                        _ => None,
+                    }));
+                }
+            }
+            heard
+        };
+        let [(volume, pitch, hostile)] = hisses(100)[..] else {
+            panic!("one hiss");
+        };
+        assert_eq!((volume, hostile), (0.7, true));
+        assert!((1.2..=2.0).contains(&pitch), "{pitch}");
+        assert!(hisses(0).is_empty());
+    }
 
     #[test]
     fn berry_bush_contact_leaves_bees_and_foxes_unharmed_and_unstuck() {

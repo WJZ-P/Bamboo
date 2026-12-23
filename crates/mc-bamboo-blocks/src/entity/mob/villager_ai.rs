@@ -5062,12 +5062,11 @@ fn can_step_into_neighbor(blocks: &dyn BlockView, pos: BlockPos, adult: bool) ->
 }
 
 /// `Villager.customServerAiStep`：推进大脑（支持三档降频、被困村民降频与睡觉村民降频，
-/// 跳过刻由 `Brain::tick_by(gap)` 补齐），随后 `!isNoAi()` 时照官方抽
-/// `this.random.nextInt(100)`（袭击冒汗粒子判定，保持随机序列一致）。
+/// 跳过刻由 `Brain::tick_by(gap)` 补齐），随后判袭击里冒不冒汗。
 ///
 /// `Villager.customServerAiStep`: ticks the brain (supporting three-tier, stuck-villager
-/// lobotomize, and sleeping-villager throttling via `Brain::tick_by(gap)`), then draws
-/// `this.random.nextInt(100)` while `!isNoAi()` to keep the RNG sequence aligned with vanilla.
+/// lobotomize, and sleeping-villager throttling via `Brain::tick_by(gap)`), then decides
+/// whether a raid makes it sweat.
 pub(super) fn custom_server_ai_step(
     me: &mut Entity,
     mob: &mut Mob,
@@ -5156,8 +5155,16 @@ pub(super) fn custom_server_ai_step(
 
     if let Some(gap) = effective_gap {
         super::brain::Brain::tick_attached(me, mob, ctx, gap);
-        if !mob.no_ai {
-            let _ = me.random.next_int_bounded(100);
+        // 袭击进行中的村民偶尔冒汗（实体事件 42）。
+        // A villager in an active raid sweats now and then (entity event 42).
+        if !mob.no_ai
+            && me.random.next_int_bounded(100) == 0
+            && ctx
+                .blocks()
+                .raid_at(me.block_position())
+                .is_some_and(|raid| raid.active && !raid.is_over)
+        {
+            mob.events.push(MobEvent::EntityEvent { event: 42 });
         }
     }
 
@@ -5196,6 +5203,37 @@ mod tests {
     use super::*;
     use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
     use mc_bamboo_protocol::components::value::GlobalPos;
+
+    /// 袭击进行中的村民约每 100 刻冒一次汗，平时和袭击结束后不冒。
+    ///
+    /// A villager sweats about once every 100 ticks of an active raid, and not otherwise.
+    #[test]
+    fn villagers_sweat_only_during_a_raid() {
+        let sweats = |raid| {
+            let mut level = TestLevel::new();
+            level.raid = raid;
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 64.0, 0.5));
+            let mut mob = Mob::new(MobType::Villager);
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            for _ in 0..2000 {
+                custom_server_ai_step(&mut me, &mut mob, &mut ctx, 1);
+            }
+            mob.events
+                .iter()
+                .filter(|event| matches!(event, MobEvent::EntityEvent { event: 42 }))
+                .count()
+        };
+        let raid = super::super::goals::tests::active_raid(1);
+        assert!((5..=50).contains(&sweats(Some(raid))));
+        assert_eq!(sweats(None), 0);
+        let over = crate::entity::raid::RaidView {
+            is_over: true,
+            ..raid
+        };
+        assert_eq!(sweats(Some(over)), 0);
+    }
 
     /// 成年默认、成年农民、幼年三种模板的传感器表、活动表与进入条件和官方一致。
     #[test]
