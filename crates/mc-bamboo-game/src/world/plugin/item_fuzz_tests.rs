@@ -240,6 +240,12 @@ fn listen(api: Api, plugin: usize, e: &mut Event<'_>) -> Result<(), Status> {
             shown.split_once("}, ").map_or(&*shown, |(_, rest)| rest)
         ));
         match e.data {
+            // 木板也能做按钮、压力板，那些没法折算，一律拦下。
+            // Planks also make buttons and plates, which have no fixed worth here, so refuse those.
+            EventData::CraftResult(v) if v.item != items::OAK_PLANKS => {
+                e.set_cancelled(true);
+                return Ok(());
+            }
             EventData::PrepareResult(v) if v.item == items::OAK_PLANKS && roll(2) == 0 => {
                 return api.set_event_result(Some(named(api, items::OAK_PLANKS, 4)?));
             }
