@@ -2,7 +2,9 @@
 
 面向 C ABI 1.4 开发版，组件契约是 WIT 1.3.0。标题带「1.4」的几节是这一版新加的，先提供给原生插件，展开的卡片上标着「仅原生」。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
 
-原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误：从回调里返回的错误只算这一次没做成，宿主记日志，插件照常工作。玩家离线、区块卸载这类可预期的情况，想接着做后面的事就在回调内处理。
+这里列的是底层接口。写新的 Rust 插件先看[高层写法](plugin-kit.md)，那边没包到的再用 `server.api()` 调这里的函数。
+
+用底层写法时，原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误：从回调里返回的错误只算这一次没做成，宿主记日志，插件照常工作。玩家离线、区块卸载这类可预期的情况，想接着做后面的事就在回调内处理。
 
 WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件示例中的 `api::` 指 `bamboo_wasm::api`，`item` 是物品副本，`key` 是已声明的持久键。下表以 `BambooHostTable` 的字段名索引，另见 [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)、[组件 WIT](../plugins/wasm-host/wit/1.3.0/plugin.wit)和[回调权限表](plugin-api.md#回调中的同步能力)。
 

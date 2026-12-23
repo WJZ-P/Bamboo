@@ -141,3 +141,8 @@ pub mod prelude {
         };
     }
 }
+
+/// 文档里的例子都要能编译。 / Every example of the guide has to compile.
+#[cfg(all(doctest, has_guide, feature = "config"))]
+#[doc = include_str!("../../../../docs/plugin-kit.md")]
+struct Guide;

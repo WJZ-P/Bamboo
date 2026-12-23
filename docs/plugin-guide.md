@@ -96,23 +96,34 @@ WARN plugin.toml has an unknown key "dependancies", did you mean "dependencies";
 
 ## 写监听器和命令
 
-打开 `tools/my-greeter/src/lib.rs`。`on_load` 用 `registrar.event` 登记聊天事件，用 `registrar.command` 登记命令。命令的权限级别是 0，普通玩家可以执行。
+打开 `tools/my-greeter/src/lib.rs`。`load` 里用 `app.on` 登记聊天事件，用 `app.command` 登记命令。没写权限的命令所有玩家都能执行。
 
 ```rust
-registrar.event(abi::PLAYER_CHAT, abi::NORMAL, false, 0)?;
-registrar.command("hello", 0, 0)?;
+app.on(Self::hide_quiet);
+app.command(
+    cmd("hello")
+        .about("Say hello")
+        .arg(arg::rest("name").optional())
+        .run(Self::hello),
+);
 ```
 
-这一监听器收到内容恰好为 `quiet` 的聊天时，会设置取消位，并给发送者回一条系统消息。可以从 `on_event` 里的这一分支开始改。
+订阅哪种事件由处理函数的参数决定。这一个收到内容恰好为 `quiet` 的聊天时取消它，并给发送者回一条系统消息。可以从这里开始改。
 
 ```rust
-if matches!(event.data, EventData::Chat("quiet")) {
-    event.set_cancelled(true);
-    self.api.message(event.player, "Quiet message hidden.")?;
+fn hide_quiet(&self, e: On<PlayerChat>) -> Result {
+    if e.text() == "quiet" {
+        e.cancel();
+        e.player().send("Quiet message hidden.")?;
+    }
+    Ok(())
 }
 ```
 
-`on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+`hello` 用命令参数组装问候语，回给执行的人，玩家还会看到标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+
+任务、流程、菜单、物品、配置和存储怎么写见[高层写法](plugin-kit.md)。
+照编号登记、在 `on_event` 里分支的底层写法（`export_plugin!`）继续能用，[接口速查](plugin-reference.md)里的示例都是那一种。下一节里的 `on_command`、`run_on_player` 这些名字也是底层的；高层写法对应的是命令处理函数、`server.with(id).run(..)`，线程和规矩一样。
 
 ## 你的代码会在哪条线程上跑
 
