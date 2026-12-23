@@ -31,6 +31,8 @@ pub(crate) struct TestLevel {
     pub(crate) spawn_table: Option<Vec<MobSpawnerDef>>,
     pub(crate) override_table: Option<Vec<MobSpawnerDef>>,
     blocks: HashMap<BlockPos, BlockState>,
+    /// 整个世界的群系，缺省平原。 / The biome everywhere, plains by default.
+    pub(crate) biome: i32,
     /// 方块变更版本戳：每次写方块 / 形状变化加一（守卫者视线缓存的差分单测用）。
     ///
     /// Block-change stamp, bumped on every write / shape change.
@@ -137,6 +139,7 @@ impl TestLevel {
     pub(crate) fn new() -> Self {
         Self {
             blocks: HashMap::new(),
+            biome: mc_bamboo_data::registries::biome::PLAINS,
             block_change_stamp: std::cell::Cell::new(0),
             spawn_cost: None,
             spawn_table: None,
@@ -605,7 +608,7 @@ impl Level for TestLevel {
     ///
     /// The test level is plains everywhere.
     fn biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     fn noise_biome_id(&self, _pos: BlockPos) -> i32 {

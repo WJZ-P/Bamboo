@@ -646,7 +646,7 @@ fn bone_meal_on_wheat_matches_grow_crop_and_stone_fails() {
     let grew = if grow_crop(&mut twin_world, target) {
         true
     } else {
-        grow_water_plant(&mut twin_world, target)
+        grow_water_plant(&mut twin_world, target, None)
     };
     assert!(grew);
     assert!(shot.left.is_empty());
@@ -678,7 +678,7 @@ fn bone_meal_grows_seagrass_in_water() {
     let mut twin_world = World::new(&mut twin, &mut ticks);
     twin_world.random().next_int(1);
     assert!(!grow_crop(&mut twin_world, target));
-    assert!(grow_water_plant(&mut twin_world, target));
+    assert!(grow_water_plant(&mut twin_world, target, None));
     assert!(shot.left.is_empty());
     assert!(level_events(&shot.effects).contains(&(1505, target, 15)));
     assert_eq!(shot.seed, twin_world.random().seed());
