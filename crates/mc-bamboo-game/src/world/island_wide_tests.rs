@@ -640,6 +640,20 @@ fn wide_cases(
                 chest(2)
             )));
             steps.push(Step::Player(1, "say @e[tag=stand,sort=nearest]".to_owned()));
+            // 单引号写的文本里没有 `@`、`"` 和 `-`，规划时也要看出它在读方块。
+            // Single-quoted text has no `@`, `"` or `-`; the plan must still see that it reads a
+            // block.
+            for group in 0..3 {
+                let up = c(group, 4, 70, 12);
+                steps.push(Step::Console(format!(
+                    "setblock {up} minecraft:chest{{Items:[{{Slot:0b,id:\"minecraft:apple\",count:{}}}]}}",
+                    group + 2
+                )));
+                steps.push(Step::Console(format!(
+                    "tellraw {} {{nbt:'Items[0].count',block:'{up}'}}",
+                    n(0)
+                )));
+            }
             steps
         }),
     ));

@@ -95,6 +95,10 @@ impl World {
         let borrow = match borrow {
             Borrow::Seats(_) if self.islands.world_view_off => Borrow::All,
             Borrow::Seats(class) if self.islands.borrow_all_islands => Borrow::World(class),
+            // 全拼的那一份不信规划：该看全部岛的命令被当成只碰玩家时，两边才对不上。
+            // The fully joined side does not trust the plan, so that a command wrongly planned as
+            // player-only shows up as a difference.
+            Borrow::All if self.islands.borrow_all_islands => Borrow::World(BorrowClass::Other),
             borrow => borrow,
         };
         if let Borrow::Seats(class) = borrow {

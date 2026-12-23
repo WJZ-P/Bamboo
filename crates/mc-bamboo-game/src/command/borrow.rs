@@ -62,10 +62,22 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     let players_only = class::scope_of(command) == class::CommandScope::Players;
     // 大多数只碰玩家的命令连选择器都没有，不用先解析一遍。
     // Most player-only commands name no selector at all and need no parse here.
-    if players_only && !command.contains(['@', '"', '-']) {
+    if players_only && !command.contains(['@', '"', '\'', '-']) {
         return Borrow::All;
     }
-    let Ok(parsed) = commands().graph.parse(command, level) else {
+    // 和执行时解析得一样：数据包自己的谓词、战利品表要认得，`run` 后面可能是插件的命令，要用这名
+    // 玩家的整棵树。认不得就成了写错的一行，执行时只看得到发起人的岛。
+    // Parse as execution will: names the data packs define must be known, and a plugin command may
+    // follow `run`, which takes this player's whole tree. An unknown one would count as a mistyped
+    // line and then run seeing the sender's island only.
+    let parsed = home.region.global.data.with_parser(|| {
+        if matches!(root, "execute" | "return") {
+            super::player_graph(&home.region, id, level).parse(command, level)
+        } else {
+            commands().graph.parse(command, level)
+        }
+    });
+    let Ok(parsed) = parsed else {
         return Borrow::All;
     };
     if players_only && !looks_around(&parsed) {
