@@ -265,8 +265,10 @@ fn the_roster_is_the_same_everywhere_and_on_any_thread() {
         let mut client = super::super::tests::client_requesting(2);
         client.language = "zh_cn".into();
         h.request(&steve, PlayRequest::ClientInformation(client));
-        h.tick();
-        h.tick();
+        let language = ask(&mut h, &alex, move |api, _| {
+            api.player_text(handles[1], abi::PLAYER_TEXT_LANGUAGE)
+        });
+        assert_eq!(language.as_deref(), Ok("zh_cn"));
         h.leave(&steve);
         h.tick();
         assert_eq!(events("Steve"), ["join", "quit"]);
@@ -681,6 +683,27 @@ fn settle(h: &mut Harness, c: &Client, done: impl Fn(&crate::player::Player) -> 
 }
 
 #[test]
+fn hovering_with_permission_never_gets_kicked() {
+    let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
+    let mut h = world(None);
+    let (alex, steve) = (h.join_and_settle("Alex"), h.join_and_settle("Steve"));
+    for c in [&alex, &steve] {
+        player(&mut h, c).game_mode = GameMode::Survival;
+    }
+    ask(&mut h, &alex, |api, p| api.set_flight(p, true, true, None)).unwrap();
+    for step in 0..100 {
+        for (c, x) in [(&alex, 8.5), (&steve, 4.5)] {
+            let up = f64::from(step % 2) * 0.01;
+            h.move_to_position(c, Vec3::new(x, -40. + up, 8.5));
+        }
+        h.tick();
+    }
+    // 没有许可的那个照旧被踢。 / The one without permission is kicked as before.
+    assert!(!alex.is_closed() && steve.is_closed());
+    h.shut_down();
+}
+
+#[test]
 fn a_refused_flight_toggle_keeps_the_granted_permission_on_the_client() {
     let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
     let mut h = world(None);
@@ -900,6 +923,13 @@ fn a_restore_that_cannot_be_done_leaves_everything_as_it_was() {
         ),
         (with("Inventory", None), Status::INVALID),
         (with("EnderItems", None), Status::INVALID),
+        (
+            with(
+                "equipment",
+                Some(Tag::Compound(vec![("head".into(), item(0, "mod:gone"))])),
+            ),
+            Status::INVALID,
+        ),
         (with("active_effects", None), Status::INVALID),
         (
             with(
