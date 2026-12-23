@@ -50,6 +50,9 @@ const ITEMS: usize = 48;
 /// 这一档每刻之前在每个岛上丢一个带 `junk` 标签的掉落物，让命令有东西可杀。
 /// This case drops one item tagged `junk` on every island before each tick, for it to kill.
 const KILL_JUNK: &str = "kill-items";
+/// 这一档每刻之前在最后一个岛上放一颗末影水晶。
+/// This case puts one end crystal on the last island before each tick.
+const KILL_CRYSTAL: &str = "kill-crystal";
 
 struct Scene {
     server: Harness,
@@ -227,6 +230,18 @@ impl Scene {
         }
     }
 
+    fn place_crystal(&mut self) {
+        let at = *self.centers.last().expect("有岛");
+        let spot = Vec3::new(
+            f64::from(at.x * 16) + 0.5,
+            f64::from(Y + 2),
+            f64::from(at.z * 16) + 60.5,
+        );
+        region_at(&mut self.server.world, at)
+            .entities
+            .spawn(mc_bamboo_blocks::entity::end_crystal::entity(spot));
+    }
+
     fn console(&self, line: &str) {
         self.server
             .inbox_sender()
@@ -302,6 +317,10 @@ const CASES: &[Case] = &[
     Case {
         name: KILL_JUNK,
         lines: &["kill @e[type=item,tag=junk]"],
+    },
+    Case {
+        name: KILL_CRYSTAL,
+        lines: &["kill @e[type=end_crystal]"],
     },
     Case {
         name: "if-entity",
@@ -390,6 +409,9 @@ fn measure(scene: &mut Scene, from: From, case: Option<&Case>, ticks: usize) -> 
     for _ in 0..ticks {
         if case.is_some_and(|case| case.name == KILL_JUNK) {
             scene.drop_junk();
+        }
+        if case.is_some_and(|case| case.name == KILL_CRYSTAL) {
+            scene.place_crystal();
         }
         if from == From::Console {
             for line in lines {
