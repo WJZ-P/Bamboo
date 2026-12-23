@@ -798,6 +798,31 @@ impl PalettedContainer {
         counts
     }
 
+    /// 按下标顺序展开成 4096 个状态，方块容器用。 / Expand a block container into its 4096 states.
+    pub fn unpack(&self, out: &mut [u32; BLOCKS_PER_SECTION]) {
+        debug_assert_eq!(self.rules.entries, BLOCKS_PER_SECTION);
+        if self.bits == 0 {
+            out.fill(self.palette[0]);
+            return;
+        }
+        read_packed_range(&self.data, self.bits, 0, out);
+        if !self.palette.is_empty() {
+            for cell in out {
+                *cell = self.palette[*cell as usize];
+            }
+        }
+    }
+
+    /// 从 4096 个状态建一个方块容器。 / Build a block container from 4096 states.
+    pub fn from_cells(cells: &[u32; BLOCKS_PER_SECTION]) -> Self {
+        Self::blocks_from_values(cells).0
+    }
+
+    /// 占的内存，按字节。 / Memory it holds, in bytes.
+    pub fn memory(&self) -> usize {
+        size_of::<Self>() + self.palette.capacity() * 4 + self.data.capacity() * 8
+    }
+
     pub fn bits(&self) -> u8 {
         self.bits
     }

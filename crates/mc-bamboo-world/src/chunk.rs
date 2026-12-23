@@ -22,6 +22,8 @@ use crate::{
 
 use super::column::ColumnPartsError;
 
+pub mod bulk;
+
 /// `isAir`：空气、洞穴空气和虚空空气。
 fn is_air(state: u32) -> bool {
     state_facts(state) & facts::AIR != 0

@@ -615,7 +615,7 @@ fn int_list((x, y, z): (i32, i32, i32)) -> Tag {
     Tag::List([x, y, z].into_iter().map(Tag::Int).collect())
 }
 
-fn template_tag(template: &StructureTemplate) -> Tag {
+pub(crate) fn template_tag(template: &StructureTemplate) -> Tag {
     let mut fields = Vec::new();
     let blocks = template
         .blocks
@@ -695,7 +695,7 @@ fn template_tag(template: &StructureTemplate) -> Tag {
 /// order entity sections are visited (x ascending, then the unsigned order of z and y in
 /// the section key), insertion order within a section. A passenger's `save` returns false,
 /// leaving its tag empty.
-fn entity_infos(
+pub(crate) fn entity_infos(
     region: &Region,
     origin: BlockPos,
     min: BlockPos,

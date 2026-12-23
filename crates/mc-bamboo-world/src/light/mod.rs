@@ -13,7 +13,7 @@ mod data_layer;
 mod engine;
 pub mod generate;
 mod level;
-mod properties;
+pub(crate) mod properties;
 mod queue;
 mod sky;
 pub(crate) mod sources;
@@ -292,15 +292,7 @@ impl LevelLight {
 
     /// `checkBlock`：这一格的光照性质变了。
     pub(crate) fn check_block(&mut self, pos: BlockPos, old: u32, new: u32) {
-        let lamp = mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::REDSTONE_LAMP);
-        let task = if mc_bamboo_data::block_id_of_state(old) == lamp
-            && mc_bamboo_data::block_id_of_state(new) == lamp
-        {
-            Task::Lamp(pos, old, new)
-        } else {
-            Task::CheckBlock(pos)
-        };
-        self.queue.push(task);
+        self.queue.push(check_task(pos, old, new));
     }
 
     /// `updateSectionStatus`：一个区块段变空了，或者从空的变得有方块了。
@@ -311,6 +303,28 @@ impl LevelLight {
     /// `pos` 要换成 `state` 了，`chunk` 是它所在的区块改之前的样子。还有排着的轮次时要留一份。
     pub(crate) fn block_changing(&mut self, chunk: &Chunk, pos: BlockPos, state: u32) {
         self.queue.block_changing(chunk, pos, state);
+    }
+
+    /// 一段方块要一次换掉了，`chunk` 是改之前的样子。同 [`Self::block_changing`]。
+    ///
+    /// A section is about to be rewritten; `chunk` is its chunk before that. See
+    /// [`Self::block_changing`].
+    pub(crate) fn section_changing(
+        &mut self,
+        chunk: &Chunk,
+        pos: ChunkPos,
+        changes: impl Iterator<Item = (BlockPos, u32)>,
+    ) {
+        self.queue.section_changing(chunk, pos, changes);
+    }
+
+    /// 一段一次换掉以后要检查的格子，全在同一轮里：这一轮读到的方块和它们一致。
+    ///
+    /// The cells to check after a section was rewritten, all in one round so that round sees
+    /// exactly these blocks.
+    pub(crate) fn check_blocks(&mut self, cells: impl Iterator<Item = (BlockPos, u32, u32)>) {
+        self.queue
+            .push_together(cells.map(|(pos, old, new)| check_task(pos, old, new)));
     }
 
     /// 官方光照线程在两个 tick 之间做的事：攒着的任务排成一轮，再一轮轮地算。
@@ -538,6 +552,19 @@ impl LevelLight {
                 .map_or(0, |sky| sky.revision(pos)),
             visible.block().revision(pos),
         ]
+    }
+}
+
+/// 一格光照性质变了要排的任务；红石灯自己亮灭另记，见 [`Task::Lamp`]。
+/// The task for a cell whose light properties changed; a lamp switching is kept apart.
+fn check_task(pos: BlockPos, old: u32, new: u32) -> Task {
+    let lamp = mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::REDSTONE_LAMP);
+    if mc_bamboo_data::block_id_of_state(old) == lamp
+        && mc_bamboo_data::block_id_of_state(new) == lamp
+    {
+        Task::Lamp(pos, old, new)
+    } else {
+        Task::CheckBlock(pos)
     }
 }
 
