@@ -565,6 +565,17 @@ fn a_provider_governs_vanilla_commands_and_its_answers_are_kept() {
         assert!(said("hello") && !said("@a"), "选择器也用得了，不是当成原文");
         run(&mut h, &olga, "say hello");
         assert!(says(&olga, "command.unknown.command"));
+        // 套一层也绕不过去。 / Wrapping it does not get around the answer.
+        for wrapped in ["execute run say sneaky", "return run say sneaky"] {
+            run(&mut h, &olga, wrapped);
+            let heard = olga.take_frames();
+            let said = heard.iter().any(|frame| {
+                let mut parts = frame.body.windows(6);
+                frame.id != SYSTEM_CHAT && parts.any(|part| part == b"sneaky")
+            });
+            assert!(!said, "{wrapped}");
+            assert!(heard.iter().any(|frame| frame.id == SYSTEM_CHAT), "{wrapped}");
+        }
         // 没有意见的看等级。 / Where it abstains the level decides.
         run(&mut h, &alice, "time set 5");
         assert!(says(&alice, "command.unknown.command"));
