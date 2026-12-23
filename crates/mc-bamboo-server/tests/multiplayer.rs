@@ -800,18 +800,20 @@ async fn sneaking_reaches_the_player_and_its_observers() {
         );
     }
 
+    // 站起来要等这一刻末尾的 `Player.updatePlayerPose` 查过头顶放不放得下，姿势晚一刻到。
+    // Standing up waits for `Player.updatePlayerPose` at the end of the tick to check the
+    // headroom, so the pose follows one tick after the flag.
     alice.send(&player_input(0)).await;
     for viewer in [&mut alice, &mut bob] {
-        let data = viewer
-            .expect::<SetEntityData>(|packet| packet.entity == id)
-            .await;
-        assert_eq!(
-            data.items,
-            [
-                (0, EntityValue::Byte(0)),
-                (6, EntityValue::Pose(POSE_STANDING)),
-            ]
-        );
+        for expected in [
+            (0, EntityValue::Byte(0)),
+            (6, EntityValue::Pose(POSE_STANDING)),
+        ] {
+            let data = viewer
+                .expect::<SetEntityData>(|packet| packet.entity == id)
+                .await;
+            assert_eq!(data.items, [expected]);
+        }
     }
 }
 
