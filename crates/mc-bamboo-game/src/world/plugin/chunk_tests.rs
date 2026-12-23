@@ -341,8 +341,17 @@ fn an_unwatched_chunk_is_discarded_everywhere_and_generates_anew() {
 
             // 刚放手、还在岛上逗留：等它卸载、写完再丢。
             // Just let go and still lingering: it waits for the unload and the write.
+            // 写盘按住时一直不动手，不然晚到的写会把旧的带回来。
+            // It does nothing while the write is held, or the late write would bring the old one back.
+            s.h.world.master.host.hold_paced_writes(stored);
             s.release(ticket);
             s.regenerate(FAR, 2);
+            if stored {
+                s.until("停放", |h| h.world.master.host.is_parked(FAR));
+                s.ticks(5);
+                assert!(!s.take().contains(&Seen::Task(2)));
+                s.h.world.master.host.hold_paced_writes(false);
+            }
             s.until_seen(Seen::Task(2));
             assert!(s.h.world.islands.island_of_chunk(FAR).is_none());
             assert!(!s.h.world.master.host.is_parked(FAR));
@@ -450,6 +459,7 @@ fn a_chunk_generated_for_a_plugin_matches_the_pipeline() {
 #[test]
 #[ignore = "measurement"]
 fn read_costs() {
+    use mc_bamboo_world::chunk::bulk::has_block_entity;
     use std::time::Instant;
     fn spent() -> u64 {
         let mut now = libc::timespec {
@@ -464,12 +474,17 @@ fn read_costs() {
     let mut s = Stage::new(0);
     let column = ChunkPos::new(0, 0);
     let mut state = 1u32;
-    for (name, first, states) in [
-        ("superflat", 130, 16),
-        ("16 states", 130, 300),
-        ("300 states", 1, 300),
-        // 1 到 300 里有八种是可疑的沙子和沙砾。 / Eight of 1 to 300 are suspicious sand and gravel.
-        ("2,600 block entities", 1, 1),
+    // 每轮先读，再把下一轮的方块铺上。八种可疑的沙子和沙砾带方块实体。
+    // Each round reads, then lays the blocks of the next. The eight suspicious states of sand and
+    // gravel carry block entities.
+    let plain = (1..).filter(|&state| !has_block_entity(state));
+    let plain: Vec<u32> = plain.take(300).collect();
+    let mixed: Vec<u32> = (1..=300).collect();
+    for (name, next) in [
+        ("superflat", &plain[..16]),
+        ("16 states", &plain),
+        ("300 states", &mixed),
+        ("2,600 block entities", &[1]),
     ] {
         let mut calls = Vec::new();
         let mut whole = Vec::new();
@@ -490,12 +505,13 @@ fn read_costs() {
         calls.sort();
         whole.sort();
         println!("{name}: {} ns per call, {:?} for 256", calls[2], whole[2]);
-        // 下一轮每段都是这么多种方块。 / Every section of the next round holds this many states.
         let region = s.region_at(column);
         for i in 0..98_304 {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let pos = BlockPos::new(i & 15, (i >> 8) - 64, i >> 4 & 15);
-            region.chunks.set_block(pos, first + (state >> 16) % states);
+            region
+                .chunks
+                .set_block(pos, next[(state >> 16) as usize % next.len()]);
         }
     }
     s.h.shut_down();

@@ -87,8 +87,6 @@ impl World {
         } = opening.asked;
         let player = self.master.global.player_with_uuid(person);
         if player.is_some() || self.is_joining(person) {
-            // 他进来过，之前读的就旧了。 / They came in, so whatever was read before is old.
-            opening.reading = None;
             let home = player.and_then(|player| self.islands.island_of_player(player));
             let home = home.filter(|&home| self.islands.is_parked(home));
             if let Some(island) = home.and_then(|home| self.islands.get_mut(home)) {
@@ -164,6 +162,7 @@ impl World {
         let Some(session) = self.plugins.as_ref().filter(|s| s.files.used()) else {
             return;
         };
+        // 他进来过，之前读的就旧了。 / They came in, so whatever was read before is old.
         for opening in &mut self.plugin_tickets.files.0 {
             if opening.asked.person == person {
                 opening.reading = None;

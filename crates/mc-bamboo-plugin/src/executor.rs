@@ -147,7 +147,7 @@ impl HookTable {
     #[cfg(feature = "test-observer")]
     pub fn background(&self) -> usize {
         let executor = &self.frozen.executor;
-        let lanes = [&executor.work, &executor.observers];
+        let lanes = [&executor.work, &executor.observers, &executor.chunks];
         let unfinished: usize = lanes.iter().map(|lane| lane.unfinished()).sum();
         unfinished + executor.returning.lock().unwrap().len()
     }
