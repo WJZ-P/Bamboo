@@ -3482,7 +3482,11 @@ fn record_interacted_with_entity(
 ) {
     let payload = serde_json::json!({
         "item": item,
-        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        "entity": if region.players.contains_key(&PlayerId(entity_id)) {
+            crate::advancement_triggers::player_descriptor(region, PlayerId(entity_id))
+        } else {
+            crate::advancement_triggers::entity_descriptor(region, entity_id)
+        },
         "player": crate::advancement_triggers::player_descriptor(region, id),
     });
     crate::advancement_triggers::record(
@@ -3491,6 +3495,58 @@ fn record_interacted_with_entity(
         "minecraft:player_interacted_with_entity",
         payload,
     );
+}
+
+/// 右键点一名玩家：`Entity.interact` 对玩家只剩剪刀剪断他牵着的拴绳
+/// （[`mc_bamboo_blocks::World::interact_player`]）。
+///
+/// A right click on a player: what is left of `Entity.interact` for one is shears cutting the
+/// leads they hold ([`mc_bamboo_blocks::World::interact_player`]).
+fn interact_player(region: &mut Region, id: PlayerId, target_id: PlayerId, hand: Hand) {
+    let (Some(player), Some(target)) = (region.players.get(&id), region.players.get(&target_id))
+    else {
+        return;
+    };
+    let position = player.position();
+    let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);
+    let range = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) + 3.0;
+    let target_position = target.position();
+    if player.game_mode == GameMode::Spectator
+        || !region
+            .global
+            .world_border
+            .is_within_bounds_pos(BlockPos::containing(target_position))
+        || target.bounding_box().distance_to_sqr(eye) >= range * range
+    {
+        return;
+    }
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0
+        && (crate::plugin::use_entity(region, id, target_id.0, target_position, hand)
+            || !region.players.contains_key(&target_id))
+    {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let held = player.inventory.held(hand).clone();
+    if held.item != items::SHEARS {
+        return;
+    }
+    let sneaking = player.sync.shift_key_down;
+    let (result, effects) = crate::durability::run(region, id, hand, |region| {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let result =
+            world.interact_player(target_id.0, target_position, id.0, &held, hand, sneaking);
+        (result, world.into_effects())
+    });
+    send_effects(region, Some(id), &effects);
+    if result.consumes_action() {
+        let item = crate::advancement_triggers::item_stack_json(&held);
+        record_interacted_with_entity(region, id, target_id.0, item);
+        swing(region, id, hand, result);
+    }
 }
 
 /// `ServerGamePacketListenerImpl.handleInteract`：带 `INTERACT_AT` 的点击位置。
@@ -3519,6 +3575,10 @@ pub(crate) fn on_interact_entity_at(
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
+    if region.players.contains_key(&PlayerId(entity_id)) {
+        interact_player(region, id, PlayerId(entity_id), hand);
+        return;
+    }
     let Some(target) = region.entities.public_at(entity_id) else {
         return;
     };
@@ -3750,18 +3810,20 @@ pub(crate) fn on_interact_entity_at(
             Hand::Main => main_held.clone(),
             Hand::Off => off_held.clone(),
         };
-        let result = crate::durability::run(region, id, hand, |region| {
+        let (result, effects) = crate::durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            world.interact_knot(
+            let result = world.interact_knot(
                 entity_id,
                 id.0,
                 player_uuid,
                 &held,
                 hand,
                 using_secondary_action,
-            )
+            );
+            (result, world.into_effects())
         });
+        send_effects(region, Some(id), &effects);
         if result.consumes_action() {
             swing(region, id, hand, result);
         }

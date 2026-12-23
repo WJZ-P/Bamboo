@@ -5702,6 +5702,11 @@ impl<'a> World<'a> {
             self.defer_block_entity_read(DeferredRead::OutputSignal { pos, block });
             return;
         }
+        // 比较器读容器内容时官方先 `unpackLootTable(null)`，见容器的 `getItem` / `isEmpty`。
+        // 通知会触发那次读，解包要排在前面；旁边没有比较器时没有人读，表留着。
+        // A comparator reads `getItem` / `isEmpty`, which unpacks the loot table first. The
+        // notification triggers that read, so unpack before it. Without a comparator nobody
+        // reads and the table stays.
         for direction in Direction::HORIZONTAL {
             let relative = pos.relative(direction);
             let state = self.block_state(relative);
@@ -7174,36 +7179,77 @@ impl<'a> World<'a> {
         let pos = knot.pos;
         self.level.put_entity(entity);
 
-        // 剪刀分支：`shearOffAllLeashConnections` → `dropAllLeashConnections(player)`。
         if held.item == mc_bamboo_data::items::SHEARS {
-            match crate::entity::leash_knot::cut_leads(
-                self,
-                id,
-                Some((player_uid, crate::entity::leash_knot::knot_position(pos))),
-            ) {
+            let at = crate::entity::leash_knot::knot_position(pos);
+            match self.shear_leads_held_by(id, at, player_uid, hand, sneaking) {
                 None => return InteractionResult::Pass,
                 Some(false) => {}
-                Some(true) => {
-                    crate::entity::leash_knot::shear_game_event(
-                        self,
-                        crate::entity::leash_knot::knot_position(pos),
-                        Some(player_uid),
-                        sneaking,
-                    );
-                    crate::durability::hurt_hand(self, hand, 1);
-                    self.play_sound(
-                        crate::entity::leash_knot::knot_position(pos),
-                        mc_bamboo_data::sound_event("minecraft:item.shears.snip"),
-                        sounds::PLAYERS,
-                        1.0,
-                        1.0,
-                        false,
-                    );
-                    return InteractionResult::Success;
-                }
+                Some(true) => return InteractionResult::Success,
             }
         }
         crate::entity::leash_knot::interact(self, id, pos, player_uid, player_uuid, sneaking)
+    }
+
+    /// `Entity.interact` 对一名玩家：玩家不能被拴、也不是 `Mob`，只剩剪刀那一支，剪断他牵着的
+    /// 所有拴绳。`target_position` 是被点的玩家的位置。
+    ///
+    /// `Entity.interact` on a player, who is neither leashable nor a `Mob`: only the shears
+    /// branch is left, cutting every lead they hold. `target_position` is where the clicked
+    /// player is.
+    pub fn interact_player(
+        &mut self,
+        target: i32,
+        target_position: Vec3,
+        player_uid: i32,
+        held: &ItemStack,
+        hand: Hand,
+        sneaking: bool,
+    ) -> InteractionResult {
+        if held.item == mc_bamboo_data::items::SHEARS
+            && self.shear_leads_held_by(target, target_position, player_uid, hand, sneaking)
+                == Some(true)
+        {
+            return InteractionResult::Success;
+        }
+        InteractionResult::Pass
+    }
+
+    /// `shearOffAllLeashConnections(player)`：剪断 `holder` 牵着的所有拴绳，在它的位置发
+    /// `SHEAR`、在它那一格放剪刀声，再扣一点耐久。`None` 表示插件全拒绝了。
+    ///
+    /// `shearOffAllLeashConnections(player)`: cut every lead `holder` holds, emit `SHEAR` at
+    /// its position and the snip in its block, then cost one durability. `None` when plugins
+    /// refused all of them.
+    fn shear_leads_held_by(
+        &mut self,
+        holder: i32,
+        position: Vec3,
+        player_uid: i32,
+        hand: Hand,
+        sneaking: bool,
+    ) -> Option<bool> {
+        use crate::entity::leash_knot;
+        let cut = leash_knot::cut_leads(self, holder, Some((player_uid, position)))?;
+        if cut {
+            leash_knot::shear_game_event(self, position, Some(player_uid), sneaking);
+            self.play_shears_snip(position, sounds::PLAYERS);
+            crate::durability::hurt_hand(self, hand, 1);
+        }
+        Some(cut)
+    }
+
+    /// `level.playSound(null, blockPosition(), SHEARS_SNIP, source, 1, 1)`。
+    ///
+    /// `level.playSound(null, blockPosition(), SHEARS_SNIP, source, 1, 1)`.
+    pub(crate) fn play_shears_snip(&mut self, position: Vec3, source: sounds::SoundSource) {
+        self.play_sound(
+            block_center(BlockPos::containing(position)),
+            sounds::sound_event("minecraft:item.shears.snip"),
+            source,
+            1.0,
+            1.0,
+            false,
+        );
     }
 
     /// 供悬挂实体交互 / 伤害逻辑从表里借出和放回一行。

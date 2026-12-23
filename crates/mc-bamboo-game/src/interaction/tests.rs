@@ -4230,6 +4230,9 @@ mod cooldown_tests;
 #[path = "firework_tests.rs"]
 mod firework_tests;
 
+#[path = "shear_leash_tests.rs"]
+mod shear_leash_tests;
+
 #[path = "advancement_tests.rs"]
 mod advancement_tests;
 
