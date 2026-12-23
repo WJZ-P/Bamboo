@@ -19,7 +19,7 @@ use mc_bamboo_blocks::{
     },
     entity::{ChunkEntities, EntityRow, EntityUid, FIRST_ENTITY_ID},
 };
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction};
+use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_data::registries::block_entity_type as kinds;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
@@ -769,7 +769,7 @@ pub(crate) fn decode_block_entity(
         patch: None,
         redstone: Vec::new(),
     };
-    read_game_fields(&mut decoded, problems, id, world_pos, tag, state);
+    read_game_fields(&mut decoded, problems, id, world_pos, tag);
     decoded.redstone = read_redstone(world_pos, id, tag);
     decoded
 }
@@ -1213,7 +1213,6 @@ fn read_game_fields(
     id: &str,
     pos: BlockPos,
     tag: &Tag,
-    state: BlockState,
 ) {
     // 容器：有 Items 或 LootTable 就建条目，其它字段按新建默认。末影箱没有自己的
     // 存档键；唱片机和陶罐只有一格，官方用 `RecordItem` / `item`，有内容才建条目
@@ -1274,10 +1273,7 @@ fn read_game_fields(
         match slots::decode_item(book) {
             Ok(stack) => {
                 let page = integer(tag, "Page", 0);
-                let facing = state
-                    .try_get(mc_bamboo_blocks::state::FACING)
-                    .unwrap_or(Direction::North);
-                parts.book = Some(crate::lectern::Book::from_archive(stack, page, facing));
+                parts.book = Some(crate::lectern::Book::from_archive(stack, page));
             }
             Err(error) => problems.push(Problem {
                 at: format!("{pos:?} Book"),

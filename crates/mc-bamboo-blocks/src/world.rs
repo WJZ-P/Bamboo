@@ -3028,6 +3028,17 @@ impl<'a> World<'a> {
         }
     }
 
+    /// 见 [`Level::take_lectern_book`]。
+    ///
+    /// See [`Level::take_lectern_book`].
+    pub(crate) fn take_lectern_book(
+        &mut self,
+        pos: BlockPos,
+    ) -> Option<mc_bamboo_protocol::item::ItemStack> {
+        self.note_access(pos, true);
+        self.level.take_lectern_book(pos)
+    }
+
     /// 带着这一格的方块实体运行一段代码。这段时间它不在表里，[`BlockEntities::get`] 是 `None`，
     /// [`BlockEntities::contains`] 仍算它在，除非回调里把它删了。要读它的比较器检查先排进队列，
     /// 放回去之后按请求顺序再跑，然后这个函数才返回。

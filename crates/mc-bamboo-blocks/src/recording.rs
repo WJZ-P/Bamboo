@@ -3009,6 +3009,13 @@ impl Level for Recording<'_> {
         self.level.clear_container(pos);
     }
 
+    fn take_lectern_book(&mut self, pos: BlockPos) -> Option<ItemStack> {
+        // 掉出来的书重放不了，这条记录作废。
+        // The dropped book cannot be replayed, so this record is void.
+        self.reject_runtime();
+        self.level.take_lectern_book(pos)
+    }
+
     fn explosion_block_drops(
         &mut self,
         state: BlockState,

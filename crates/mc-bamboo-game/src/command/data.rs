@@ -1395,7 +1395,7 @@ mod tests {
 
 #[cfg(test)]
 mod block_entity_tests {
-    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_core::BlockPos;
     use mc_bamboo_data::blocks;
     use mc_bamboo_protocol::item::ItemStack;
 
@@ -1472,7 +1472,7 @@ mod block_entity_tests {
         region.chunks.set_block(at, blocks::LECTERN);
         region.lecterns.books.insert(
             at,
-            crate::lectern::Book::from_archive(ItemStack::empty(), 0, Direction::North),
+            crate::lectern::Book::from_archive(ItemStack::empty(), 0),
         );
         on_command(
             &mut global,

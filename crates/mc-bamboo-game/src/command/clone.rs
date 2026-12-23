@@ -229,9 +229,6 @@ fn place_flags(strict: bool) -> u32 {
 /// strict). Where source and destination overlap, the new blocks later cover the overlapping
 /// cells.
 fn clear_sources(source: &mut Region, id: PlayerId, plan: &Plan, strict: bool) {
-    for (pos, _) in &plan.entities {
-        block_entity_cell::discard(source, *pos);
-    }
     in_world(source, id, |world| {
         let flags = place_flags(strict);
         let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
@@ -255,11 +252,6 @@ fn clear_sources(source: &mut Region, id: PlayerId, plan: &Plan, strict: bool) {
 fn place_clone(target: &mut Region, id: PlayerId, plan: &Plan, style: Style) -> i32 {
     let flags = place_flags(style.strict);
     let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
-    for info in &plan.blocks {
-        if info.previous.has_block_entity() {
-            block_entity_cell::discard(target, info.pos);
-        }
-    }
     // 官方先用屏障清掉目标区（反序），再正序放新方块。
     // Vanilla clears the destination with barriers (in reverse), then places in order.
     let count = in_world(target, id, |world| {

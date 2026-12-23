@@ -89,7 +89,7 @@ fn assert_starts_empty(
 #[test]
 fn commands_leave_nothing_of_the_old_block_entity() {
     let mut wrong = Vec::new();
-    for block in FILLED.iter().filter(|b| !b.starts_with("lectern")) {
+    for block in FILLED {
         for line in [
             "setblock P stone",
             "setblock P stone replace",
@@ -131,7 +131,7 @@ fn other_replacements_drop_the_contents_once() {
         ("plugin", 2),
     ];
     let mut wrong = Vec::new();
-    for block in FILLED.iter().filter(|b| !b.starts_with("lectern")) {
+    for block in FILLED {
         let mut seen = None;
         for (how, flags) in flags {
             let (mut global, mut region, id) = fresh();
@@ -163,6 +163,7 @@ fn other_replacements_drop_the_contents_once() {
     assert_eq!(count(of("chest")), 7);
     assert_eq!(count(of("furnace")), 3);
     assert_eq!(count(of("jukebox")), 1);
+    assert_eq!(count(of("lectern")), 1);
     assert_eq!(count(of("red_shulker_box")), 0);
 }
 
@@ -234,14 +235,21 @@ fn a_weathering_copper_chest_keeps_its_items() {
 /// the menu still closes and openers count from zero; one opened afterwards is unaffected.
 #[test]
 fn a_menu_closes_when_its_block_is_swapped_and_put_back() {
-    for block in ["chest", "furnace", "barrel", "hopper", "crafter"] {
+    let lectern = *FILLED.iter().find(|b| b.starts_with("lectern")).unwrap();
+    for block in ["chest", "furnace", "barrel", "hopper", "crafter", lectern] {
         let (mut global, mut region, id) = fresh();
         set(&mut global, &mut region, id, FROM, block);
-        let open = |region: &mut Region| crate::menu::open_block(region, id, FROM);
+        let open = |region: &mut Region| {
+            if block == lectern {
+                crate::lectern::open(region, id, FROM)
+            } else {
+                crate::menu::open_block(region, id, FROM)
+            }
+        };
         let watching = |region: &mut Region| {
             crate::menu::tick(region);
             crate::lectern::tick(region);
-            region.menus.contains_key(&id)
+            region.menus.contains_key(&id) || crate::lectern::menu_open(region, id)
         };
         assert!(open(&mut region), "{block}");
         assert!(watching(&mut region), "{block}");
@@ -265,4 +273,77 @@ fn a_menu_closes_when_its_block_is_swapped_and_put_back() {
         assert!(open(&mut region), "{block}");
         assert!(watching(&mut region), "{block}");
     }
+}
+
+/// `/setblock`、`/fill` 盖掉有书的讲台不掉书，`destroy` 和别的换法掉一本。
+///
+/// `/setblock` and `/fill` over a lectern with a book drop none; `destroy` and other ways drop
+/// one.
+#[test]
+fn only_a_destroyed_lectern_drops_its_book() {
+    let lectern = *FILLED.iter().find(|b| b.starts_with("lectern")).unwrap();
+    for (line, books) in [
+        ("setblock P stone", 0),
+        ("setblock P stone replace", 0),
+        ("setblock P stone strict", 0),
+        ("setblock P stone destroy", 1),
+        ("fill P P stone", 0),
+        ("fill P P stone replace", 0),
+        ("fill P P stone strict", 0),
+        ("fill P P stone outline", 0),
+        ("fill P P stone hollow", 0),
+        ("fill P P stone destroy", 1),
+        ("clone Q Q P", 0),
+        ("clone Q Q P strict", 0),
+    ] {
+        let (mut global, mut region, id) = fresh();
+        set(&mut global, &mut region, id, FROM, lectern);
+        let line = line
+            .replace('P', &at(FROM))
+            .replace('Q', &at(FROM.offset(3, 0, 0)));
+        run(&mut global, &mut region, id, &line);
+        crate::lectern::tick(&mut region);
+        let found: i32 = dropped(&region)
+            .iter()
+            .filter(|(item, _)| *item == mc_bamboo_data::items::WRITTEN_BOOK)
+            .map(|(_, count)| count)
+            .sum();
+        assert_eq!(found, books, "{line}");
+        assert!(!region.lecterns.books.contains_key(&FROM), "{line}");
+    }
+}
+
+/// 只把 `has_book` 改成假：方块没换，官方的方块实体和书都留着，不掉；改回来还能读。
+///
+/// Only turning `has_book` off keeps the block, so vanilla keeps the block entity and its book:
+/// nothing drops, and turning it back on shows the book again.
+#[test]
+fn a_lectern_told_it_has_no_book_keeps_it() {
+    let lectern = *FILLED.iter().find(|b| b.starts_with("lectern")).unwrap();
+    let (mut global, mut region, id) = fresh();
+    set(&mut global, &mut region, id, FROM, lectern);
+    let before = contents(&region, FROM);
+    for block in ["lectern[has_book=false]", "lectern[has_book=true]"] {
+        run(
+            &mut global,
+            &mut region,
+            id,
+            &format!("setblock {} {block}", at(FROM)),
+        );
+        crate::lectern::tick(&mut region);
+        assert_eq!(dropped(&region), [], "{block}");
+        assert_eq!(contents(&region, FROM), before, "{block}");
+    }
+    // `LecternBlockEntity.preRemoveSideEffects` 看 `HAS_BOOK`：假的时候书跟着没了。
+    // `LecternBlockEntity.preRemoveSideEffects` checks `HAS_BOOK`: when false the book is lost.
+    run(
+        &mut global,
+        &mut region,
+        id,
+        &format!("setblock {} lectern[has_book=false]", at(FROM)),
+    );
+    place(&mut region, id, FROM, BlockState(blocks::STONE), UPDATE_ALL);
+    crate::lectern::tick(&mut region);
+    assert_eq!(dropped(&region), []);
+    assert_eq!(leftovers(&region, FROM), [""; 0]);
 }

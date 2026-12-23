@@ -58,7 +58,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
-    pub(crate) lecterns: &'a crate::lectern::Tables,
+    pub(crate) lecterns: &'a mut crate::lectern::Tables,
     /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
@@ -2487,7 +2487,12 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         self.containers.remove(&pos);
+        self.lecterns.books.remove(&pos);
         self.changes.replaced.push(pos);
+    }
+
+    fn take_lectern_book(&mut self, pos: BlockPos) -> Option<ItemStack> {
+        self.lecterns.books.remove(&pos).map(|book| book.stack)
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::CommandBlockFlags> {

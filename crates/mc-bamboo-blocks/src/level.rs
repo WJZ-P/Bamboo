@@ -2033,16 +2033,25 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
-    /// 这一格的方块实体没了：删掉容器槽位，关掉开着它的菜单。换掉方块时在掉落
+    /// 这一格的方块实体没了：删掉容器槽位、讲台上的书，关掉开着它的菜单。换掉方块时在掉落
     /// 之后调用（官方 `removeBlockEntity`）；破坏唱片机时 `setTheItem(EMPTY)` 在通知邻居之前
     /// 清空。
     ///
-    /// The block entity at this position is gone: drop its container slots and
+    /// The block entity at this position is gone: drop its container slots and lectern book and
     /// close the menus on it. Runs after the drops when a block is replaced (vanilla
     /// `removeBlockEntity`); breaking a jukebox runs `setTheItem(EMPTY)` before neighbors are
     /// told.
     fn clear_container(&mut self, pos: BlockPos) {
         let _ = pos;
+    }
+
+    /// 拿走讲台上的书，换掉讲台时掉落用。假世界没有书。
+    ///
+    /// Take the book off a lectern, to drop it when the lectern is replaced. Fake worlds have
+    /// none.
+    fn take_lectern_book(&mut self, pos: BlockPos) -> Option<ItemStack> {
+        let _ = pos;
+        None
     }
 
     /// `BlockBehaviour.onExplosionHit` 里的 `state.getDrops`。

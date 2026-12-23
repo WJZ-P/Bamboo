@@ -303,26 +303,6 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
     Ok(())
 }
 
-/// 官方带 `UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS` 换掉方块时 `removeBlockEntity` 的那一半：
-/// 不掉东西，这一格在游戏层几张表里的内容全部扔掉，还开着它的菜单关掉（官方的 `stillValid`
-/// 认的是那个方块实体对象，同一格再放一个同种的也不算）。活实例、告示牌、update tag 和红石记忆
-/// 随后由写方块的一方去掉，存档脏标记也由它记。
-///
-/// The `removeBlockEntity` half of vanilla replacing a block with
-/// `UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`: nothing drops, everything this cell holds in the game
-/// tables goes away, and menus still open on it close (vanilla's `stillValid` checks that very
-/// block entity object, so another of the same kind in the cell does not count). The block write
-/// that follows removes the live instance, sign, update tag and redstone memory, and marks the
-/// chunk dirty.
-pub(crate) fn discard(region: &mut Region, pos: BlockPos) {
-    region.containers.remove(&pos);
-    region.block_items.remove(&pos);
-    region.command_blocks.remove(&pos);
-    region.lecterns.books.remove(&pos);
-    crate::menu::block_entity_removed(region, pos);
-    crate::lectern::block_entity_removed(region, pos);
-}
-
 /// 官方 `FallingBlockEntity.tick` 落地放好方块之后的那一段：这一格方块实体
 /// `saveWithoutMetadata`，`blockData` 的每个顶层键拷贝过去覆盖（`CompoundTag.put`，
 /// 不深合并），再整条 `loadWithComponents`，最后 `setChanged`（存档脏标记，再给

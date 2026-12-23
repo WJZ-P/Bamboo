@@ -2117,6 +2117,28 @@ fn pop_jukebox(world: &mut World, pos: BlockPos, stack: ItemStack) {
     world.spawn_at_location(at, stack);
 }
 
+/// `LecternBlockEntity.preRemoveSideEffects`：`HAS_BOOK` 为真才掉书，落点朝讲台正面偏 0.25，
+/// 高一格。`ItemEntity` 用实体自己的 `RandomSource`，不取 `level.random`。
+///
+/// `LecternBlockEntity.preRemoveSideEffects`: the book drops only when `HAS_BOOK` is set, 0.25
+/// towards the front and one block up. The item entity uses its own `RandomSource`, not
+/// `level.random`.
+fn drop_lectern_book(state: BlockState, world: &mut World, pos: BlockPos) {
+    if !state.get(crate::state::HAS_BOOK) {
+        return;
+    }
+    let Some(book) = world.take_lectern_book(pos) else {
+        return;
+    };
+    let (step_x, _, step_z) = state.get(crate::state::HORIZONTAL_FACING).normal();
+    let at = Vec3::new(
+        f64::from(pos.x) + 0.5 + f64::from(0.25_f32 * step_x as f32),
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 0.5 + f64::from(0.25_f32 * step_z as f32),
+    );
+    world.spawn_at_location(at, book);
+}
+
 /// 这种方块的方块实体在游戏层有内容或者菜单要跟着去掉，见 [`crate::Level::clear_container`]。
 /// 红石机器里不停换来换去的移动活塞、比较器没有这些，不必问。
 ///
@@ -2210,12 +2232,7 @@ pub(crate) fn pre_remove_side_effects(
                 stacks.first().cloned().unwrap_or_else(ItemStack::empty),
             );
         }
-        // `LecternBlockEntity.preRemoveSideEffects` 生成的 `ItemEntity` 用实体自己的
-        // `RandomSource`，不取 `level.random`。书在游戏层，这里不掉落、不取数。
-        //
-        // The item entity uses its own `RandomSource`, not `level.random`. The book
-        // itself lives in the game layer, so this arm neither drops it nor draws.
-        E::LECTERN => {}
+        E::LECTERN => drop_lectern_book(state, world, pos),
         // 潜影盒把 `preRemoveSideEffects` 覆盖成空的。
         _ => {}
     }
