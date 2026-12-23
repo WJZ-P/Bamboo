@@ -62,8 +62,27 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates libssl3 \
  && rm -rf /var/lib/apt/lists/*
 COPY bin/bamboo /usr/local/bin/bamboo
-ENTRYPOINT ["bamboo", "--server-dir", "/data"]
+COPY --chmod=755 <<'EOF' /usr/local/bin/start
+#!/bin/sh
+exec 3<&0
+bamboo --server-dir /data <&3 3<&- &
+server=$!
+trap 'stopping=1; kill -TERM "$server"' TERM
+trap : INT
+wait "$server"; code=$?
+while kill -0 "$server" 2>/dev/null; do wait "$server"; code=$?; done
+if [ "$code" = 74 ] && [ -z "$stopping" ]; then
+  echo "bamboo: 有东西没存进盘里，先不重启。看上面的 ERROR，处理好硬盘后运行 docker restart。"
+  exec sleep infinity
+fi
+exit "$code"
+EOF
+ENTRYPOINT ["start"]
 ```
+
+`start` 平时只是把服务端跑起来，把停服信号转给它。它要防的是一种情况：硬盘满了、没有写权限时，服务端会以退出码 74 停下，表示有东西没存进盘里。
+`--restart unless-stopped` 不看退出码，会马上再开一遍，玩家接着玩、接着丢，日志也被刷走。有了它，容器会停在原地等你处理；崩溃仍然自动重启。
+文件里的 `<<'EOF'` 写法需要 Docker 23 或更新的版本。
 
 在解压目录里构建并开服。世界、配置和插件都在宿主机的 `~/bamboo-server`，删掉容器也还在：
 
@@ -76,6 +95,7 @@ docker run -dit --init --name bamboo --restart unless-stopped --stop-timeout 600
 
 - **停服用 `docker stop bamboo`**，它会让服务端先存盘再退出。`--stop-timeout 600` 是最多等多少秒，Docker 缺省只等 10 秒，到点就强杀，世界大时没存完的会丢。用 Compose 时对应 `stop_grace_period: 10m`。不要用 `docker kill` 或 `docker rm -f`。
 - `docker logs -f bamboo` 看日志。`docker attach bamboo` 进控制台输入命令，按 Ctrl+P 再按 Ctrl+Q 离开；按 Ctrl+C 会停服。在控制台输入 `stop` 也会存盘退出，但 `--restart unless-stopped` 会接着把它开回来。
+- 玩家突然连不上、`docker ps` 里容器却还在运行，先看 `docker logs --tail 50 bamboo`。最后一行说「有东西没存进盘里」的话，处理好硬盘再 `docker restart bamboo`。
 - 再次开服用 `docker start bamboo`。改了 `server.properties` 里的 `server-port`，`-p` 也要跟着改。
 - 网页面板只监听 `127.0.0.1`，用 `-p` 映射不出来。要用面板，请直接在宿主机上运行 `bamboo-panel`。
 

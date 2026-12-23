@@ -40,6 +40,9 @@ Restart=on-failure
 RestartPreventExitStatus=74
 ```
 
+Docker 的 `--restart` 不能按退出码挑，`unless-stopped` 遇到 74 会不停地重启。
+[Linux 包说明](../tools/linux/README.md)里的 `Dockerfile` 用一小段启动脚本挡住这种情况。
+
 存盘要多久看世界大小和磁盘速度，`TimeoutStopSec` 要给够，到点 systemd 会强杀，没写完的就丢了。
 
 ### 服务器图标
