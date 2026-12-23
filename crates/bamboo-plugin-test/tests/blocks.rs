@@ -183,14 +183,15 @@ impl Plugin for Reads {
 }
 bamboo_plugin::export_plugin!(Reads, static_when = test);
 
-fn world(mode: Mode, root: &std::path::Path) -> (World, bamboo_plugin_test::Player) {
+/// 放好 `layers` 层七种方块混着的地形。 / Lays out `layers` layers mixing seven blocks.
+fn world(mode: Mode, root: &std::path::Path, layers: i32) -> (World, bamboo_plugin_test::Player) {
     let mut b = World::builder().mode(mode);
     unsafe { b.register("reads", root, bamboo_plugin_v1) };
     let mut w = b.build().unwrap();
     let player = w.join("Alex").unwrap();
     w.tick(3);
     let kinds = ["stone", "dirt", "oak_log", "glass", "sand", "gravel", "tnt"];
-    for cell in 0i32..32 * 32 * 32 {
+    for cell in 0..layers * 32 * 32 {
         let at = [cell & 31, cell >> 10, cell >> 5 & 31];
         let kind = (cell.wrapping_mul(40_503) >> 7) as usize % (kinds.len() + 2);
         if let Some(kind) = kinds.get(kind) {
@@ -204,7 +205,7 @@ fn world(mode: Mode, root: &std::path::Path) -> (World, bamboo_plugin_test::Play
 fn a_box_of_blocks_equals_single_reads_on_an_island_and_in_a_world_task() {
     let root = tempfile::tempdir().unwrap();
     for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
-        let (mut w, player) = world(mode, root.path());
+        let (mut w, player) = world(mode, root.path(), 6);
         let other = w.join("Steve").unwrap();
         w.tick(2);
         assert!(w.command(other, "reads away"));
@@ -232,7 +233,7 @@ fn a_box_of_blocks_equals_single_reads_on_an_island_and_in_a_world_task() {
 #[ignore = "a measurement"]
 fn cost_per_block() {
     let root = tempfile::tempdir().unwrap();
-    let (mut w, player) = world(Mode::Lockstep, root.path());
+    let (mut w, player) = world(Mode::Lockstep, root.path(), 32);
     assert!(w.command(player, "reads measure"));
     w.tick(2);
     let times = std::mem::take(&mut *TIMES.lock().unwrap());

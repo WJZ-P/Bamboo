@@ -66,7 +66,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `inventory_slot` | 读取背包格摘要 | `api.inventory_slot(player, 0)?` | 快捷栏 0–8，主背包 9–35，护甲 36–39，副手 40。返回种类和数量，空格数量为 0。 |
 | `set_inventory_slot` | 写入背包格摘要 | `api.set_inventory_slot(player, 0, value)?` | `Item` 只含种类和数量。同种保留组件，换种使用默认组件。多格同时改变用 `commit_slots`。 |
 | `request_teleport` | 申请玩家传送 | `api.request_teleport(player, destination, yaw, pitch, 7)?` | 传位置、朝向和标记。成功表示请求已登记。到达后进入 `on_task`，被替换、取消或离线时进入 `on_retired`。 |
-| `kick` | 提交断开连接请求 | `api.kick(player, "服务器维护")?` | 可从全局或其他岛提交。由连接所属线程向该玩家发送文本原因。 |
+| `kick` | 提交断开连接请求 | `api.kick(player, "服务器维护")?` | 可从全局或其他岛提交，不在线返回 `NOT_OWNED`。由连接所属线程向该玩家发送文本原因。 |
 
 ## 消息、聊天与显示
 
@@ -74,7 +74,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `message` | 发送系统消息 | `api.message(player, "欢迎加入")?` | 玩家句柄为 0 时广播。纯文本用 `message`，JSON 文本组件用 `message_json`。 |
+| `message` | 发送系统消息 | `api.message(player, "欢迎加入")?` | 玩家句柄为 0 时广播。人在别的岛上也送得到，不在线或编造的编号返回 `NOT_OWNED`。纯文本用 `message`，JSON 文本组件用 `message_json`。 |
 | `show_dialog` | 打开原版对话框 | `api.show_dialog(player, &dialog.to_string())?` | 仅本岛或世界上下文的单个玩家，禁止广播。传入原版内联对话框 JSON（最多 65535 字节），例如 type 为 minecraft:multi_action，带 title 和非空 actions。命令以玩家身份执行。 |
 | `open_chest` | 打开只读虚拟箱 | `api.open_chest(player, "菜单", &slots, page)?` | slots 为 9–54 格的整行 Option<ItemCopy>，None 留空，显示副本不会写入背包。标题是纯文本，page 是插件自定义 u64 标记。返回 i32 窗口号，不替换其他插件或真实容器。 |
 | `chest_user` | 识别自己打开的窗口 | `api.chest_user(player, click.container)?` | 返回 open_chest 时的标记。非本插件窗口、旧窗口及其他容器返回 NOT_FOUND；监听 InventoryClick 时应跳过而不是传播该错误。 |
@@ -421,5 +421,155 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
     return host->health(player, out);
 }
 ```
+
+### 每个函数会返回哪些错误码
+
+下面三种哪个函数都可能返回，表里不再重复：
+
+- `INVALID`：参数不合规矩，例如空指针、不是 UTF-8、数值越界、编号不存在。
+- `NO_CONTEXT`：不在宿主的回调里（例如自己开的线程），关服开始以后再排任务也是它。
+- `TOO_OLD`：宿主没有这个函数。C 插件给的缓冲不够大时也是它，需要的长度写在长度参数里。Rust SDK 会自己加大缓冲再读。
+
+表里的 `UNAVAILABLE` 除非另有说明，都是「当前这种回调碰不到它」，见[在哪条线程上](plugin-guide.md#你的代码会在哪条线程上跑)。失败的函数名和原因写在日志的 `last_failed_call` 里。这几张表由测试 `statuses` 拿随机参数在各种回调里核对。
+
+#### 登记与日志
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `log` `game_tick` `context_kind` `plugin_count` `plugin_enabled` | — | — |
+| `listen` `command` `command_tree` `permission_node` `permission_tree` `register_channel` | — | 登记类的只能在 `on_load` 里调，别处返回 `NO_CONTEXT` |
+| `permission_provider` | `REFUSED` | 只能在 `on_load` 里调。`REFUSED`：别的插件已经是权限提供者 |
+| `plugin_id` | `NOT_FOUND` | `NOT_FOUND`：没有这个序号 |
+
+#### 任务
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `run_global` `run_at` `run_on_player` `run_on_entity` `run_exclusive` | `REFUSED` | `REFUSED`：这个插件已经有 65,536 件在等 |
+| `run_async` | `REFUSED` | `REFUSED`：排队的后台活太多 |
+| `schedule` | `REFUSED` | `REFUSED`：这个插件已经有 4,096 个定时器 |
+| `cancel_task` | — | 编号不对时 `out` 是 0，不算错误 |
+
+#### 查表
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `find_block` `block_name` `registry_key` | `NOT_FOUND` | `NOT_FOUND`：没有这个名字或编号 |
+| `registry_id` `in_tag` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个名字或标签。`UNAVAILABLE`：这种注册表来自数据包，世界还没打开 |
+| `parse_state` `format_state` | `NOT_FOUND` | `NOT_FOUND`：没有这种方块或状态，属性写错是 `INVALID` |
+
+#### 玩家
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `player_info` `player_name` `inventory_slot` `set_inventory_slot` `health` `food` `experience` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线，或在别的岛 |
+| `set_health` `set_food` `set_experience` `set_game_mode` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：玩家已经死了，或被监听器拒绝 |
+| `player_exhaustion` `set_player_exhaustion` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：玩家已经死了 |
+| `request_teleport` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：玩家已经死了。目标维度或坐标不对是 `INVALID` |
+| `message` `kick` | `NOT_OWNED` | `NOT_OWNED`：这个编号此刻没有人在线，在别的岛上不算。`message` 的 0 是广播，`kick` 的 0 没有人 |
+| `title` `action_bar` `sound` `particles` `show_dialog` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线，或在别的岛 |
+| `send_payload` `player_channel` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不在线，或在别的岛。通道没在 `on_load` 声明是 `INVALID` |
+| `has_permission` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：不在线。没装权限提供者时按默认规则答，不算错误 |
+| `tab_header_footer` `tab_display_name` | `UNAVAILABLE` | `UNAVAILABLE`：这种回调改不了显示 |
+| `scoreboard_read` `boss_bar_read` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个目标、队伍或 Boss 栏 |
+| `scoreboard_write` `boss_bar_write` | `UNAVAILABLE` | `UNAVAILABLE`：这种回调改不了显示 |
+| `open_chest` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：玩家死了、手上拿着东西、正开着别的窗口，或被监听器拒绝 |
+| `chest_user` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：开着的不是本插件的这个窗口 |
+| `finish_chest` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND` 同上。`REFUSED`：不在这次点击的回调里，或已经答复过 |
+
+#### 实体
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `entity_by_uuid` `entity_by_id` `entity_subject` `entity_velocity` `entity_name` `set_entity_name` `entity_tags` `set_entity_position` `remove_entity` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：实体不在了，或在别的岛 |
+| `set_entity_velocity` `set_entity_tag` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：速度事件被取消、玩家死了，或标签已经满 1,024 个 |
+| `set_entity_type` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：正骑着或被骑着，或这种实体不能换 |
+| `entity_health` `set_entity_health` `entity_ai` `set_entity_ai` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：不是生物，或已经死了 |
+| `spawn_entity` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：这种实体不能这样生成，或被监听器拒绝 |
+| `ride_entity` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：已经骑着别的、会绕成一圈，或被监听器拒绝 |
+| `entities_in` `players_in` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_OWNED`：选区里有没加载或别的岛的区块。`REFUSED`：超过 16 个区块、候选或结果太多 |
+| `raycast_entity` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_OWNED`：路上有没加载或别的岛的区块。`REFUSED`：超过 64 格或候选太多 |
+| `entity_target` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没有目标 |
+| `set_entity_target` `clear_entity_target` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：生物已经死了，或目标不在。`REFUSED`：不能以它为目标 |
+
+#### 效果、属性与战斗
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `effect` `remove_effect` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有这个效果。`REFUSED`：生物已经死了，或被监听器拒绝 |
+| `add_effect` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：免疫、已有更强的同种效果、已经死了，或被监听器拒绝 |
+| `attribute` `set_attribute_base` `reset_attribute_base` `clear_attribute_modifiers` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：这种生物没有这个属性。`REFUSED`：已经死了 |
+| `attribute_modifier` `set_attribute_modifier` `remove_attribute_modifier` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有这个属性或加成。`REFUSED`：已经死了，或本插件在这个属性上已有 32 个加成 |
+| `equipment_drop_chance` `set_equipment_drop_chance` `reset_equipment_drop_chance` `mob_flags` `set_mob_flag` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：已经死了，或这种生物没有 |
+| `air_supply` `set_air_supply` `freeze_ticks` `set_freeze_ticks` `fire_ticks` `set_fire_ticks` `damage_cooldown` `set_damage_cooldown` `absorption` `set_absorption` `fall_distance` `set_fall_distance` `is_grounded` `hurt_ticks` `last_damage` `eye_location` `entity_bounds` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：已经死了；设置时也可能是值超出这个生物的上限 |
+| `event_damage` `damage_source` | `UNAVAILABLE` | `UNAVAILABLE`：不在受伤或死亡事件里 |
+| `set_event_damage` | `UNAVAILABLE` `REFUSED` | `UNAVAILABLE` 同上。`REFUSED`：这个事件的伤害改不了 |
+
+#### 导航与自定义 AI
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `can_navigate_to` `navigate_to` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_OWNED`：目标或路线经过没加载、别的岛的区块。`REFUSED`：不会寻路的生物、别的插件正在控制、超过 64 格，或本刻规划次数用完 |
+| `navigation` `navigation_node` `stop_navigation` `pause_navigation` `resume_navigation` `set_navigation_speed` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有导航，或没有这个序号的节点。`REFUSED`：别的插件正在控制，或已经死了 |
+| `home` `clear_home` `return_home` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没设过家。`REFUSED`：不会寻路的生物、别的插件正在控制，或已经死了 |
+| `set_home` `look_at` `mob_jump` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：不会寻路的生物、别的插件正在控制，或已经死了 |
+| `goal` `set_goal_enabled` `set_goal_priority` `remove_goal` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：没有这个 `user` 的目标。`REFUSED`：已经死了，或不支持的生物 |
+| `add_goal` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：已经有 16 个目标、`user` 重复、定时器满了、已经死了，或不支持的生物 |
+| `goal_count` `clear_goals` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：已经死了，或不支持的生物 |
+
+#### 方块与区域
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `read_block` `write_block` `biome` `heightmap` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：没加载、在别的岛，或超出世界高度 |
+| `read_block_entity` `write_block_entity` `container_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：这一格没有方块实体或容器 |
+| `set_container_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：这一格没有容器。`REFUSED`：这一格放不下这种物品 |
+| `owns_chunk` | `UNAVAILABLE` | `UNAVAILABLE`：这种回调不归任何岛。没加载不是错误，答案是「否」 |
+| `snapshot_blocks` | `UNAVAILABLE` `REFUSED` | `REFUSED`：超过 32,768 格或 16 个区块。读不到的格子不算错误，是 `None` |
+| `acquire_chunk_ticket` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_OWNED`：世界之外的区块。`REFUSED`：编号用完了 |
+| `release_chunk_ticket` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：不是本插件的票 |
+| `world_stats` | `NOT_OWNED` | `NOT_OWNED`：不在独占任务或世界命令里 |
+| `island_random` `set_island_value` | `NOT_OWNED` | `NOT_OWNED`：这种回调不归任何岛 |
+| `island_value` | `NOT_FOUND` `NOT_OWNED` | `NOT_FOUND`：这座岛上没存过 |
+| `world_clock` `set_world_time` `add_world_time` `set_clock_rate` `set_clock_paused` `world_weather` `set_weather` `world_border` `set_border_center` `set_border_size` `set_border_damage` `set_border_warning` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：没有这个维度，或这种回调碰不到它 |
+
+#### 可见性
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `hide_from` `show_to` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_OWNED`：观察者或目标不在本岛。`REFUSED`：对这名观察者已经藏了 1,024 个 |
+| `is_hidden_from` `is_hidden_by_me` `hidden_count` `clear_hidden` | `NOT_OWNED` `UNAVAILABLE` | `NOT_OWNED`：观察者或目标不在本岛 |
+
+#### 物品与数据
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `item_new` `item_decode` | `UNAVAILABLE` | `UNAVAILABLE`：世界还没打开 |
+| `item_info` `item_count` `item_encode` `item_matches` | — | 句柄只在这次回调里有效，过期是 `INVALID` |
+| `item_component` `set_item_component` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个组件 |
+| `item_from_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：这一格没有容器。`NOT_OWNED`：对象不在本岛 |
+| `item_to_slot` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | 同上。`REFUSED`：这一格放不下这种物品 |
+| `commit_slots` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：那里没有容器。`REFUSED`：不支持的容器、战利品还没生成，或放不下。被别人改过不是错误，返回那一格的编号 |
+| `persistent_get` `persistent_remove` `persistent_has` `persistent_keys` `persistent_set` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没有这个键，或对象没有数据。`NOT_OWNED`：对象不在本岛 |
+
+#### 事件里能改的内容
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `chat_replace` `chat_decorate` `chat_decorate_inline` `event_blocks` `set_event_blocks` `event_amount` `set_event_amount` `event_items` `set_event_items` | `UNAVAILABLE` | `UNAVAILABLE`：这个事件没有这项内容，或当前是观察者 |
+
+#### 跨插件服务与账本
+
+| 函数 | 会返回 | 什么时候 |
+|---|---|---|
+| `register_service` | `REFUSED` `UNAVAILABLE` | `REFUSED`：名字被占，或已经发布 32 个服务 |
+| `service_provider` `service_version` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这个服务 |
+| `unregister_service` | `NOT_FOUND` `REFUSED` `UNAVAILABLE` | `NOT_FOUND` 同上。`REFUSED`：是别的插件发布的 |
+| `service_request` | `NOT_FOUND` `REFUSED` `UNAVAILABLE` | `NOT_FOUND`：没有这个服务，版本不对是 `TOO_OLD`。`REFUSED`：没答完的请求太多 |
+| `service_next` `service_sender` `service_payload` | `NOT_FOUND` `REFUSED` `UNAVAILABLE` | `NOT_FOUND`：没有请求，或已经过期。`REFUSED`：不是发给你的。`UNAVAILABLE`：还没用 `service_next` 取 |
+| `service_reply` `service_response` `service_cancel` `service_pending` | `NOT_FOUND` `REFUSED` `UNAVAILABLE` | `NOT_FOUND`：没有这个请求，或已经过期。`REFUSED`：不是你的请求，或已经答复过。`UNAVAILABLE`：还没答复 |
+| `open_currency` | `REFUSED` `UNAVAILABLE` | `REFUSED`：精度和原来不同、别的插件开着，或文件被占用。`UNAVAILABLE`：账本文件坏了或写不进去 |
+| `currency_provider` `currency_decimals` `account` `balance` `can_afford` `transaction_id` `currency_accounts` `currency_supply` | `NOT_FOUND` `UNAVAILABLE` | `NOT_FOUND`：没有这种货币、账户或交易。`UNAVAILABLE`：账本坏了 |
+| `deposit` `withdraw` `transfer` | `NOT_FOUND` `REFUSED` `UNAVAILABLE` | `NOT_FOUND` 同上。`REFUSED`：余额不够、超过上限，或同一个交易号已经用在别的交易上。`UNAVAILABLE`：账本写不进去，这笔没有生效 |
 
 完整约定见[插件 API](plugin-api.md)、[1.3 新接口](plugin-api-1.3.md)和[组件资源限制](plugin-api.md#资源上限)。

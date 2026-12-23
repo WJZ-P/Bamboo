@@ -1245,6 +1245,11 @@ impl Global {
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
     }
 
+    /// 给插件用的那份在线名单；没装插件时没有。 / The roster plugins read; none without plugins.
+    pub(crate) fn plugin_names(&self) -> Option<crate::plugin::Names> {
+        self.plugin_names.clone()
+    }
+
     /// 放置上下文通过方块世界借本岛玩家；名字按名单变更发布。
     /// Placement borrows local players through the block world; publish names on roster changes.
     pub(crate) fn share_plugin_names(&mut self) -> crate::plugin::Names {

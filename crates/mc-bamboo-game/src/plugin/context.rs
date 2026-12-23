@@ -1619,7 +1619,7 @@ impl Context for Call<'_, '_> {
         removed.then_some(()).ok_or(Status::NOT_FOUND)
     }
     fn kick(&mut self, player: Handle, reason: &str) -> Result<(), Status> {
-        let target = player_id(player).ok_or(Status::INVALID)?;
+        let target = self.online(player)?;
         self.effects.push(GlobalEffect::PluginKick {
             target,
             reason: Component::text(reason),
@@ -1952,10 +1952,11 @@ impl Context for Call<'_, '_> {
         };
         let target = if id == 0 {
             None
-        } else if let Some(p) = player_id(id) {
-            Some(p)
         } else {
-            return Status::INVALID;
+            match self.online(id) {
+                Ok(player) => Some(player),
+                Err(status) => return status,
+            }
         };
         if let (Access::Island(r), Some(p)) = (&mut self.access, target)
             && r.players.contains_key(&p)

@@ -17,8 +17,7 @@ impl World {
         let _bound = self.bind_data();
         let session = Arc::new(Session {
             controls_used: Default::default(),
-            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
-                .then(|| self.master.global.share_plugin_names()),
+            names: Some(self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             hooks,
         });

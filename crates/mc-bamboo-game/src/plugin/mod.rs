@@ -153,6 +153,9 @@ pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
+    /// 只有主控的上下文带着：岛上的都从自己的会话里拿。
+    /// Only contexts of the master carry it; those of an island have their session's.
+    names: Option<Names>,
 }
 
 impl GlobalSnapshot {
@@ -161,6 +164,7 @@ impl GlobalSnapshot {
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
+            names: global.plugin_names(),
         }
     }
 
@@ -169,6 +173,7 @@ impl GlobalSnapshot {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
+            names: None,
         }
     }
 }
@@ -228,6 +233,28 @@ impl Call<'_, '_> {
         let (r, id) = self.entity_owner(target)?;
         combat::public_mob(r, id)?;
         Ok((r, Target::World(id)))
+    }
+
+    /// 句柄是不是此刻在线的玩家，不管在哪座岛。编造的编号和已经离开的人都不算。
+    /// Whether the handle is a player online right now, on any island. Made-up handles and
+    /// players who left are not.
+    fn online(&self, player: Handle) -> Result<PlayerId, Status> {
+        let names = match &self.access {
+            Access::Global(global) => global.names.as_ref(),
+            Access::World(world) => world
+                .plugins
+                .as_ref()
+                .and_then(|p| p.session.names.as_ref()),
+            Access::Island(r) => r.plugins.as_ref().and_then(|p| p.session.names.as_ref()),
+            _ => self
+                .local
+                .and_then(|bridge| bridge.session().names.as_ref()),
+        };
+        player_id(player)
+            // 问不到名单时当作在线，照旧交给送信的那边。
+            // Without a roster assume so and leave it to the delivery, as before.
+            .filter(|id| names.is_none_or(|names| names.read().unwrap().contains_key(id)))
+            .ok_or_else(|| fail!(NOT_OWNED, "player {player} is not online"))
     }
 
     fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {

@@ -38,7 +38,7 @@ fn look_at(api: Api, player: u64) -> Result<(), Status> {
 - 宿主的版本低于 `min_abi` 时拒绝装载，日志写明两边的版本。
 - 宿主没有的函数返回 `TOO_OLD`，不会崩，也不会停用插件。`api.supports(minor)` 为真时，这个小版本为止的函数都在。
 - 宿主没有的事件监听不上：`on_load` 里登记前同样先问 `supports`。
-- 以后的版本会加新事件，`match event.data()` 时要留一条 `_ =>`，升级 SDK 才不用改代码。
+- 以后的版本会加新事件，`match event.data` 时要留一条 `_ =>`，升级 SDK 才不用改代码。
 
 改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
 
