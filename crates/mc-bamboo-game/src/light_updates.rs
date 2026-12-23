@@ -32,10 +32,15 @@ const LIGHT_BUDGET: usize = 240_000;
 /// 所以发给客户端的光照不会比它手上的方块新。
 pub(crate) fn run_light_updates(region: &mut Region) {
     region.chunks.run_tick_light_updates(LIGHT_BUDGET);
-    merge_changes(
-        &mut region.light_changes,
-        region.chunks.take_light_changes(),
-    );
+    let changes = region.chunks.take_light_changes();
+    // `ChunkHolder.sectionLightChanged` 把区块标成待存：光照可能是从邻区块传过来的，这个区块自己
+    // 没有别的改动；漏掉的话，崩溃重启后边界上会留一道旧光照。
+    // `ChunkHolder.sectionLightChanged` marks the chunk unsaved: the light may come from next
+    // door with nothing else changed here, and a crash would then leave a seam of old light.
+    for &pos in changes.keys() {
+        region.chunks.mark_changed(pos);
+    }
+    merge_changes(&mut region.light_changes, changes);
 }
 
 fn merge_changes(
@@ -124,6 +129,27 @@ mod tests {
     fn light_update_chunk(frame: &Frame) -> ChunkPos {
         let mut reader = Reader::new(&frame.body);
         ChunkPos::new(reader.varint().unwrap(), reader.varint().unwrap())
+    }
+
+    /// 光照传进邻区块时，邻区块也要重新存盘，即使它的方块没变。
+    ///
+    /// A chunk is saved again when light reaches it from next door, even with its blocks
+    /// unchanged.
+    #[test]
+    fn light_from_next_door_marks_the_chunk_unsaved() {
+        let (mut server, _client) = settled();
+        let region = server.region();
+        let _ = region.chunks.take_changed_chunks();
+        region
+            .chunks
+            .set_block(BlockPos::new(15, -60, 8), blocks::GLOWSTONE);
+        for _ in 0..3 {
+            run_light_updates(region);
+        }
+        let changed = region.chunks.take_changed_chunks();
+        assert!(changed.contains(&ChunkPos::new(0, 0)));
+        assert!(changed.contains(&ChunkPos::new(1, 0)));
+        assert!(!changed.contains(&ChunkPos::new(3, 0)));
     }
 
     #[test]
