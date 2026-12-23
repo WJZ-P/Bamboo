@@ -1602,7 +1602,8 @@ pub fn matches_trigger(trigger: &str, event: &str, conditions: &str) -> bool {
     matches(trigger, &payload, &conditions)
 }
 
-/// 旧题目的 `matches_id`，另外支持 `{"item":{"items":"..."}}` 这种 ItemPredicate。
+/// JSON 里的 `id` / `item` / `recipe` / `block` 等字段和事件同名字段相等时算匹配，
+/// 也接受 `{"item":{"items":"..."}}` 这种 ItemPredicate。
 fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
     let keys = [
         "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
@@ -1647,22 +1648,6 @@ fn recipe_crafted_matches(
             .iter()
             .position(|item| item_predicate_matches(predicate, Some(item)));
         found.map(|index| items.remove(index)).is_some()
-    })
-}
-
-/// JSON 里的 `id` / `item` / `recipe` / `block` 字段和事件同名时算匹配。
-fn matches_id(conditions: &Value, payload: &Value) -> bool {
-    let keys = [
-        "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
-    ];
-    keys.iter().all(|&key| {
-        let Some(expected) = conditions.get(key) else {
-            return true;
-        };
-        let Some(actual) = payload.get(key) else {
-            return false;
-        };
-        expected == actual
     })
 }
 
