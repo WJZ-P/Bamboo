@@ -442,7 +442,9 @@ impl Api {
         let f = self.0.kick.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, abi::Str::borrowed(reason)) })
     }
-    /// 发送标题与副标题 / Send title and subtitle.
+    /// 发送标题与副标题。这个和下面三个一样，在线的玩家在哪座岛都送得到，不在线返回
+    /// `NOT_OWNED`。 / Send title and subtitle. Like the next three it reaches an online player on
+    /// any island and returns `NOT_OWNED` for anyone offline.
     pub fn title(self, player: abi::Handle, title: &str, subtitle: &str) -> Result<(), Status> {
         let f = self.0.title.ok_or(Status::TOO_OLD)?;
         result(unsafe {

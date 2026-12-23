@@ -43,6 +43,12 @@ pub(crate) enum GlobalEffect {
         target: PlayerId,
         reason: mc_bamboo_protocol::text::Component,
     },
+    /// 插件给别的岛上的一名玩家看的标题、动作栏、声音或粒子。
+    /// A title, action bar text, sound or particle from a plugin for a player elsewhere.
+    PluginShow {
+        target: PlayerId,
+        show: crate::plugin::Show,
+    },
     PluginTicket(mc_bamboo_plugin::TicketChange),
     PluginScoreboard(crate::scoreboard::plugin_api::Change),
     PluginBoss {
@@ -260,7 +266,8 @@ impl GlobalEffect {
             | Self::GameMode { .. }
             | Self::Hat { .. }
             | Self::ChatSession { .. }
-            | Self::PluginTabName { .. } => Reach::Links,
+            | Self::PluginTabName { .. }
+            | Self::PluginShow { .. } => Reach::Links,
             Self::Deferred {
                 bound,
                 command,
@@ -286,6 +293,7 @@ impl GlobalEffect {
             self,
             Self::PluginTask { .. }
                 | Self::PluginTicket(_)
+                | Self::PluginShow { .. }
                 | Self::WanderingTraderData(_)
                 | Self::WanderingTraderSpawned
                 | Self::InsertMaps(_)
@@ -616,6 +624,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             crate::plugin::deliver(region, target, &content)
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
+        GlobalEffect::PluginShow { target, show } => show.deliver(region, target),
         GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),

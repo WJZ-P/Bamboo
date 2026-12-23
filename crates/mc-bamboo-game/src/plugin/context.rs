@@ -1631,34 +1631,18 @@ impl Context for Call<'_, '_> {
         Ok(())
     }
     fn title(&mut self, player: Handle, title: &str, subtitle: &str) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{SetSubtitleText, SetTitleText};
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &SetSubtitleText {
-                text: &Component::text(subtitle),
+        self.show(
+            player,
+            Show::Title {
+                title: Component::text(title),
+                subtitle: Component::text(subtitle),
             },
-        );
-        r.links.send(
-            id,
-            &SetTitleText {
-                text: &Component::text(title),
-            },
-        );
-        Ok(())
+        )
     }
     fn action_bar(&mut self, player: Handle, text: &str) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::SetActionBarText {
-                text: &Component::text(text),
-            },
-        );
-        Ok(())
+        self.show(player, Show::ActionBar(Component::text(text)))
     }
     fn sound(&mut self, player: Handle, sound: i32, volume: f32, pitch: f32) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
         if !(0..mc_bamboo_data::sounds::SOUND_EVENTS.len() as i32).contains(&sound)
             || !volume.is_finite()
             || volume < 0.0
@@ -1667,26 +1651,16 @@ impl Context for Call<'_, '_> {
         {
             return Err(Status::INVALID);
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::Sound {
-                sound,
-                inline: None,
-                source: mc_bamboo_data::sounds::MASTER,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
+        self.show(
+            player,
+            Show::Sound {
+                id: sound,
                 volume,
                 pitch,
-                seed: 0,
             },
-        );
-        Ok(())
+        )
     }
     fn particles(&mut self, player: Handle, options: &str, count: i32) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{LevelParticles, Randomization};
-        let (r, id) = self.owned_region(player)?;
         let mut reader = mc_bamboo_command::StringReader::new(options);
         let parsed = mc_bamboo_command::argument::particle::parse_particle(&mut reader)
             .map_err(|_| Status::INVALID)?;
@@ -1694,25 +1668,13 @@ impl Context for Call<'_, '_> {
         if count < 0 || reader.can_read() {
             return Err(Status::INVALID);
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &LevelParticles {
-                options: &particle.bytes,
-                override_limiter: false,
-                always_show: false,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
-                x_dist: 0.0,
-                y_dist: 0.0,
-                z_dist: 0.0,
-                max_speed: [0.0; 3],
+        self.show(
+            player,
+            Show::Particles {
+                options: particle.bytes.clone(),
                 count,
-                randomization: Randomization::Default,
             },
-        );
-        Ok(())
+        )
     }
     fn look_persistent(
         &mut self,
@@ -1909,8 +1871,8 @@ impl Context for Call<'_, '_> {
         } else {
             return Status::INVALID;
         };
-        if let (Access::Island(r), Some(p)) = (&mut self.access, target)
-            && r.players.contains_key(&p)
+        if let Some(p) = target
+            && let Some(r) = self.at_hand(p)
         {
             chat::send_system_message(r, p, &content, false);
         } else {

@@ -181,6 +181,9 @@ pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
+    /// 只有主控的上下文带着：岛上的都从自己的会话里拿。
+    /// Only contexts of the master carry it; those of an island have their session's.
+    roster: Option<Roster>,
 }
 
 impl GlobalSnapshot {
@@ -189,6 +192,7 @@ impl GlobalSnapshot {
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
+            roster: global.plugin_roster(),
         }
     }
 
@@ -197,6 +201,7 @@ impl GlobalSnapshot {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
+            roster: None,
         }
     }
 }
@@ -316,6 +321,8 @@ pub(crate) fn with_world(
 }
 
 pub(crate) mod context;
+mod display;
+pub(crate) use display::Show;
 mod entity_api;
 mod environment;
 mod navigation;
@@ -690,6 +697,9 @@ fn with_block_dispatch<T>(
                 target: Some(p),
                 content,
             } if r.players.contains_key(&p) => chat::send_system_message(r, p, &content, false),
+            GlobalEffect::PluginShow { target, show } if r.players.contains_key(&target) => {
+                show.send(r, target);
+            }
             other => r.plugins.as_ref().unwrap().bridge.append(vec![other]),
         }
     }

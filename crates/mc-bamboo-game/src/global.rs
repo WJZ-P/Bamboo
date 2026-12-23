@@ -1252,6 +1252,11 @@ impl Global {
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
     }
 
+    /// 给插件用的那份名单；没装插件时没有。 / The copy plugins read; none without plugins.
+    pub(crate) fn plugin_roster(&self) -> Option<crate::plugin::Roster> {
+        self.plugin_roster.clone()
+    }
+
     /// 装了插件时，名单变了就同步给插件用的那一份。
     /// With plugins installed, roster changes are mirrored into the copy they read.
     pub(crate) fn share_plugin_roster(&mut self) -> crate::plugin::Roster {

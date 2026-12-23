@@ -144,6 +144,9 @@ impl World {
                         crate::plugin::deliver(r, target, &content)
                     }));
                 }
+                GlobalEffect::PluginShow { target, show } => {
+                    self.route_plugin_delivery(Arc::new(move |r| show.send(r, target)));
+                }
                 GlobalEffect::PluginKick { target, reason } => {
                     self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
@@ -680,3 +683,7 @@ mod mount_move_tests;
 #[cfg(test)]
 #[path = "plugin/hanging_tests.rs"]
 mod hanging_tests;
+
+#[cfg(test)]
+#[path = "plugin/display_tests.rs"]
+mod display_tests;

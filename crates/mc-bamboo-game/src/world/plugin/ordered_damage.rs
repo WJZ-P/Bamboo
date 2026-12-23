@@ -70,7 +70,8 @@ impl Access {
         assert_eq!(a.read_block(dim, at), Err(Status::UNAVAILABLE));
         assert_eq!(a.write_block(dim, at, state), Err(Status::UNAVAILABLE));
         assert_eq!(a.world_stats().err(), Some(Status::NOT_OWNED));
-        assert_eq!(a.title(id, "test", ""), Err(Status::UNAVAILABLE));
+        // 主控送得到在线的玩家，生物不是。 / The master reaches online players; a mob is none.
+        assert_eq!(a.title(id, "test", ""), Err(Status::NOT_OWNED));
         a.game_tick()?;
         a.island_random()?;
         a.set_island_value(7, "ok")?;
