@@ -2117,6 +2117,41 @@ fn pop_jukebox(world: &mut World, pos: BlockPos, stack: ItemStack) {
     world.spawn_at_location(at, stack);
 }
 
+/// 这种方块的方块实体在游戏层有内容或者菜单要跟着去掉，见 [`crate::Level::clear_container`]。
+/// 红石机器里不停换来换去的移动活塞、比较器没有这些，不必问。
+///
+/// Whether this block's entity has contents or menus in the game layer that go with it, see
+/// [`crate::Level::clear_container`]. The moving pistons and comparators that redstone keeps
+/// replacing have none and need not ask.
+pub(crate) fn holds_contents(state: BlockState) -> bool {
+    use registries::block_entity_type as E;
+    matches!(
+        state.block().block_entity_type,
+        Some(
+            E::CHEST
+                | E::TRAPPED_CHEST
+                | E::ENDER_CHEST
+                | E::BARREL
+                | E::SHULKER_BOX
+                | E::FURNACE
+                | E::SMOKER
+                | E::BLAST_FURNACE
+                | E::BREWING_STAND
+                | E::HOPPER
+                | E::DISPENSER
+                | E::DROPPER
+                | E::CRAFTER
+                | E::SHELF
+                | E::DECORATED_POT
+                | E::CAMPFIRE
+                | E::CHISELED_BOOKSHELF
+                | E::JUKEBOX
+                | E::LECTERN
+                | E::BEACON
+        )
+    )
+}
+
 /// `BlockEntity.preRemoveSideEffects`。`stacks` 是这一格自己那张物品表。
 ///
 /// `BlockEntity.preRemoveSideEffects`. `stacks` is this block entity's own item list.
@@ -2215,7 +2250,7 @@ pub(crate) fn removed_side_effects(state: BlockState, world: &mut World, pos: Bl
 }
 
 /// `state.shouldChangedStateKeepBlockEntity(old)`：新状态的方块决定旧的方块实体留不留。
-pub(crate) fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
+pub fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
     match state.class() {
         BlockClass::CopperChestBlock | BlockClass::WeatheringCopperChestBlock => {
             old.is_tagged(block_tags::COPPER_CHESTS)

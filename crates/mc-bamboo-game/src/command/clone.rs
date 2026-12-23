@@ -541,10 +541,10 @@ fn clone_command(
 }
 
 #[cfg(test)]
-mod entity_tests;
+pub(crate) mod entity_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use mc_bamboo_core::BlockPos;
     use mc_bamboo_data::blocks;
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -558,7 +558,7 @@ mod tests {
         region::Region,
     };
 
-    pub(super) fn world() -> (Global, Region, PlayerId) {
+    pub(crate) fn world() -> (Global, Region, PlayerId) {
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
         let mut player = Player::new(
@@ -575,7 +575,7 @@ mod tests {
         (Global::default(), region, id)
     }
 
-    pub(super) fn run(global: &mut Global, region: &mut Region, id: PlayerId, command: &str) {
+    pub(crate) fn run(global: &mut Global, region: &mut Region, id: PlayerId, command: &str) {
         command::on_command(global, region, id, command, None);
     }
 

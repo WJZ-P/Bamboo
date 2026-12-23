@@ -1661,6 +1661,22 @@ pub(crate) fn block_entity_removed(region: &mut Region, pos: BlockPos) {
     }
 }
 
+/// 关掉方块实体刚被换掉的菜单，讲台也算。官方的 `stillValid` 认方块实体对象，同一刻里又放回
+/// 同一种方块也照样失效；所以记在换掉的时候，不能等到下一次检查再看方块。
+///
+/// Close the menus whose block entity was just replaced, lecterns included. Vanilla's
+/// `stillValid` checks the block entity object and fails even when the same block is back within
+/// the tick, so this is noted at the replacement rather than read off the block later.
+pub(crate) fn close_replaced(region: &mut Region) {
+    if region.block_changes.replaced.is_empty() {
+        return;
+    }
+    for pos in std::mem::take(&mut region.block_changes.replaced) {
+        block_entity_removed(region, pos);
+        crate::lectern::block_entity_removed(region, pos);
+    }
+}
+
 /// 客户端自己关掉了菜单。官方不看 `container_id`，也不回包。
 ///
 /// 官方 `doCloseContainer` 调的是 `containerMenu.removed`：没开别的菜单时关的就是物品栏
@@ -2088,6 +2104,7 @@ fn official_index(slot: usize) -> Option<i32> {
 /// Each tick broadcasts changes, then closes a menu that is no longer valid. Vanilla
 /// `ServerPlayer.tick` calls `broadcastChanges` before `stillValid`.
 pub(crate) fn tick(region: &mut Region) {
+    close_replaced(region);
     let ids: Vec<PlayerId> = region.menus.keys().copied().collect();
     for id in ids {
         // 工作台这一类菜单自己同步熔炉和酿造台的进度，不走箱子那套槽位广播。

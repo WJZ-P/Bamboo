@@ -36,7 +36,7 @@ pub(crate) mod borrow;
 mod bossbar;
 mod catalog;
 mod class;
-mod clone;
+pub(crate) mod clone;
 pub(crate) mod command_world;
 pub(crate) mod console;
 mod damage;

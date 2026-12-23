@@ -2033,10 +2033,14 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
-    /// 删掉这一格的容器槽位。破坏唱片机时 `setTheItem(EMPTY)` 在通知邻居之前清空。
+    /// 这一格的方块实体没了：删掉容器槽位，关掉开着它的菜单。换掉方块时在掉落
+    /// 之后调用（官方 `removeBlockEntity`）；破坏唱片机时 `setTheItem(EMPTY)` 在通知邻居之前
+    /// 清空。
     ///
-    /// Drop the container slots at this position. Breaking a jukebox runs `setTheItem(EMPTY)`
-    /// before neighbors are told.
+    /// The block entity at this position is gone: drop its container slots and
+    /// close the menus on it. Runs after the drops when a block is replaced (vanilla
+    /// `removeBlockEntity`); breaking a jukebox runs `setTheItem(EMPTY)` before neighbors are
+    /// told.
     fn clear_container(&mut self, pos: BlockPos) {
         let _ = pos;
     }

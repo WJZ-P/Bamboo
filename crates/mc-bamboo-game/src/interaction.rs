@@ -92,6 +92,11 @@ pub(crate) struct BlockChanges {
     pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
+    /// 装东西的方块实体被换掉的格子，开着它们的菜单还没关，见 [`crate::menu::close_replaced`]。
+    ///
+    /// Cells whose content-holding block entity was replaced and whose menus are still to be
+    /// closed, see [`crate::menu::close_replaced`].
+    pub(crate) replaced: Vec<BlockPos>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -1100,6 +1105,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
     // Totem random teleports queued when a mob or block killed a player inside an entity or
     // block tick land here, once the borrow is back.
     crate::player_totem::land_teleports(region, None);
+    crate::menu::close_replaced(region);
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_)
@@ -3444,6 +3450,9 @@ mod exhaustion_tests;
 
 #[cfg(test)]
 mod experience_tests;
+
+#[cfg(test)]
+mod replaced_tests;
 
 #[cfg(test)]
 mod rule_effect_tests;

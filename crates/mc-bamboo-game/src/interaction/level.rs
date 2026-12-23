@@ -1398,13 +1398,6 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.block_entities.notify_cell(pos);
         let previous = self.chunks.block(pos).map(BlockState);
-        // `/setblock` / `/fill` 没有玩家，破坏路径经过这里：官方的
-        // `preRemoveSideEffects` 在读内容之前解包。
-        // `/setblock` and `/fill` have no player; their destruction path passes here,
-        // and vanilla's `preRemoveSideEffects` unpacks before reading the contents.
-        if previous.is_some_and(|previous| !previous.is_same_block(state)) {
-            self.unpack_loot_table(pos);
-        }
         let written = self.chunks.set_block(pos, state.0);
         if written {
             // `ServerLevel.updatePOIOnBlockStateChange`：旧 / 新状态对应的 POI 类型
@@ -1430,10 +1423,15 @@ impl Level for RegionLevel<'_> {
                     .editors
                     .invalidate(self.dimension.dim, pos);
             }
-            self.block_items.remove(&pos);
+            // 铜傀儡像氧化时方块实体留着，名字也留着。
+            // A weathering copper golem statue keeps its block entity, name included.
+            if previous
+                .is_some_and(|old| !mc_bamboo_blocks::block_entity::keeps_block_entity(state, old))
+            {
+                self.block_items.remove(&pos);
+            }
         }
         if written {
-            crate::container::forget_openers_if_replaced(self.containers, pos, previous, state);
             crate::command_block::forget_if_replaced(self.command_blocks, pos, previous, state);
         }
         // 官方 `Level.setBlock` 只在 `UPDATE_CLIENTS` 时才 `sendBlockUpdated`，
@@ -2489,6 +2487,7 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         self.containers.remove(&pos);
+        self.changes.replaced.push(pos);
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::CommandBlockFlags> {

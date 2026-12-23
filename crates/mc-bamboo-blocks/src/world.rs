@@ -5360,10 +5360,14 @@ impl<'a> World<'a> {
             // The `onSongChanged` at the end of `popOutTheItem`, before `setRemoved`'s 1011.
             crate::block_container::on_jukebox_song_changed(old, self, pos);
         }
-        // `removeBlockEntity` 不看跳过副作用的标志，`setRemoved` 一定会走。
-        // `removeBlockEntity` ignores the skip-side-effects flag, so `setRemoved` always runs.
+        // `removeBlockEntity` 不看跳过副作用的标志：没掉出来的内容跟着没了，`setRemoved` 一定会走。
+        // `removeBlockEntity` ignores the skip-side-effects flag: contents that did not drop are
+        // gone with it, and `setRemoved` always runs.
         if block_changed && old.has_block_entity() && !block_entity::keeps_block_entity(state, old)
         {
+            if block_entity::holds_contents(old) {
+                self.level.clear_container(pos);
+            }
             block_entity::removed_side_effects(old, self, pos);
         }
         let is_rail = state.is_a(BlockAncestor::BaseRailBlock);

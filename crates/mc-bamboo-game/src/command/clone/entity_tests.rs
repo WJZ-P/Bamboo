@@ -23,7 +23,7 @@ use crate::{
 /// 每一类方块实体一条，写的都是缺省值以外的内容。
 ///
 /// One line per block entity type, each with something other than the defaults.
-const FILLED: &[&str] = &[
+pub(crate) const FILLED: &[&str] = &[
     "furnace{lit_time_remaining:90s,lit_total_time:1600s,cooking_time_spent:12s,cooking_total_time:200s,Items:[{Slot:0b,id:\"minecraft:beef\",count:3}]}",
     "chest{CustomName:\"Loot\",Items:[{Slot:4b,id:\"minecraft:diamond\",count:7}]}",
     "trapped_chest{LootTable:\"minecraft:chests/simple_dungeon\",LootTableSeed:42L}",
@@ -74,23 +74,23 @@ const FILLED: &[&str] = &[
     "potent_sulfur",
 ];
 
-const FROM: BlockPos = BlockPos::new(5, -57, 5);
+pub(crate) const FROM: BlockPos = BlockPos::new(5, -57, 5);
 const TO: BlockPos = BlockPos::new(11, -57, 11);
 
-fn fresh() -> (Global, Region, PlayerId) {
+pub(crate) fn fresh() -> (Global, Region, PlayerId) {
     let (global, mut region, id) = world();
     global.publish(&mut region);
     (global, region, id)
 }
 
-fn at(pos: BlockPos) -> String {
+pub(crate) fn at(pos: BlockPos) -> String {
     format!("{} {} {}", pos.x, pos.y, pos.z)
 }
 
 /// 去掉坐标的整份标签，按键名排好。
 ///
 /// The whole tag without its position, sorted by key.
-fn contents(region: &Region, pos: BlockPos) -> Option<Vec<(String, Tag)>> {
+pub(crate) fn contents(region: &Region, pos: BlockPos) -> Option<Vec<(String, Tag)>> {
     let Tag::Compound(mut entries) = read(region, pos).ok()? else {
         return None;
     };
@@ -112,7 +112,7 @@ fn shown(region: &Region, pos: BlockPos) -> (Option<String>, Option<Vec<u8>>) {
 /// 这一格除方块以外还剩下什么。
 ///
 /// What the cell still holds besides its block.
-fn leftovers(region: &Region, pos: BlockPos) -> Vec<&'static str> {
+pub(crate) fn leftovers(region: &Region, pos: BlockPos) -> Vec<&'static str> {
     let chunk = region.chunks.chunk(pos.chunk());
     let (x, z) = (pos.x as usize & 15, pos.z as usize & 15);
     [
@@ -130,7 +130,13 @@ fn leftovers(region: &Region, pos: BlockPos) -> Vec<&'static str> {
     .collect()
 }
 
-fn set(global: &mut Global, region: &mut Region, id: PlayerId, pos: BlockPos, block: &str) {
+pub(crate) fn set(
+    global: &mut Global,
+    region: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    block: &str,
+) {
     run(
         global,
         region,
