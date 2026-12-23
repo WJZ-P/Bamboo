@@ -181,9 +181,11 @@ pub enum Event {
         add: bool,
         name: String,
     },
+    /// `plugin` 是插件的 id；这一条自己的编号也叫 `id`，不能重名。
+    /// `plugin` is the plugin's id. The entry's own number is called `id` already.
     Plugin {
         by: Who,
-        id: String,
+        plugin: String,
         what: PluginChange,
         detail: Option<String>,
     },

@@ -82,6 +82,18 @@ fn entries_read_like_the_types_of_the_ui() {
     assert_eq!(page.events[0]["times"], 3);
     assert_eq!(page.events[1].get("times"), None, "只有一次时不写");
     assert_eq!(page.events[1]["detail"], Value::Null);
+
+    // 插件的 id 曾经盖掉这一条自己的编号，整条就读不回来了。
+    // The plugin's id used to overwrite the entry's own, and the entry could not be read back.
+    let number = timeline.record(&Event::Plugin {
+        by: Who::Panel,
+        plugin: "shop".into(),
+        what: PluginChange::Installed,
+        detail: Some("1.0.0".into()),
+    });
+    let page = timeline.page(None, 1, Some(&["plugin".into()]));
+    assert_eq!(page.events[0]["id"], number);
+    assert_eq!(page.events[0]["plugin"], "shop");
 }
 
 /// 重新打开接着往下编号；写坏的行、断电留下的半行只坏自己那一条。

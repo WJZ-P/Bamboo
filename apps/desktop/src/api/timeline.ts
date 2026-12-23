@@ -79,10 +79,14 @@ export type TimelineEvent = { id: number; atMs: number } & (
    */
   | { kind: "changed"; by: Who; area: "settings" | "rule" | "world"; what: string; from: string; to: string }
   | { kind: "roster"; by: Who; list: "operators" | "whitelist" | "bans" | "ipBans"; add: boolean; name: string }
+  /**
+   * `plugin` 是插件的 id。`detail`：装和删是版本，换是 `旧 → 新`，`failed` 是没装上或停用的原因（英文原文）。
+   * `plugin` is its id. `detail` is the version, `old → new` for an update, or why it `failed`.
+   */
   | {
       kind: "plugin";
       by: Who;
-      id: string;
+      plugin: string;
       what: "installed" | "updated" | "removed" | "on" | "off" | "failed";
       detail: string | null;
     }
