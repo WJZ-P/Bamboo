@@ -304,6 +304,7 @@ impl World {
             return Landing::Refused;
         }
         if dim_of(from) == to {
+            self.drop_older_transits(&party);
             self.move_convoy(from, target, convoy, &party, spot);
             return Landing::Done;
         }
@@ -328,7 +329,16 @@ impl World {
         {
             return Landing::Wait;
         }
+        self.drop_older_transits(&party);
         self.ferry_convoy(from, convoy, &party, spot)
+    }
+
+    /// 他们还在等的换维度作废，不然刚到这里又被拉走。
+    /// Void dimension changes they still wait for, which would pull them away again.
+    fn drop_older_transits(&mut self, party: &Party) {
+        for &id in &party.players {
+            self.master.cancel_player_transit(id);
+        }
     }
 
     /// 每个玩家都问一次，一个不肯就都不走。监听器在问的时候动了队伍也算不肯。
