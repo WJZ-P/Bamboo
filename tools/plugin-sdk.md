@@ -48,7 +48,7 @@ python3 tools/my-greeter/package.py
 
 ### 测试导航、世界控制和跨插件交易
 
-运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services`。在 `crates/bamboo-plugin-test/tests/navigation.rs` 里看生物如何绕墙和返航，在 `services.rs` 里看商店如何向银行发请求、查询结果并处理重试。两个文件也演示了观察者隐藏与恢复、时间、天气和边界修改。详见[原生开发手册](https://wjz-p.github.io/Bamboo/docs/plugin-api-1.3.html)。
+运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services --test economy`。在 `crates/bamboo-plugin-test/tests/navigation.rs` 里看生物如何绕墙和返航，在 `services.rs` 里看商店如何向银行发请求、查询结果并处理重试，在 `economy.rs` 里看它如何用 `Currency` 收款、当场问价和在后台发工资。前两个文件也演示了观察者隐藏与恢复、时间、天气和边界修改。详见[原生开发手册](https://wjz-p.github.io/Bamboo/docs/plugin-api-1.3.html)。
 
 ## WASM 组件
 

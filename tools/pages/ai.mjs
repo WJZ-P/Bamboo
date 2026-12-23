@@ -170,7 +170,7 @@ ${template.trim()}
 
 服务在 on_enable 注册。service_request 返回请求号，提供者在后续任务中 service_next 领取、校验 service_sender、处理 service_payload 后 service_reply。调用方用 service_response 查询，service_cancel 释放。未答复是 UNAVAILABLE，过期是 NOT_FOUND。
 
-经济操作使用最小整数单位和非零 UUID。只允许提供者写。重复提交必须使用同一业务请求号和完全相同的参数。信箱请求号不跨重启，不能作为持久订单号。转账和物品发放要分别核对。运行 cargo test --locked -p bamboo-plugin-test --test navigation --test services 验证这两组示例。
+经济操作使用最小整数单位和非零 UUID。只有提供者和它准许的插件能写。重复提交必须使用同一业务请求号和完全相同的参数。信箱请求号不跨重启，不能作为持久订单号。转账和物品发放要分别核对。运行 cargo test --locked -p bamboo-plugin-test --test navigation --test services --test economy 验证这几组示例。
 
 ## WASM Rust
 
