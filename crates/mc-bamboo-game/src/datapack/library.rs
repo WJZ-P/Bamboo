@@ -58,11 +58,12 @@ pub(crate) struct Entry {
 ///
 /// Whether a parsed command is a custom executor.
 pub(crate) fn kind_of(parsed: &ParsedCommand) -> EntryKind {
-    let graph = &commands().graph;
-    let chain_root = matches!(
-        &graph.node(parsed.action).kind,
-        NodeKind::Literal(name) if name == "execute" || name == "return"
-    );
+    // 插件的节点接在官方的后面，这张表里没有；它们都不是执行器。
+    // Plugin nodes come after vanilla's and are not in this table; none is an executor.
+    let action = commands().graph.nodes().get(parsed.action);
+    let chain_root = action.is_some_and(|node| {
+        matches!(&node.kind, NodeKind::Literal(name) if name == "execute" || name == "return")
+    });
     let root = parsed.input.split(' ').next().unwrap_or("");
     if chain_root || matches!(root, "function" | "return") {
         EntryKind::Custom
