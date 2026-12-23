@@ -1,7 +1,7 @@
 //! 已发现插件的状态快照，供控制台和桌面端查询。 / Status snapshots of discovered plugins.
 use std::{fmt::Write, path::PathBuf, sync::Arc};
 
-use crate::{Plugin, manifest::Manifest};
+use crate::{Plugin, manifest::Manifest, words};
 
 /// 插件从哪里来。 / Where a plugin was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,11 +211,31 @@ impl Entry {
 
 /// 一次发现的全部插件；装上的插件在查询时读取禁用位和计时。
 /// Every plugin of one discovery; loaded ones read their flags and timings per query.
+#[derive(Clone)]
 pub struct Report {
-    pub(crate) entries: Box<[Entry]>,
+    pub(crate) entries: Arc<[Entry]>,
+    told: Arc<words::Told>,
 }
 
 impl Report {
+    pub(crate) fn new(entries: Vec<Entry>, strays: Vec<words::Stray>) -> Self {
+        Self {
+            told: Arc::new(words::Told::new(&entries, strays)),
+            entries: entries.into(),
+        }
+    }
+
+    /// 见 [`crate::HookTable::rows`]，组件跟在宿主后面。
+    /// See [`crate::HookTable::rows`]; components follow their host.
+    pub(crate) fn rows(&self) -> Vec<words::Row> {
+        words::rows(&self.entries, &self.told)
+    }
+
+    /// `plugins/` 里放错的东西。 / Things that do not belong in `plugins/`.
+    pub fn strays(&self) -> &[words::Stray] {
+        words::told_strays(&self.told)
+    }
+
     /// 现在的快照：装上的按装载序在前，跳过的按 id 在后。
     /// The current snapshot: loaded plugins in load order, then skipped ones by id.
     pub fn snapshot(&self) -> Vec<PluginInfo> {
