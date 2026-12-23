@@ -198,7 +198,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [浏览插件目录](https://wjz-p.github.io/Bamboo/catalog.html) · [提交社区插件](plugins/README.md)
 
-仓库自带四个可选的 Rust 原生插件：
+仓库自带五个可选的 Rust 原生插件：
 
 | 插件 | 可以做什么 | 试一试 |
 |---|---|---|
@@ -206,8 +206,9 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | 设置多个家、原路返回、征得同意后拜访玩家 | `/sethome 矿洞`、`/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | 私发新人提示、重看入门指引、分页读服规 | `/welcome first`、`/rules` |
 | [Bamboo Menus](plugins/bamboo-menus/README.md) | 箱子物品菜单、原版对话框、左右键、子菜单和权限 | `/menu`、`/menu shortcuts` |
+| [Wasm Host](docs/plugin-guide.md#装上宿主) | 让服务器能装 `.wasm` 组件插件 | 把 `.wasm` 放进 `plugins/wasm_host/plugins/` |
 
-下载 [Windows 和 Linux x86_64 合包](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，解开外层压缩包后，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
+它们在[发布包](https://github.com/WJZ-P/Bamboo/releases)的 `optional-plugins/` 里，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
 
 [接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [导出插件 SDK 源码包](docs/plugin-guide.md#导出源码开发包) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
 

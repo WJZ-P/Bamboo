@@ -196,7 +196,7 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 [Browse the catalog](https://wjz-p.github.io/Bamboo/catalog.html) · [Submit a community plugin](plugins/README.md)
 
-Four native Rust plugins are available separately:
+Five native Rust plugins are available separately:
 
 | Plugin | Features | Try |
 |---|---|---|
@@ -204,8 +204,9 @@ Four native Rust plugins are available separately:
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | Save named homes, return to your last location or ask to visit a player | `/sethome mine`, `/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | Send private first-visit tips and show paginated server rules | `/welcome first`, `/rules` |
 | [Bamboo Menus](plugins/bamboo-menus/README.md) | Read-only chest menus, vanilla dialogs, right-click actions, submenus and permissions | `/menu`, `/menu shortcuts` |
+| [Wasm Host](docs/plugin-guide.md#装上宿主) | Lets the server load `.wasm` component plugins | Put `.wasm` files in `plugins/wasm_host/plugins/` |
 
-Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml). Unpack the outer artifact, copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
+They are in `optional-plugins/` of the [release packages](https://github.com/WJZ-P/Bamboo/releases). Copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
 
 [Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
 

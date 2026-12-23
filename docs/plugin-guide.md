@@ -1,6 +1,7 @@
 # 编写、测试和分发第一个插件
 
-从与服务端版本对应的 Bamboo 源码目录或解压后的插件开发包开始。模板通过本地路径依赖 SDK 和测试工具。
+插件放在你自己的仓库里写，从[在自己的仓库里开始](#在自己的仓库里开始)走一遍：生成项目、测试、打包、装进服务器。
+想改 Bamboo 本身，或者手上只有插件开发包时，用[工作区里的模板](#复制模板)。
 准备 Rust 1.96 或更新版本、对应平台的链接器和 Python 3（建议 3.11 或更新版本）。
 
 [在线接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [离线调用表](plugin-reference.md) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
@@ -14,7 +15,7 @@
 | 用途 | 原生插件 | WASM 组件 |
 |---|---|---|
 | Rust 开发 | [bamboo-plugin](../crates/bamboo-plugin) · [起步模板](../tools/plugin-template) | [bamboo-wasm](../plugins/wasm-host/sdk) · [Rust 示例](../plugins/wasm-host/examples/guests) |
-| 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
+| 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [用 C 写](#用-c-写原生插件) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
 | 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 224 个，另有补全和网络回复两个辅助导入 |
@@ -47,6 +48,39 @@
 要按 CI 的方式一并检查 WASM，先安装 `rustfmt` 和 `wasm32-wasip2` 目标，再运行
 `python3 tools/check-plugin-sdk.py --with-wasm`。它会从解压目录核对 WIT 契约，用独立锁文件构建宿主，
 并在测试世界里装载五个 Rust 组件示例。离线复查时须同时备好两个工作区的依赖缓存。
+
+## 在自己的仓库里开始
+
+拿一份 Bamboo 的源码，只用它来生成项目，之后用不着留着。要 Python 3.11 以上：
+
+```bash
+git clone --depth 1 https://github.com/WJZ-P/Bamboo
+python3 Bamboo/tools/new-plugin.py my_greeter --dir my-greeter --name "My Greeter" --author "Alex"
+cd my-greeter
+cargo test
+python3 package.py
+```
+
+`target/plugin-packages/my_greeter.zip` 就是装进服务器的那个文件，原样放进 `plugins/`，启动后输入
+`/my_greeter:hello Bamboo`，应收到 `Hello, Bamboo!`。[ID 规则](#复制模板)和下面一样，`--dir` 要是还没有的或空的目录。
+
+| 文件 | 用处 |
+|---|---|
+| `src/lib.rs` | 插件的代码和测试 |
+| `plugin.toml` | [清单](#写清单) |
+| `Cargo.toml` | 依赖写成 Bamboo 仓库的地址加一个标签或提交，换机器、换目录都编得出来 |
+| `package.py` | 编译并打成 zip |
+| `pack.py` | 把[几个平台的 zip 并成一个](#一个包装多个平台)，并检查每个库 |
+| `.github/workflows/plugin.yml` | [GitHub 替你编好所有平台并发布](#让-github-编好并发布) |
+
+- **源码要和你的服务器一个版本。** 服务器用发布版时，`git clone` 加上 `--branch v<服务器的版本>`；照默认分支生成的项目用的是还没发布的接口，装进旧一点的服务器会被拒绝，日志会说清楚。`--dir` 从 0.1.0-beta.2 的下一版起才有。
+- 第一次编译要联网下载 Bamboo 仓库和依赖。测试工具带着整个服务端，第一次 `cargo test` 要几分钟，之后只编你的代码。
+- 把生成的 `Cargo.lock` 一起提交，`package.py` 和自动编译都靠它固定依赖。
+- 升级 SDK：把 `Cargo.toml` 里两处 `tag`（或 `rev`）改成同一个新值，再跑一遍 `cargo test`。两处不一样会编出两份 SDK，类型对不上。
+- 用不是官方的仓库或指定版本时，生成时加 `--git <地址>`、`--tag <标签>` 或 `--rev <提交>`。
+- 插件自己的许可随你选：`bamboo-plugin` 是 MIT OR Apache-2.0。`bamboo-plugin-test` 是 AGPL-3.0-only，只在测试里用，不会进你发出去的包。
+
+下文里写着 `tools/my-greeter/` 和 `-p my-greeter` 的命令是给工作区里的项目的。在自己的仓库里去掉它们就行，例如 `cargo test`、`python3 package.py`。
 
 ## 复制模板
 
@@ -113,6 +147,43 @@ if matches!(event.data, EventData::Chat("quiet")) {
 ```
 
 `on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+
+## 配置文件
+
+把写好注释的默认配置放在项目里，例如 `default.toml`，用 `settings::load` 读。第一次启动写出这份默认的；以后升级插件，新加的选项连同注释会自动补进服主的文件，他改过的值、注释和顺序都不动。
+
+先在 `Cargo.toml` 的 `[dependencies]` 里加一行 `serde = { version = "1", features = ["derive"] }`：
+
+```rust,ignore
+use bamboo_plugin::{Registrar, Status, abi, settings};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    reward: i64,
+    // 后来加的选项要有缺省值，服主删掉它也读得了
+    #[serde(default)]
+    streak_bonus: i64,
+}
+
+fn load(reg: &Registrar) -> Result<Config, Status> {
+    let path = reg.plugin_dir().join("config.toml");
+    let loaded = settings::load::<Config>(&path, include_str!("../default.toml")).map_err(|e| {
+        reg.logger().log(abi::LOG_ERROR, &e.to_string()); // config.toml:3: …
+        Status::INVALID
+    })?;
+    for note in loaded.notes() {
+        reg.logger().log(abi::LOG_WARN, &note); // 补了什么、第几行不认识、像是想写哪一个
+    }
+    Ok(loaded.value)
+}
+```
+
+- 加上 `deny_unknown_fields`，写错的名字才会被指出来。这里它不让整份配置作废：不认识的选项略过，别的照常生效。所以服主装回旧版也读得了新版的文件。
+- 服主删掉的选项不会补回来。靠的是旁边的 `.config.toml.options`，里面记着给过哪些选项；第一次用上这个函数的版本只记，下一版起才补。
+- `default.toml` 里写的值要和代码里的缺省值一样，不然升级会悄悄改掉服主那边的效果。
+- 成组的例子（`[[表]]`）和服主写成一行的表不补。拿不准时原文件一个字不动。
+- 自己解析的，用 `settings::add_new_options` 只做补选项这一步。
 
 ## 你的代码会在哪条线程上跑
 
@@ -431,9 +502,41 @@ unzip -t target/agent-tmp/guide-packages/my_greeter.zip
 
 zip 根目录为 `plugin.toml`，每份动态库放在 `lib/<目标三元组>/`。macOS 使用 `libmy_greeter.dylib`，Linux 使用 `libmy_greeter.so`，Windows 使用 `my_greeter.dll`。
 
+### 一个包装多个平台
+
+一个 zip 里可以有好几个平台的库，服主不用挑。但一台机器通常只编得出自己的平台，所以在每个平台上各跑一次 `package.py`，再合起来：
+
+```bash
+python3 pack.py from-linux/my_greeter.zip from-windows/my_greeter.zip --output-dir release
+```
+
+`pack.py` 不加载库，只看文件头，在哪台机器上都能跑。它检查每个库的系统和 CPU 对不对、有没有导出入口、Linux 的库要的 glibc 是不是太新，几份清单是不是同一版；有问题就说出是哪个文件、怎么改。单独给它一个 zip 就是只检查。工作区里的项目用 `tools/plugin-template/pack.py`。
+
+| 平台 | 在哪编 | 官方有没有这个平台的服务端 |
+|---|---|---|
+| `x86_64-unknown-linux-gnu` | Ubuntu 22.04 | 有，大多数服主用它 |
+| `x86_64-pc-windows-msvc` | Windows，MSVC 工具链 | 有 |
+| `aarch64-unknown-linux-gnu` | Ubuntu 22.04 arm64 | 没有，给自己编服务端的人 |
+| `aarch64-apple-darwin`、`x86_64-apple-darwin` | macOS，两种都编得出 | 没有，给自己编服务端的人 |
+
+**Linux 的库要在 Ubuntu 22.04（glibc 2.35）或更老的系统上编。** 在更新的系统上编，你自己测都正常，服主那边会打不开：官方服务端支持到 glibc 2.35。
+
+### 让 GitHub 编好并发布
+
+独立项目自带 `.github/workflows/plugin.yml`（工作区里的在 [`tools/plugin-template/ci`](../tools/plugin-template/ci/plugin.yml)）。推到 GitHub 后，每次推送都在上表的平台上编一遍并合成一个包。要发布一版：把 `Cargo.toml` 和 `plugin.toml` 的 `version` 改成一样的新版本，提交，再推同名的标签：
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+发布页会出现一个装着全部平台的 zip 和 `SHA256SUMS`。三处版本不一致时停下来说明。不需要的平台从文件里删掉那一行。
+
 ## 安装到服务端
 
-想先装一个现成的试试？[领地](../plugins/bamboo-lands/README.md)、[回家与返回](../plugins/bamboo-essentials/README.md)、[欢迎语与服规](../plugins/bamboo-welcome/README.md)、[菜单](../plugins/bamboo-menus/README.md) 都可以单独装。Linux 发行包的 `optional-plugins/` 里有对应 ZIP；自行构建可以在仓库根目录用 Python 3.11+ 执行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 里选。社区插件的提交方式见[收录说明](../plugins/README.md)。
+想先装一个现成的试试？[领地](../plugins/bamboo-lands/README.md)、[回家与返回](../plugins/bamboo-essentials/README.md)、[欢迎语与服规](../plugins/bamboo-welcome/README.md)、[菜单](../plugins/bamboo-menus/README.md) 都可以单独装。Windows 和 Linux 发行包的 `optional-plugins/` 里有对应 ZIP；自行构建可以在仓库根目录用 Python 3.11+ 执行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 里选。社区插件的提交方式见[收录说明](../plugins/README.md)。
+
+开服后日志里有一行汇总，说几个在跑、几个没装上、各是为什么。在控制台或游戏里输入 `plugins` 看每一个的状态、原因和怎么办，看得到原因的要是 3 级以上的管理员。插件在运行中因出错停用时，在线的管理员会收到一句。放错的文件，例如 Paper 的 `.jar` 或没打包的动态库，也会在这里指出来。唯一的插件没装上时，这条命令也在。
 
 桌面版先打开「插件」页，点「打开插件目录」，把 zip 放进去。默认目录是 Bamboo 程序旁边的 `plugins/`；停服后可以点「选择目录」换个位置。便携版只允许选择解压目录内的子目录，三个入口共用这份相对路径。
 
@@ -457,9 +560,11 @@ zip 插件的配置和数据放在 `plugins/<id>/`，替换 zip 时继续使用�
 
 插件不卸载、不热重载：动态库一旦装上就留到进程退出，改了插件要重启服务器。开发时可以用**开发重启**把「存世界 → 停插件 → 关服 → 重新装插件」一步做完，插件内存里的状态还能带过去。它只限开发用，没有配置项，不触发时没有任何开销；普通的启动、重启和关服流程不变。
 
+只想看自己插件的日志，在 `bamboo.toml` 里写 `log_level = "warn"` 和 `log_filter = "plugin::my_greeter=debug"`，别的就只剩警告和错误。控制台命令的回话也算信息，要留着就再加上 `,mc_bamboo_game::command::feedback=info`。
+
 触发有两种，走同一条路：
 
-- 服务器控制台输入 `plugins dev-restart`。只认服务器控制台：玩家、命令方块和 RCON 都不能触发。没装上任何插件时这一行只是一条普通命令。
+- 服务器控制台输入 `plugins dev-restart`。只认服务器控制台：玩家、命令方块和 RCON 都不能触发。插件都没装上时也能用，改好了直接再来一次；`plugins/` 是空的时候没有这条命令。
 - 桌面 APP 插件页的「开发重启」按钮（点两下确认）。
 
 开发重启照普通关服走：插件逆装载序收到 `on_disable`，实现了 `save_dev_state` 的插件把状态写进 `plugins/.dev-state/<id>.bin`，世界照常存盘；然后重新发现、装载插件，`on_load` 成功后 `restore_dev_state` 拿回状态，状态文件随即删掉。接口见[原生插件 API](plugin-api.md#开发重启的状态搬运可选)。
@@ -510,6 +615,44 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 随示例清单一起安装 `examples/network/datapack/` 后，`/datapack list enabled` 会显示 `plugin/network`，`/function network:hello` 会发出问候。散装插件把包放在 `plugins/<id>/datapack/`；模板打包脚本会把同名目录收入 zip。服务端为每次装载的 zip 单独解出数据包，替换版本后已删除的资源随旧版本一起消失。
 
+## 用 C 写原生插件
+
+不用 Rust 也能写原生插件，只要能产出动态库、能调函数指针。照着 [`examples/c`](../crates/mc-bamboo-plugin-abi/examples/c) 写：[`ping.c`](../crates/mc-bamboo-plugin-abi/examples/c/ping.c) 有一条命令和一个聊天监听器。头文件 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) 是单独一个文件，拷进你的项目就行，C11 和 C++ 都能用，函数表里每一项写着做什么、从哪个小版本起有。它和 SDK 一样是 MIT OR Apache-2.0。
+
+```bash
+# Linux
+cc -std=c11 -O2 -shared -fPIC -fvisibility=hidden -I include ping.c -o libc_ping.so
+# macOS
+cc -std=c11 -O2 -shared -fvisibility=hidden -I include ping.c -o libc_ping.dylib
+```
+
+Windows 上打开「x64 Native Tools Command Prompt for VS」，用 `cl`；装了 LLVM 或 MinGW-w64 的用后两条之一：
+
+```bat
+cl /nologo /utf-8 /std:c11 /O2 /LD /I include ping.c /Fe:c_ping.dll
+clang-cl /nologo /utf-8 /O2 /LD /I include ping.c /Fe:c_ping.dll
+gcc -std=c11 -O2 -shared -static-libgcc -I include ping.c -o c_ping.dll
+```
+
+- **入口函数前面要有 `BAMBOO_EXPORT`。** Windows 的 DLL 缺省什么都不导出，少了它服务端会说找不到入口。用 `dumpbin /exports c_ping.dll` 能看到 `bamboo_plugin_v1` 就对了。
+- 用 C++ 写时，头文件已经带了 `extern "C"`。别让异常跑出回调。
+- 三种编译器编的 DLL 都放在 `lib/x86_64-pc-windows-msvc/`，目录名说的是服务端的平台。
+- 描述符里的小版本填你用到的函数里最新的那个，填低了能装到更老的服务端。
+- C 里踩空指针会带走整个服务器，拦不住。崩溃时留下的 `crash-reports/` 会写明是哪个插件的哪个回调。
+
+打包：建好下面的目录，在这一层打成 `c_ping.zip`，再用 [`pack.py`](../tools/plugin-template/pack.py) 检查。Windows 10 以上自带的 `tar` 能打 zip。
+
+```text
+plugin.toml
+lib/x86_64-pc-windows-msvc/c_ping.dll
+lib/x86_64-unknown-linux-gnu/libc_ping.so
+```
+
+```bat
+tar -a -c -f c_ping.zip plugin.toml lib
+python pack.py c_ping.zip --output-dir release
+```
+
 ## 写一个 WASM 组件插件
 
 WASM 支持 224 个宿主接口和 205 个事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 个事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
@@ -518,19 +661,16 @@ WASM 支持 224 个宿主接口和 205 个事件，和 1.3 的原生接口是同
 
 ### 装上宿主
 
-```sh
-cd plugins/wasm-host
-cargo build --release -p bamboo-wasm-host
-```
-
-把 `host/plugin.toml` 和 `target/release/libwasm_host.dylib`（Linux 为 `libwasm_host.so`，Windows 为 `wasm_host.dll`）按原生插件的目录结构装到服务端：
+停服后把发行包 `optional-plugins/` 里的 `wasm_host.zip` 原样放进 `plugins/`，再建一个放组件的文件夹 `plugins/wasm_host/plugins/`：
 
 ```text
-plugins/wasm_host/
-  plugin.toml
-  lib/<平台>/libwasm_host.dylib
-  plugins/              # 组件放这里
+plugins/
+  wasm_host.zip
+  wasm_host/
+    plugins/            # 组件放这里，重启后加载
 ```
+
+官方没有的平台自己编，在仓库根目录用 Python 3.11+ 运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 里拿 `wasm_host.zip`。
 
 ### 用 Rust 写 guest
 
@@ -587,7 +727,7 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 ```
 
 示例注册 `/greet`，可以与原生模板的 `/hello` 同时使用。
-同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
+同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 把装上的 guest 也列出来，名字是 `wasm.greeter`；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
 
 写 guest 时记住三件事：
 
@@ -661,3 +801,18 @@ cargo build --release --locked --target wasm32-wasip2 -p bamboo-bench-guest
 cargo build --release --locked -p bamboo-component-bench
 python3 measure.py
 ```
+
+## 插件编一次，能用多久
+
+- **插件接口（C ABI）是「主.小」。** 主版本一样、服务端的小版本不低于插件要的，就能装。1.x 里只加不改：给 1.0 编的插件，以后每个 1.x 服务端都能用，不用重编。
+- **反过来，要 1.4 的插件装不进 1.3 的服务端**，日志会说清楚要哪个版本。没用到新功能的话，用 [`min_abi`](plugin-api.md#装到更老的服务端) 声明低一点就能装。
+- **Rust SDK `bamboo-plugin` 的「主.小」和它带的接口一样，末位只修 SDK 自己。** 升末位、升小版本都不会让你的代码编不过。要换掉的写法先标 `#[deprecated]`，至少留两个小版本。
+- **事件会越来越多。** `match event.data` 里要留一条 `_ =>`。
+- **WASM 组件看 WIT 包的版本。** `bamboo:plugin@1.4.0` 随正式版发布以后不再改，新功能放进新的版本号，宿主同时认旧的。1.3.0 在测试版期间改过导出，用它编的组件要重编。
+- **测试工具 `bamboo-plugin-test` 跟着服务端走，不作承诺。** 用和 SDK 一样的标签。
+- **Minecraft 换版本不影响接口版本。** 方块和物品的编号会变，存名字，别存编号。
+
+| SDK | 接口 | 服务端 | 组件 WIT |
+|---|---|---|---|
+| 1.3.x | 1.3 | 0.1.0-beta.2 起 | `bamboo:plugin@1.3.0` |
+| 1.4.x | 1.4，`min_abi` 可以更低 | 0.1.0-beta.2 之后的下一版起 | `bamboo:plugin@1.4.0` |
