@@ -69,7 +69,7 @@ fn arena(r: &mut Region) {
         "minecraft:lodestone",
     ]
     .into_iter()
-    .map(|name| Call::parse_state(name))
+    .map(Call::parse_state)
     .collect();
     for y in LO[1]..HI[1] {
         for z in LO[2]..HI[2] {
@@ -465,6 +465,25 @@ fn bad_files_and_places_are_turned_away() {
         ..Default::default()
     };
     assert_eq!(refused(&nowhere), Some(Status::NOT_OWNED));
+}
+
+/// 归一个区块、身子却在下一个区块的实体（宽的画就是），不会被下一个区块清掉；原来在那里的会。
+/// An entity filed under one chunk whose position is in the next, as wide paintings are, survives
+/// the clearing of that next chunk, unlike what stood there before.
+#[test]
+fn placed_entities_outlive_the_clearing_next_door() {
+    let stand = r#"{pos:[17.5d,1d,3.5d],blockPos:[15,1,3],nbt:{id:"minecraft:armor_stand",Pos:[17.5d,1d,3.5d]}}"#;
+    let file =
+        format!("{{size:[32,4,16],blocks:[],palette:[],entities:[{stand}],DataVersion:5023}}");
+    let mut bytes = Vec::new();
+    parse_snbt(&file).unwrap().write_named("", &mut bytes);
+    let template = Arc::new(Template::decode(&bytes).unwrap());
+    let mut r = flat();
+    let all = abi::PLACE_ENTITIES | abi::PLACE_CLEAR_ENTITIES;
+    for _ in 0..3 {
+        place(&mut r, &template, &spec([0, 0, 0], all));
+        assert_eq!(entities(&r, [0, 0, 0], [32, 4, 16]).len(), 1);
+    }
 }
 
 #[test]

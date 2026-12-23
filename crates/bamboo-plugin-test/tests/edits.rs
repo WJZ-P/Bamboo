@@ -172,6 +172,18 @@ fn file(job: impl FnOnce(Api) + Send + 'static) -> u64 {
     user
 }
 
+/// 只等回执，没有要做的事。 / Only the receipt matters.
+fn receipt_only() -> u64 {
+    file(|_| ())
+}
+
+fn nbt(snbt: &str) -> Vec<u8> {
+    let mut file = Vec::new();
+    let tag = mc_bamboo_nbt::parse_snbt(snbt).unwrap();
+    tag.write_named("", &mut file);
+    file
+}
+
 fn pos(at: [i32; 3]) -> abi::BlockPos {
     let [x, y, z] = at;
     abi::BlockPos { x, y, z }
@@ -414,20 +426,30 @@ fn a_placement_reaches_other_islands_and_unloaded_ground() {
 fn overlapping_placements_land_in_order_and_from_any_context() {
     for mode in MODES {
         let mut s = stage(mode);
-        let (first, second) = s.near(|api| {
-            let ground = area([-32, -30, -32], [32, -26, 32]);
-            let grab = |name| {
-                api.fill_blocks(ground, state(api, name), &[], 0).unwrap();
-                api.capture_structure(ground, false).unwrap()
-            };
-            (grab("gold_block"), grab("diamond_block"))
-        });
-        // 主控上排，两份压在一起，后排的在上面。 / Queued on the master; the later one ends on top.
-        let users = [file(|_| ()), file(|_| ())];
-        s.away(false, move |api| {
-            api.place_structure(first, at([370, 0, -32], 0), users[0])
+        // 第一份有 121 个区块，同时只开 64 个；第二份只贴最后那一角，不等的话会先写完、再被盖掉。
+        // The first covers 121 chunks of which 64 are open at once. The second covers only the last
+        // corner and would finish first, then be painted over, if it did not wait.
+        let cells: Vec<_> = (0..176 * 176)
+            .map(|i| format!("{{state:0,pos:[{},0,{}]}}", i % 176, i / 176))
+            .collect();
+        let file = nbt(&format!(
+            "{{DataVersion:5023,size:[176,1,176],palette:[{{Name:\"minecraft:gold_block\"}}],\
+             entities:[],blocks:[{}]}}",
+            cells.join(","),
+        ));
+        let (first, second) = s.near(move |api| {
+            let ground = area([0, -30, 0], [8, -29, 8]);
+            api.fill_blocks(ground, state(api, "diamond_block"), &[], 0)
                 .unwrap();
-            api.place_structure(second, at([370, 0, -32], 0), users[1])
+            let second = api.capture_structure(ground, false).unwrap();
+            (api.decode_structure(&file).unwrap(), second)
+        });
+        // 主控上排。 / Queued on the master.
+        let users = [receipt_only(), receipt_only()];
+        s.away(false, move |api| {
+            api.place_structure(first, at([240, 0, -160], 0), users[0])
+                .unwrap();
+            api.place_structure(second, at([400, 0, 0], 0), users[1])
                 .unwrap();
             // 排好以后就能放掉。 / They can be freed once queued.
             api.free_structure(first).unwrap();
@@ -437,9 +459,9 @@ fn overlapping_placements_land_in_order_and_from_any_context() {
         let order: Vec<u64> = RECEIPTS.lock().unwrap().iter().map(|r| r.0).collect();
         let spot = |user| order.iter().position(|&u| u == user);
         assert!(spot(users[0]) < spot(users[1]));
-        for x in [380, 400, 420, 433] {
-            let found = s.world.block([x, 2, 5]).unwrap();
-            assert_eq!(found.name, "minecraft:diamond_block", "{mode:?} {x}");
+        for (at, name) in [([404, 0, 4], "diamond"), ([404, 0, 12], "gold")] {
+            let found = s.world.block(at).unwrap();
+            assert_eq!(found.name, format!("minecraft:{name}_block"), "{mode:?}");
         }
         // 后台线程上不行。 / Not from a background thread.
         let refused = s.away(true, move |api| {
@@ -453,7 +475,7 @@ fn overlapping_placements_land_in_order_and_from_any_context() {
 fn unfinished_placements_are_retired_at_shutdown() {
     for mode in MODES {
         let mut s = stage(mode);
-        let users: Vec<u64> = (0..30).map(|_| file(|_| ())).collect();
+        let users: Vec<u64> = (0..30).map(|_| receipt_only()).collect();
         let queued = users.clone();
         s.near(move |api| {
             let ground = area([-32, -30, -32], [32, -26, 32]);
@@ -482,7 +504,7 @@ fn each_plugin_may_queue_only_so_many() {
     let answers = s.near(|api| {
         let dot = area([0, -50, 0], [1, -49, 1]);
         let structure = api.capture_structure(dot, false).unwrap();
-        let user = file(|_| ());
+        let user = receipt_only();
         (0..70)
             .map(|_| api.place_structure(structure, at([0, -40, 0], 0), user))
             .collect::<Vec<_>>()
@@ -502,13 +524,15 @@ fn each_plugin_may_queue_only_so_many() {
 
 /// 碰一下就会变的东西。 / Things that change when touched.
 fn fragile(api: Api, [x, y, z]: [i32; 3]) {
-    let put = |dx: i32, dy: i32, dz: i32, name: &str| {
+    let mut wrote = Vec::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, name: &'static str| {
         let cells = [cell([x + dx, y + dy, z + dz], state(api, name))];
         assert_eq!(
             api.write_blocks(0, &cells, abi::EDIT_QUIET),
             Ok(1),
             "{name}"
         );
+        wrote.push((cells[0], name));
     };
     // 门框里的下界传送门。 / A lit nether portal.
     for dx in 0..4 {
@@ -547,6 +571,14 @@ fn fragile(api: Api, [x, y, z]: [i32; 3]) {
     put(10, 1, 4, "lava");
     put(10, 2, 4, "scaffolding[distance=7]");
     put(12, 1, 4, "sugar_cane");
+    // 没有门框的传送门、落单的半个箱子。 / A portal without a frame and half a double chest.
+    put(16, 1, 4, "nether_portal[axis=x]");
+    put(17, 1, 4, "nether_portal[axis=x]");
+    put(20, 1, 4, "chest[type=left,facing=north]");
+    put(21, 1, 4, "chest[type=single,facing=east]");
+    for (cell, name) in wrote {
+        assert_eq!(api.read_block(0, cell.pos), Ok(cell.state), "{name}");
+    }
 }
 
 #[test]
@@ -653,10 +685,7 @@ fn arena_file() -> Vec<u8> {
         blocks.join(","),
         entities.join(","),
     );
-    let mut file = Vec::new();
-    let tag = mc_bamboo_nbt::parse_snbt(&snbt).unwrap();
-    tag.write_named("", &mut file);
-    file
+    nbt(&snbt)
 }
 
 /// 场上有什么：方块，和每个实体的种类、位置。 / Blocks, and each entity's kind and place.

@@ -179,7 +179,7 @@ impl Template {
                 for sx in 0..grid[0] as i32 {
                     let y = (lo.y >> 4) + sy;
                     if !inside.contains(&y) {
-                        // 世界外面放回去也写不进，记成空气。 / Outside the world, where nothing can be written.
+                        // 世界外面，记成不动。 / Outside the world: left alone when placed.
                         sections.push(PalettedContainer::blocks(VOID));
                         continue;
                     }

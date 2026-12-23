@@ -402,7 +402,7 @@ impl Plan {
 
     /// 骑着的跟到新位置、换新 UUID；拴在栅栏上的绳子也跟着挪。
     /// Move riders along with fresh UUIDs, and the fence a leash is tied to.
-    fn settle(&self, fields: &mut Vec<(String, Tag)>, old: [f64; 3], new: [f64; 3], depth: usize) {
+    fn settle(&self, fields: &mut [(String, Tag)], old: [f64; 3], new: [f64; 3], depth: usize) {
         for (key, value) in fields.iter_mut() {
             match (key.as_str(), value) {
                 ("leash", Tag::IntArray(knot)) if knot.len() == 3 => {

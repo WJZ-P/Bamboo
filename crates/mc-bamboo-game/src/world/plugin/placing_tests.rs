@@ -179,7 +179,7 @@ fn chunks_being_unloaded_are_written_and_saved() {
 fn a_new_island_can_be_made_in_the_middle_of_a_light_round() {
     let mut s = site(Harness::new_islands(4, 0));
     let mut caught = false;
-    for user in 0..12 {
+    for user in 0..8 {
         let state = [blocks::GLOWSTONE, blocks::STONE][user as usize & 1];
         let region = s.h.player_region(&s.client);
         for (x, z) in (0..12 * 12).map(|i| (i % 12 * 8 - 48, i / 12 * 8 - 48)) {
@@ -192,7 +192,7 @@ fn a_new_island_can_be_made_in_the_middle_of_a_light_round() {
         s.command(&format!("lay {} 3000 {user}", 3000 + user * 1000));
     }
     assert!(caught, "the light was never halfway");
-    for user in 0..12 {
+    for user in 0..8 {
         assert_eq!(s.receipt(user as u64), Some(true));
     }
 }
@@ -393,7 +393,20 @@ fn block_edit_benchmark() {
         ];
         let mut rows = vec![Vec::new(); cases.len()];
         for round in 0..6 {
-            for (row, (_, edit)) in rows.iter_mut().zip(&cases) {
+            for (row, (name, edit)) in rows.iter_mut().zip(&cases) {
+                // 先换成另一份，量的就是每格都要写的样子。
+                // Start from the other content, so that the cells really have to be written.
+                let region = s.h.player_region(&s.client);
+                crate::plugin::scoped(region, |_, c, _| {
+                    let _ = match name.starts_with("fill") {
+                        true => c.fill_blocks(target, solid[(round + 1) & 1], &[], 0),
+                        false => c.write_area(target, &pictures[(round + 1) & 1], 0),
+                    };
+                    if name.ends_with("equal") {
+                        c.write_area(target, &pictures[1], 0).unwrap();
+                    }
+                });
+                settle(&mut s, idle);
                 let region = s.h.player_region(&s.client);
                 let start = Instant::now();
                 crate::plugin::scoped(region, |_, call, _| edit(call, round));

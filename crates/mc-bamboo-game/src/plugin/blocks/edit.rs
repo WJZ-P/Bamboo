@@ -372,7 +372,7 @@ impl Call<'_, '_> {
         let r = self.owned_area(area)?;
         let (lo, hi) = (area.min, area.max);
         let low = [lo.x & !3, lo.y & !3, lo.z & !3];
-        let high = [hi.x - 1 | 3, hi.y - 1 | 3, hi.z - 1 | 3];
+        let high = [(hi.x - 1) | 3, (hi.y - 1) | 3, (hi.z - 1) | 3];
         let mut count = 0;
         for chunk in columns(area) {
             let changed = r.chunks.resolve_biomes(chunk, |pos, old| {
@@ -419,6 +419,7 @@ pub(super) fn sections_of(r: &Region, lo: BlockPos, hi: BlockPos) -> std::ops::R
     let bottom = lo.y.max(height.min_y());
     let top = (hi.y - 1).min(height.max_y());
     if bottom > top {
+        #[allow(clippy::reversed_empty_ranges)]
         return 1..=0;
     }
     bottom >> 4..=top >> 4
