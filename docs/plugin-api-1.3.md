@@ -121,7 +121,7 @@ fn reduce_burning(api: Api) -> Result<(), Status> {
 }
 ```
 
-事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，`attacker_uuid` 可能为空。
+事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，为 1 时 `attacker_uuid` 一定有；没有攻击者时它是零。
 
 `event_damage` 返回本监听器暂存的值或前序监听器最后提交的值。只有普通监听器成功返回时提交，失败和 `MONITOR` 写入会丢弃。最终取消或将非零伤害改到 0 会拒绝这次命中。对可编辑的命中，修改在难度、格挡、护甲和吸收结算前生效。绕过无敌的来源和非生物受伤路径只能查询，尝试修改返回 `REFUSED`。在受伤事件之外调用这三个入口返回 `UNAVAILABLE`。观察最终血量请订阅[状态变化通知](plugin-api.md#状态变化通知)。
 
@@ -257,11 +257,12 @@ assert_eq!(api.transaction_id("coins", 101)?, first);
 
 ### 注册表与方块属性
 
-`registry_id(kind, key)` 接受带命名空间的注册名，`registry_key(kind, id)` 反向查询。
+`registry_id(kind, key)` 接受注册名，不写命名空间就是 `minecraft:`，`registry_key(kind, id)` 反向查询。
 原生常量前缀为 `abi::REGISTRY_`，组件使用 `bamboo_wasm::registry`。
 物品、方块、实体类型、效果、声音、群系依次为 1–6。属性为 `ATTRIBUTE`（7），伤害类型为 `DAMAGE_TYPE`（8）。方块注册编号与具体方块状态句柄不同。
 `in_tag(kind, id, tag)` 在当前世界的标签表查询，例如 `minecraft:logs`，不带井号。
-缺少世界绑定或对应的标签表返回 `UNAVAILABLE`，未知编号或键返回 `NOT_FOUND`。重载数据后按名字重新查询。
+方块、物品这些编在程序里的，`on_load` 里和任何线程上都能查；群系、伤害类型和标签随数据包，没有世界时返回 `UNAVAILABLE`，[哪儿能查什么](plugin-api.md#查名字和编号)另有一张表。
+未知编号或键返回 `NOT_FOUND`。重载数据后按名字重新查询。
 
 `parse_state("minecraft:oak_log[axis=x]")` 解析完整方块状态。省略的属性取默认值，重复键、未知属性和非法值会被拒绝。
 `format_state(handle)` 输出含命名空间和所有属性的规范字符串。两个函数均不读取或改写世界里的方块。

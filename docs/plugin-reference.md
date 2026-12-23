@@ -8,15 +8,15 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 日志与注册
 
-`registrar` 只在加载时用于注册。`user` 是插件自选的 64 位标记，宿主调用对应回调时原样传回。命令不要带斜杠。日志可用 `let logger = registrar.logger();` 取得的对象输出。
+`registrar` 只在加载时用于注册。`user` 是插件自选的 64 位标记，宿主调用对应回调时原样传回。命令名不写玩家敲的第一个斜杠，要 `//set` 就登记 `/set`，见[命令叫什么](plugin-api.md#参数命令和补全)。日志可用 `let logger = registrar.logger();` 取得的对象输出。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `log` | 写一行插件日志 | `logger.log(abi::LOG_INFO, "ready")` | 传日志级别和文本，原生直接返回 `Status`。组件使用 `api::log`，单行上限 4,096 字节。 |
 | `listen` | 订阅事件 | `registrar.event(abi::PLAYER_JOIN, abi::NORMAL, false, 1)?` | 依次为事件编号、优先级、是否跳过已取消事件、回调标记。普通监听进入 `on_event`，只读观察用 `registrar.monitor`。 |
-| `command` | 注册简单命令 | `registrar.command("home", 0, 2)?` | 名称、最低 OP 等级、回调标记。`on_command` 收到发送者和未解析的参数文本。建议用插件限定名避免重名。 |
-| `command_tree` | 注册带类型参数的命令树 | `registrar.command_tree(scope, nodes)?` | `scope` 决定执行位置。节点指定父节点、参数类型、执行和补全标记。解析后进入 `on_parsed_command`。 |
-| `permission_node` | 声明权限节点 | `registrar.permission_node("home.use", 0)?` | 节点名与默认最低 OP 等级 0–4。无外部提供者时按此等级判断。 |
+| `command` | 注册简单命令 | `registrar.command("home", 0, 2)?` | 名称、最低 OP 等级、回调标记。`on_command` 收到发送者和未解析的参数文本。名称 1–64 个字符，不能有空白、控制字符和 `§`。重名时短名字归先来的，`/插件ID:home` 永远能用。 |
+| `command_tree` | 注册带类型参数的命令树 | `registrar.command_tree(scope, nodes)?` | `scope` 决定执行位置。节点指定父节点、参数类型、执行和补全标记。命令和子命令的名字规则同 `command`，参数名不限。解析后进入 `on_parsed_command`。 |
+| `permission_node` | 声明权限节点 | `registrar.permission_node("home.use", 0)?` | 节点名与默认最低 OP 等级 0–4。名字 1–255 字节，不能有空白和控制字符。无外部提供者时按此等级判断。 |
 | `permission_provider` | 接管玩家权限查询 | `registrar.permission_provider(3)?` | 标记交给 `on_permission`。全服只能有一个提供者，重复登记返回 `REFUSED`。需要支持并发查询。 |
 | `permission_tree` | 给命令树逐节点指定权限 | `registrar.command_tree_with_permissions(scope, nodes, permissions)?` | 权限数组和节点等长。`None` 沿用等级，指定节点名时等级填 0。执行时检查从根到当前节点的权限。 |
 | `has_permission` | 查询玩家是否有权限 | `api.has_permission(player, "home.use")?` | 返回布尔值。查询在线玩家，跨岛时可读取名单快照。无提供者时未知节点返回假。 |
@@ -65,12 +65,12 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `remove_effect` | 移除状态效果 | `api.remove_effect(player, effect_id)?` | 传效果注册编号。未生效时返回 `NOT_FOUND`。 |
 | `inventory_slot` | 读取背包格摘要 | `api.inventory_slot(player, 0)?` | 快捷栏 0–8，主背包 9–35，护甲 36–39，副手 40。返回种类和数量，空格数量为 0。 |
 | `set_inventory_slot` | 写入背包格摘要 | `api.set_inventory_slot(player, 0, value)?` | `Item` 只含种类和数量。同种保留组件，换种使用默认组件。多格同时改变用 `commit_slots`。 |
-| `request_teleport` | 申请玩家传送 | `api.request_teleport(player, destination, yaw, pitch, 7)?` | 传位置、朝向和标记。成功表示请求已登记。到达后进入 `on_task`，被替换、取消或离线时进入 `on_retired`。 |
+| `request_teleport` | 申请玩家传送 | `api.request_teleport(player, destination, yaw, pitch, 7)?` | 传位置、朝向和标记。成功表示请求已登记。到达后进入 `on_task`，被替换、取消或离线时进入 `on_retired`。骑着东西的先下坐骑，坐骑留在原地。 |
 | `kick` | 提交断开连接请求 | `api.kick(player, "服务器维护")?` | 可从全局或其他岛提交。由连接所属线程向该玩家发送文本原因。 |
 
 ## 消息、聊天与显示
 
-标题、动作栏、声音和粒子需要完整的玩家上下文。修改聊天内容只在 `PlayerChat` 普通监听器中生效。观察者用于读取最终结果。详见[聊天格式](plugin-api.md#聊天格式)。
+消息、标题、动作栏、声音和粒子在哪种回调里都能发给任何在线玩家，对方在别的岛上也送得到，不在线返回 `NOT_OWNED`。修改聊天内容只在 `PlayerChat` 普通监听器中生效。观察者用于读取最终结果。详见[聊天格式](plugin-api.md#聊天格式)。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
@@ -81,7 +81,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `finish_chest` | 完成一次虚拟箱点击 | `api.finish_chest(player, click.container, "/help")?` | 仅限自己窗口的有效 InventoryClick，每次最多接受一次。空串只关闭，否则须为带斜杠的玩家命令，最长 256 字节。事件未取消且插件仍启用才关窗并进入正常玩家命令流程。 |
 | `title` | 在屏幕中央显示标题 | `api.title(player, "准备", "倒计时 3 秒")?` | 依次传玩家、主标题和副标题。 |
 | `action_bar` | 在快捷栏上方显示提示 | `api.action_bar(player, "已进入保护区")?` | 传玩家和短文本，适合临时状态提示。 |
-| `sound` | 在玩家位置播放声音 | `api.sound(player, sound_id, 1.0, 1.0)?` | 使用声音注册编号、音量和音高。后两项须为有限非负数。 |
+| `sound` | 在玩家位置播放声音 | `api.sound(player, sound_id, 1.0, 1.0)?` | 使用声音注册编号（`registry_id(abi::REGISTRY_SOUND, "entity.player.levelup")`）、音量和音高。后两项须为有限非负数。 |
 | `particles` | 在玩家位置显示粒子 | `api.particles(player, "minecraft:flame", 12)?` | 选项字符串使用游戏粒子命令语法，最后一个参数是数量。 |
 | `chat_replace` | 用系统消息替换本条聊天 | `api.replace_chat("消息已处理")?` | 原消息进入取消状态。JSON 版本用 `replace_chat_json`。后续监听器可以清除取消位。 |
 | `chat_decorate` | 套用已有聊天类型 | `api.decorate_chat("minecraft:emote_command", None, None)?` | 传已同步的类型注册名、可选发送者和目标 JSON 组件。要求目标的类型须提供目标。 |
@@ -117,7 +117,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_entity_tag` | 增删一个实体标签 | `api.set_entity_tag(entity, "arena", 1)?` | 最后传 1 添加、0 删除。 |
 | `spawn_entity` | 在本岛生成实体 | `api.spawn_entity(type_id, location)?` | 传支持的类型注册编号和本岛已加载的位置。成功返回新实体句柄。 |
 | `remove_entity` | 永久移除实体 | `api.remove_entity(entity)?` | 删除后停止使用这个句柄。若需要死亡结算，先核对活体伤害接口的语义。 |
-| `ride_entity` | 上下坐骑 | `api.ride_entity(entity, vehicle)?` | 第一个句柄为乘客，第二个为坐骑。传 0 表示下坐骑。 |
+| `ride_entity` | 上下坐骑 | `api.ride_entity(entity, vehicle)?` | 第一个句柄为乘客，第二个为坐骑，传 0 表示下坐骑。两个都要是实体，传玩家返回 `NOT_OWNED`。 |
 
 ## 属性、装备与战斗
 
@@ -268,11 +268,11 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `read_block` | 读取一个方块状态 | `api.read_block(dim, pos)?` | 返回状态句柄。可用 `format_state` 查看具体属性。 |
-| `write_block` | 写入方块状态 | `api.write_block(dim, pos, state)?` | 传维度、坐标和状态句柄。要求可写上下文，世界方块事件中的只读借用不能直接写。 |
-| `find_block` | 按名称查默认状态 | `api.find_block("minecraft:stone")?` | 返回可传给 `write_block` 的状态句柄。指定属性时改用 `parse_state`。 |
-| `block_name` | 查询方块注册名 | `api.block_name(state)?` | 返回该状态所属方块的名称。完整属性另用 `format_state`。 |
-| `parse_state` | 解析带属性的状态 | `api.parse_state("minecraft:oak_log[axis=x]")?` | 省略的属性取默认值。未知属性、重复键或非法值会被拒绝，不修改世界。 |
-| `format_state` | 规范化状态字符串 | `api.format_state(state)?` | 返回命名空间、方块名和全部属性。可与 `parse_state` 配合使用。 |
+| `write_block` | 写入方块状态 | `api.write_block(dim, pos, state)?` | 传维度、坐标和状态句柄。和玩家放方块走同一条路：通知邻居、触发放置和移除、容器掉东西，返回前可能触发别的监听器，每格约 0.6 微秒，见[写方块会发生什么](plugin-api.md#写方块会发生什么)。世界方块事件中的只读借用不能直接写。 |
+| `find_block` | 按名称查默认状态 | `api.find_block("stone")?` | 返回可传给 `write_block` 的状态句柄。指定属性时改用 `parse_state`。`on_load` 里和任何线程上都能用。 |
+| `block_name` | 查询方块注册名 | `api.block_name(state)?` | 返回该状态所属方块的名称。完整属性另用 `format_state`。`on_load` 里和任何线程上都能用。 |
+| `parse_state` | 解析带属性的状态 | `api.parse_state("oak_log[axis=x]")?` | 省略的属性取默认值。未知属性、重复键或非法值会被拒绝，不修改世界。`on_load` 里和任何线程上都能用。 |
+| `format_state` | 规范化状态字符串 | `api.format_state(state)?` | 返回命名空间、方块名和全部属性。可与 `parse_state` 配合使用。`on_load` 里和任何线程上都能用。 |
 | `snapshot_blocks` | 批量读取区域方块 | `api.snapshot_blocks(area)?` | 一次最多 4,096 格，按 y、z、x 顺序返回，x 最快。不可读格为 `None`，与空气区分。写回前重新检查现场。 |
 | `players_in` | 列出区域内玩家 | `api.players_in(area)?` | 返回按编号排列的句柄。必须持有全部区块列。候选上限 4,096，结果上限 256，超出返回 `REFUSED`。 |
 | `read_block_entity` | 读取方块实体数据 | `api.read_block_entity(dim, pos)?` | 返回未压缩的网络 NBT 字节，根为无名复合标签，包含位置和类型。 |
@@ -281,9 +281,9 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_container_slot` | 写入容器格摘要 | `api.set_container_slot(dim, pos, 0, value)?` | 使用 `Item`。越界或超过堆叠上限返回 `INVALID`，某些特殊容器会拒绝写入。 |
 | `biome` | 查询位置所在群系 | `api.biome(dim, pos)?` | 返回插值后的群系注册编号。如果选中邻列，也需要持有该列。 |
 | `heightmap` | 查询一列的高度 | `api.heightmap(dim, x, z, abi::HEIGHT_WORLD_SURFACE)?` | 参数为方块 X/Z 和高度图种类。返回最高匹配方块上方一格的 Y，空列返回世界底部。 |
-| `registry_id` | 把注册名转为编号 | `api.registry_id(abi::REGISTRY_ITEM, "minecraft:apple")?` | 传注册表种类和完整键。支持物品、方块、实体类型、效果、声音、群系、属性和伤害类型。方块编号不能当作状态句柄使用。 |
-| `registry_key` | 把注册编号转为键 | `api.registry_key(abi::REGISTRY_ITEM, item_id)?` | 返回带命名空间的注册名。跨版本保存时优先存键，重载后重新查询。 |
-| `in_tag` | 检查注册项所属标签 | `api.in_tag(abi::REGISTRY_BLOCK, block_id, "minecraft:logs")?` | 标签名不加井号。返回布尔值。没有可用的世界标签表时返回 `UNAVAILABLE`。 |
+| `registry_id` | 把注册名转为编号 | `api.registry_id(abi::REGISTRY_ITEM, "apple")?` | 传注册表种类和名字，不写命名空间就是 `minecraft:`。支持物品、方块、实体类型、效果、声音、群系、属性和伤害类型。`on_load` 里和任何线程上都能用；群系和伤害类型随数据包，`on_load` 里返回 `UNAVAILABLE`，留到 `on_enable`。方块编号不能当作状态句柄使用。 |
+| `registry_key` | 把注册编号转为键 | `api.registry_key(abi::REGISTRY_ITEM, item_id)?` | 返回带命名空间的注册名。能用的地方同 `registry_id`。跨版本保存时优先存键，重载后重新查询。 |
+| `in_tag` | 检查注册项所属标签 | `api.in_tag(abi::REGISTRY_BLOCK, block_id, "logs")?` | 标签名不加井号。返回布尔值。标签随数据包，`on_load`、后台任务这些没有世界的地方返回 `UNAVAILABLE`。 |
 
 ## 物品副本与原子写入
 
@@ -387,7 +387,7 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 
 | 场景 | 原生 Rust | WASM Rust | 处理方式 |
 |---|---|---|---|
-| 加载 | `on_load` | `load` | 登记监听器和命令，返回插件实例。组件须提供 `MANIFEST`。 |
+| 加载 | `on_load` | `load` | 登记监听器和命令，返回插件实例。配置里的方块名、物品名可以当场[换成编号](plugin-api.md#查名字和编号)。组件须提供 `MANIFEST`。 |
 | 启动与关闭 | `on_enable`、`on_disable` | `enable`、`disable` | 初始化运行状态、清理资源。不要保留回调里的借用对象。 |
 | 事件 | `on_event`、`on_monitor` | `on_event` | 用 `user` 分流。用 `event.cancelled()` 查询，允许取消时调用 `event.set_cancelled(true)`。 |
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
