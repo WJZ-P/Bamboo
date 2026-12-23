@@ -6,7 +6,7 @@ import { MAX_PLAYER_TEXT, playerCommand, playerTargetError, playerTextError, typ
 import { useServer } from "../../state/ServerContext";
 import { toastStore } from "../../state/toastStore";
 import { Button, Modal, TextArea } from "../ui";
-import { DialogForm } from "./DialogForm";
+import { DialogForm, Name } from "./DialogForm";
 
 interface Props {
   action: PlayerAction;
@@ -87,13 +87,13 @@ export function PlayerActionDialog({ action, onClose }: Props) {
         <header>
           <img src={avatarOf(player.uuid)} alt="" width={40} height={40} />
           <div>
-            <h2 id={id}>{kicking ? "踢出玩家" : "发送私信"} <bdi>{player.name}</bdi></h2>
+            <h2 id={id}>{kicking ? "踢出玩家" : "发送私信"} <Name>{player.name}</Name></h2>
             <code>{player.uuid}</code>
           </div>
         </header>
         <p id={`${id}-hint`}>
           {kicking
-            ? "确认后会断开这名玩家的连接。留空使用默认原因。"
+            ? "马上断开这名玩家的连接，之后还能再进来。原因对方看得到，不写就用默认的。"
             : "仅向这名玩家发消息。对方关闭聊天时可能看不到。"}
           控制台日志会记录原文。
         </p>
@@ -128,7 +128,7 @@ export function PlayerActionDialog({ action, onClose }: Props) {
         <footer>
           <Button type="button" disabled={busy} onClick={onClose}>取消</Button>
           <Button type="submit" $variant={kicking ? "redstone" : "bamboo"} disabled={disabled || !!inputError}>
-            {busy ? "提交中…" : kicking ? "确认踢出" : "发送私信"}
+            {busy ? "提交中…" : kicking ? "踢出" : "发送私信"}
           </Button>
         </footer>
       </DialogForm>

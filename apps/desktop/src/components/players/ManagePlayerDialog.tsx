@@ -4,9 +4,9 @@ import styled from "styled-components";
 import type { PlayerView } from "../../api/bamboo";
 import { avatarOf } from "../../art/avatar";
 import type { RosterControl } from "../../state/useRosters";
-import { Button, ConfirmDialog, Modal } from "../ui";
+import { Button, ConfirmDialog, DialogHeader, Modal } from "../ui";
 import { BanDialog } from "./BanDialog";
-import { DialogForm } from "./DialogForm";
+import { DialogForm, Name } from "./DialogForm";
 
 const Row = styled.div`
   display: flex;
@@ -58,14 +58,9 @@ export function ManagePlayerDialog({ player, control, onClose }: {
   const disabled = !rosters || busy || !live;
   return (
     <Modal labelledBy={heading} onClose={onClose}>
+      <DialogHeader id={heading} icon={<img src={avatarOf(id)} alt="" width={40} height={40} />}
+        title={<>管理 <Name>{name}</Name></>} note={id} onClose={onClose} />
       <DialogForm as="div">
-        <header>
-          <img src={avatarOf(id)} alt="" width={40} height={40} />
-          <div>
-            <h2 id={heading}>管理 <bdi>{name}</bdi></h2>
-            <code>{id}</code>
-          </div>
-        </header>
         {!live && <p role="alert">服务器没有在运行，启动之后才能改。</p>}
         {error && <p role="alert">读取名单失败：{error} <Button type="button" $size="small" onClick={() => void load()}>重新读取</Button></p>}
         <Row>
@@ -99,7 +94,6 @@ export function ManagePlayerDialog({ player, control, onClose }: {
           </div>
           <Button type="button" $variant="redstone" disabled={disabled} onClick={() => setAsking("ban")}>封禁…</Button>
         </Row>
-        <footer><Button type="button" onClick={onClose}>关闭</Button></footer>
       </DialogForm>
     </Modal>
   );

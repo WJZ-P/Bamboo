@@ -9,18 +9,10 @@ import { copyText } from "../../lib/copy";
 import { useServer } from "../../state/ServerContext";
 import { errorText } from "../../state/toastStore";
 import { wellSurface } from "../../theme/mixins";
-import { Button, ConfirmDialog, Modal } from "../ui";
+import { Button, ConfirmDialog, DialogHeader, Modal } from "../ui";
 
 const OpenButton = styled(Button)`
   padding-inline: 5px;
-`;
-
-const Header = styled.header`
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: var(--gap);
-  h2 { font-size: 22px; line-height: 30px; margin-right: auto; }
 `;
 
 const Body = styled.div`
@@ -235,7 +227,7 @@ export function WorldBackups() {
     <>
       <OpenButton type="button" $size="small" aria-haspopup="dialog" title="世界备份" onClick={refresh}>备份</OpenButton>
       {open && asking && settings && (
-        <ConfirmDialog title="恢复这份备份？" confirm="恢复" onCancel={() => setAsking(null)}
+        <ConfirmDialog title="恢复这份备份？" confirm="恢复备份" onCancel={() => setAsking(null)}
           onConfirm={() => void restore(asking)}>
           <p>
             用「<Name>{asking.world}</Name>」在 {dateFormat.format(asking.createdAtMs)} 的备份换掉现在的世界「<Name>{settings.levelName}</Name>」。
@@ -252,11 +244,7 @@ export function WorldBackups() {
       )}
       {open && !asking && (
         <Modal labelledBy={heading} onClose={close}>
-          <Header>
-            <Item name="folder" />
-            <h2 id={heading}>世界备份</h2>
-            <Button type="button" $size="small" aria-label="关闭世界备份" disabled={busy} onClick={close}>关闭</Button>
-          </Header>
+          <DialogHeader id={heading} icon={<Item name="folder" />} title="世界备份" busy={busy} onClose={close} />
           <Body>
             <p>
               只备份已保存的配置中指定的世界{settings && <>「<code>{settings.levelName}</code>」</>}。

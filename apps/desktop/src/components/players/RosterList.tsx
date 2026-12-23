@@ -80,7 +80,7 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", {
 type Entry = { id: string; name: string; level?: number } & Partial<BanDetail>;
 
 const banText = ({ reason, expiresAtMs }: Partial<BanDetail>) =>
-  `${reason ? `理由：${reason}` : "没有写理由"} · ${expiresAtMs ? `到 ${dateFormat.format(expiresAtMs)}` : "永久"}`;
+  `${reason ? `原因：${reason}` : "没有写原因"} · ${expiresAtMs ? `到 ${dateFormat.format(expiresAtMs)}` : "永久"}`;
 
 const EMPTY: Record<RosterTab, { title: string; hint: string }> = {
   whitelist: { title: "白名单是空的", hint: "打开白名单之后，只有名单里的人和管理员能进服。" },

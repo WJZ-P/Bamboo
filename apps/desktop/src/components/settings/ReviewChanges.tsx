@@ -13,7 +13,7 @@ const Sheet = styled.div`
   overflow: auto;
   overflow-wrap: anywhere;
 
-  h2 { font-size: 20px; }
+  h2 { font-size: ${({ theme }) => theme.font.title}; line-height: 30px; }
   ul { list-style: none; padding: 0; margin: 0; }
   li {
     padding-block: 8px;

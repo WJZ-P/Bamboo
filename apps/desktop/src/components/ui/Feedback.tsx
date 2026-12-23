@@ -392,6 +392,46 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
   );
 }
 
+const Head = styled.header`
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--gap);
+
+  img { flex: none; }
+  div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  h2 { font-size: ${({ theme }) => theme.font.title}; line-height: 30px; }
+  code { display: block; font-family: inherit; font-size: 14px; line-height: 20px; user-select: text; }
+  @media (max-width: 460px) { code { font-size: 12px; } }
+`;
+
+/**
+ * 看完就关的弹窗顶上那一行：图标、标题、右边「关闭」。放在会滚动的正文外面，内容再长也一直看得到；
+ * 打开时焦点落在「关闭」上，误按回车只会关掉它。
+ */
+export function DialogHeader({ id, icon, title, note, busy, onClose }: {
+  /** 和 `Modal` 的 `labelledBy` 一样。 */
+  id: string;
+  icon: ReactNode;
+  title: ReactNode;
+  note?: string;
+  /** 正在做不能中断的事，先不让关。 */
+  busy?: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Head>
+      {icon}
+      <div>
+        <h2 id={id}>{title}</h2>
+        {note && <code>{note}</code>}
+      </div>
+      <Button type="button" $size="small" title="关闭（Esc）" disabled={busy} onClick={onClose}>关闭</Button>
+    </Head>
+  );
+}
+
 const Confirmation = styled.div`
   display: flex;
   flex-direction: column;

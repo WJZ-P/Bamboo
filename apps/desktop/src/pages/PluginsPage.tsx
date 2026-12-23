@@ -751,7 +751,7 @@ export function PluginsPage() {
         </>
       )}
       {confirming && canRestart && (
-        <ConfirmDialog title="确认开发重启？" confirm="确认重启"
+        <ConfirmDialog title="开发重启？" confirm="开发重启"
           onConfirm={() => void restart()} onCancel={() => setConfirming(false)}>
           <p>将保存世界、重启服务器并重新装载插件。当前在线 {snapshot?.players.length} 人，连接会中断。</p>
           <p>仅限开发使用。支持恢复的插件会取回状态，旧库占用的内存要等退出应用才会释放。</p>
