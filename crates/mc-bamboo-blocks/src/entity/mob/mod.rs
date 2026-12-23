@@ -1664,9 +1664,9 @@ impl MobType {
         if matches!(self, Self::Wither) {
             return 50;
         }
-        // `PiglinBrute` 构造函数里 `xpReward = 20`。
-        // The `PiglinBrute` constructor sets `xpReward = 20`.
-        if matches!(self, Self::PiglinBrute) {
+        // `PiglinBrute` 和 `Ravager` 的构造函数里 `xpReward = 20`。
+        // The `PiglinBrute` and `Ravager` constructors set `xpReward = 20`.
+        if matches!(self, Self::PiglinBrute | Self::Ravager) {
             return 20;
         }
         // `Phantom`、`Ghast` 和 `Shulker` 的构造函数里也是 `xpReward = 5`。
@@ -7373,6 +7373,25 @@ mod tests {
         assert!(MobType::Guardian.is_monster());
         assert!(MobType::Guardian.can_breathe_under_water());
         assert!(!MobType::Guardian.emits_movement_sounds());
+    }
+
+    /// `Ravager` 构造函数里 `xpReward = 20`；`ZombieNautilus` 是 `Animal` 一支，按
+    /// `Animal.getBaseExperienceReward` 给 `1 + nextInt(3)`，不是怪物的 5。
+    ///
+    /// The `Ravager` constructor sets `xpReward = 20`; a `ZombieNautilus` is an `Animal`, so
+    /// `Animal.getBaseExperienceReward` gives `1 + nextInt(3)` rather than a monster's 5.
+    #[test]
+    fn ravagers_and_zombie_nautiluses_give_their_official_experience() {
+        use crate::game_event::dispatch::ExperienceRoll;
+        let ravager = Mob::new(MobType::Ravager);
+        assert_eq!(living::experience_formula(&ravager).0, 20);
+        let nautilus = Mob::new(MobType::ZombieNautilus);
+        assert_eq!(
+            living::experience_formula(&nautilus),
+            (0, ExperienceRoll::Animal)
+        );
+        assert!(living::should_drop_experience(&nautilus));
+        assert_eq!(living::experience_formula(&Mob::new(MobType::Zombie)).0, 5);
     }
 
     /// 方案 13：`MobPublic::refresh_from` 与 `MobPublic::of` 逐字段一致，且未改动时

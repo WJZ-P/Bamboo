@@ -6674,14 +6674,16 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
 }
 
 /// `LivingEntity.shouldDropExperience`：怪物和疣猪兽恒真，蝌蚪恒假，其余成年才掉。
+/// 僵尸鹦鹉螺是 `Animal`，不是 `Monster`。
 ///
 /// `LivingEntity.shouldDropExperience`: always true for monsters and hoglins, false
-/// for tadpoles, and `!isBaby()` for everything else.
+/// for tadpoles, and `!isBaby()` for everything else. The zombie nautilus is an `Animal`,
+/// not a `Monster`.
 pub(crate) fn should_drop_experience(mob: &Mob) -> bool {
     if mob.mob_type == super::MobType::Tadpole {
         return false;
     }
-    if mob.mob_type.is_monster() || mob.mob_type == super::MobType::Hoglin {
+    if mob.mob_type.is_monster_class() || mob.mob_type == super::MobType::Hoglin {
         return true;
     }
     !mob.is_baby()
@@ -6734,7 +6736,7 @@ pub(crate) fn experience_formula(mob: &Mob) -> (i32, crate::game_event::dispatch
             (0, ExperienceRoll::Animal)
         };
     }
-    if mob.mob_type.is_monster()
+    if mob.mob_type.is_monster_class()
         || matches!(
             mob.mob_type,
             MobType::Phantom | MobType::Ghast | MobType::Shulker | MobType::Zoglin
