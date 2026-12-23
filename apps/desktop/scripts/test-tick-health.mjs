@@ -12,17 +12,18 @@ const sample = {
 test("target depends on the actual tick rate, not a fixed 20", () => {
   assert.deepEqual(tickHealth(sample).tone, "green");
   assert.match(tickHealth(sample).label, /10.0 TPS · 4.0 ms/);
+  assert.equal(tickHealth(sample).note, "", "a healthy server needs no explanation");
   assert.equal(tickHealth({ ...sample, targetTps: 11 }).tone, "gold");
   assert.equal(tickHealth({ ...sample, targetTps: 20 }).tone, "red");
 });
 
 test("distinguish startup, idle pause, freeze, sprint and lost samples", () => {
-  assert.equal(tickHealth(null).label, "等待首刻");
-  assert.equal(tickHealth({ ...sample, window: null }).label, "采样中…");
+  assert.equal(tickHealth(null).label, "刚启动");
+  assert.equal(tickHealth({ ...sample, window: null }).label, "测量中…");
   assert.equal(tickHealth({ ...sample, phase: "emptyPaused" }).label, "空服暂停");
   assert.equal(tickHealth({ ...sample, phase: "frozen" }).label, "世界冻结");
   assert.equal(tickHealth({ ...sample, phase: "sprinting" }).label, "正在快进");
-  assert.equal(tickHealth({ ...sample, stale: true }).label, "采样延迟");
+  assert.equal(tickHealth({ ...sample, stale: true }).label, "没有新数据");
 });
 
 test("islands can lag behind a healthy master; in-flight work alone is normal", () => {
