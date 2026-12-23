@@ -22,7 +22,8 @@ static HEAR: Mutex<Option<Hear>> = Mutex::new(None);
 /// 回执：标签、真是办成、落地时的玩家句柄。 / Receipts: tag, whether done, the player handle.
 static RECEIPTS: Mutex<Vec<(u64, bool, u64)>> = Mutex::new(Vec::new());
 
-const EVENTS: [u16; 13] = [
+const EVENTS: [u16; 14] = [
+    abi::ENTITY_DROP_ITEM,
     abi::PLAYER_TELEPORT,
     abi::CHANGE_DIMENSION,
     abi::PLAYER_DEATH,
@@ -1537,5 +1538,323 @@ fn a_totem_comes_before_the_question_and_kill_still_asks() {
         );
     }
     deaf();
+    h.shut_down();
+}
+
+/// 211 一直不让死：连着几下、虚空、`/kill` 都留 1 点血，效果、火、坐骑、经验和统计都不动。
+/// With 211 refusing every time, repeated hits, the void and `/kill` leave one health point and
+/// the effects, fire, mount, experience and statistics as they were.
+#[test]
+fn refused_deaths_leave_effects_mount_and_statistics_alone() {
+    let _turn = lock();
+    for mode in MODES {
+        let mut h = harness(mode);
+        let c = join(&mut h, "Guest");
+        let family = family(&mut h, &c);
+        let p = h.player_region(&c).players.get_mut(&c.id).unwrap();
+        p.experience.level = 7;
+        let speed = mc_bamboo_data::registries::mob_effect::SPEED;
+        act(&mut h, &c, move |api, p| {
+            api.add_effect(
+                p,
+                abi::MobEffect {
+                    id: speed,
+                    duration: 6000,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        let deaths = |h: &mut Harness| {
+            format!("{:?}", h.player(&c).item_use_stats)
+                .matches("DEATHS")
+                .count()
+        };
+        let before = deaths(&mut h);
+        let (log, asked) = seen();
+        hear(move |_, e| match e.data {
+            EventData::PlayerDying(d) => {
+                log.lock().unwrap().push(d.damage_type);
+                e.set_cancelled(true);
+            }
+            EventData::PlayerDeath(_) | EventData::EntityDrops(_) => log.lock().unwrap().push(-1),
+            _ => {}
+        });
+        let id = |name| {
+            mc_bamboo_blocks::entity::mob::DamageKind::from_key(name)
+                .and_then(|kind| kind.registry_id())
+                .unwrap()
+        };
+        let kinds = [
+            magic(),
+            magic(),
+            id("minecraft:out_of_world"),
+            id("minecraft:generic_kill"),
+            id("minecraft:in_fire"),
+        ];
+        let _ = c.take_frames();
+        act(&mut h, &c, move |api, p| {
+            for kind in kinds {
+                let spec = abi::DamageSpec {
+                    flags: abi::DAMAGE_IGNORE_COOLDOWN,
+                    ..hit(kind)
+                };
+                api.damage(DataTarget::player(p), 1000.0, spec).unwrap();
+            }
+        });
+        h.request(&c, PlayRequest::unsigned_command("kill @s"));
+        for _ in 0..3 {
+            h.tick();
+        }
+        let heard = std::mem::take(&mut *asked.lock().unwrap());
+        assert!(heard.starts_with(&kinds), "{mode:?} {heard:?}");
+        assert!(!heard.contains(&-1), "{mode:?} {heard:?}");
+        let healths: Vec<f32> = c.take_frames().iter().filter_map(health_of).collect();
+        assert!(!healths.contains(&0.0), "{mode:?} {healths:?}");
+        assert_eq!(deaths(&mut h), before);
+        let p = h.player(&c);
+        assert_eq!((p.dead, p.health.health), (false, 1.0), "{mode:?}");
+        assert!(!p.awaiting_respawn && p.effects.has(speed));
+        assert_eq!(p.experience.level, 7);
+        assert_eq!(p.riding.vehicle, Some(family.boat));
+        deaf();
+        h.shut_down();
+    }
+}
+
+/// 站在传送门里等下界加载时被插件传走，等门那一趟作废，不会过一会儿又被拉进下界。
+/// Teleported by a plugin while a portal trip waits for the nether, the trip is void and does
+/// not pull the player in later.
+#[test]
+fn a_teleport_voids_a_waiting_portal_trip() {
+    let _turn = lock();
+    for mode in MODES {
+        let mut h = harness(mode);
+        let c = join(&mut h, "Guest");
+        let to = Vec3::new(12.5, GROUND, 4.5);
+        *ACT.lock().unwrap() = Some(Box::new(move |api, p| {
+            api.teleport(
+                DataTarget::player(p),
+                at(to, DimId::Overworld),
+                0.0,
+                0.0,
+                0,
+                1,
+            )
+            .unwrap();
+        }));
+        h.request(&c, PlayRequest::unsigned_command("act"));
+        h.world.master.request_player_transit(
+            c.id,
+            DimId::Nether,
+            crate::dimension_change::TransitTarget::NetherPortal {
+                pos: mc_bamboo_core::BlockPos::new(900, 70, 900),
+                axis: mc_bamboo_core::Axis::X,
+                relative: Vec3::default(),
+            },
+            false,
+        );
+        assert!(receipt(&mut h, 1).0, "{mode:?}");
+        for _ in 0..80 {
+            h.tick();
+        }
+        assert_eq!(h.player(&c).dim, DimId::Overworld, "{mode:?}");
+        assert!(apart(h.player(&c).position(), to) < 1.0, "{mode:?}");
+        h.shut_down();
+    }
+}
+
+/// 不在自己那一刻里被打死的生物，146 报的也是它自己的种类。
+/// A mob killed outside its own tick is still reported by its own type in 146.
+#[test]
+fn dropped_items_name_the_mob_that_was_hit() {
+    let _turn = lock();
+    for mode in MODES {
+        let mut h = harness(mode);
+        let c = join(&mut h, "Guest");
+        let pig = mob(&mut h, &c, MobType::Pig, Vec3::new(3.0, 0.0, 0.0));
+        let (log, heard) = seen();
+        hear(move |_, e| {
+            if let EventData::EntityDropItem(d) = e.data {
+                log.lock()
+                    .unwrap()
+                    .push((d.subject.entity, d.subject.entity_type));
+            }
+        });
+        act(&mut h, &c, move |api, _| {
+            api.damage(DataTarget::entity(handle(pig)), 100.0, hit(magic()))
+        })
+        .unwrap();
+        let heard = std::mem::take(&mut *heard.lock().unwrap());
+        assert!(!heard.is_empty());
+        assert!(
+            heard.iter().all(|&e| e == (handle(pig), entity_type::PIG)),
+            "{mode:?} {heard:?}"
+        );
+        deaf();
+        h.shut_down();
+    }
+}
+
+/// 每种实体的数据随机改坏再生成、再合并：只会被拒或被忽略，不会崩，也写得回去。
+/// Every entity type's data, broken at random, then spawned and merged: refused or ignored, never
+/// a crash, and still writable.
+#[test]
+fn broken_entity_data_never_crashes() {
+    fn next(state: &mut u64) -> usize {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state >> 8) as usize
+    }
+    fn junk(state: &mut u64) -> Tag {
+        let item = |count: i32, components: Tag| {
+            compound([
+                ("id", Tag::String("minecraft:diamond_sword".into())),
+                ("count", Tag::Int(count)),
+                ("components", components),
+            ])
+        };
+        match next(state) % 16 {
+            // 再大只会碰到调试构建的溢出检查，发行版和 Java 一样绕回去。
+            // Anything larger only trips the overflow checks of debug builds; releases wrap as Java.
+            0 => Tag::Int(-1_000_000_007),
+            1 => Tag::Int(1_000_000_007),
+            2 => Tag::Byte(-100),
+            3 => Tag::Double(1e9),
+            4 => Tag::Float(-1e9),
+            5 => Tag::String(String::new()),
+            6 => Tag::String("minecraft:nowhere".into()),
+            7 => Tag::List(vec![]),
+            8 => Tag::List(vec![Tag::Int(1), Tag::Int(-1)]),
+            9 => Tag::IntArray(vec![1]),
+            10 => Tag::Long(i64::MIN / 4),
+            11 => compound([]),
+            12 => item(-5, compound([])),
+            13 => item(
+                99,
+                compound([
+                    ("minecraft:max_stack_size", Tag::Int(-1)),
+                    ("minecraft:enchantments", Tag::Int(3)),
+                    ("minecraft:nowhere", compound([])),
+                ]),
+            ),
+            14 => Tag::List(vec![item(i32::MAX, Tag::Int(0)); 3]),
+            _ => Tag::Short(-32_000),
+        }
+    }
+    fn spoil(tag: &mut Tag, state: &mut u64) {
+        match tag {
+            Tag::Compound(fields) if !fields.is_empty() => {
+                let at = next(state) % fields.len();
+                match next(state) % 4 {
+                    0 => fields[at].1 = junk(state),
+                    1 => {
+                        fields.remove(at);
+                    }
+                    2 => fields.push((fields[at].0.clone(), junk(state))),
+                    _ => spoil(&mut fields[at].1, state),
+                }
+            }
+            Tag::List(list) if !list.is_empty() => {
+                let at = next(state) % list.len();
+                if next(state).is_multiple_of(2) {
+                    list[at] = junk(state);
+                } else {
+                    spoil(&mut list[at], state);
+                }
+            }
+            other => *other = junk(state),
+        }
+    }
+
+    let _turn = lock();
+    let mut h = harness(None);
+    let c = join(&mut h, "Guest");
+    h.player_region(&c)
+        .players
+        .get_mut(&c.id)
+        .unwrap()
+        .game_mode = mc_bamboo_protocol::packet::play::GameMode::Creative;
+    let here = at(
+        h.player(&c).position().add(Vec3::new(5.0, 1.0, 5.0)),
+        DimId::Overworld,
+    );
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut made = 0;
+    let kinds: Vec<i32> = (0..)
+        .take_while(|&k| mc_bamboo_data::registries::entity_type::name_of(k).is_some())
+        .collect();
+    // 一条命令试一批，命令发得太勤会被踢。 / A batch per command; too many commands get kicked.
+    for batch in kinds.chunks(16) {
+        let batch = batch.to_vec();
+        let mut state = next(&mut state) as u64 | 1;
+        let (wrong, ids) = act(&mut h, &c, move |api, _| {
+            let (mut wrong, mut ids) = (Vec::new(), Vec::new());
+            for kind in batch {
+                let empty = compound([]);
+                let Ok(plain) = api.spawn_entity_data(kind, here, 0.0, 0.0, &empty) else {
+                    continue;
+                };
+                ids.push(plain);
+                let data = match api.entity_data(plain) {
+                    Ok(data) => data,
+                    Err(status) => {
+                        wrong.push(format!("{kind} {status:?}"));
+                        continue;
+                    }
+                };
+                for round in 0..24 {
+                    let mut bad = data.clone();
+                    let Tag::Compound(fields) = &mut bad else {
+                        unreachable!()
+                    };
+                    fields.retain(|(key, _)| key != "UUID");
+                    if round % 4 == 0 {
+                        let rider =
+                            ["minecraft:player", "minecraft:pig", "", "nope"][round / 4 % 4];
+                        let rider = compound([("id", Tag::String(rider.into()))]);
+                        let riders = vec![rider, junk(&mut state)];
+                        fields.push(("Passengers".into(), Tag::List(riders)));
+                    }
+                    for _ in 0..=next(&mut state) % 4 {
+                        spoil(&mut bad, &mut state);
+                    }
+                    if let Ok(id) = api.spawn_entity_data(kind, here, 0.0, 0.0, &bad) {
+                        // 读得出来，也就存得进盘。 / Readable, hence savable.
+                        if let Err(status) = api.entity_data(id) {
+                            wrong.push(format!("{kind} {status:?} {bad:?}"));
+                        }
+                        ids.push(id);
+                    }
+                    let mut patch = data.clone();
+                    spoil(&mut patch, &mut state);
+                    if let Tag::Compound(fields) = &mut patch {
+                        fields.retain(|(key, _)| !["UUID", "Pos", "id"].contains(&key.as_str()));
+                    }
+                    let _ = api.merge_entity_data(plain, &patch);
+                    if api.entity_subject(plain).is_ok()
+                        && let Err(status) = api.entity_data(plain)
+                    {
+                        wrong.push(format!("{kind} {status:?} {patch:?}"));
+                    }
+                }
+            }
+            (wrong, ids)
+        });
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        made += ids.len();
+        h.tick();
+        h.tick();
+        let r = h.player_region(&c);
+        for id in ids {
+            r.entities.remove(uid_of(id));
+        }
+        let left: Vec<_> = r.entities.iter_public().map(|row| row.uid).collect();
+        for uid in left {
+            r.entities.remove(uid);
+        }
+    }
+    assert!(made > 1000, "{made}");
     h.shut_down();
 }
