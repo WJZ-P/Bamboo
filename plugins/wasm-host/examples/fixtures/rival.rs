@@ -28,6 +28,14 @@ impl Plugin for Rival {
         let visits = VISITS.get(target)?.unwrap_or(0) + 1;
         VISITS.set(target, &visits)?;
         NOTE.set(target, &format!("visit {visits} ✓"))?;
+        // 数组和小数原样读回来。 / Arrays and fractions read back unchanged.
+        let ranks = PersistentKey::<Vec<i32>>::new("ranks");
+        ranks.set(target, &vec![3, -4])?;
+        let rate = PersistentKey::<f32>::new("rate");
+        rate.set(target, &0.1)?;
+        if ranks.get(target)? != Some(vec![3, -4]) || rate.get(target)? != Some(0.1) {
+            return Err(Status::INVALID);
+        }
         SEEN.set(&(SEEN.get()? + 1))?;
         let reward = api::new_item(1, 2)?;
         reward.set_lore(r#"["From the rival"]"#)?;
