@@ -83,6 +83,15 @@ impl Riding {
     pub(crate) fn is_passenger(&self) -> bool {
         self.vehicle.is_some()
     }
+
+    /// 坐骑被插件的拒绝留在半空：那不是他在飞，「飞行」的计时从头来。
+    ///
+    /// A plugin's refusal keeps the mount in mid-air. That is not the player flying, so the
+    /// flying count starts over.
+    fn held_in_place(&mut self) {
+        self.client_vehicle_floating = false;
+        self.floating_ticks = 0;
+    }
 }
 
 /// 一份载具的乘客名单（官方 `Entity.getPassengers()`）。玩家和生物共用同一份
@@ -1012,9 +1021,12 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
         return false;
     }
     let mut target = dismount_target(region, id, vehicle);
+    // 离服的人已经报过 `PlayerQuit`，不再问他去哪儿。
+    // `PlayerQuit` has already been reported for someone leaving; nothing more is asked.
+    let leaving = matches!(reason, RideReason::PassengerRemoved);
     // 落点在插件不让去的格子里：就在座位上下来。
     // The landing spot is in a cell plugins refuse: get off right at the seat.
-    if target.is_some_and(|at| refuses_step(region, id, at)) {
+    if !leaving && target.is_some_and(|at| refuses_step(region, id, at)) {
         target = None;
     }
     let told = region
@@ -1029,7 +1041,9 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
     // again right away.
     if unlink(region, id, target, 0) {
         teleport_after_dismount(region, id);
-        settle(region, id, told);
+        if !leaving {
+            settle(region, id, told);
+        }
         return true;
     }
     false
@@ -1916,11 +1930,10 @@ fn pull_back(region: &mut Region, vehicle: EntityUid, by: Vec3) {
     };
     for &passenger in public.passengers.iter() {
         let id = PlayerId(passenger);
-        if region
-            .players
-            .get(&id)
-            .is_some_and(|player| player.riding.last_vehicle == Some(root))
+        if let Some(player) = region.players.get_mut(&id)
+            && player.riding.last_vehicle == Some(root)
         {
+            player.riding.held_in_place();
             region.links.send(id, &back);
         }
     }
@@ -2272,6 +2285,9 @@ pub(crate) fn on_move_vehicle(
         // 插件不许时连朝向也还原：光是转身就能把后座的人甩进别的格子。
         // A plugin's refusal restores the facing too: turning alone can swing the back seat
         // into another cell.
+        if refused && let Some(player) = region.players.get_mut(&id) {
+            player.riding.held_in_place();
+        }
         let (yaw, pitch) = if refused {
             (start_yaw, vehicle_pitch)
         } else {

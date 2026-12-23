@@ -32,6 +32,7 @@ enum Seen {
     Chunk(i32, i32),
     /// 上车为真。 / True for getting on.
     Ride(bool),
+    Quit,
 }
 
 static RULE: Mutex<Rule> = Mutex::new(Rule::Open);
@@ -46,7 +47,12 @@ fn cell(at: abi::Location) -> [i32; 3] {
 
 impl Plugin for Border {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        for kind in [abi::MOVE_BLOCK, abi::MOVE_CHUNK, abi::ENTITY_RIDE] {
+        for kind in [
+            abi::MOVE_BLOCK,
+            abi::MOVE_CHUNK,
+            abi::ENTITY_RIDE,
+            abi::PLAYER_QUIT,
+        ] {
             reg.event(kind, abi::NORMAL, false, 0)?;
         }
         Ok(Self)
@@ -74,6 +80,7 @@ impl Plugin for Border {
                 Seen::Chunk(chunk(e.from), chunk(e.to))
             }
             EventData::EntityRide(e) => Seen::Ride(e.mounting != 0),
+            EventData::Quit => Seen::Quit,
             _ => return Ok(()),
         };
         SEEN.lock().unwrap().push((event.player, seen));
@@ -390,11 +397,24 @@ fn a_mount_that_moves_by_itself_stops_at_the_border() {
                 });
                 lane.h.tick();
             }
+            // 被这样留住的骑手不算在飞。 / A rider held back like this is not flying.
+            let id = lane.alice.id;
+            let riding = &mut lane.region().players.get_mut(&id).unwrap().riding;
+            (riding.client_vehicle_floating, riding.floating_ticks) = (true, 60);
+            lane.region()
+                .entities
+                .with_mut(mount, |mount| mount.position.x += 0.4);
+            lane.h.tick();
+            let riding = &lane.region().players[&id].riding;
+            assert_eq!(
+                (riding.client_vehicle_floating, riding.floating_ticks),
+                (false, 0)
+            );
             // 9.5 → 9.9，再一下就出格：退回 9.9，之后每次都退回。
             // 9.5 → 9.9; the next shove leaves the cell and is undone, as is every later one.
             assert!((lane.mount_x(mount) - 9.9).abs() < 1.0e-9);
             assert_eq!(lane.x(&lane.alice), 9);
-            assert_eq!(lane.steps(lane.alice.id), [(9, 10, true); 2]);
+            assert_eq!(lane.steps(lane.alice.id), [(9, 10, true); 3]);
             // 开它的客户端自己算位置，得告诉它退回来了。
             // The driving client works the position out itself, so it has to be told.
             assert!((lane.snapped_back().unwrap() - 9.9).abs() < 1.0e-9);
@@ -488,5 +508,102 @@ fn getting_on_and_off_asks_about_the_other_cell() {
             }
             lane.h.shut_down();
         }
+    }
+}
+
+/// 骑着东西下线：`PlayerQuit` 之后只剩 46 的「下」，不再说他走进了哪一格，插件按人记的东西
+/// 才不会又长出来。同车的人还在时也一样。
+///
+/// Leaving while riding: after `PlayerQuit` only event 46 reports getting off. No cell change
+/// follows, so what a plugin keeps per player does not come back. The same with someone else
+/// still aboard.
+#[test]
+fn a_rider_who_leaves_is_not_reported_moving_again() {
+    for threads in [0, 2] {
+        for (horse, shared) in [(false, false), (true, false), (false, true)] {
+            let mut lane = Lane::new(threads);
+            let mount = if horse {
+                Entity::by_mob_type(MobType::Horse, Vec3::default())
+            } else {
+                Entity::boat(entity_type::OAK_BOAT, Vec3::default())
+            };
+            let mount = lane.spawn(mount, 1.0);
+            assert!(lane.mount(true, mount));
+            if shared {
+                assert!(lane.mount(false, mount));
+            }
+            lane.h.tick();
+            lane.take();
+            lane.h.leave(&lane.bob);
+            for _ in 0..3 {
+                lane.h.tick();
+            }
+            let bob = crate::plugin::handle(lane.bob.id);
+            let seen = lane.take();
+            let about_bob: Vec<_> = seen.iter().filter(|(who, _)| *who == bob).collect();
+            assert_eq!(
+                about_bob,
+                [&(bob, Seen::Quit), &(bob, Seen::Ride(false))],
+                "horse {horse}, shared {shared}"
+            );
+            lane.h.shut_down();
+        }
+    }
+}
+
+/// 骑着马跳起来撞上插件的边界，还一直按着前进：停在半空的是服务端，不算他在飞，不能踢。
+/// 被拉回的客户端每次都原地回一个包，那个包也不算。放行以后真悬着的照旧踢。
+///
+/// A horse jumps into a plugin's border with forward held down. The server keeps it in mid-air,
+/// so the rider is not flying and is not kicked, nor for the packet a client answers every
+/// snap-back with. Once allowed, really hovering still gets kicked.
+#[test]
+fn a_mount_held_in_the_air_by_a_refusal_is_not_flying() {
+    for threads in [0, 2] {
+        let mut lane = Lane::new(threads);
+        let horse = lane.spawn(Entity::by_mob_type(MobType::Horse, Vec3::default()), 1.0);
+        assert!(lane.mount(false, horse));
+        let (x, z) = (lane.mount_x(horse), lane.at.z);
+        let ride = |lane: &mut Lane, x: f64, y: f64| {
+            lane.h.request(
+                &lane.alice,
+                PlayRequest::MoveVehicle {
+                    position: Vec3::new(x, y, z),
+                    yaw: -90.0,
+                    pitch: 0.0,
+                    on_ground: false,
+                },
+            );
+        };
+        let mut y = lane.at.y;
+        for _ in 0..4 {
+            y += 0.275;
+            ride(&mut lane, x, y);
+            lane.h.tick();
+        }
+        let floating = |lane: &mut Lane| {
+            let id = lane.alice.id;
+            lane.region().players[&id].riding.client_vehicle_floating
+        };
+        assert!(floating(&mut lane), "离地了 / off the ground");
+
+        *RULE.lock().unwrap() = Rule::West(0, x.floor() as i32 + 1);
+        lane.snapped_back();
+        for _ in 0..200 {
+            ride(&mut lane, x + 1.0, y - 0.08);
+            lane.h.tick();
+            assert_eq!(lane.snapped_back(), Some(x));
+            ride(&mut lane, x, y);
+        }
+        lane.h.tick();
+        assert!(!lane.alice.is_closed(), "threads {threads}");
+
+        *RULE.lock().unwrap() = Rule::Open;
+        for _ in 0..100 {
+            ride(&mut lane, x, y);
+            lane.h.tick();
+        }
+        assert!(lane.alice.is_closed(), "threads {threads}");
+        lane.h.shut_down();
     }
 }
