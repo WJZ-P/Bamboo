@@ -200,8 +200,8 @@ impl Currency {
     }
 
     /// 余额，没有账户是 0。不在线也查得到。 / Balance, 0 without an account; works for offline players.
-    pub fn balance(&self, player: Uuid) -> Result<i64, PayError> {
-        Ok(self.api.balance(&self.name, player)?)
+    pub fn balance(&self, player: impl Into<Uuid>) -> Result<i64, PayError> {
+        Ok(self.api.balance(&self.name, player.into())?)
     }
 
     /// 富豪榜：跳过前 `offset` 名，取 `limit` 名，一次最多 1024。
@@ -221,17 +221,23 @@ impl Currency {
     }
 
     /// 发钱，返回交易序号。 / Issue money; returns the transaction number.
-    pub fn deposit(&self, player: Uuid, amount: i64) -> Result<u64, PayError> {
-        self.pay(self.reference(), Payment::Deposit(player), amount)
+    pub fn deposit(&self, player: impl Into<Uuid>, amount: i64) -> Result<u64, PayError> {
+        self.pay(self.reference(), Payment::Deposit(player.into()), amount)
     }
     /// 收钱，返回交易序号。 / Take money away; returns the transaction number.
-    pub fn withdraw(&self, player: Uuid, amount: i64) -> Result<u64, PayError> {
-        self.pay(self.reference(), Payment::Withdraw(player), amount)
+    pub fn withdraw(&self, player: impl Into<Uuid>, amount: i64) -> Result<u64, PayError> {
+        self.pay(self.reference(), Payment::Withdraw(player.into()), amount)
     }
     /// 转账，返回交易序号。要么两边都动，要么都不动。
     /// Transfer; returns the transaction number. Either both balances change or neither does.
-    pub fn transfer(&self, from: Uuid, to: Uuid, amount: i64) -> Result<u64, PayError> {
-        self.pay(self.reference(), Payment::Transfer(from, to), amount)
+    pub fn transfer(
+        &self,
+        from: impl Into<Uuid>,
+        to: impl Into<Uuid>,
+        amount: i64,
+    ) -> Result<u64, PayError> {
+        let both = Payment::Transfer(from.into(), to.into());
+        self.pay(self.reference(), both, amount)
     }
 
     /// 一个没用过的请求号。先存进订单再付款，重启以后就能拿同一个号再付一遍，不会付两次。

@@ -299,13 +299,20 @@ impl Api {
         spec: abi::PlaceSpec,
         user: u64,
     ) -> Result<(), Status> {
+        self.place_with(structure, spec, self.task(user))
+    }
+    pub(crate) fn place_with(
+        self,
+        structure: Handle,
+        spec: abi::PlaceSpec,
+        task: abi::Task,
+    ) -> Result<(), Status> {
         let f = self.0.place_structure.ok_or(Status::TOO_OLD)?;
         let spec = abi::PlaceSpec {
             size: size_of::<abi::PlaceSpec>() as u32,
             ..spec
         };
-        let task = self.task(user);
-        result(unsafe { f(structure, &spec, user, task.call, task.retired) })
+        result(unsafe { f(structure, &spec, task.user, task.call, task.retired) })
     }
 }
 

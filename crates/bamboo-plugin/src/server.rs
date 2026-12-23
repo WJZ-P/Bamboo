@@ -200,6 +200,9 @@ pub struct Remote {
     handle: Handle,
 }
 impl Remote {
+    pub(crate) fn handle(self) -> Handle {
+        self.handle
+    }
     /// 排一件任务，目标写法同 [`Api::schedule`]；排太多是 `REFUSED`。
     /// Schedule a task, targets as in [`Api::schedule`]; `REFUSED` when too many wait.
     pub fn schedule(self, plan: abi::TaskPlan, user: u64) -> Result<(), Status> {
