@@ -234,6 +234,16 @@ fn current_contract_extends_the_frozen_1_2_prefix() {
 }
 
 #[test]
+fn current_contract_extends_the_frozen_1_3_prefix() {
+    assert_extends_frozen("1.3", include_str!("snapshots/bamboo_plugin_1_3.h"));
+    assert!(mc_bamboo_plugin_abi::supports_minor(
+        mc_bamboo_plugin_abi::ABI_MINOR,
+        3
+    ));
+    assert!(!mc_bamboo_plugin_abi::supports_minor(2, 3));
+}
+
+#[test]
 #[should_panic(expected = "reused tail padding of BambooPlayerChangedMainHand")]
 fn adding_a_field_in_frozen_tail_padding_is_rejected() {
     assert_extends_frozen(
