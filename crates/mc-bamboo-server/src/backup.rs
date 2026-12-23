@@ -85,6 +85,11 @@ fn safe_name(name: &str) -> bool {
     })
 }
 
+/// 各插件跟着世界走的数据，下一层是插件 ID；插件叫 `logs`、`plugins` 也得带上。
+/// Plugins' data in the world, one directory per plugin ID, carried even for a plugin named `logs`
+/// or `plugins`.
+const PLUGIN_DATA: &str = "data/bamboo_plugins";
+
 fn excluded(name: &str) -> bool {
     let key = name.to_ascii_lowercase();
     matches!(
@@ -293,7 +298,9 @@ impl Walk<'_> {
                 Err(e) => return Err(e),
             };
             check_link(&meta)?;
-            if excluded(&name)
+            let inside = prefix.split_once('/').map(|(_, inside)| inside);
+            let plugin = inside == Some(PLUGIN_DATA) && meta.is_dir();
+            if excluded(&name) && !plugin
                 || depth == 0
                     && !(meta.is_dir() && SAVE_DIRS.contains(&name.as_str())
                         || meta.is_file() && save_file(&name))

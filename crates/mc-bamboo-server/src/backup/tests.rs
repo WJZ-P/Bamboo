@@ -50,6 +50,8 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
         "players/advancements/user.json",
         "dimensions/minecraft/the_nether/region/r.-4.1.mca",
         "datapacks/竹子/data/pack/function/start.mcfunction",
+        "data/bamboo_plugins/lands/claims/one.json",
+        "data/bamboo_plugins/plugins/state",
     ] {
         let path = world.join(entry);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,6 +68,7 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
         "backups/old.zip",
         "data/secret.key",
         "data/logs/recent.txt",
+        "data/bamboo_plugins/lands/secret.key",
         "data/session.lock",
         "dimensions/server.properties",
     ] {
