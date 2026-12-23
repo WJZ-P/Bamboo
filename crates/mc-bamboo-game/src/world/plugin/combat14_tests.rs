@@ -155,7 +155,8 @@ fn act<T: Send + 'static>(
     panic!("the scripted command never finished");
 }
 
-fn seen<T: Send + 'static>() -> (Arc<Mutex<Vec<T>>>, Arc<Mutex<Vec<T>>>) {
+type Log<T> = Arc<Mutex<Vec<T>>>;
+fn seen<T: Send + 'static>() -> (Log<T>, Log<T>) {
     let list = Arc::new(Mutex::new(Vec::new()));
     (list.clone(), list)
 }
@@ -1453,4 +1454,88 @@ fn loaded_entities_are_announced_to_the_plugin_that_marked_them() {
         deaf();
         h.shut_down();
     }
+}
+
+/// 死了没重生就下线，再进来重生，留下的东西还在，而且只还一次。
+/// Leaving dead and respawning after coming back still returns what was kept, once.
+#[test]
+fn a_death_outcome_survives_leaving_before_respawn() {
+    let _turn = lock();
+    let mut h = harness(None);
+    let c = join(&mut h, "Guest");
+    arm(&mut h, &c, items::DIAMOND);
+    hear(|api, e| {
+        if let EventData::PlayerDeath(_) = e.data {
+            api.set_death_outcome(abi::DEATH_KEEP_ITEMS).unwrap();
+        }
+    });
+    act(&mut h, &c, |api, p| {
+        let _ = api.damage(DataTarget::player(p), 1000.0, hit(magic()));
+    });
+    h.tick();
+    assert!(h.player(&c).dead);
+    let saved = crate::player_save::runtime_player_data(h.player(&c))
+        .to_gzip()
+        .unwrap();
+    h.leave(&c);
+    for _ in 0..3 {
+        h.tick();
+    }
+    deaf();
+    let again = h.join_uuid_with_data("Guest", c.uuid, Some(saved));
+    for _ in 0..3 {
+        h.tick();
+    }
+    assert!(h.player(&again).health.health <= 0.0);
+    revive(&mut h, &again);
+    let p = h.player(&again);
+    assert!(!p.dead && p.health.health > 0.0);
+    assert!(p.inventory.slots.iter().any(|s| s.item == items::DIAMOND));
+    let again = crate::player_save::runtime_player_data(p);
+    assert!(!format!("{again:?}").contains("BambooDeathOutcome"));
+    h.shut_down();
+}
+
+/// 图腾先救，救下来就不问 211；`/kill` 那种穿透无敌的不看图腾，照问。
+/// A totem saves first and then 211 is not asked; `/kill` ignores totems and still asks.
+#[test]
+fn a_totem_comes_before_the_question_and_kill_still_asks() {
+    let _turn = lock();
+    let mut h = harness(None);
+    let c = join(&mut h, "Guest");
+    let (log, asked) = seen();
+    hear(move |_, e| {
+        if let EventData::PlayerDying(d) = e.data {
+            log.lock().unwrap().push(d.damage_type);
+            e.set_cancelled(true);
+        }
+    });
+    for (kind, used) in [("minecraft:magic", true), ("minecraft:generic_kill", false)] {
+        arm(&mut h, &c, items::TOTEM_OF_UNDYING);
+        let kind = mc_bamboo_blocks::entity::mob::DamageKind::from_key(kind)
+            .and_then(|kind| kind.registry_id())
+            .unwrap();
+        act(&mut h, &c, move |api, p| {
+            let spec = abi::DamageSpec {
+                flags: abi::DAMAGE_IGNORE_COOLDOWN,
+                ..hit(kind)
+            };
+            api.damage(DataTarget::player(p), 1000.0, spec).unwrap();
+        });
+        let p = h.player(&c);
+        // 图腾带的再生可能已经回了一点。 / The totem's regeneration may have healed a point.
+        assert!(!p.dead && (1.0..=2.0).contains(&p.health.health));
+        let held = p
+            .inventory
+            .slots
+            .iter()
+            .any(|s| s.item == items::TOTEM_OF_UNDYING);
+        assert_eq!(held, !used);
+        assert_eq!(
+            std::mem::take(&mut *asked.lock().unwrap()),
+            if used { vec![] } else { vec![kind] }
+        );
+    }
+    deaf();
+    h.shut_down();
 }
