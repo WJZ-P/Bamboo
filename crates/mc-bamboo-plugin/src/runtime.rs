@@ -15,7 +15,7 @@ impl Lease {
     pub fn revoke(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
-    fn revoked(&self) -> bool {
+    pub(super) fn revoked(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }

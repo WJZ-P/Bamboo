@@ -396,3 +396,121 @@ async fn a_failing_check_refuses_unless_it_only_observes() {
         .await;
     }
 }
+
+static STUCK: Mutex<Option<std::sync::mpsc::Receiver<()>>> = Mutex::new(None);
+/// 观察者看到的：名字、有没有被拒、原因。 / What observers saw: name, refusal and reason.
+static OBSERVED: Mutex<Vec<(String, bool, String)>> = Mutex::new(Vec::new());
+unsafe extern "C" fn stuck(_: *mut abi::EventHeader, _: u64) -> abi::Status {
+    // 第一次拿着通道等，后面的等这把锁。 / The first waits on the channel, the rest on this lock.
+    if let Some(wait) = STUCK.lock().unwrap().as_ref() {
+        let _ = wait.recv();
+    }
+    abi::Status::OK
+}
+unsafe extern "C" fn observe(ptr: *mut abi::EventHeader, _: u64) -> abi::Status {
+    let e = unsafe { &mut *ptr.cast::<abi::PreLogin>() };
+    assert!(e.reply.is_none(), "observers cannot reply");
+    let seen = |text: abi::Str| unsafe { text.as_str() }.unwrap().to_owned();
+    let refused = e.header.flags & abi::CANCELLED != 0;
+    OBSERVED
+        .lock()
+        .unwrap()
+        .push((seen(e.name), refused, seen(e.reason)));
+    // 观察者改不了结论。 / An observer cannot change the decision.
+    e.header.flags ^= abi::CANCELLED;
+    abi::Status::OK
+}
+unsafe extern "C" fn load_observers<const GUARDED: bool, const OBSERVER: bool>(
+    host: *const abi::HostTable,
+    info: *const abi::LoadInfo,
+) -> abi::Status {
+    if GUARDED {
+        let status = unsafe { rules(host, info) };
+        if status != abi::Status::OK {
+            return status;
+        }
+    }
+    let call = if OBSERVER { observe } else { stuck };
+    unsafe { (*host).listen.unwrap()(abi::PRE_LOGIN, abi::MONITOR, 0, Some(call), 0) }
+}
+
+/// 观察者卡住多少次都不碍登录，也盖不住封禁的原因。
+/// However often observers get stuck, logins go on and refusals keep their reason.
+#[tokio::test]
+async fn a_stuck_observer_holds_up_no_login() {
+    for (guarded, load) in [
+        (true, load_observers::<true, false> as abi::LoadFn),
+        (false, load_observers::<false, false>),
+    ] {
+        let (release, wait) = std::sync::mpsc::channel();
+        *STUCK.lock().unwrap() = Some(wait);
+        with_plugin("watcher", load, disable, |address| async move {
+            let begun = std::time::Instant::now();
+            // 比登录检查的线程多。 / More than there are login threads.
+            for round in 0..mc_bamboo_plugin::LOGIN_CHECKS + 8 {
+                let name = if round % 2 == 0 { "Denied" } else { "Allowed" };
+                let answer = join(address, name).await;
+                assert_eq!(answer.is_some(), guarded && round % 2 == 0, "{answer:?}");
+                if let Some(text) = answer {
+                    assert!(text.contains("not on list"), "{text}");
+                }
+            }
+            assert!(
+                begun.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                begun.elapsed()
+            );
+            drop(release);
+        })
+        .await;
+    }
+}
+
+unsafe extern "C" fn load_failing_and_observed(
+    host: *const abi::HostTable,
+    info: *const abi::LoadInfo,
+) -> abi::Status {
+    let status = unsafe { load_with::<{ abi::NORMAL }, false>(host, info) };
+    if status != abi::Status::OK {
+        return status;
+    }
+    unsafe { load_observers::<false, true>(host, info) }
+}
+
+#[tokio::test]
+async fn observers_see_how_a_login_was_decided() {
+    for (load, expected) in [
+        (
+            load_observers::<true, true> as abi::LoadFn,
+            [
+                ("Allowed", false, "Login denied"),
+                ("Denied", true, "not on list"),
+            ],
+        ),
+        // 没查成也是没让进。 / A check that failed also kept the player out.
+        (
+            load_failing_and_observed,
+            [
+                ("Allowed", true, "Login denied"),
+                ("Denied", true, "Login denied"),
+            ],
+        ),
+    ] {
+        OBSERVED.lock().unwrap().clear();
+        with_plugin("audit", load, disable, |address| async move {
+            for (name, refused, _) in expected {
+                assert_eq!(join(address, name).await.is_some(), refused);
+            }
+            let begun = std::time::Instant::now();
+            while OBSERVED.lock().unwrap().len() < 2 && begun.elapsed() < DEADLINE {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let mut seen = OBSERVED.lock().unwrap().clone();
+            seen.sort();
+            let expected =
+                expected.map(|(name, refused, why)| (name.to_owned(), refused, why.to_owned()));
+            assert_eq!(seen, expected);
+        })
+        .await;
+    }
+}

@@ -29,13 +29,18 @@ const IDLE: Duration = Duration::from_secs(30);
 /// run. A plugin still busy afterwards gets no `on_disable`, and most database writes finish in
 /// time.
 const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// 观察者跟不上的提醒最多这么久一条。 / Space between lines about observers falling behind.
+const QUIET: Duration = Duration::from_secs(60);
 
 pub(super) struct Executor {
     closed: AtomicBool,
     work: Lane,
     logins: Lane,
+    observers: Lane,
     listings: Lane,
     returning: Mutex<VecDeque<Scheduled>>,
+    /// 上一次说观察者跟不上是什么时候。 / When observers were last reported as falling behind.
+    behind: Mutex<Option<Instant>>,
 }
 
 impl Default for Executor {
@@ -59,6 +64,7 @@ impl Default for Executor {
                 LOGIN_CHECKS,
                 LOGIN_CHECKS,
             ),
+            observers: lane("bamboo-plugin-login-seen", WORKERS, WORKERS - 1, 256),
             listings: lane(
                 "bamboo-plugin-list",
                 LISTING_CHECKS,
@@ -66,6 +72,7 @@ impl Default for Executor {
                 LISTING_CHECKS,
             ),
             returning: Mutex::default(),
+            behind: Mutex::default(),
         }
     }
 }
@@ -131,6 +138,30 @@ impl HookTable {
             .for_each(accept);
     }
 
+    /// 登录有了结论，再把它告诉只观察的监听器。每个插件排自己的一件，谁慢都不碍别人，也不碍登录。
+    /// Tell observers about a decided login. Each plugin has its own job, so a slow one holds up
+    /// neither the others nor the login.
+    pub(super) fn submit_observer(
+        &self,
+        plugin: usize,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Result<(), Status> {
+        self.frozen.executor.observers.submit(plugin, job)
+    }
+
+    /// 这个插件的观察者积压太多，有登录没告诉它。
+    /// This plugin's observers are too far behind and miss a login.
+    pub(super) fn observers_behind(&self, plugin: usize) {
+        let mut last = self.frozen.executor.behind.lock().unwrap();
+        if last.is_none_or(|at| at.elapsed() >= QUIET) {
+            *last = Some(Instant::now());
+            tracing::warn!(
+                plugin = self.plugins()[plugin].id(),
+                "this plugin's PreLogin observer is too slow; it is not told about some logins"
+            );
+        }
+    }
+
     /// 关服开始时关闭后台任务入口并限时等候，只等一次；停用插件时再调就直接返回。
     /// Close admission and bound the wait for running workers. It waits once: the call made
     /// again while disabling plugins returns at once.
@@ -139,7 +170,12 @@ impl HookTable {
         if executor.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let lanes = [&executor.work, &executor.logins, &executor.listings];
+        let lanes = [
+            &executor.work,
+            &executor.logins,
+            &executor.observers,
+            &executor.listings,
+        ];
         lanes.iter().for_each(|lane| lane.close());
         executor.returning.lock().unwrap().clear();
         let until = Instant::now() + GRACE;

@@ -21,8 +21,6 @@ pub(crate) const UNFINISHED: &str = "登录检查没有及时完成，请稍后�
 const LOGIN_QUEUE: Duration = Duration::from_secs(15);
 /// 一次登录检查的时限，够查一次远端数据库。 / Limit of one check, enough to ask a remote database.
 const LOGIN_CHECK: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
-/// 只有观察者时最多耽误进服这么久。 / Longest delay when listeners only observe.
-const LOGIN_OBSERVED: Duration = Duration::from_secs(2);
 const LISTING: Duration = Duration::from_millis(150);
 /// 同一件事隔这么久才再记一条日志，免得被刷屏。 / Space between log lines about the same thing.
 const QUIET: Duration = Duration::from_secs(5);
@@ -89,28 +87,27 @@ impl NetworkPlugins {
     }
 
     /// 问插件这个人能不能进服。有能拒绝人的监听器时，没查成一律不放行：不然装着封禁插件也拦
-    /// 不住被封的人，他多开些连接就能把检查挤超时。
+    /// 不住被封的人，他多开些连接就能把检查挤超时。只观察的监听器事后才知道，登录不等它们。
     ///
     /// Ask plugins whether this player may join. With a listener able to refuse, an unfinished
     /// check never lets anyone in: otherwise a banned player could crowd the check out with
-    /// connections.
+    /// connections. Observers are told afterwards and no login waits for them.
     pub(crate) async fn check_login(&self, profile: &Profile, address: &str) -> LoginCheck {
         if !self.listens(abi::PRE_LOGIN) {
             return LoginCheck::Allow;
         }
-        let guarded = self.hooks.guards_logins();
         let name = profile.name.clone();
         let (high, low) = profile.uuid.as_u64_pair();
         let address = address.to_owned();
-        let (queue, limit) = if guarded {
-            (LOGIN_QUEUE, LOGIN_CHECK)
-        } else {
-            (LOGIN_OBSERVED, LOGIN_OBSERVED)
+        let check = move |hooks: &HookTable, lease: &Lease| {
+            hooks.pre_login(abi::Uuid { high, low }, &name, &address, lease)
         };
+        if !self.hooks.guards_logins() {
+            // 只有观察者，这里只是替它们排上队。 / Observers only: this just queues them.
+            return check(&self.hooks, &Lease::default());
+        }
         let checked = self
-            .ask(&self.logins, queue, limit, move |hooks, lease| {
-                hooks.pre_login(abi::Uuid { high, low }, &name, &address, lease)
-            })
+            .ask(&self.logins, LOGIN_QUEUE, LOGIN_CHECK, check)
             .await;
         match checked {
             Some(LoginCheck::Unfinished { plugin, status }) => {
@@ -126,11 +123,10 @@ impl NetworkPlugins {
                 LoginCheck::Unfinished { plugin, status }
             }
             Some(decided) => decided,
-            None if guarded => LoginCheck::Unfinished {
+            None => LoginCheck::Unfinished {
                 plugin: String::new(),
                 status: abi::Status::REFUSED,
             },
-            None => LoginCheck::Allow,
         }
     }
 
