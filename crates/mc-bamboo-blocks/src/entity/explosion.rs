@@ -1025,7 +1025,9 @@ impl World<'_> {
             ) {
                 continue;
             }
-            self.set_block_and_update(*pos, fire);
+            self.causing(crate::block_hooks::Cause::Fire, |world| {
+                world.set_block_and_update(*pos, fire);
+            });
         }
     }
 
@@ -1171,7 +1173,9 @@ impl World<'_> {
             }
             // `setBlockAndUpdate` 在 `wasExploded` 之前。容器的 `dropContents` 就在这一步取数。
             // `setBlockAndUpdate` runs before `wasExploded`. Container `dropContents` draws here.
-            self.set_block_and_update(pos, BlockState::AIR);
+            self.causing(crate::block_hooks::Cause::Explosion, |world| {
+                world.set_block_and_update(pos, BlockState::AIR);
+            });
             // 点燃被拒绝时这格 TNT 已经炸没了，不生成点燃的 TNT。
             // A refused prime leaves the blasted TNT gone without a primed entity.
             if was_tnt

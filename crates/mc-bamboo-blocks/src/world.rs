@@ -556,6 +556,9 @@ const NO_ROW_HINT: u32 = u32::MAX;
 
 #[derive(Default)]
 struct CartPause {
+    // 有插件要方块变化的记录，每个实体开刻时要说是谁。
+    // A plugin wants block changes recorded, so every entity is named as its tick begins.
+    logs: bool,
     active: Option<(ThrottlePlan, minecart::PausedCart, Option<Seat>)>,
     // 只有作为乘客的命令矿车中断了遍历才保存沿途尚未跑到的同车乘客。
     // Keep unfinished siblings only when a command cart interrupts a passenger tree.
@@ -5592,7 +5595,9 @@ impl<'a> World<'a> {
         if new.is_air() {
             // 官方 `updateOrDestroy` 的 `flags & 32` 会关掉掉落。
             // Official `updateOrDestroy` disables drops when `flags & 32` is set.
-            self.destroy_block(pos, flags & UPDATE_SUPPRESS_DROPS == 0, limit);
+            self.causing(crate::block_hooks::Cause::Drop, |world| {
+                world.destroy_block(pos, flags & UPDATE_SUPPRESS_DROPS == 0, limit)
+            });
         } else {
             self.set_block_limited(pos, new, flags & !UPDATE_SUPPRESS_DROPS, limit);
         }
@@ -7970,7 +7975,10 @@ impl<'a> World<'a> {
         EntityTicks {
             rows: entries.into_iter().enumerate(),
             plans,
-            carts: CartPause::default(),
+            carts: CartPause {
+                logs: self.level.logs_writes(),
+                ..CartPause::default()
+            },
         }
     }
 
@@ -7990,7 +7998,10 @@ impl<'a> World<'a> {
         EntityTicks {
             rows: rows.into_iter().enumerate(),
             plans: Vec::new(),
-            carts: CartPause::default(),
+            carts: CartPause {
+                logs: self.level.logs_writes(),
+                ..CartPause::default()
+            },
         }
     }
 
@@ -8005,6 +8016,9 @@ impl<'a> World<'a> {
             let id = cart.activation.entity;
             if let Some(mut entity) = self.level.take_entity(id) {
                 if !entity.removed {
+                    if carts.logs {
+                        self.blame_entity(&entity);
+                    }
                     let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
                     cart.resume(&mut entity, &mut ctx);
                 }
@@ -8114,6 +8128,9 @@ impl<'a> World<'a> {
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
             if active {
+                if ticks.carts.logs {
+                    self.blame_entity(&entity);
+                }
                 let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
                 if let Some(cart) = entity.tick_until_command::<STOP>(&mut ctx) {
                     let activation = cart.activation;
@@ -8299,6 +8316,9 @@ impl<'a> World<'a> {
             // `Entity.commonTick` 由 `Entity::tick` 内部跑，这里 `rideTick` 只补
             // 「清零速度 + 乘客自己的 tick + 复位落距 + positionRider」。
             passenger.delta = mc_bamboo_core::Vec3::default();
+            if carts.logs {
+                self.blame_entity(&passenger);
+            }
             let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, passenger_id, plan);
             let depth = carts.siblings.len();
             if let Some(cart) = passenger.tick_until_command::<STOP>(&mut ctx) {

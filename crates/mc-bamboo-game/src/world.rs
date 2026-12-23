@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mc_bamboo_blocks::block_hooks::{Blame, Cause, Who};
 use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
@@ -5308,8 +5309,11 @@ impl World {
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(island);
                 }
+                let actor = self.region_of(island).player_blame(Cause::Player, player);
                 self.with_players_world(island, borrow, |port, world| {
+                    let outer = world.block_changes.blame(actor);
                     command::on_player_command(port, world, player, &command, signed.as_ref());
+                    world.block_changes.blame(outer);
                 });
                 if self.plugins.is_some() {
                     self.finish_plugin_borrow(island);
@@ -6567,6 +6571,10 @@ fn run_island_world(
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
     entity_sync::before_entity_ticks(region);
+    let outer = region.block_changes.blame(Blame {
+        cause: Cause::Entity,
+        actor: Who::Nobody,
+    });
     #[cfg(test)]
     let entity_start = Instant::now();
     let precise_entities = {
@@ -6589,6 +6597,7 @@ fn run_island_world(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
+    region.block_changes.blame(outer);
     // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
@@ -6721,12 +6730,18 @@ fn run_island_players(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::Players);
+    crate::plugin::block_log::deliver(&mut island.region);
+    let outer = island.region.block_changes.blame(Blame {
+        cause: Cause::Player,
+        actor: Who::Nobody,
+    });
     let deferred_food = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut())
     {
         crate::advancement_rewards::with_authority(global, &mut island.region, tick_player_state)
     } else {
         tick_player_state(&mut island.region)
     };
+    island.region.block_changes.blame(outer);
     // 官方 `ServerPlayer.doTick` 每刻加的五项时间统计。
     //
     // The five time stats official `ServerPlayer.doTick` awards every tick.

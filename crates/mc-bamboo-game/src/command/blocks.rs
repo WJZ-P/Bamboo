@@ -3,6 +3,7 @@
 //! `/setblock` and `/fill`. Placement flags, failure conditions, and neighbour updates match
 //! the official commands.
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{
     BlockState, World,
     world::{
@@ -374,7 +375,7 @@ impl BlockAccess for RegionBlocks<'_> {
     fn with_world<R>(&mut self, action: impl FnOnce(&mut World) -> R) -> R {
         let (mut level, ticks) = self.region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let result = action(&mut world);
+        let result = world.causing(Cause::Command, action);
         let effects = world.into_effects();
         interaction::send_effects(self.region, Some(self.id), &effects);
         result

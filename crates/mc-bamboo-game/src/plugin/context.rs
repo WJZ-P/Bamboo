@@ -2081,7 +2081,9 @@ impl Context for Call<'_, '_> {
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
             {
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
+                w.blamed(super::block_log::PLUGIN, |w| {
+                    w.set_block(pos, BlockState(id), UPDATE_ALL)
+                });
             }
             Access::Entity(_) | Access::Subject(..) | Access::Blocks(_) => {
                 return Status::UNAVAILABLE;
@@ -2105,7 +2107,9 @@ impl Context for Call<'_, '_> {
 fn write_region_block(region: &mut Region, pos: BlockPos, state: u32) {
     let (mut level, ticks) = region.block_level();
     let mut world = BlockWorld::new(&mut level, ticks);
-    world.set_block(pos, BlockState(state), UPDATE_ALL);
+    world.blamed(super::block_log::PLUGIN, |world| {
+        world.set_block(pos, BlockState(state), UPDATE_ALL)
+    });
     let effects = world.into_effects();
     crate::interaction::send_effects(region, None, &effects);
 }

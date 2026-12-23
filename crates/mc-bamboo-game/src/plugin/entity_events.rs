@@ -250,6 +250,7 @@ pub(crate) fn bind_borrowed_entities(
         Arc<EntityBridge>,
     )>,
 ) {
+    super::block_log::bind(r);
     let Some(local) = &r.plugins else { return };
     // 按岛自己的监听位：只在区域里听的，别的岛不受影响。
     // By the island's own bits, so listeners bounded by regions leave other islands alone.

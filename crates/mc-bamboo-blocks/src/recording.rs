@@ -2421,6 +2421,14 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn logs_writes(&self) -> bool {
+        self.level.logs_writes()
+    }
+
+    fn blame(&mut self, blame: crate::block_hooks::Blame) -> crate::block_hooks::Blame {
+        self.level.blame(blame)
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.note_entities(50);
         self.level.player_footing(uid)

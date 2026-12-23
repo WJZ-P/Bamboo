@@ -42,6 +42,7 @@
 
 use std::collections::BTreeSet;
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::packet::play::{ClientCommandKind, PlayRequest};
@@ -229,6 +230,12 @@ impl super::World {
 /// A request that touches only the player's island; the master and the
 /// islands share this one copy. Callers check [`needs_master`] first.
 pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: PlayRequest) {
+    region.blamed(Cause::Player, Some(player), |region| {
+        take_request(region, player, request);
+    });
+}
+
+fn take_request(region: &mut Region, player: PlayerId, request: PlayRequest) {
     debug_assert!(
         !needs_master(region, player, &request),
         "这条请求要交给主控"

@@ -837,5 +837,9 @@ mod placing_tests;
 mod bulk_tests;
 
 #[cfg(test)]
+#[path = "plugin/block_log_tests.rs"]
+mod block_log_tests;
+
+#[cfg(test)]
 #[path = "plugin/region_tests.rs"]
 mod region_tests;

@@ -100,7 +100,7 @@ impl Call<'_, '_> {
 pub(super) fn block_world<T>(r: &mut Region, work: impl FnOnce(&mut BlockWorld<'_>) -> T) -> T {
     let (mut level, ticks) = r.block_level();
     let mut world = BlockWorld::new(&mut level, ticks);
-    let value = work(&mut world);
+    let value = world.blamed(super::block_log::PLUGIN, work);
     let effects = world.into_effects();
     crate::interaction::send_effects(r, None, &effects);
     value

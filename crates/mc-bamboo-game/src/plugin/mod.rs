@@ -79,6 +79,7 @@ impl Ownership {
     }
 }
 mod block_events;
+pub(crate) mod block_log;
 pub(crate) mod blocks;
 pub(crate) use blocks::ghosts;
 mod changes;

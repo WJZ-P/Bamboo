@@ -609,6 +609,9 @@ impl Region {
                 .partition(|pos| inside(pos));
             self.block_changes.changed = kept;
             block_changes.changed = moved;
+            if let Some(log) = &mut self.block_changes.log {
+                block_changes.log = Some(log.split_off(inside));
+            }
             let biomes = std::mem::take(&mut self.block_changes.biomes);
             (block_changes.biomes, self.block_changes.biomes) =
                 biomes.into_iter().partition(|chunk| chunks.contains(chunk));
@@ -1137,6 +1140,10 @@ impl Region {
         self.light_changes.extend(light_changes);
         self.block_changes.changed.extend(block_changes.changed);
         self.block_changes.biomes.extend(block_changes.biomes);
+        // 两座岛的插件一样，有没有账也一样。 / Both islands have the same plugins.
+        if let Some(log) = block_changes.log {
+            self.block_changes.log.get_or_insert_default().absorb(*log);
+        }
         lap("merge Dirty/Light/BlockChanges");
         self.sleep.mark_stale();
         for (id, player) in players {

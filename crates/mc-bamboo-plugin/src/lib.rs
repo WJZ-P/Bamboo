@@ -447,6 +447,8 @@ struct Frame {
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
     merges: Vec<Merge>,
+    /// `watch_blocks` 要的。 / What `watch_blocks` asked for.
+    causes: u32,
     /// 世界目录，不存盘的世界没有。 / The world directory, absent for unsaved worlds.
     world: Option<Arc<Path>>,
     commands: Vec<Command>,
@@ -583,6 +585,7 @@ fn load_frame(
         callback: "on_load",
         registrations: Some(Vec::new()),
         merges: Vec::new(),
+        causes: 0,
         world,
         commands: Vec::new(),
         trees: Vec::new(),
@@ -1102,6 +1105,8 @@ pub struct Loader {
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
     merges: Vec<Merge>,
+    /// 每个插件一格，次序同 `plugins`。 / One per plugin, in the order of `plugins`.
+    causes: Vec<u32>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
@@ -1290,6 +1295,7 @@ impl Loader {
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
         self.merges.extend(frame.merges);
+        self.causes.push(frame.causes);
     }
 
     fn open(
@@ -1370,6 +1376,7 @@ impl Loader {
             extended,
             scoped: scoped.into_boxed_slice(),
             merges: self.merges.into_boxed_slice(),
+            causes: self.causes.into_boxed_slice(),
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
@@ -1610,6 +1617,7 @@ struct Frozen {
     extended: ExtendedHooks,
     scoped: Box<[ScopedHooks]>,
     merges: Box<[Merge]>,
+    causes: Box<[u32]>,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
@@ -1678,6 +1686,16 @@ impl HookTable {
     /// 合岛时要插件来并的槽。 / Slots plugins combine when islands merge.
     pub fn merges(&self) -> &[Merge] {
         &self.frozen.merges
+    }
+
+    /// 这个插件用 `watch_blocks` 要的 `1 << CAUSE_*`，停用了就是零。
+    /// The `1 << CAUSE_*` this plugin asked for with `watch_blocks`, zero once it is disabled.
+    pub fn watched_causes(&self, plugin: usize) -> u32 {
+        if self.frozen.plugins[plugin].disabled() {
+            0
+        } else {
+            self.frozen.causes[plugin]
+        }
     }
 
     /// 有没有插件听这种事件，按区域听的也算。
