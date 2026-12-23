@@ -357,8 +357,7 @@ impl DolphinGoal {
             // `DolphinJumpGoal.start`：按运动方向给一个上冲速度、停导航。
             // `DolphinJumpGoal.start`: add an upward impulse along the motion
             // direction and stop navigating.
-            Self::Jump { breached } => {
-                *breached = false;
+            Self::Jump { .. } => {
                 let (sx, sz) = motion_step(me);
                 me.delta = me
                     .delta
@@ -435,11 +434,15 @@ impl DolphinGoal {
 
     pub(crate) fn tick(&mut self, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         match self {
-            // `DolphinJumpGoal.tick`：出水时记 breached、按速度调俯仰。
-            // `DolphinJumpGoal.tick`: track breaching and set pitch from the velocity.
+            // `DolphinJumpGoal.tick`：脚所在格是水时记 breached 并放跳跃声，再按速度调俯仰。
+            // 官方的 `start` / `stop` 都不清 breached，所以一只海豚装入之后只有第一次跳有声音。
+            // `DolphinJumpGoal.tick`: water in the feet block sets breached and plays the jump
+            // sound, then the pitch follows the velocity. Neither vanilla `start` nor `stop`
+            // clears breached, so a loaded dolphin is only heard on its first jump.
             Self::Jump { breached } => {
-                if !*breached && me.in_water {
+                if !*breached && ctx.blocks().fluid_state(me.block_position()).is_water() {
                     *breached = true;
+                    living::play_sound(me, mob, "minecraft:entity.dolphin.jump", 1.0, 1.0);
                 }
                 let movement = me.delta;
                 if movement.y * movement.y < 0.03 && mob.x_rot != 0.0 {
@@ -1272,5 +1275,51 @@ mod tests {
             })
             .expect("a dolphin is a mob");
         assert!(!started);
+    }
+
+    /// `DolphinJumpGoal.tick`：脚还在水里的那一刻放跳跃声，一次跳只放一声。`start` / `stop` 不清
+    /// `breached`，所以同一只海豚第二次跳没有声音。
+    ///
+    /// `DolphinJumpGoal.tick`: the jump sound plays once on a tick with the feet in water. Neither
+    /// `start` nor `stop` clears `breached`, so the same dolphin's second jump is silent.
+    #[test]
+    fn a_dolphin_is_heard_on_its_first_jump_only() {
+        let mut level = sea();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut dolphin = fed_dolphin();
+        let mut goal = DolphinGoal::Jump { breached: false };
+        let mut jump = |goal: &mut DolphinGoal, y: f64| {
+            dolphin.position.y = y;
+            dolphin
+                .with_mob(|me, mob| {
+                    mob.events.clear();
+                    let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                    goal.start(me, mob, &mut ctx);
+                    for _ in 0..3 {
+                        goal.tick(me, mob, &mut ctx);
+                    }
+                    goal.stop(me, mob, &mut ctx);
+                    mob.events
+                        .iter()
+                        .filter_map(|event| match event {
+                            crate::entity::mob::MobEvent::Sound {
+                                sound,
+                                volume,
+                                pitch,
+                                ..
+                            } => Some((*sound, *volume, *pitch)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .expect("a dolphin is a mob")
+        };
+        assert!(jump(&mut goal, 72.0).is_empty(), "the feet are in the air");
+        assert_eq!(
+            jump(&mut goal, 64.0),
+            [("minecraft:entity.dolphin.jump", 1.0, 1.0)]
+        );
+        assert!(jump(&mut goal, 64.0).is_empty());
     }
 }

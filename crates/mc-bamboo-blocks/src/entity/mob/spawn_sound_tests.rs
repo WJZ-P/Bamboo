@@ -84,3 +84,71 @@ fn an_inactive_creaking_calls_its_ambient_as_hostile() {
         [("minecraft:entity.creaking.ambient", true)]
     );
 }
+
+/// `Villager.getAmbientSound`：睡着不出声，交易中换成交易声。
+///
+/// `Villager.getAmbientSound`: silent asleep, the trading sound while trading.
+#[test]
+fn a_trading_villager_calls_the_trade_sound() {
+    let call = |sleeping: bool, player: Option<i32>| {
+        let mut villager = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 64.0, 0.5));
+        villager
+            .with_mob(|me, mob| {
+                mob.villager.sleeping = sleeping;
+                mob.villager.trading_player = player;
+                living::play_ambient_sound(me, mob);
+                mob.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        MobEvent::Sound { sound, .. } => Some(*sound),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("villager row")
+    };
+    assert_eq!(call(false, None), ["minecraft:entity.villager.ambient"]);
+    assert_eq!(call(false, Some(7)), ["minecraft:entity.villager.trade"]);
+    assert!(call(true, Some(7)).is_empty());
+}
+
+/// `getSwimSound`：`Monster` 和疣猪兽是敌对生物的游泳声，溺尸有自己的，其余照旧。
+///
+/// `getSwimSound`: `Monster`s and hoglins use the hostile sound, drowned their own, the rest are
+/// unchanged.
+#[test]
+fn monsters_swim_with_the_hostile_sound() {
+    for kind in [
+        MobType::Zombie,
+        MobType::Skeleton,
+        MobType::Creeper,
+        MobType::Spider,
+        MobType::Enderman,
+        MobType::Witch,
+        MobType::Hoglin,
+        MobType::Zoglin,
+        MobType::Guardian,
+    ] {
+        assert_eq!(
+            kind.swim_sound(),
+            "minecraft:entity.hostile.swim",
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        MobType::Drowned.swim_sound(),
+        "minecraft:entity.drowned.swim"
+    );
+    for kind in [
+        MobType::Cow,
+        MobType::Slime,
+        MobType::Villager,
+        MobType::Horse,
+    ] {
+        assert_eq!(
+            kind.swim_sound(),
+            "minecraft:entity.generic.swim",
+            "{kind:?}"
+        );
+    }
+}

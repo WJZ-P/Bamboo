@@ -367,14 +367,57 @@ pub(in crate::entity::mob) fn stand_if_possible(mob: &mut Mob) {
     state.stand_counter = 20;
 }
 
-/// `AbstractHorse.handleStartJump`：允许站在鞍上滑行、扬蹄，再播跳跃声。
+/// `AbstractHorse.handleStartJump`：允许站在鞍上滑行、扬蹄，再播这一种的跳跃声。
 /// `handleStopJump` 是空的，所以落地那一边不用做什么。
 ///
 /// `AbstractHorse.handleStartJump`: allow standing on the saddle, rear, then play
 /// the jump sound. `handleStopJump` is empty, so the landing side does nothing.
 pub(in crate::entity::mob) fn handle_start_jump(me: &mut Entity, mob: &mut Mob) {
     stand_if_possible(mob);
-    living::play_sound(me, mob, "minecraft:entity.horse.jump", 0.4, 1.0);
+    // `playJumpSound`：驴、骡各有自己的，骷髅马在水里另有一种，其余是马的。
+    // `playJumpSound`: donkeys and mules have their own, a skeleton horse another one in
+    // water, and the rest use the horse's.
+    let sound = match mob.mob_type {
+        MobType::Donkey => "minecraft:entity.donkey.jump",
+        MobType::Mule => "minecraft:entity.mule.jump",
+        MobType::SkeletonHorse if me.in_water => "minecraft:entity.skeleton_horse.jump_water",
+        _ => "minecraft:entity.horse.jump",
+    };
+    living::play_sound(me, mob, sound, 0.4, 1.0);
+}
+
+/// `SkeletonHorse.getSwimSound`：踩着水底走是涉水步声，被骑着走过五步后每三步一次奔跑声，
+/// 其余（含奔跑中间的步子）是游泳声。会推进 `gallopSoundCounter`。
+///
+/// `SkeletonHorse.getSwimSound`: walking on the bottom makes a wading step; ridden, past five
+/// steps every third one is a gallop. Everything else, including the steps in between, is the
+/// swim sound. Advances `gallopSoundCounter`.
+pub(in crate::entity::mob) fn skeleton_swim_sound(me: &Entity, mob: &mut Mob) -> &'static str {
+    if me.on_ground {
+        if me.passengers.is_empty() {
+            return "minecraft:entity.skeleton_horse.step_water";
+        }
+        let counter = &mut state(mob).gallop_sound_counter;
+        *counter = counter.wrapping_add(1);
+        if *counter > 5 && *counter % 3 == 0 {
+            return "minecraft:entity.skeleton_horse.gallop_water";
+        }
+        if *counter <= 5 {
+            return "minecraft:entity.skeleton_horse.step_water";
+        }
+    }
+    "minecraft:entity.skeleton_horse.swim"
+}
+
+/// `SkeletonHorse.playSwimSound`：踩着水底时音量固定 0.3，否则是 `min(0.1, 音量 * 25)`。
+///
+/// `SkeletonHorse.playSwimSound`: a fixed 0.3 on the bottom, otherwise `min(0.1, volume * 25)`.
+pub(in crate::entity::mob) fn skeleton_swim_volume(me: &Entity, volume: f32) -> f32 {
+    if me.on_ground {
+        0.3
+    } else {
+        mc_bamboo_core::mth::java_min_f32(0.1, volume * 25.0)
+    }
 }
 
 /// `AbstractHorse.openMouth`：张嘴 30 刻。
@@ -845,5 +888,81 @@ mod tests {
                 .expect("equine row");
             assert!(!climbable, "{kind:?} should not climb ladders");
         }
+    }
+
+    fn sounds(mob: &Mob) -> Vec<(&'static str, f32)> {
+        mob.events
+            .iter()
+            .filter_map(|event| match event {
+                MobEvent::Sound { sound, volume, .. } => Some((*sound, *volume)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `playJumpSound`：驴、骡各有自己的，骷髅马在水里另有一种，其余是马的。
+    ///
+    /// `playJumpSound`: donkeys and mules have their own, a skeleton horse another one in water,
+    /// and the rest use the horse's.
+    #[test]
+    fn each_equine_jumps_with_its_own_sound() {
+        for (kind, in_water, wanted) in [
+            (MobType::Horse, true, "minecraft:entity.horse.jump"),
+            (MobType::ZombieHorse, false, "minecraft:entity.horse.jump"),
+            (MobType::Donkey, false, "minecraft:entity.donkey.jump"),
+            (MobType::Mule, false, "minecraft:entity.mule.jump"),
+            (MobType::SkeletonHorse, false, "minecraft:entity.horse.jump"),
+            (
+                MobType::SkeletonHorse,
+                true,
+                "minecraft:entity.skeleton_horse.jump_water",
+            ),
+        ] {
+            let mut horse = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            horse.in_water = in_water;
+            let heard = horse.with_mob(|me, mob| {
+                handle_start_jump(me, mob);
+                sounds(mob)
+            });
+            assert_eq!(heard, Some(vec![(wanted, 0.4)]), "{kind:?}");
+        }
+    }
+
+    /// `SkeletonHorse.getSwimSound` / `playSwimSound`：离地是游泳声、音量不超过 0.1；踩着水底是
+    /// 涉水步声、音量 0.3；被骑着走过五步后每三步一次奔跑声。
+    ///
+    /// `SkeletonHorse.getSwimSound` / `playSwimSound`: off the ground it swims at no more than
+    /// 0.1; on the bottom it wades at 0.3, and ridden past five steps every third one gallops.
+    #[test]
+    fn a_skeleton_horse_wades_and_gallops_under_water() {
+        let mut horse = Entity::by_mob_type(MobType::SkeletonHorse, Vec3::new(0.5, 64.0, 0.5));
+        let mut heard = |ground: bool, ridden: bool| {
+            horse.on_ground = ground;
+            horse.passengers = if ridden {
+                vec![7].into()
+            } else {
+                Vec::new().into()
+            };
+            horse
+                .with_mob(|me, mob| skeleton_swim_sound(me, mob))
+                .unwrap()
+        };
+        let [swim, step, gallop] = ["swim", "step_water", "gallop_water"]
+            .map(|name| format!("minecraft:entity.skeleton_horse.{name}"));
+        assert_eq!(heard(false, true), swim);
+        assert_eq!(heard(true, false), step);
+        for count in 1..=12 {
+            let wanted = match count {
+                1..=5 => &step,
+                6 | 9 | 12 => &gallop,
+                _ => &swim,
+            };
+            assert_eq!(heard(true, true), *wanted, "{count}");
+        }
+        horse.on_ground = true;
+        assert_eq!(skeleton_swim_volume(&horse, 0.9), 0.3);
+        horse.on_ground = false;
+        assert_eq!(skeleton_swim_volume(&horse, 0.9), 0.1);
+        assert_eq!(skeleton_swim_volume(&horse, 0.002), 0.002 * 25.0);
     }
 }

@@ -1487,11 +1487,12 @@ impl MobType {
             )
     }
 
-    /// `Entity.getSwimSound`：鱼覆盖成 `entity.fish.swim`，海龟是 `entity.turtle.swim`，其余是
-    /// `entity.generic.swim`。
+    /// `Entity.getSwimSound`：鱼、海龟、海豚、美西螈、溺尸各有自己的，`Monster` 和疣猪兽是
+    /// `entity.hostile.swim`，其余是 `entity.generic.swim`。鹦鹉螺和骷髅马要看状态，在调用处另选。
     ///
-    /// `Entity.getSwimSound`: fish override it with `entity.fish.swim`, turtles with
-    /// `entity.turtle.swim`.
+    /// `Entity.getSwimSound`: fish, turtles, dolphins, axolotls and drowned have their own,
+    /// `Monster`s and hoglins use `entity.hostile.swim`, the rest `entity.generic.swim`. Nautiluses
+    /// and skeleton horses depend on their state and are picked at the call site.
     pub const fn swim_sound(self) -> &'static str {
         if self.is_water_animal() {
             fish::SWIM_SOUND
@@ -1501,6 +1502,10 @@ impl MobType {
             "minecraft:entity.dolphin.swim"
         } else if matches!(self, Self::Axolotl) {
             "minecraft:entity.axolotl.swim"
+        } else if matches!(self, Self::Drowned) {
+            "minecraft:entity.drowned.swim"
+        } else if self.is_monster_class() || matches!(self, Self::Hoglin) {
+            "minecraft:entity.hostile.swim"
         } else {
             "minecraft:entity.generic.swim"
         }

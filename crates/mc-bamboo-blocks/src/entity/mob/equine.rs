@@ -40,7 +40,7 @@ pub(super) use goals::{goals, random_stand_can_use, random_stand_start, targets}
 pub(super) use interact::interact;
 pub(super) use life::{
     Voice, after_hurt, ai_step_end, ai_step_start, handle_start_jump, is_immobile, land_sound,
-    play_step_sound, tick_end, tick_ridden, voice,
+    play_step_sound, skeleton_swim_sound, skeleton_swim_volume, tick_end, tick_ridden, voice,
 };
 pub(super) use ranged::{ranged_attack_tick, take_did_spit};
 

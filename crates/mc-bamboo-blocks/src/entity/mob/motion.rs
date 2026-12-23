@@ -539,12 +539,9 @@ fn movement_emission(
                 if super::turtle::is_turtle(mob.mob_type) {
                     volume *= 1.5;
                 }
-                let first = me.random.next_float();
-                let second = me.random.next_float();
-                let pitch = 1.0 + (first - second) * 0.4;
-                // `Nautilus.getSwimSound` 分幼年，`ZombieNautilus.getSwimSound` 只有一种。
-                // `Nautilus.getSwimSound` depends on age; `ZombieNautilus.getSwimSound` has one.
                 let sound = match mob.mob_type {
+                    // `Nautilus.getSwimSound` 分幼年，`ZombieNautilus.getSwimSound` 只有一种。
+                    // `Nautilus.getSwimSound` depends on age; `ZombieNautilus.getSwimSound` has one.
                     kind @ (super::MobType::Nautilus | super::MobType::ZombieNautilus) => {
                         super::nautilus::voice(
                             kind,
@@ -553,8 +550,15 @@ fn movement_emission(
                             super::nautilus::Voice::Swim,
                         )
                     }
+                    super::MobType::SkeletonHorse => {
+                        volume = super::equine::skeleton_swim_volume(me, volume);
+                        super::equine::skeleton_swim_sound(me, mob)
+                    }
                     kind => kind.swim_sound(),
                 };
+                let first = me.random.next_float();
+                let second = me.random.next_float();
+                let pitch = 1.0 + (first - second) * 0.4;
                 super::living::play_sound(me, mob, sound, volume, pitch);
             }
         }

@@ -1372,6 +1372,10 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
         // `Villager.getAmbientSound`：睡觉时返回 null，不出声也不取音高。
         // `Villager.getAmbientSound`: returns null while sleeping, drawing no pitch.
         super::MobType::Villager if mob.villager.sleeping => None,
+        // 交易中换成 `VILLAGER_TRADE`。 / `VILLAGER_TRADE` while trading.
+        super::MobType::Villager if mob.villager.is_trading() => {
+            Some("minecraft:entity.villager.trade")
+        }
         // `WanderingTrader.getAmbientSound`：交易中换成 `...trade`。
         // `WanderingTrader.getAmbientSound`: the trading variant while trading.
         super::MobType::WanderingTrader if mob.villager.is_trading() => {
