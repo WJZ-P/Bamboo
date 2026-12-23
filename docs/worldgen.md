@@ -796,6 +796,62 @@ Bamboo 的对应设计如下。
 收到的区块包里栅栏已经连好。之后用 `setblock ... strict` 把栅栏改回不连，退出重进、
 重启服务端都不会再连回去；`KeepTable` 改坏时这条测试失败。
 
+### 生成期的计划刻（`ProtoChunkTicks`）
+
+官方在 FEATURES 阶段把计划刻记进目标 `ProtoChunk`，区块变成 `LevelChunk` 时用
+`unpackTicks` 接走，能 tick 之后泉水、岩浆才开始流。`ProtoChunkTicks.schedule` 存的
+`SavedTick` 延迟恒为 0，同一格同一种只留先到的一条；生成期排的优先级都是 `NORMAL`。
+Bamboo 照着做：`FeatureWorld` 把计划刻记在 `feature::ticks::GeneratedTick` 里，`FeatureRun`
+按目标区块分给 9 个来源，`merge_feature_writes` 和方块增量用同一个来源先后追加，
+`build_region_column` 装进 `RegionColumn.ticks`，进岛后和读盘的计划刻走同一条路。没流完就
+卸载的区块照常把剩下的刻写进 `fluid_ticks` / `block_ticks`。未完成的区块不把这些刻写盘：
+续跑时重算 `features`，重新得到同一批；盘上原有的刻在前，新得到的接在后面。
+
+levelgen 里会排计划刻的地方全部查过一遍：
+
+| 官方代码 | 排什么 | Bamboo |
+|---|---|---|
+| `SpringFeature.place` | 泉眼的流体刻 | 照排 |
+| `StructurePiece.placeBlock` | 写完后这一格有流体就排（海底神殿、沉船等的水，要塞的岩浆） | 照排 |
+| `NetherFortressPieces$CastleEntrance` | 入口岩浆再排一次 | 与上一条重复，去重后只有一条 |
+| `GeodeFeature.place` | 裂缝格六邻的流体 | 照排 |
+| `StructureTemplate.placeInWorld` | 含水格的排水刻；`knownShape` 为假时整块模板的形状更新（化石、模板地物、沉船等） | 照排 |
+| `TreeFeature` → `updateShapeAtEdge` | 树边上的沙、水等邻格，含水树叶的水 | 照排 |
+| 同上，树叶的 `distance` 重算 | 一棵树几十条 | 不排，见下 |
+| `SimpleBlockFeature`（`schedule_tick`） | 苍白花园的闭眼花 | 照排 |
+| `LakeFeature.place` | 给挖空的洞穴空气排方块刻 | 不排，空气没有 tick |
+| `WorldGenRegion.setBlock` | 不跑 `onPlace`，所以没有 `onPlace` 里排的刻 | 同官方 |
+| `Blender`、`UpgradeData` | 旧版本存档的升级 | 不做，只读同版本存档 |
+
+两处故意和官方不同，玩家看不出区别：
+
+- **执行起来一定什么也不改的刻不交付**（`feature::ticks::is_idle`）。水源的下面和四邻都是
+  同种水源或挡得住水的方块、沙下面有支撑、方块或流体已经被后面的写入换掉，这几种在中心跑完时
+  就能判定。海底神殿一个区块要写几千格水，留下的只有边缘几格。邻格在别的区块里又是实心的，
+  可能还会被别的中心改掉，所以照留。
+- **普通树叶不排**。官方给每棵树的外层叶子各排一刻重算 `distance`，主世界平均每个区块近百条，森林里
+  更多。`TreeFeature.updateLeaves` 刚算过同一个值，只有挨着另一棵树的叶子会变小一点，而只有 7 会让树叶
+  腐烂。数过 400 个实际生成的主世界区块、10.5 万片自然树叶：存着 7 而近处其实有树干、会误腐烂的一片也没有；
+  反过来，按现在的方块重算应当腐烂、这里却留着的有 3 片。旁边的方块一变动，叶子也会自己重算。
+
+对拍：`gen-world --through features` 除了方块，还把每个中心排下的计划刻按先后和官方
+`ProtoChunk` 的 `block_ticks` / `fluid_ticks` 逐条比；判定没有动作的刻逐条真的执行一遍，
+确认既不改方块也不再排刻。`--break-ticks` 丢掉一条作改坏确认，能报出来。下面这些都是 0 不一致：
+
+| 样本 | 官方排的（流体 / 方块 / 树叶） | 交付的（流体 / 方块） |
+|---|---:|---:|
+| 主世界 216 个区块（6 个种子，salt 7） | 38 / 2 / 19,112 | 32 / 0 |
+| 同上，带结构 | 220 / 176 / 19,112 | 32 / 11 |
+| 大型生物群系，216 个 | 91 / 3 / 20,606 | 35 / 0 |
+| 放大化，216 个 | 33 / 2 / 13,489 | 28 / 0 |
+| `structure-e2e`，62 个有结构的区块 | 2,467 / 306 / 5,596 | 353 / 17 |
+| 只放晶洞，1,800 个区块 | 387 / 0 / 0 | 88 / 0 |
+| 下界 36 个区块 | 248 / 0 / 0 | 60 / 0 |
+| 只放结构，下界要塞周围 225 个区块 | 2,144 / 0 / 0 | 535 / 0 |
+| 末地 36 个区块，带和不带结构 | 0 | 0 |
+
+已经生成过的区块不会补：它们存盘时就没有这些刻，泉眼仍要等旁边的方块变动才会流。
+
 `pale_moss`：`Decorator::parse` 接 `minecraft:pale_moss`，`TreeFeature::place` 经
 `place_leaf` 接一个 `Recursion` 上下文，用 `place_placed` 直接放 configured
 `minecraft:pale_moss_patch`（官方 `lambda$place$1` 是 `Feature.place`，没有修饰器链），
