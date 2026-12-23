@@ -140,6 +140,8 @@ impl Watch {
         during("has_permission", || {
             api.has_permission(player, "watch.node")
         })?;
+        let answer = during("call_service", || api.call_service("watch.echo", 1, "hi"))?;
+        assert_eq!(answer, "hi");
 
         let zombie = during("spawn_entity", || {
             api.spawn_entity(kind("minecraft:zombie")?, spot(3.))
@@ -522,6 +524,7 @@ impl Plugin for Watch {
         reg.command("go", 0, 0)?;
         reg.permission_provider(0)?;
         reg.on_islands_merged(2, 0)?;
+        reg.api().provide_call("watch.echo", 1, 0)?;
         Ok(Self(reg.api()))
     }
     fn on_enable(&self) -> Status {
@@ -545,6 +548,10 @@ impl Plugin for Watch {
             std::thread::sleep(Duration::from_micros(200));
         }
         Ok(())
+    }
+    fn on_service_call(&self, _: &str, request: &str, _: u64) -> Result<String, Status> {
+        drop(Entered::new(self.0, "on_service_call", 0));
+        Ok(request.to_owned())
     }
     fn on_permission(&self, who: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
         drop(Entered::new(self.0, "on_permission", who.player));
@@ -685,6 +692,9 @@ fn the_tutorial_tells_the_truth_about_threads() {
             continue;
         };
         for place in seen {
+            if row[0] == "和调用方一样" && row[1] == row[0] {
+                continue;
+            }
             let (reach, thread) = place.split_once(" @ ").unwrap();
             if row[0].split('或').all(|told| told != reach)
                 || !row[1].contains(&format!("`{thread}`"))

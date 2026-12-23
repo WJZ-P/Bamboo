@@ -139,6 +139,7 @@ if matches!(event.data, EventData::Chat("quiet")) {
 | `EntityDrops` `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_islands_merged` | 都碰不到 | `bamboo-world` |
+| `on_service_call` | 和调用方一样 | 和调用方一样 |
 | `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
 | `PreLogin` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
 | `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
@@ -177,6 +178,7 @@ self.pets.lock().unwrap().insert(pet, player);
 | `damage` | `BlockReceiveGameEvent` `EntityDamaged` `EntityDeath` `EntityDropItem` `EntityDrops` `EntityHurt` `EntityKnockback` `EntityReceiveGameEvent` `EntityResurrect` `EntitySpawn` `PlayerHurt` `PlayerVelocity` |
 | `damage_item` | `PlayerItemBreak` `PlayerItemDamage` |
 | `give_experience` `set_experience` | `ExperienceChange` |
+| `call_service` | `on_service_call` |
 | `has_permission` | `on_permission` |
 | `mount` | `EntityRide` |
 | `open_chest` | `ContainerClose` `ContainerOpen` |
@@ -196,7 +198,7 @@ self.pets.lock().unwrap().insert(pet, player);
 | `drop_item` `spawn_entity` `spawn_entity_data` | `EntitySpawn` |
 | `fill_blocks` `write_area` `write_block` `write_blocks` | `BlockDropItem` `BlockForm` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` |
 
-表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。
+表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。`call_service` 会进到对方的插件里，对方再回头调你也算。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。
 
 ### 合岛、拆岛和区块卸载
 

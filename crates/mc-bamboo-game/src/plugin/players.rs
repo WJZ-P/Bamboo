@@ -155,7 +155,9 @@ impl PlayersContext for Call<'_, '_> {
     }
 
     fn respawn(&mut self, player: Handle, at: Option<abi::Location>) -> Result<(), Status> {
-        let at = at.map(|at| Ok((within_world(&at)?, at))).transpose()?;
+        let at = at
+            .map(|at| Ok::<_, Status>((within_world(&at)?, at)))
+            .transpose()?;
         let (r, id) = self.owned_region(player)?;
         let dead = &r.players[&id];
         if !dead.dead {
@@ -259,7 +261,7 @@ impl PlayersContext for Call<'_, '_> {
                 let dim = within_world(&spawn.at)?;
                 let [x, y, z] = [spawn.at.x, spawn.at.y, spawn.at.z].map(|v| v.floor() as i32);
                 let pos = BlockPos::new(x, y, z);
-                Ok(crate::world_state::RespawnData::of(
+                Ok::<_, Status>(crate::world_state::RespawnData::of(
                     dim,
                     pos,
                     spawn.yaw,

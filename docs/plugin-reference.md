@@ -230,8 +230,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `plugin_id` | 按序读取插件标识 | `api.plugin_id(0)?` | 从 0 开始，只列出启用的插件。 |
 | `plugin_enabled` | 检查插件在线状态 | `api.plugin_enabled("guard")?` | 不含已停用的插件。 |
 | `register_service` | 发布版本化服务 | `api.register_service("guard.check", 1)?` | 服务名全局唯一，版本必须大于 0。 |
-| `unregister_service` | 注销服务 | `api.unregister_service("guard.check")?` | 仅提供者可操作，清理未完成请求。 |
-| `service_provider` | 发现服务提供者 | `api.service_provider("guard.check")?` | 返回启用中的插件 ID。 |
+| `unregister_service` | 注销服务 | `api.unregister_service("guard.check")?` | 仅提供者可操作，清理未完成请求，用 `provide_call` 发布的也撤掉。 |
+| `service_provider` | 发现服务提供者 | `api.service_provider("guard.check")?` | 返回启用中的插件 ID。用 `provide_call` 发布的也查得到。 |
 | `service_version` | 读取服务版本 | `api.service_version("guard.check")?` | 可用于发送请求前的能力协商。 |
 | `service_request` | 发送异步请求 | `api.service_request("guard.check", 1, "gate", 100)?` | 版本必须匹配，返回请求号。ttl 单位为游戏刻。 |
 | `service_next` | 读取下一条待处理编号 | `api.service_next("guard.check")?` | 提供者按序领取，空队列返回 NOT_FOUND。 |
@@ -248,16 +248,16 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 | 接口 | 作用 | 原生 Rust 示例 | 约束 |
 |---|---|---|---|
-| `open_currency` | 打开或创建货币 | `api.open_currency("coins", 2)?` | 提供者独占写权限，恢复已提交交易。精度为 0 到 9。 |
+| `open_currency` | 打开或创建货币 | `api.open_currency("coins", 2)?` | 在 `on_enable` 里开，会读文件。只有提供者和它准许的插件能记账。精度为 0 到 9，定了不能改。文件坏了 `UNAVAILABLE`，日志里写明第几行。 |
 | `currency_provider` | 查询货币提供者 | `api.currency_provider("coins")?` | 返回管理该货币的插件 ID。 |
 | `currency_decimals` | 读取货币精度 | `api.currency_decimals("coins")?` | 所有金额均以最小整数单位表示。 |
 | `account` | 查询账户 | `api.account("coins", uuid)?` | 只读，未开户返回零余额和版本 0。 |
 | `balance` | 查询余额 | `api.balance("coins", uuid)?` | 离线玩家也可按 UUID 查询。 |
 | `can_afford` | 检查余额 | `api.can_afford("coins", uuid, 250)?` | 只作提示，扣款仍在提交时检查。 |
-| `deposit` | 入账 | `api.deposit("coins", uuid, 500, 1)?` | 返回交易序号，重复使用相同请求号和参数不会重复入账。 |
+| `deposit` | 入账 | `api.deposit("coins", uuid, 500, 1)?` | 返回交易序号，重复使用相同请求号和参数不会重复入账。请求号记 30 天，限最近一百来万笔。磁盘写不进去时 `UNAVAILABLE`，转账、扣款也一样。 |
 | `withdraw` | 扣款 | `api.withdraw("coins", uuid, 200, 2)?` | 余额不足拒绝，失败不占用请求号。 |
 | `transfer` | 转账 | `api.transfer("coins", alice, bob, 100, 3)?` | 单笔同时修改双方，拒绝自转、负余额和溢出。 |
-| `transaction_id` | 按请求号核对交易 | `api.transaction_id("coins", 3)?` | 仅提供者可读，返回已提交的交易序号。 |
+| `transaction_id` | 按请求号核对交易 | `api.transaction_id("coins", 3)?` | 限提供者和它准许的插件，各查各的请求号。返回已提交的交易序号。 |
 | `currency_accounts` | 统计账户数 | `api.currency_accounts("coins")?` | 统计该货币发生过交易的 UUID 数。 |
 | `currency_supply` | 读取流通总额 | `api.currency_supply("coins")?` | 返回所有账户余额之和，转账不会改变总额。 |
 
@@ -582,15 +582,17 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 共享账本和同步调用（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
+
+都能在后台任务和网络回调里用。Rust 插件用 `Currency` 更省事：自动发请求号、说得出为什么没付成、按精度读写金额。详见[账本](plugin-api-1.3.md#经济账本)和[直接调用](plugin-api-1.3.md#直接调用另一个插件)。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `share_currency` | 授权别的插件记账 | `api.share_currency("coins", "my_shop")?` | 只有货币的提供者能授权，`*` 是所有插件。 |
-| `currency_top` | 按余额排名 | `api.currency_top("coins", 0, 10)?` | 从第几名开始、要几名，返回 `AccountRow` 列表。没有这种货币 `NOT_FOUND`。 |
-| `sync_currency` | 等账本落盘 | `api.sync_currency("coins")?` | 只在后台任务里，别处 `NO_CONTEXT`。返回时此前的交易都已写到盘上。 |
-| `provide_call` | 发布能同步调用的服务 | `api.provide_call("shop.price", 1, 1)?` | 别人一调就进 `Plugin::on_service_call`，返回答复文本。 |
-| `call_service` | 同步调用别的插件 | `api.call_service("shop.price", 1, "{}")?` | 在当前线程上、借着当前回调执行，返回答复。没人提供 `NOT_FOUND`。对方出错只算这一次没做成。 |
+| `share_currency` | 授权别的插件记账 | `api.share_currency("coins", "my_shop")?` | 只有货币的提供者能授权，别的插件 `REFUSED`。`*` 是所有插件。只管这一次运行，每次 `on_enable` 都要给。 |
+| `currency_top` | 按余额排名 | `api.currency_top("coins", 0, 10)?` | 从第几名开始、要几名，一次最多 1,024，返回 `AccountRow` 列表，不够就短一些。没有这种货币 `NOT_FOUND`。 |
+| `sync_currency` | 等账本落盘 | `api.sync_currency("coins")?` | 只在后台任务里，别处 `NO_CONTEXT`。返回时此前的交易都已写到盘上。写不进去、或者磁盘 30 秒没反应，`UNAVAILABLE`。 |
+| `provide_call` | 发布能同步调用的服务 | `api.provide_call("shop.price", 1, 1)?` | `on_load` 里和以后都行。别人一调就进 `Plugin::on_service_call`，返回答复文本。名字被别的插件占着、满 32 个 `REFUSED`。 |
+| `call_service` | 同步调用别的插件 | `api.call_service("shop.price", 1, "{}")?` | 在当前线程上、借着当前回调执行，返回答复。没人提供或对方停用了 `NOT_FOUND`，版本不对 `TOO_OLD`，还没启用完或对方 panic `UNAVAILABLE`，正忙 `BUSY`，套了八层 `REFUSED`，对方自己返回的错误原样给你。调的时候不要拿着自己的锁。 |
 
 ## 自己的线程、合岛和出错原因（1.4）
 

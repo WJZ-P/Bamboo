@@ -308,6 +308,11 @@ impl Plugin {
         self.pending.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// 启用成功，也还没轮到它的 `on_disable`。 / Enabled, and `on_disable` has not come yet.
+    fn running(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
     pub fn abi_minor(&self) -> u16 {
         self.abi_minor
@@ -432,6 +437,10 @@ impl Plugin {
 
 struct Frame {
     children: Vec<Frame>,
+    /// 用 `provide_call` 发布的，和装载在前的插件已经占了的名字。
+    /// Offers from `provide_call`, and names taken by plugins loaded earlier.
+    offers: std::collections::BTreeMap<String, Provided>,
+    offered: Vec<String>,
     channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
@@ -447,6 +456,15 @@ struct Frame {
     provider_taken: bool,
     /// 装载时最后一次没做成的宿主调用。 / The last host call that failed while loading.
     fault: Option<runtime::fault::Fault>,
+}
+
+/// 一个能直接调的服务。 / One directly callable service.
+#[derive(Clone, Copy)]
+pub(crate) struct Provided {
+    plugin: usize,
+    version: u32,
+    call: abi::ServiceCallFn,
+    user: u64,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
@@ -557,6 +575,8 @@ fn load_frame(
     });
     Frame {
         children: Vec::new(),
+        offers: Default::default(),
+        offered: Vec::new(),
         channels: Vec::new(),
         plugin,
         index,
@@ -600,7 +620,7 @@ unsafe extern "C" fn register_component(
             .parent()?
             .join("components")
             .join(name);
-        Some(load_frame(
+        let mut child = load_frame(
             &id,
             dir.to_str()?,
             parent.plugin.abi_minor,
@@ -611,7 +631,13 @@ unsafe extern "C" fn register_component(
             provider_taken,
             Some(instance),
             parent.world.clone(),
-        ))
+        );
+        child.offered.clone_from(&parent.offered);
+        let family = std::iter::once(parent).chain(&parent.children);
+        child
+            .offered
+            .extend(family.flat_map(|frame| frame.offers.keys().cloned()));
+        Some(child)
     });
     let Some(child) = child else {
         return abi::Status::REFUSED;
@@ -1080,6 +1106,7 @@ pub struct Loader {
     trees: Vec<CommandTree>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
+    offers: std::collections::BTreeMap<String, Provided>,
     directory: Option<PathBuf>,
     world: Option<Arc<Path>>,
 }
@@ -1190,7 +1217,7 @@ impl Loader {
             register: register_component,
             current: runtime::current_component,
         };
-        let frame = load_frame(
+        let mut frame = load_frame(
             id,
             dir,
             minor,
@@ -1202,6 +1229,7 @@ impl Loader {
             None,
             self.world.clone(),
         );
+        frame.offered = self.offers.keys().cloned().collect();
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
@@ -1256,6 +1284,7 @@ impl Loader {
         if let Some(provider) = frame.providing {
             self.provider = Some(provider);
         }
+        self.offers.extend(frame.offers);
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
@@ -1332,7 +1361,7 @@ impl Loader {
         }
         scoped.sort_by_key(|scope| scope.plugin);
         let frozen = Arc::new(Frozen {
-            platform: Default::default(),
+            platform: runtime::platform::Platform::new(self.offers),
             anywhere: Default::default(),
             channels: self.channels,
             executor: Default::default(),
@@ -1711,11 +1740,14 @@ impl HookTable {
                     callback,
                     "plugin callback still running; skipping disable"
                 );
-            } else if p.started.load(Ordering::Acquire) && (p.component.is_none() || !p.disabled())
-            {
+            } else if p.running() && (p.component.is_none() || !p.disabled()) {
                 self.lifecycle_context(i, false, ctx, p.disable);
             }
+            // 先装的后停，停用时还能调它们的服务；停过的就不能再叫了。
+            // Earlier plugins stop later and still answer calls until then; stopped ones do not.
+            p.started.store(false, Ordering::Release);
         }
+        self.frozen.platform.close();
     }
 }
 

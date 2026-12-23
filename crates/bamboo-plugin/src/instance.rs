@@ -313,37 +313,54 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
-    /// 装载、停用的同时别的线程不停地进来：进得来的都看见完整的实例，每个实例恰好析构一次。
-    /// Threads keep entering while the instance is loaded and disabled over and over: whoever
-    /// gets in sees a whole instance, and each instance is dropped exactly once.
-    #[test]
-    fn callbacks_never_see_a_dropped_instance() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        static MET: AtomicUsize = AtomicUsize::new(0);
-        static INSTANCE: Instance<Whole> = Instance::empty();
-        struct Whole(Vec<u64>);
-        impl Plugin for Whole {
-            fn on_load(_: &Registrar) -> Result<Self, Status> {
-                Ok(Self(vec![7; 64]))
-            }
+    /// 记下自己析构过几次。 / Records how often it was dropped.
+    struct Whole(Vec<u64>, &'static AtomicUsize);
+    impl Plugin for Whole {
+        fn on_load(_: &Registrar) -> Result<Self, Status> {
+            unreachable!("installed by hand")
         }
-        impl Drop for Whole {
-            fn drop(&mut self) {
-                self.0.fill(0);
-                DROPPED.fetch_add(1, Ordering::SeqCst);
-            }
+    }
+    impl Drop for Whole {
+        fn drop(&mut self) {
+            self.0.fill(0);
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
+    }
+    fn install(instance: &Instance<Whole>) -> &'static AtomicUsize {
         extern "C" fn log(_: u8, _: abi::Str) -> Status {
             Status::OK
         }
-        let rounds = 300;
+        let dropped = &*Box::leak(Box::new(AtomicUsize::new(0)));
+        let live = Box::new(Live {
+            plugin: Whole(vec![7; 64], dropped),
+            log: Logger(log),
+            minor: 0,
+            dir: PathBuf::new(),
+        });
+        instance.live.store(Box::into_raw(live), Ordering::SeqCst);
+        dropped
+    }
+    fn whole(plugin: &Whole) -> bool {
+        plugin.0.iter().all(|&n| n == 7)
+    }
+
+    /// 装载、停用的同时别的线程不停地进来：进得来的都看见完整的实例。停用时等得齐就当场析构，
+    /// 恰好一次；机器太忙，等满了还有人停在里面，就留着，以后也不析构。
+    ///
+    /// Threads keep entering while the instance is loaded and disabled over and over: whoever gets
+    /// in sees a whole instance. Disabling drops it right there and exactly once, unless the machine
+    /// is so busy that someone is still inside after the full wait; then it stays for good.
+    #[test]
+    fn callbacks_never_see_a_dropped_instance() {
+        static MET: AtomicUsize = AtomicUsize::new(0);
+        static INSTANCE: Instance<Whole> = Instance::empty();
         let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
+        let drops: Vec<_> = std::thread::scope(|scope| {
             for _ in 0..6 {
                 scope.spawn(|| {
                     while !done.load(Ordering::Relaxed) {
                         let met = INSTANCE.callback(|plugin| {
-                            assert!(plugin.0.iter().all(|&n| n == 7));
+                            assert!(whole(plugin));
                             Ok(())
                         });
                         assert!(met == Status::OK || met == Status::NO_CONTEXT, "{met}");
@@ -351,20 +368,67 @@ mod tests {
                     }
                 });
             }
-            for _ in 0..rounds {
-                let live = Box::new(Live {
-                    plugin: Whole(vec![7; 64]),
-                    log: Logger(log),
-                    minor: 0,
-                    dir: PathBuf::new(),
-                });
-                INSTANCE.live.store(Box::into_raw(live), Ordering::SeqCst);
-                std::thread::yield_now();
-                assert_eq!(INSTANCE.disable(), Status::OK);
+            // 出错时也要叫停别的线程，不然测试一直不结束。
+            // Stop the other threads on a failure too, or the test would never end.
+            struct Stop<'a>(&'a AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
             }
-            done.store(true, Ordering::Relaxed);
+            let _stop = Stop(&done);
+            (0..300)
+                .map(|round| {
+                    let dropped = install(&INSTANCE);
+                    std::thread::yield_now();
+                    let start = std::time::Instant::now();
+                    assert_eq!(INSTANCE.disable(), Status::OK);
+                    let waited = start.elapsed();
+                    let times = dropped.load(Ordering::SeqCst);
+                    // 没析构的，一定是等满了。 / Whatever was not dropped must have had the full wait.
+                    let patient = waited >= std::time::Duration::from_millis(100);
+                    assert!(
+                        times == 1 || times == 0 && patient,
+                        "{round}: {times}, {waited:?}"
+                    );
+                    (dropped, times)
+                })
+                .collect()
         });
-        assert_eq!(DROPPED.load(Ordering::SeqCst), rounds);
+        for (dropped, times) in drops {
+            assert_eq!(dropped.load(Ordering::SeqCst), times);
+        }
         assert!(MET.load(Ordering::Relaxed) > 0);
+        // 人都走了，在途数归零，这时一定析构。 / With everyone gone the counts are zero and it must be dropped.
+        let dropped = install(&INSTANCE);
+        assert_eq!(INSTANCE.disable(), Status::OK);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    /// 停用时有人一直停在里面：留着给它用，它走了也不析构。
+    /// Someone stays inside while it is disabled: it is left to them and not dropped afterwards.
+    #[test]
+    fn an_instance_still_in_use_is_kept() {
+        static INSTANCE: Instance<Whole> = Instance::empty();
+        let dropped = install(&INSTANCE);
+        let (inside, entered) = std::sync::mpsc::channel();
+        let (leave, left) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let user = scope.spawn(move || {
+                INSTANCE.callback(|plugin| {
+                    inside.send(()).unwrap();
+                    let _ = left.recv();
+                    assert!(whole(plugin));
+                    Ok(())
+                })
+            });
+            entered.recv().unwrap();
+            assert_eq!(INSTANCE.disable(), Status::OK);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            assert_eq!(INSTANCE.callback(|_| Ok(())), Status::NO_CONTEXT);
+            drop(leave);
+            assert_eq!(user.join().unwrap(), Status::OK);
+        });
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
     }
 }

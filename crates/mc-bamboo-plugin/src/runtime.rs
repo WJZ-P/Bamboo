@@ -1126,6 +1126,8 @@ struct Active<'a> {
     /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。只在本层计时时累计。
     /// Nanoseconds spent in nested callbacks; accumulated only while this frame is timed.
     nested: Cell<u64>,
+    /// 直接调别的插件用的。 / For calling other plugins directly.
+    calls: platform::calls::Nested,
     /// 最后一次没做成的宿主调用。 / The last host call that failed.
     fault: Cell<Option<fault::Fault>>,
     /// 正在跑 `retired` 时，任务没执行的原因。 / Why the task never ran, while in `retired`.
@@ -1133,10 +1135,11 @@ struct Active<'a> {
 }
 
 impl Active<'_> {
-    /// 补全只看得到请求本身，连任务也不能排。 / A suggestion only sees its request and cannot
-    /// even schedule a task.
+    /// 补全只看得到请求本身，连任务也不能排；从里面调的服务也一样。
+    /// A suggestion only sees its request and cannot even schedule a task, nor can the services
+    /// called from it.
     fn suggesting(&self) -> bool {
-        !self.world && self.callback == NAMES[SUGGESTION]
+        self.calls.suggesting
     }
 }
 
@@ -1272,7 +1275,8 @@ const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
 const CHUNK_VIEW: usize = ASYNC + 1;
 const MERGE: usize = CHUNK_VIEW + 1;
-pub(super) const CALLBACK_COUNT: usize = MERGE + 1;
+const SERVICE: usize = MERGE + 1;
+pub(super) const CALLBACK_COUNT: usize = SERVICE + 1;
 pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -1501,6 +1505,7 @@ pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "async task",
     "chunk view",
     "on_islands_merged",
+    "service call",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     active_callbacks(p).next().map(|(name, _)| name)
@@ -1627,7 +1632,22 @@ impl HookTable {
         if plugin.disabled() && kind != DISABLE {
             return Status::NO_CONTEXT;
         }
-        let (depth, outer_timing) = active(|s| s.map_or((1, false), |s| (s.depth + 1, s.timing)));
+        // 不借世界的回调也能调别的插件的服务，一样要数层数。
+        // Callbacks without a world can call other plugins' services too, so they count as well.
+        let (depth, outer_timing, outer_world, outer_stopping, outer_suggesting) = frame(|s| {
+            s.map_or((1, false, false, false, false), |s| {
+                let calls = &s.calls;
+                (
+                    s.depth + 1,
+                    s.timing,
+                    s.world,
+                    calls.stopping,
+                    calls.suggesting,
+                )
+            })
+        });
+        let stopping = kind == DISABLE || kind == SERVICE && outer_stopping;
+        let suggesting = kind == SERVICE && outer_suggesting;
         if depth > 8 {
             tracing::error!(
                 plugin = plugin.id(),
@@ -1647,7 +1667,7 @@ impl HookTable {
         }
         let _count = Count(count);
         if lease.is_some_and(Lease::revoked)
-            || self.frozen.stopped.load(Ordering::SeqCst) && kind != DISABLE
+            || self.frozen.stopped.load(Ordering::SeqCst) && !stopping
         {
             return Status::NO_CONTEXT;
         }
@@ -1660,7 +1680,9 @@ impl HookTable {
         let timing = sampled || outer_timing;
         let frame = Active {
             hooks: self,
-            world: kind != ASYNC
+            // 被调的服务用的是调用方借到的东西。 / A called service has what its caller borrowed.
+            world: (kind != SERVICE || outer_world)
+                && kind != ASYNC
                 && kind != CHUNK_VIEW
                 && kind != usize::from(abi::PRE_LOGIN)
                 && kind != usize::from(abi::LOGIN_VERDICT)
@@ -1676,6 +1698,7 @@ impl HookTable {
             nested: Cell::new(0),
             fault: Cell::new(None),
             retired: Cell::new(None),
+            calls: platform::calls::Nested::new(stopping, suggesting),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let start = timing.then(std::time::Instant::now);
@@ -1689,7 +1712,7 @@ impl HookTable {
                 frame.context.borrow_mut().charge(index, own);
             }
             if outer_timing {
-                active(|outer| {
+                self::frame(|outer| {
                     if let Some(outer) = outer {
                         outer.nested.set(outer.nested.get().saturating_add(spent));
                     }
@@ -1969,6 +1992,7 @@ impl HookTable {
             nested: Cell::new(0),
             fault: Cell::new(None),
             retired: Cell::new(None),
+            calls: platform::calls::Nested::new(false, true),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let status = call();

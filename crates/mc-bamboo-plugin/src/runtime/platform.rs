@@ -1,26 +1,54 @@
-//! World-local registry and bounded mailboxes. Calls never invoke another plugin inline.
-use super::{Active, Status};
+//! 插件之间的名册、信箱、直接调用和账本。 / The registry, mailboxes, direct calls and ledgers between plugins.
+use super::{
+    Active, Status,
+    fault::{failed, no_context},
+    frame,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+pub(crate) mod calls;
 mod economy;
 
-/// 能用名册和账本的回调；记下是哪个函数归调用的那层管。
-/// A callback that may use the directory and ledgers; recording the function is up to the caller.
-pub(super) fn within<T>(work: impl FnOnce(&Active<'_>) -> T) -> Result<T, Status> {
-    super::frame(|entry| {
+/// 账本和直接调用不碰世界，后台任务、网络回调和补全里也行；记下是哪个函数归调用的那层管。
+/// Ledgers and direct calls need no world, so background tasks, network callbacks and suggestions
+/// may use them too; recording the function is up to the caller.
+pub(super) fn anywhere<T>(
+    work: impl FnOnce(&Active<'_>) -> Result<T, Status>,
+) -> Result<T, Status> {
+    frame(|entry| {
         let f = entry.ok_or(Status::NO_CONTEXT)?;
-        if !f.world || f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
-            return Err(super::fault::no_context(f));
+        if f.plugin.disabled() {
+            return Err(crate::fail!(NO_CONTEXT, "this plugin is disabled"));
         }
-        Ok(work(f))
+        if f.lease.is_some_and(super::Lease::revoked) {
+            return Err(no_context(f));
+        }
+        work(f)
     })
 }
-pub(super) fn access<F: FnOnce(&Active<'_>) -> Status>(work: F) -> Status {
-    let status = within(work).unwrap_or_else(|status| status);
+/// 同 [`anywhere`]，结果就是状态码，没做成就记下来。
+/// As [`anywhere`] when the result is a status; a failure is recorded.
+pub(super) fn ledger<F: FnOnce(&Active<'_>) -> Status>(work: F) -> Status {
+    let status = anywhere(|f| Ok(work(f))).unwrap_or_else(|status| status);
     if status != Status::OK {
-        return super::fault::failed(std::any::type_name::<F>(), status);
+        return failed(std::any::type_name::<F>(), status);
+    }
+    status
+}
+/// 名册和信箱按世界的刻算，只在借得到世界的回调里。
+/// The registry and mailboxes count world ticks, so only callbacks with a world may use them.
+pub(super) fn access<F: FnOnce(&Active<'_>) -> Status>(work: F) -> Status {
+    let within = |f: &Active<'_>| {
+        if !f.world {
+            return Err(no_context(f));
+        }
+        Ok(work(f))
+    };
+    let status = anywhere(within).unwrap_or_else(|status| status);
+    if status != Status::OK {
+        return failed(std::any::type_name::<F>(), status);
     }
     status
 }
@@ -40,10 +68,10 @@ pub(super) fn check_name(s: &str) -> Result<(), Status> {
     Ok(())
 }
 
-#[derive(Default)]
 pub(crate) struct Platform {
     directory: Mutex<Directory>,
     currencies: Mutex<BTreeMap<String, Arc<economy::Currency>>>,
+    calls: calls::Calls,
 }
 #[derive(Default)]
 struct Directory {
@@ -127,7 +155,9 @@ impl Platform {
             return Err(Status::INVALID);
         }
         let (mut d, _) = self.directory(f)?;
+        let direct = self.offer(f.hooks, name);
         if d.services.contains_key(name)
+            || direct.is_some_and(|offer| offer.plugin != f.index)
             || d.services.values().filter(|v| v.0 == f.index).count() >= 32
         {
             return Err(Status::REFUSED);
@@ -137,17 +167,31 @@ impl Platform {
     }
     pub(super) fn unregister_service(&self, f: &Active<'_>, name: &str) -> Result<(), Status> {
         let (mut d, _) = self.directory(f)?;
-        d.provider(f, name)?;
+        let withdrawn = self.withdraw_call(f.index, name);
+        match d.provider(f, name) {
+            Err(Status::NOT_FOUND) if withdrawn => return Ok(()),
+            other => other?,
+        }
         d.services.remove(name);
         d.requests.retain(|_, r| r.service != name);
         Ok(())
     }
     pub(super) fn service_provider(&self, f: &Active<'_>, name: &str) -> Result<String, Status> {
-        let (i, _) = self.directory(f)?.0.lookup(name)?;
+        let i = self.service(f, name)?.0;
         Ok(f.hooks.plugins()[i].id().to_owned())
     }
     pub(super) fn service_version(&self, f: &Active<'_>, name: &str) -> Result<u32, Status> {
-        Ok(self.directory(f)?.0.lookup(name)?.1)
+        Ok(self.service(f, name)?.1)
+    }
+    /// 信箱和直接调用的都算，提供者和版本。 / Provider and version, of a mailbox or a direct call.
+    fn service(&self, f: &Active<'_>, name: &str) -> Result<(usize, u32), Status> {
+        match self.directory(f)?.0.lookup(name) {
+            Err(Status::NOT_FOUND) => self
+                .offer(f.hooks, name)
+                .map(|offer| (offer.plugin, offer.version))
+                .ok_or(Status::NOT_FOUND),
+            found => found,
+        }
     }
     pub(super) fn service_request(
         &self,
