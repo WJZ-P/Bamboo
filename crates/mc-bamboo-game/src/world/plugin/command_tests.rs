@@ -574,7 +574,10 @@ fn a_provider_governs_vanilla_commands_and_its_answers_are_kept() {
                 frame.id != SYSTEM_CHAT && parts.any(|part| part == b"sneaky")
             });
             assert!(!said, "{wrapped}");
-            assert!(heard.iter().any(|frame| frame.id == SYSTEM_CHAT), "{wrapped}");
+            assert!(
+                heard.iter().any(|frame| frame.id == SYSTEM_CHAT),
+                "{wrapped}"
+            );
         }
         // 没有意见的看等级。 / Where it abstains the level decides.
         run(&mut h, &alice, "time set 5");
