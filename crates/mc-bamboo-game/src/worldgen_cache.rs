@@ -61,16 +61,17 @@ use crate::world_options::WorldGenConfig;
 const MIB: usize = 1024 * 1024;
 
 /// 地形缓存默认上限（MiB），包括未压缩的热层和调色板压缩的冷层。
-/// 依据见 `docs/performance-optimizations.md` 第 23 节的实测：64 MiB 在 17×17
-/// 区块的突发请求里要把热层容量压到工作集以下，重算约 100 个区块；128 MiB
-/// 与基线同等吞吐，峰值仍低约 180 MiB。
+/// 依据见 `docs/performance-optimizations.md` 第 23 节：17×17 区块的突发请求里
+/// 热层要装得下两百多份地形，再少就要重算；一份约 213 KiB，热层要 48 MiB。冷层 32 MiB，
+/// 再少时 100 人分散着走，每个区块的生成要多花约两成 CPU。
 ///
 /// Default terrain cache limit in MiB, including the raw hot tier and
 /// palette-compressed cold tier. See section 23 of `performance-optimizations.md`:
-/// at 64 MiB a 17x17 burst pushes the hot tier below the working set and
-/// recomputes about 100 chunks, while 128 MiB matches the baseline throughput
-/// with peak RSS still about 180 MiB lower.
-pub const DEFAULT_TERRAIN_CACHE_MB: usize = 128;
+/// a 17x17 burst needs over 200 terrains in the hot tier, and fewer mean
+/// recomputing; at about 213 KiB each that takes 48 MiB. The cold tier gets
+/// 32 MiB: with less, 100 players spread out cost about a fifth more CPU per
+/// generated chunk.
+pub const DEFAULT_TERRAIN_CACHE_MB: usize = 80;
 /// 地物结果缓存默认上限（MiB）；更小的预算会反复计算仍被光照使用的地物。
 ///
 /// Default feature-result cache limit in MiB; smaller budgets repeatedly
@@ -124,16 +125,16 @@ const PLAYERS_PER_BUDGET: usize = 5;
 /// 最多放大几倍。 / Largest scale-up.
 const MAX_SCALE: usize = 8;
 /// 没压缩的热层最多放大几倍，再多的预算只加给冷层。热层一条约 213 KiB，放大 8 倍就是
-/// 768 MiB；从冷层取回一条只要几十微秒，50 人和 20 人的实测里热层再大也不更快。
+/// 384 MiB；从冷层取回一条只要几十微秒，50 人和 20 人的实测里热层再大也不更快。
 ///
 /// Largest scale-up of the uncompacted hot tier; budget beyond it only grows the cold
-/// tier. A hot entry takes about 213 KiB, so 8x would be 768 MiB, while taking one back
+/// tier. A hot entry takes about 213 KiB, so 8x would be 384 MiB, while taking one back
 /// from the cold tier costs tens of microseconds; with 20 and 50 players a larger hot
 /// tier measured no faster.
 const MAX_HOT_SCALE: usize = 2;
 /// 放大后两份缓存合计最多用机器内存的几分之一。
 /// Scaled up, both caches together use at most this fraction of the machine's memory.
-const MEMORY_SHARE: u64 = 8;
+const MEMORY_SHARE: u64 = 10;
 /// 机器内存（字节）；0 = 不知道，不放大（测试和嵌入用法）。
 /// Machine memory in bytes; 0 = unknown, no scaling (tests and embedders).
 static MEMORY: AtomicU64 = AtomicU64::new(0);
@@ -239,10 +240,10 @@ pub(crate) fn terrain_byte_limit() -> usize {
     scaled(TERRAIN_BYTES.load(Ordering::Relaxed))
 }
 
-/// 地形缓存热层、冷层各自的上限：冷层占 1/4，其余归热层，热层另受 [`MAX_HOT_SCALE`] 限制。
+/// 地形缓存热层、冷层各自的上限：冷层占 2/5，其余归热层，热层另受 [`MAX_HOT_SCALE`] 限制。
 ///
-/// Limits of the terrain cache's hot and cold tiers: a quarter goes to the cold tier and
-/// the rest to the hot one, which [`MAX_HOT_SCALE`] caps further.
+/// Limits of the terrain cache's hot and cold tiers: two fifths go to the cold tier
+/// and the rest to the hot one, which [`MAX_HOT_SCALE`] caps further.
 pub(crate) fn terrain_tier_limits() -> (usize, usize) {
     let total = terrain_byte_limit();
     if !cold_tier_enabled() {
@@ -252,9 +253,9 @@ pub(crate) fn terrain_tier_limits() -> (usize, usize) {
 }
 
 fn split_tiers(total: usize, configured: usize) -> (usize, usize) {
-    let cold = total / 4;
-    let hot_cap = (configured - configured / 4).saturating_mul(MAX_HOT_SCALE);
-    ((total - cold).min(hot_cap), cold)
+    let cold = |bytes: usize| bytes / 5 * 2;
+    let hot_cap = (configured - cold(configured)).saturating_mul(MAX_HOT_SCALE);
+    ((total - cold(total)).min(hot_cap), cold(total))
 }
 
 pub(crate) fn feature_byte_limit() -> usize {
@@ -439,17 +440,18 @@ mod tests {
         assert_eq!(terrain(5, 48 * GIB), 128);
         assert_eq!(terrain(20, 48 * GIB), 512);
         assert_eq!(terrain(500, 48 * GIB), 1024);
-        assert_eq!(terrain(500, 3 * GIB), 256, "both caches stay within 1/8");
+        let small = 3840 * MIB as u64;
+        assert_eq!(terrain(500, small), 256, "both caches stay within 1/10");
         assert_eq!(terrain(500, GIB), 128, "never below the configured limit");
         assert_eq!(scale(0, 500, both, 48 * GIB), 0);
     }
 
     #[test]
     fn the_hot_tier_stops_growing_before_the_cold_one() {
-        let tiers = |total| split_tiers(total * MIB, 128 * MIB);
-        assert_eq!(tiers(128), (96 * MIB, 32 * MIB));
-        assert_eq!(tiers(256), (192 * MIB, 64 * MIB));
-        assert_eq!(tiers(1024), (192 * MIB, 256 * MIB));
+        let tiers = |total| split_tiers(total * MIB, 80 * MIB);
+        assert_eq!(tiers(80), (48 * MIB, 32 * MIB));
+        assert_eq!(tiers(160), (96 * MIB, 64 * MIB));
+        assert_eq!(tiers(640), (96 * MIB, 256 * MIB));
         assert_eq!(split_tiers(0, 0), (0, 0));
     }
 

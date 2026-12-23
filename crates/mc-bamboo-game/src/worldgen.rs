@@ -2739,11 +2739,11 @@ mod tests {
             assert_eq!(chunk.blocks, expected.blocks);
         }
         let stats = terrain_cache_stats();
-        // 160 条放不进热层（3/4 上限约 118 条）：淘汰下来的进冷层，上面重查时
-        // 从冷层解码回来，内容已经和现算的逐格比过。
-        // 160 entries overflow the hot tier (3/4 of the limit, ~118): evicted
-        // ones go cold and the lookups above decode them back, already compared
-        // cell by cell with fresh terrain.
+        // 160 条散到 16 片，每片热层放得下 14 条，总有几片超出：淘汰下来的进冷层，
+        // 上面重查时从冷层解码回来，内容已经和现算的逐格比过。
+        // 160 entries spread over 16 shards holding 14 hot ones each, so a few
+        // shards overflow: evicted entries go cold and the lookups above decode
+        // them back, already compared cell by cell with fresh terrain.
         assert!(
             stats.cold_hits > 0,
             "no lookup was served from the cold tier"
