@@ -2158,12 +2158,12 @@ pub struct EntityStore {
     departed_mob_events: BTreeMap<EntityUid, (ChunkPos, Vec<super::mob::MobEvent>)>,
     /// `Entity.setRemoved` / `ejectPassengers` 甩下来的玩家乘客。方块层没有玩家行，
     /// 游戏层在自己的阶段取走并按官方 `Avatar.removeVehicle` 找落点。
-    /// 拆岛时跟着这张表走，rebase 不碰，absorb 并进来。
+    /// 拆岛时跟着玩家走（[`Self::hand_over_ejected`]），rebase 不碰，absorb 并进来。
     ///
     /// Player passengers ejected by `Entity.setRemoved` / `ejectPassengers`. The
     /// block layer has no player rows; the game layer drains these in its own
-    /// phase and applies vanilla `Avatar.removeVehicle` landing. This field
-    /// splits and merges with the entity table.
+    /// phase and applies vanilla `Avatar.removeVehicle` landing. A split hands
+    /// them over with the players ([`Self::hand_over_ejected`]) and a merge joins them.
     ejected_player_passengers: BTreeSet<EntityUid>,
     /// 带着玩家乘客离表的载具（[`DepartedVehicle`]），按载具 uid 记。游戏层处理完被甩的玩家后
     /// 清空；拆岛、合岛和 [`Self::ejected_player_passengers`] 一样。
@@ -4264,6 +4264,31 @@ impl EntityStore {
         std::mem::take(&mut self.ejected_player_passengers)
             .into_iter()
             .collect()
+    }
+
+    /// 拆岛：被甩下来还没落地的玩家里，`goes` 认的那些连同他们的载具离表时的记录交给
+    /// `other`。两边都有乘客的载具各留一份。
+    ///
+    /// On an island split, hand `other` the ejected players `goes` names along with the
+    /// records of their departed vehicles; a vehicle with riders on both sides is kept twice.
+    pub fn hand_over_ejected(&mut self, other: &mut Self, goes: impl Fn(EntityUid) -> bool) {
+        other.ejected_player_passengers.extend(
+            self.ejected_player_passengers
+                .extract_if(.., |uid| goes(*uid)),
+        );
+        self.departed_vehicles.retain(|&uid, departed| {
+            let players = || {
+                departed
+                    .passengers
+                    .iter()
+                    .copied()
+                    .filter(|&passenger| passenger < FIRST_ENTITY_ID)
+            };
+            if players().any(&goes) {
+                other.departed_vehicles.insert(uid, departed.clone());
+            }
+            !players().all(&goes)
+        });
     }
 
     /// 记下一辆带着玩家乘客离表的载具，见 [`DepartedVehicle`]。

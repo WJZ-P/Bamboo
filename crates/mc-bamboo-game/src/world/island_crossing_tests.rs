@@ -1010,6 +1010,56 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
     }
 }
 
+/// 从别的岛上杀掉玩家骑着的船：命令做完拆岛时船已经离表，「谁被甩下来」的记录跟着玩家回到他
+/// 自己的岛，落点和在自己岛上杀的一样。
+///
+/// Killing a ridden boat from another island: the boat has left the table by the time the islands
+/// split again, and the record of who was thrown off goes home with the player, who lands where
+/// they would had it been killed from their own island.
+#[test]
+fn killing_a_ridden_boat_from_another_island_lands_its_rider_in_the_same_place() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let land = |from_afar: bool| {
+                let (mut h, old, new) = tracking_islands(threads);
+                h.player_region(&new)
+                    .players
+                    .get_mut(&new.id)
+                    .unwrap()
+                    .permission_level = 4;
+                let rider = h.join_and_settle("Rider");
+                let at = h.player(&rider).position();
+                let region = h.player_region(&rider);
+                let boat = region.entities.spawn(Entity::boat(
+                    mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                    at.add(Vec3::new(3.0, 0.0, 2.0)),
+                ));
+                crate::riding::mount(region, rider.id, boat);
+                for _ in 0..4 {
+                    h.tick();
+                }
+                let sender = if from_afar { &new } else { &old };
+                h.request(
+                    sender,
+                    PlayRequest::unsigned_command(
+                        "kill @e[type=minecraft:oak_boat,limit=1]".to_owned(),
+                    ),
+                );
+                for _ in 0..4 {
+                    h.tick();
+                }
+                let player = h.player(&rider);
+                assert_eq!(player.riding.vehicle, None);
+                let landed = player.position();
+                assert_ne!(landed, at, "落在船那里");
+                h.shut_down();
+                landed
+            };
+            assert_eq!(land(true), land(false), "{threads} 条线程");
+        }
+    });
+}
+
 /// `/ride` 骑上别的岛上的坐骑：主控借岛执行完拆回去时，坐骑在别的岛的区块上、骑手记在
 /// 自己的岛上，骑乘树跟着骑手走，之后连人带坐骑搬到坐骑脚下的岛（以前同样撞上拆岛的
 /// 骑乘断言）。

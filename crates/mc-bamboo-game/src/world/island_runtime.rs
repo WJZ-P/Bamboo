@@ -757,7 +757,8 @@ impl World {
                     continue;
                 };
                 assert!(
-                    island.region.entities.public_at(vehicle).is_some(),
+                    island.region.entities.public_at(vehicle).is_some()
+                        || crate::riding::awaits_dismount(&island.region, player.id, vehicle),
                     "玩家 {:?} 的载具 {vehicle} 不在岛 {} 上",
                     player.id,
                     island.id

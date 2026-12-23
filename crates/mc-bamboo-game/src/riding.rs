@@ -125,6 +125,7 @@ pub(crate) fn check_consistency(region: &Region) -> Vec<String> {
     for (id, player) in &region.players {
         match (player.riding.vehicle, listed.get(id)) {
             (Some(vehicle), Some(&other)) if vehicle == other => {}
+            (Some(vehicle), None) if awaits_dismount(region, *id, vehicle) => {}
             (None, None) => {}
             (vehicle, found) => problems.push(format!(
                 "player {:?}: riding.vehicle={vehicle:?}, passenger list={found:?}",
@@ -141,6 +142,17 @@ pub(crate) fn check_consistency(region: &Region) -> Vec<String> {
         }
     }
     problems
+}
+
+/// 玩家骑的载具已经离表（比如刚被 `/kill`），他到这一刻的骑乘步骤（[`tick`]）才下来。
+///
+/// Whether the player's vehicle has already left (just `/kill`ed, say) and they get off in this
+/// tick's riding step ([`tick`]).
+pub(crate) fn awaits_dismount(region: &Region, id: PlayerId, vehicle: EntityUid) -> bool {
+    region
+        .entities
+        .departed_vehicle(vehicle)
+        .is_some_and(|departed| departed.passengers.contains(&id.0))
 }
 
 /// 玩家所在骑乘树的全部实体 uid（根 + 嵌套生物乘客，按 uid 升序）。

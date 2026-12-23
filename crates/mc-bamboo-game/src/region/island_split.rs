@@ -631,6 +631,11 @@ impl Region {
         let none = const { &BTreeSet::new() };
         let pick = |part: IslandPart| if moves(part) { players } else { none };
         let new_players = split_players(&mut self.players, pick(IslandPart::Players));
+        // 载具刚离表、还没落地的玩家：记录跟着他走。
+        // Players whose vehicle just left and who have not landed yet take the record along.
+        self.entities.hand_over_ejected(&mut entities, |uid| {
+            new_players.contains_key(&PlayerId(uid))
+        });
         // 原岛留下的玩家不能还引用已经搬走的载具名单（双向一致检查）。只装
         // 一名玩家的跨岛小岛例外：调用方在返回后立刻把整棵树搬走，此刻源表
         // 还暂时留着名单里的玩家 ID。
