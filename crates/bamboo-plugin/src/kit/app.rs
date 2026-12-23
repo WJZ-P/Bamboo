@@ -6,7 +6,7 @@ use super::config::{Config, Live};
 use super::{
     command::IntoCommand,
     core::{Core, check, guard},
-    error::{Error, Outcome, Result},
+    error::{Error, Outcome, Result, blame},
     event::{Act, Bound, EventType, Look, On, Relaxed, Seen, listener},
     item::{Icon, ItemDef},
     menu,
@@ -108,11 +108,8 @@ impl Listen {
         self
     }
     /// 只要发生在自己用 [`Api::watch_region`] 圈过的地方的，圈外一点开销都没有；只能用在带坐标的事件上。
-    /// 1.4 的 `listen_in`，服务端没接上时插件装不上。
-    ///
     /// Only events inside boxes you marked with [`Api::watch_region`], at no cost outside them; for
-    /// events with a position. Uses 1.4 `listen_in`; where the server does not provide it the
-    /// plugin fails to load.
+    /// events with a position.
     pub fn in_regions(&mut self) -> &mut Self {
         self.regions = true;
         self
@@ -156,9 +153,9 @@ impl<P: Plugin> App<P> {
     {
         self.listen::<E, Act, O, F>(handler, Priority::Normal as u8)
     }
-    /// 订阅会让整个实体阶段改成单线程精确执行的事件（骑乘、生物换目标、末影人搬方块这类）。
+    /// 订阅会让整个实体阶段改成单线程精确执行的事件（骑乘、羊染色和长毛、生物施法这类）。
     /// Listens to an event that makes islands tick their entities precisely on one thread, such as
-    /// riding, changing targets and endermen carrying blocks.
+    /// riding, sheep changing their wool and mobs casting spells.
     pub fn on_precise<E, O, F>(&mut self, handler: F) -> &mut Listen
     where
         E: EventType,
@@ -223,8 +220,9 @@ impl<P: Plugin> App<P> {
     /// Reads settings from the plugin's directory. A missing file is first written as `default`,
     /// comments and all.
     #[cfg(feature = "config")]
+    #[track_caller]
     pub fn config<T: Config>(&mut self, file: &str, default: &str) -> Result<Live<T>> {
-        Live::open(self.dir().join(file), default)
+        blame!(Live::open(self.dir().join(file), default))
     }
     /// 按语言的文字，每种语言一份 TOML：`app.messages(&[("zh_cn", include_str!("zh_cn.toml")), ..])`。
     /// 文件在 `lang/<语言>.toml`，服主可以改，写法见 [`Messages`]。
@@ -232,16 +230,20 @@ impl<P: Plugin> App<P> {
     /// Text by language, one TOML each: `app.messages(&[("en_us", include_str!("en_us.toml")), ..])`.
     /// They live at `lang/<language>.toml` for owners to edit; see [`Messages`].
     #[cfg(feature = "config")]
+    #[track_caller]
     pub fn messages(&mut self, languages: &[(&str, &str)]) -> Result<Messages> {
-        let messages = Messages::open(self.dir(), languages)?;
-        self.phrases(messages.clone())?;
-        Ok(messages)
+        blame!({
+            let messages = Messages::open(self.dir(), languages)?;
+            self.phrases(messages.clone())?;
+            Ok(messages)
+        })
     }
     /// 用 [`Messages::fixed`] 造的文字，不出文件。 / Text made by [`Messages::fixed`], without files.
+    #[track_caller]
     pub fn phrases(&mut self, messages: Messages) -> Result {
-        self.core.phrases.set(messages).map_err(|_| {
+        blame!(self.core.phrases.set(messages).map_err(|_| {
             Error::new("文字只能登记一次，几种语言写在一起 / messages are declared once, with every language together")
-        })
+        }))
     }
     /// 每名在线玩家一份的临时数据，下线自动清掉。
     /// A value per online player, cleared when they quit.
@@ -268,32 +270,37 @@ impl<P: Plugin> App<P> {
     /// 插件自己的数据，存成插件目录里的 `<name>.json`。读不懂时返回错误，文件不动，等服主来看。
     /// The plugin's own data in `<name>.json` of its directory. An unreadable file is an error and
     /// stays as it is for the owner to look at.
+    #[track_caller]
     pub fn saved<T>(&mut self, name: &str) -> Result<Saved<T>>
     where
         T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
     {
-        Saved::open(self.core, self.json(self.dir(), name), false)
+        blame!(Saved::open(self.core, self.json(self.dir(), name), false))
     }
     /// 同上，但读不懂的文件另存成 `<name>.json.bad`，从空的开始；给丢了也不要紧的数据用。
     /// As above, but an unreadable file is kept as `<name>.json.bad` for a fresh start; for data
     /// that can be lost.
+    #[track_caller]
     pub fn saved_or_new<T>(&mut self, name: &str) -> Result<Saved<T>>
     where
         T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
     {
-        Saved::open(self.core, self.json(self.dir(), name), true)
+        blame!(Saved::open(self.core, self.json(self.dir(), name), true))
     }
-    /// 同 [`Self::saved`]，但跟着世界走，备份、换世界都带着它，领地这类放这里。1.4 的
-    /// `world_directory`，服务端没接上时返回错误。
+    /// 同 [`Self::saved`]，但跟着世界走，备份、换世界都带着它，领地这类放这里。世界不存盘时
+    /// 返回错误。
     ///
     /// As [`Self::saved`], but inside the world, so backups and world changes carry it; for claims
-    /// and the like. Uses 1.4 `world_directory` and fails where the server does not provide it.
+    /// and the like. An error when the world itself is not saved.
+    #[track_caller]
     pub fn saved_in_world<T>(&mut self, name: &str) -> Result<Saved<T>>
     where
         T: Serialize + DeserializeOwned + Default + Clone + Send + Sync + 'static,
     {
-        let dir = self.core.api.world_directory()?;
-        Saved::open(self.core, self.json(&dir, name), false)
+        blame!({
+            let dir = self.core.api.world_directory()?;
+            Saved::open(self.core, self.json(&dir, name), false)
+        })
     }
     fn json(&self, dir: &Path, name: &str) -> PathBuf {
         dir.join(format!("{name}.json"))
@@ -303,12 +310,8 @@ impl<P: Plugin> App<P> {
         self.states += 1;
         IslandState::new(self.states - 1)
     }
-    /// 同上，两座岛并成一座时用 `join` 合成一份。1.4 的 `on_islands_merged`，服务端没接上时在日志里
-    /// 说一声，照旧留下接收那座岛的。
-    ///
-    /// As above, with `join` combining the values when two islands become one. Uses 1.4
-    /// `on_islands_merged`; where the server does not provide it, a line in the log says so and the
-    /// receiving island's value stays.
+    /// 同上，两座岛并成一座时用 `join` 合成一份。
+    /// As above, with `join` combining the values when two islands become one.
     pub fn island_state_merged<T: Serialize + DeserializeOwned + Default + 'static>(
         &mut self,
         join: impl Fn(T, T) -> T + Send + Sync + 'static,

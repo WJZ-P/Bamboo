@@ -1,6 +1,6 @@
 //! 按语言选的文字，服主能在文件里改。 / Text by language, which server owners can edit in files.
 use super::{
-    error::{Error, Result},
+    error::{Error, Result, blame},
     markup::Markup,
     rcu::Shelf,
     text::Text,
@@ -66,18 +66,21 @@ impl Messages {
     }
     /// 写在代码里、不出文件的文字：`Messages::fixed([("zh_cn", &[("hi", "你好")])])`。
     /// Phrases kept in code without files: `Messages::fixed([("en_us", &[("hi", "Hello")])])`.
+    #[track_caller]
     pub fn fixed<'a>(
         all: impl IntoIterator<Item = (&'a str, &'a [(&'a str, &'a str)])>,
     ) -> Result<Self> {
-        let table = |(language, phrases): (&str, &[(&str, &str)])| {
-            let phrases = phrases.iter().map(|(key, source)| phrase(key, source));
-            Ok(File {
-                name: language.to_owned(),
-                defaults: phrases.collect::<Result<_>>()?,
-                edited: None,
-            })
-        };
-        Self::build(all.into_iter().map(table).collect::<Result<_>>()?)
+        blame!({
+            let table = |(language, phrases): (&str, &[(&str, &str)])| {
+                let phrases = phrases.iter().map(|(key, source)| phrase(key, source));
+                Ok(File {
+                    name: language.to_owned(),
+                    defaults: phrases.collect::<Result<_>>()?,
+                    edited: None,
+                })
+            };
+            Self::build(all.into_iter().map(table).collect::<Result<_>>()?)
+        })
     }
     /// 每种语言一份 TOML，放在 `<插件目录>/lang/<语言>.toml`；不在就写下自带的那份。
     /// One TOML per language at `<plugin dir>/lang/<language>.toml`, written when missing.
@@ -98,9 +101,12 @@ impl Messages {
     }
     /// 重新读文件。有一处写错就返回错误，继续用原来的。
     /// Reads the files again. Any mistake is an error and the old text stays.
+    #[track_caller]
     pub fn reload(&self) -> Result {
-        self.0.now.replace(gather(&self.0.files)?);
-        Ok(())
+        blame!({
+            self.0.now.replace(gather(&self.0.files)?);
+            Ok(())
+        })
     }
     /// 控制台和日志用哪种语言，定一次。 / The language of the console, set once.
     pub fn console(self, language: &str) -> Self {

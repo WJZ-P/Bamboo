@@ -4,10 +4,7 @@
 //! the owner, permission providers, dev restarts and damaged data.
 #![cfg(feature = "config")]
 use bamboo_plugin_test::{Mode, Output, Player as Fake, World as Test};
-use std::{
-    path::Path,
-    sync::{Mutex, MutexGuard},
-};
+use std::path::Path;
 
 /// 旧写法，一个字都没改。 / The older style, not a word changed.
 mod older {
@@ -106,25 +103,21 @@ mod newer {
     plugin!(Newer, static_when = test);
 }
 
-static ONE_WORLD: Mutex<()> = Mutex::new(());
 struct Stage {
     world: Test,
-    _guard: MutexGuard<'static, ()>,
 }
 fn stage(mode: Mode, plugins: &Path) -> Stage {
-    let guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
-    let mut builder = Test::builder().mode(mode);
     for id in ["older", "newer"] {
         std::fs::create_dir_all(plugins.join(id)).unwrap();
     }
-    unsafe {
-        builder.register("older", plugins.join("older"), older::bamboo_plugin_v1);
-        builder.register("newer", plugins.join("newer"), newer::bamboo_plugin_v1);
-    }
-    Stage {
-        world: builder.build().unwrap(),
-        _guard: guard,
-    }
+    let builder = Test::builder()
+        .mode(mode)
+        .plugin("older", older::bamboo_plugin_v1)
+        .directory(plugins.join("older"))
+        .plugin("newer", newer::bamboo_plugin_v1)
+        .directory(plugins.join("newer"));
+    let world = builder.build().unwrap();
+    Stage { world }
 }
 impl Stage {
     fn lines(&mut self, player: Fake) -> Vec<String> {
@@ -184,6 +177,7 @@ fn owners_edit_phrases_and_a_mistake_keeps_the_old_text() {
     assert_eq!(stage.run(ari, "/newer hi"), ["Howdy Ari"]);
     std::fs::write(&file, "hi = \"<gold>Howdy").unwrap();
     assert!(stage.run(ari, "/newer reload")[0].contains("command.failed"));
+    stage.world.expect_failures();
     assert_eq!(stage.run(ari, "/newer hi"), ["Howdy Ari"]);
     // 重启不覆盖服主改的。 / A restart leaves the owner's file alone.
     drop(stage);

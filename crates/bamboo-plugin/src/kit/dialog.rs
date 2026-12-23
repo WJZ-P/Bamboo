@@ -1,6 +1,6 @@
 //! 客户端对话框。 / Client dialogs.
 use super::{
-    error::Result,
+    error::{Result, blame},
     player::{Player, Whole},
     text::{Click, Text},
 };
@@ -56,16 +56,19 @@ impl Dialog {
         self.actions.is_empty()
     }
     /// 打开。 / Opens it.
+    #[track_caller]
     pub fn open<R: Whole>(self, player: Player<'_, R>) -> Result {
-        let close = player.phrase("bamboo.close", &[]).value();
-        let mut dialog = json!({
-            "type": "minecraft:multi_action", "title": self.title.value(), "pause": false,
-            "columns": self.columns, "actions": self.actions, "exit_action": { "label": close },
-        });
-        if !self.body.is_empty() {
-            dialog["body"] = self.body.into();
-        }
-        let api = player.server.core.api;
-        Ok(api.show_dialog(player.handle(), &dialog.to_string())?)
+        blame!({
+            let close = player.phrase("bamboo.close", &[]).value();
+            let mut dialog = json!({
+                "type": "minecraft:multi_action", "title": self.title.value(), "pause": false,
+                "columns": self.columns, "actions": self.actions, "exit_action": { "label": close },
+            });
+            if !self.body.is_empty() {
+                dialog["body"] = self.body.into();
+            }
+            let api = player.server.core.api;
+            Ok(api.show_dialog(player.handle(), &dialog.to_string())?)
+        })
     }
 }

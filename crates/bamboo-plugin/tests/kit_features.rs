@@ -11,11 +11,7 @@ use bamboo_plugin::{
 };
 use bamboo_plugin_test::{ContainerInput, Mode, Output, Player as Fake, World as Test};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Mutex, MutexGuard},
-};
+use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Warps(BTreeMap<String, abi_pos::Spot>);
@@ -403,19 +399,19 @@ impl Plugin for Lab {
 }
 plugin!(Lab, static_when = test);
 
-static ONE_WORLD: Mutex<()> = Mutex::new(());
 struct Stage {
     world: Test,
-    _guard: MutexGuard<'static, ()>,
+}
+fn open(mode: Mode, dir: &Path) -> Result<Test, String> {
+    let builder = Test::builder().mode(mode);
+    builder
+        .plugin("lab", bamboo_plugin_v1)
+        .directory(dir)
+        .build()
 }
 fn stage(mode: Mode, dir: &Path) -> Stage {
-    let guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
-    let mut builder = Test::builder().mode(mode);
-    unsafe { builder.register("lab", dir, bamboo_plugin_v1) };
-    Stage {
-        world: builder.build().unwrap(),
-        _guard: guard,
-    }
+    let world = open(mode, dir).unwrap();
+    Stage { world }
 }
 impl Stage {
     fn lines(&mut self, player: Fake) -> Vec<String> {
@@ -612,11 +608,9 @@ fn saved_data_reaches_the_disk_while_running_and_is_never_lost_to_a_bad_file() {
     assert_eq!(read().len(), 3);
     assert!(!dir.path().join("warps.json.partial").exists());
     // 坏文件：插件装不上，文件原样留着。 / A bad file: the plugin does not load and it stays.
-    let _guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::write(&file, "{\"a\":").unwrap();
-    let mut builder = Test::builder();
-    unsafe { builder.register("lab", dir.path(), bamboo_plugin_v1) };
-    assert!(builder.build().is_err());
+    let why = open(Mode::Lockstep, dir.path()).err().unwrap();
+    assert!(why.contains("lab"), "{why}");
     assert_eq!(std::fs::read(&file).unwrap(), b"{\"a\":");
 }
 

@@ -6,13 +6,9 @@ use bamboo_plugin_test::{ContainerInput, Mode, Output, Player as Fake, World as 
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::{
-        Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::atomic::{AtomicU32, Ordering},
 };
 
-static ONE_WORLD: Mutex<()> = Mutex::new(());
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -263,19 +259,11 @@ plugin!(Kit, static_when = test);
 
 struct Stage {
     world: Test,
-    _dir: tempfile::TempDir,
-    _guard: std::sync::MutexGuard<'static, ()>,
 }
 fn stage(mode: Mode) -> Stage {
-    let guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
-    let mut builder = Test::builder().mode(mode);
-    unsafe { builder.register("kit", dir.path(), bamboo_plugin_v1) };
-    Stage {
-        world: builder.build().unwrap(),
-        _dir: dir,
-        _guard: guard,
-    }
+    let builder = Test::builder().mode(mode);
+    let world = builder.plugin("kit", bamboo_plugin_v1).build().unwrap();
+    Stage { world }
 }
 impl Stage {
     fn lines(&mut self, player: Fake) -> Vec<String> {
@@ -335,6 +323,13 @@ fn a_failing_handler_still_cancels_and_never_stops_the_plugin() {
         let lines = stage.run(player, "/kit boom", 3);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("command.failed"), "{lines:?}");
+        assert_eq!(stage.world.expect_failures()[0].errors, 4);
+        // 记的是插件里的那一行，不是 SDK 里的。 / The line named is the plugin's, not the SDK's.
+        let logs = stage.world.logs();
+        let own: Vec<_> = logs.iter().filter(|log| log.own).collect();
+        assert!(own.iter().all(|log| !log.text.contains("/kit/")), "{own:?}");
+        let boom = own.iter().find(|log| log.text.contains("/kit boom"));
+        assert!(boom.unwrap().text.contains("kit_world.rs:"), "{own:?}");
         assert_eq!(stage.run(player, "/kit roll 6", 3), ["1d6 "]);
     }
 }
@@ -395,11 +390,13 @@ fn commands_parse_check_and_explain_themselves() {
     // 权限不够的子命令对客户端来说就是不存在。 / Without permission it does not exist.
     let lines = stage.run(player, "/kit secret", 3);
     assert!(lines.iter().all(|l| !l.contains('嘘')), "{lines:?}");
-    // 一人一份：她还在冷却，别人照样能用。测试服重进会换身份，所以这里试不了重进。
-    // One each: hers still runs while someone else rolls. The test server gives a rejoining player
-    // a new identity, so rejoining cannot be tried here.
+    // 一人一份：她还在冷却，别人照样能用；退出重进也不清。
+    // One each: hers still runs while someone else rolls, and rejoining does not clear it.
     let sam = stage.world.join("Sam").unwrap();
     assert_eq!(stage.run(sam, "/kit roll 6", 3), ["1d6 "]);
+    assert!(stage.world.leave(player));
+    stage.world.tick(2);
+    let player = stage.world.join("Ari").unwrap();
     assert!(stage.run(player, "/kit roll 6", 3)[0].contains("Wait another"));
 }
 
@@ -478,6 +475,7 @@ fn stored_data_is_written_through_and_leaving_cleans_up() {
             let lines = stage.run(sam, "/kit home b", 3);
             assert!(lines[0].contains("command.failed"), "{lines:?}");
         }
+        stage.world.expect_failures();
         let before = DROPPED.load(Ordering::Relaxed);
         stage.run(ari, "/kit wait", 3);
         assert_eq!(DROPPED.load(Ordering::Relaxed), before);
@@ -532,6 +530,7 @@ fn a_flow_visits_another_island_and_comes_back() {
         // 等别的 future 永远等不到，当场报错而不是悄悄挂住。
         // Another future would never wake, so it is an error at once rather than a silent hang.
         stage.run(ari, "/kit stuck", 5);
+        stage.world.expect_failures();
         assert_eq!(stage.run(ari, "/kit roll 6", 3), ["1d6 "]);
     }
 }

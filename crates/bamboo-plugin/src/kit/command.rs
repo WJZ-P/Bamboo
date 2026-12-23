@@ -5,7 +5,7 @@ use super::{
     app::Record,
     arg::{Arg, Hint, Hints, Query, Spec},
     core::{Core, check, guard},
-    error::{Error, Outcome, Result},
+    error::{Error, Outcome, Result, blame},
     island::World,
     player::Player,
     server::Server,
@@ -28,10 +28,12 @@ impl<'a> Call<'a> {
     /// The player who ran it, or a line telling whoever did that only players can.
     #[track_caller]
     pub fn player(self) -> Result<Player<'a>> {
-        match self.try_player() {
-            Some(player) => Ok(player),
-            None => Err(Error::say(self.phrase("bamboo.players_only", &[]))),
-        }
+        blame!({
+            match self.try_player() {
+                Some(player) => Ok(player),
+                None => Err(Error::say(self.phrase("bamboo.players_only", &[]))),
+            }
+        })
     }
     /// 发命令的玩家；控制台、命令方块这些是空。
     /// The player who ran it, `None` for the console, command blocks and the like.
@@ -44,21 +46,24 @@ impl<'a> Call<'a> {
     /// Answers whoever ran it: players in chat, the console in its log. Command blocks and RCON
     /// only hear it through 1.4 `reply`; where the server does not provide it, answers to them go
     /// to the log.
+    #[track_caller]
     pub fn reply(self, text: impl Into<Text>) -> Result {
-        let (core, text) = (self.server.core, text.into());
-        if self.direct {
-            match core.api.reply_json(&text.json()) {
-                Err(Status::TOO_OLD | Status::UNAVAILABLE | Status::NO_CONTEXT) => {}
-                other => return Ok(other?),
+        blame!({
+            let (core, text) = (self.server.core, text.into());
+            if self.direct {
+                match core.api.reply_json(&text.json()) {
+                    Err(Status::TOO_OLD | Status::UNAVAILABLE | Status::NO_CONTEXT) => {}
+                    other => return Ok(other?),
+                }
             }
-        }
-        match self.sender {
-            0 => {
-                self.server.info(text.plain());
-                Ok(())
+            match self.sender {
+                0 => {
+                    self.server.info(text.plain());
+                    Ok(())
+                }
+                player => Ok(core.tell(player, &text)?),
             }
-            player => Ok(core.tell(player, &text)?),
-        }
+        })
     }
     /// 用执行的人的语言写的一句，见 [`Messages`](super::Messages)。
     /// A phrase in the language of whoever ran it, see [`Messages`](super::Messages).
@@ -66,8 +71,9 @@ impl<'a> Call<'a> {
         self.server.core.phrase(self.sender, key, args)
     }
     /// 用执行的人的语言回一句。 / Answers with a phrase in their language.
+    #[track_caller]
     pub fn tell(self, key: &str, args: &[(&str, Text)]) -> Result {
-        self.reply(self.phrase(key, args))
+        blame!(self.reply(self.phrase(key, args)))
     }
     /// 一长串分页回：`lines` 的第 `page` 页，一页 `size` 行，底下是能点的「上一页 / 下一页」，点了执行
     /// `turn` 加页码，例如 `/home list`。页码从 1 数，超出时告诉他一共几页。
@@ -75,6 +81,7 @@ impl<'a> Call<'a> {
     /// Answers with one page of many lines, `size` to a page, and clickable previous and next
     /// below that run `turn` with a page number, such as `/home list`. Pages count from 1; one out
     /// of range tells how many there are.
+    #[track_caller]
     pub fn pages<L: Into<Text>>(
         self,
         turn: &str,
@@ -82,31 +89,33 @@ impl<'a> Call<'a> {
         size: usize,
         lines: impl IntoIterator<Item = L>,
     ) -> Result {
-        let (lines, size) = (Vec::from_iter(lines), size.max(1));
-        let pages = lines.len().div_ceil(size).max(1);
-        let at = usize::try_from(page).unwrap_or(0);
-        if !(1..=pages).contains(&at) {
-            return self.tell("bamboo.no_page", &[("pages", pages.into())]);
-        }
-        let shown = lines.into_iter().skip((at - 1) * size).take(size);
-        let mut all: Vec<Text> = shown.map(Into::into).collect();
-        if pages > 1 {
-            let args = [("page", at.into()), ("pages", pages.into())];
-            let mut foot = Text::default().gray();
-            if at > 1 {
-                let back = self.phrase("bamboo.previous", &[]).yellow();
-                foot = foot
-                    .child(back.run(format!("{turn} {}", at - 1)))
-                    .child("  ");
+        blame!({
+            let (lines, size) = (Vec::from_iter(lines), size.max(1));
+            let pages = lines.len().div_ceil(size).max(1);
+            let at = usize::try_from(page).unwrap_or(0);
+            if !(1..=pages).contains(&at) {
+                return self.tell("bamboo.no_page", &[("pages", pages.into())]);
             }
-            foot = foot.child(self.phrase("bamboo.page", &args));
-            if at < pages {
-                let on = self.phrase("bamboo.next", &[]).yellow();
-                foot = foot.child("  ").child(on.run(format!("{turn} {}", at + 1)));
+            let shown = lines.into_iter().skip((at - 1) * size).take(size);
+            let mut all: Vec<Text> = shown.map(Into::into).collect();
+            if pages > 1 {
+                let args = [("page", at.into()), ("pages", pages.into())];
+                let mut foot = Text::default().gray();
+                if at > 1 {
+                    let back = self.phrase("bamboo.previous", &[]).yellow();
+                    foot = foot
+                        .child(back.run(format!("{turn} {}", at - 1)))
+                        .child("  ");
+                }
+                foot = foot.child(self.phrase("bamboo.page", &args));
+                if at < pages {
+                    let on = self.phrase("bamboo.next", &[]).yellow();
+                    foot = foot.child("  ").child(on.run(format!("{turn} {}", at + 1)));
+                }
+                all.push(foot);
             }
-            all.push(foot);
-        }
-        self.reply(Text::join(all, "\n"))
+            self.reply(Text::join(all, "\n"))
+        })
     }
     /// 执行的人的名字，不是玩家时是 `Console`。 / Their name, `Console` when not a player.
     pub fn name(self) -> String {

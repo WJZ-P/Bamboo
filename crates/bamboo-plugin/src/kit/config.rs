@@ -2,7 +2,7 @@
 //! Settings: a serde struct over commented TOML. Mistakes in syntax, types and ranges name the line.
 use super::{
     disk,
-    error::{Error, Result},
+    error::{Error, Result, blame},
     rcu::Shelf,
 };
 use serde::de::DeserializeOwned;
@@ -73,16 +73,22 @@ impl<T> std::ops::Deref for Live<T> {
 impl<T: Config> Live<T> {
     /// 直接打开一份配置；插件里用 `app.config(..)`，这个给单独测试配置用。
     /// Opens settings directly. Plugins use `app.config(..)`; this is for testing them alone.
+    #[track_caller]
     pub fn open(path: PathBuf, default: &str) -> Result<Self> {
-        disk::write_new(&path, default.as_bytes())?;
-        let now = Shelf::new(read::<T>(&path)?);
-        Ok(Self(Arc::new(Shown { now, path })))
+        blame!({
+            disk::write_new(&path, default.as_bytes())?;
+            let now = Shelf::new(read::<T>(&path)?);
+            Ok(Self(Arc::new(Shown { now, path })))
+        })
     }
     /// 重新读文件。读不懂或检查不过就返回错误，继续用原来那份。
     /// Reads the file again. On any mistake this is an error and the old settings stay.
+    #[track_caller]
     pub fn reload(&self) -> Result {
-        self.0.now.replace(read::<T>(&self.0.path)?);
-        Ok(())
+        blame!({
+            self.0.now.replace(read::<T>(&self.0.path)?);
+            Ok(())
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 //! 一批任务一起撤，一批玩家各做一件。 / Withdrawing tasks together, and one task per player.
 use super::{
-    error::{Outcome, Result},
+    error::{Outcome, Result, blame},
     id::PlayerId,
     player::Player,
     server::Server,
@@ -61,27 +61,31 @@ impl Players<'_> {
     }
     /// 各投一件，返回投出去几件。各座岛同时在跑，先后没有保证。
     /// Submits one each and returns how many. Islands run at the same time in no fixed order.
+    #[track_caller]
     pub fn each<P: 'static, O: Outcome, F>(self, f: F) -> Result<usize>
     where
         F: Fn(&P, Player<'_>) -> O + Send + Sync + 'static,
     {
-        let (f, mut sent) = (Arc::new(f), 0);
-        for id in self.ids {
-            if self.server.core.handle(id) == 0 {
-                continue;
+        blame!({
+            let (f, mut sent) = (Arc::new(f), 0);
+            for id in self.ids {
+                if self.server.core.handle(id) == 0 {
+                    continue;
+                }
+                let (f, mut task) = (f.clone(), self.server.with(id).after(self.delay));
+                if let Some(group) = &self.group {
+                    task = task.group(group);
+                }
+                match task.run(move |me: &P, player: Player| f(me, player)) {
+                    Ok(_) => sent += 1,
+                    // 刚好这时走了。 / Left at this very moment.
+                    Err(error)
+                        if matches!(error.status(), Some(Status::NOT_FOUND | Status::GONE)) => {}
+                    Err(error) => return Err(error),
+                }
             }
-            let (f, mut task) = (f.clone(), self.server.with(id).after(self.delay));
-            if let Some(group) = &self.group {
-                task = task.group(group);
-            }
-            match task.run(move |me: &P, player: Player| f(me, player)) {
-                Ok(_) => sent += 1,
-                // 刚好这时走了。 / Left at this very moment.
-                Err(error) if matches!(error.status(), Some(Status::NOT_FOUND | Status::GONE)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(sent)
+            Ok(sent)
+        })
     }
 }
 impl<'a> Server<'a> {
@@ -97,11 +101,14 @@ impl<'a> Server<'a> {
     }
     /// 对每名在线玩家各做一件事，返回投出去几件。
     /// One task for everyone online, returning how many were submitted.
+    #[track_caller]
     pub fn each<P: 'static, O: Outcome, F>(self, f: F) -> Result<usize>
     where
         F: Fn(&P, Player<'_>) -> O + Send + Sync + 'static,
     {
-        self.players(self.online()?.into_iter().map(Player::id))
-            .each(f)
+        blame!(
+            self.players(self.online()?.into_iter().map(Player::id))
+                .each(f)
+        )
     }
 }

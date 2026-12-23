@@ -3,67 +3,32 @@
 //! an island's own.
 use super::{
     core::Core,
-    error::{Error, Result, ResultExt},
+    error::{Error, Result, ResultExt, blame},
     id::PlayerId,
     island::Island,
+    own::{Held, Own},
     player::{Player, Whole},
     span::Span,
 };
 use crate::{PersistentKey, Status, abi};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    collections::HashMap,
-    hash::Hash,
-    marker::PhantomData,
-    sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
-/// 一片数据。宿主函数会在同一个线程上嵌套触发事件，普通的锁这时会把整个岛卡死；
-/// 这里认得出是自己占着锁，直接 panic 说清楚。
-///
-/// One shard. Host functions may run events nested on the same thread, where a plain lock would
-/// hang the whole island; this one notices that it is held right here and panics with the reason.
+/// 一片数据，独占缓存行。 / One shard, on its own cache lines.
 #[repr(align(128))]
-struct Shard<K, T> {
-    owner: AtomicUsize,
-    all: Mutex<HashMap<K, T>>,
-}
+struct Shard<K, T>(Own<HashMap<K, T>>);
 impl<K, T> Default for Shard<K, T> {
     fn default() -> Self {
-        Self {
-            owner: AtomicUsize::new(0),
-            all: Mutex::default(),
-        }
+        Self(Own::default())
     }
 }
-struct Held<'a, K, T>(MutexGuard<'a, HashMap<K, T>>, &'a AtomicUsize);
-impl<K, T> Drop for Held<'_, K, T> {
-    fn drop(&mut self) {
-        self.1.store(0, Ordering::Relaxed);
-    }
-}
-impl<K: Eq + Hash, T> Shard<K, T> {
-    fn lock(&self) -> Held<'_, K, T> {
-        thread_local!(static ME: u8 = const { 0 });
-        let me = ME.with(|me| std::ptr::from_ref(me) as usize);
-        // 闭包 panic 过也接着用：每条数据只归一名玩家，坏不到别人。
-        // Go on after a panic in a closure: each entry belongs to one player and harms no other.
-        let all = match self.all.try_lock() {
-            Ok(all) => all,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                assert!(
-                    self.owner.load(Ordering::Relaxed) != me,
-                    "玩家表在自己的闭包里又被访问了：闭包里别调用会触发事件的函数 / a player table was used again inside its own closure: call nothing there that runs events"
-                );
-                self.all.lock().unwrap_or_else(|e| e.into_inner())
-            }
-        };
-        self.owner.store(me, Ordering::Relaxed);
-        Held(all, &self.owner)
+impl<K, T> Shard<K, T> {
+    /// 闭包 panic 过也接着用：每条数据只归一名玩家，坏不到别人。
+    /// Goes on after a panic in a closure: each entry belongs to one player and harms no other.
+    fn lock(&self) -> Held<'_, HashMap<K, T>> {
+        self.0.lock().expect(
+            "玩家表在自己的闭包里又被访问了：闭包里别调用会触发事件的函数 / a player table was used again inside its own closure: call nothing there that runs events",
+        )
     }
 }
 
@@ -88,7 +53,7 @@ impl<T> Default for PlayerMap<T> {
     }
 }
 impl<T> PlayerMap<T> {
-    fn shard(&self, player: abi::Handle) -> Held<'_, abi::Handle, T> {
+    fn shard(&self, player: abi::Handle) -> Held<'_, HashMap<abi::Handle, T>> {
         self.0[player as usize % 16].lock()
     }
     /// 读写这名玩家的那份，没有就先造一个缺省的。
@@ -98,7 +63,7 @@ impl<T> PlayerMap<T> {
         T: Default,
     {
         let player = player.handle();
-        f(self.shard(player).0.entry(player).or_default())
+        f(self.shard(player).entry(player).or_default())
     }
     /// 抄一份出来，没有就是空。 / A copy of this player's value, if any.
     pub fn get<A>(&self, player: Player<'_, A>) -> Option<T>
@@ -106,19 +71,19 @@ impl<T> PlayerMap<T> {
         T: Clone,
     {
         let player = player.handle();
-        self.shard(player).0.get(&player).cloned()
+        self.shard(player).get(&player).cloned()
     }
     /// 放进去，返回原来那份。 / Puts a value in and returns the old one.
     pub fn insert<A>(&self, player: Player<'_, A>, value: T) -> Option<T> {
         let player = player.handle();
-        self.shard(player).0.insert(player, value)
+        self.shard(player).insert(player, value)
     }
     /// 拿走。 / Takes the value out.
     pub fn take<A>(&self, player: Player<'_, A>) -> Option<T> {
         self.forget(player.handle())
     }
     pub(super) fn forget(&self, player: abi::Handle) -> Option<T> {
-        self.shard(player).0.remove(&player)
+        self.shard(player).remove(&player)
     }
 }
 
@@ -141,36 +106,37 @@ impl Cooldown {
     /// Uses it once. While it lasts this is an error that tells the player, so `?` is enough.
     #[track_caller]
     pub fn take<A>(&self, player: Player<'_, A>) -> Result {
-        match self.left(player) {
-            0 => {
-                self.start(player);
-                Ok(())
+        blame!({
+            match self.left(player) {
+                0 => {
+                    self.start(player);
+                    Ok(())
+                }
+                left => {
+                    let core = player.server.core;
+                    let time = Span::ticks(left.into()).show(core, player.handle());
+                    let line = core.phrase(player.handle(), "bamboo.cooldown", &[("time", time)]);
+                    Err(Error::say(line))
+                }
             }
-            left => {
-                let core = player.server.core;
-                let time = Span::ticks(left.into()).show(core, player.handle());
-                let line = core.phrase(player.handle(), "bamboo.cooldown", &[("time", time)]);
-                Err(Error::say(line))
-            }
-        }
+        })
     }
     /// 还剩多少刻，0 表示可以用。 / Ticks left, 0 when ready.
     pub fn left<A>(&self, player: Player<'_, A>) -> u32 {
         let (now, id) = (player.server.tick(), player.id());
-        let until = self.shard(id).0.get(&id).copied().unwrap_or(now);
+        let until = self.shard(id).get(&id).copied().unwrap_or(now);
         u32::try_from(until - now).unwrap_or(0)
     }
     /// 不管剩多少，从现在重新算。 / Starts over from now, whatever was left.
     pub fn start<A>(&self, player: Player<'_, A>) {
         let (now, id) = (player.server.tick(), player.id());
-        let mut held = self.shard(id);
-        let all = &mut held.0;
+        let mut all = self.shard(id);
         if all.len() == all.capacity() {
             all.retain(|_, until| *until > now);
         }
         all.insert(id, now + i64::from(self.0.ticks));
     }
-    fn shard(&self, id: PlayerId) -> Held<'_, PlayerId, i64> {
+    fn shard(&self, id: PlayerId) -> Held<'_, HashMap<PlayerId, i64>> {
         self.0.until[id.uuid().low as usize % 16].lock()
     }
 }
@@ -205,35 +171,45 @@ impl<T> Stored<T> {
 impl<T: Serialize + DeserializeOwned + Default> Stored<T> {
     /// 读；没存过就是缺省值，存坏了报错，不会悄悄当成空的。
     /// Reads it, the default when never saved. Damaged data is an error, never silently empty.
+    #[track_caller]
     pub fn get<R: Whole>(&self, player: Player<'_, R>) -> Result<T> {
-        match player.read(&self.key())? {
-            Some(bytes) => Ok(serde_json::from_slice(&bytes).context(self.key.clone())?),
-            None => Ok(T::default()),
-        }
+        blame!({
+            match player.read(&self.key())? {
+                Some(bytes) => Ok(serde_json::from_slice(&bytes).context(self.key.clone())?),
+                None => Ok(T::default()),
+            }
+        })
     }
     /// 写。 / Writes it.
+    #[track_caller]
     pub fn set<R: Whole>(&self, player: Player<'_, R>, value: &T) -> Result {
-        player.write(&self.key(), &serde_json::to_vec(value)?)
+        blame!(player.write(&self.key(), &serde_json::to_vec(value)?))
     }
     /// 读出来改，改完写回；闭包返回 `Err` 就不写。
     /// Reads, changes and writes back; when the closure returns `Err` nothing is written.
+    #[track_caller]
     pub fn edit<A, R: Whole>(
         &self,
         player: Player<'_, R>,
         f: impl FnOnce(&mut T) -> Result<A>,
     ) -> Result<A> {
-        let mut value = self.get(player)?;
-        let result = f(&mut value)?;
-        self.set(player, &value)?;
-        Ok(result)
+        blame!({
+            let mut value = self.get(player)?;
+            let result = f(&mut value)?;
+            self.set(player, &value)?;
+            Ok(result)
+        })
     }
     /// 删掉。 / Deletes it.
+    #[track_caller]
     pub fn clear<R: Whole>(&self, player: Player<'_, R>) -> Result {
-        let api = player.server.core.api;
-        match self.key().remove(api, player.data()) {
-            Err(Status::NOT_FOUND) => Ok(()),
-            other => Ok(other?),
-        }
+        blame!({
+            let api = player.server.core.api;
+            match self.key().remove(api, player.data()) {
+                Err(Status::NOT_FOUND) => Ok(()),
+                other => Ok(other?),
+            }
+        })
     }
 }
 
@@ -269,24 +245,33 @@ impl<T: Serialize + DeserializeOwned + Default> IslandState<T> {
         }
     }
     /// 本岛的一份。 / This island's value.
+    #[track_caller]
     pub fn get(self, island: Island<'_>) -> Result<T> {
-        match island.api().island_value(self.slot) {
-            Err(Status::NOT_FOUND) => Ok(T::default()),
-            json => Ok(serde_json::from_str(&json?)?),
-        }
+        blame!({
+            match island.api().island_value(self.slot) {
+                Err(Status::NOT_FOUND) => Ok(T::default()),
+                json => Ok(serde_json::from_str(&json?)?),
+            }
+        })
     }
     /// 换掉本岛的一份。 / Replaces this island's value.
+    #[track_caller]
     pub fn set(self, island: Island<'_>, value: &T) -> Result {
-        let json = serde_json::to_string(value)?;
-        Ok(island.api().set_island_value(self.slot, &json)?)
+        blame!({
+            let json = serde_json::to_string(value)?;
+            Ok(island.api().set_island_value(self.slot, &json)?)
+        })
     }
     /// 读出来改，改完写回；闭包返回 `Err` 就不写。
     /// Reads, changes and writes back; when the closure returns `Err` nothing is written.
+    #[track_caller]
     pub fn edit<R>(self, island: Island<'_>, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
-        let mut value = self.get(island)?;
-        let result = f(&mut value)?;
-        self.set(island, &value)?;
-        Ok(result)
+        blame!({
+            let mut value = self.get(island)?;
+            let result = f(&mut value)?;
+            self.set(island, &value)?;
+            Ok(result)
+        })
     }
     pub(super) fn slot(self) -> u64 {
         self.slot
@@ -342,14 +327,14 @@ mod tests {
         let held = shard.lock();
         let again = catch_unwind(AssertUnwindSafe(|| drop(shard.lock())));
         let why = again.unwrap_err();
-        let why = why.downcast_ref::<&str>().copied().unwrap_or_default();
+        let why = why.downcast_ref::<String>().cloned().unwrap_or_default();
         assert!(why.contains("在自己的闭包里又被访问了"), "{why}");
         thread::scope(|scope| {
-            let other = scope.spawn(|| shard.lock().0.insert(1, 7));
+            let other = scope.spawn(|| shard.lock().insert(1, 7));
             thread::sleep(Duration::from_millis(20));
             drop(held);
             assert_eq!(other.join().unwrap(), None);
         });
-        assert_eq!(shard.lock().0.get(&1), Some(&7));
+        assert_eq!(shard.lock().get(&1), Some(&7));
     }
 }

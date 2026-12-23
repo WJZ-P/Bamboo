@@ -3,7 +3,7 @@
 //! or listening for clicks.
 use super::{
     core::{Core, guard},
-    error::{Error, Result},
+    error::{Error, Result, blame},
     item::{Icon, Stack},
     player::Player,
     server::Server,
@@ -32,8 +32,9 @@ impl<'a> Press<'a> {
     /// 这个菜单里一格现在的东西，看看玩家往 [`input`] 格里放了什么。只是看，东西还是玩家的。
     /// What a slot of this menu holds now, such as what the player put into an [`input`]. This only
     /// looks; the item stays the player's.
+    #[track_caller]
     pub fn item(self, slot: usize) -> Result<Option<Stack<'a>>> {
-        item(self.player, self.window, slot)
+        blame!(item(self.player, self.window, slot))
     }
 }
 fn item(player: Player<'_>, window: i32, slot: usize) -> Result<Option<Stack<'_>>> {
@@ -142,8 +143,16 @@ pub struct Menu {
     title: Text,
     rows: u8,
     slots: BTreeMap<usize, Button>,
-    pages: Option<(Arc<[Button]>, usize)>,
+    pages: Option<Pages>,
     close: Option<OnClose>,
+}
+/// 分页的菜单：全部内容、现在第几页、作者另外摆的格子（每一页都在）。
+/// A paged menu: everything it lists, the page it is on, and slots placed by hand, shown on all.
+#[derive(Clone)]
+struct Pages {
+    all: Arc<[Button]>,
+    at: usize,
+    own: Arc<BTreeMap<usize, Button>>,
 }
 impl Menu {
     /// 1–6 行。 / One to six rows.
@@ -163,10 +172,16 @@ impl Menu {
         self.slots.insert(slot, button);
         self
     }
-    /// 一长串东西分页显示，最后一行是翻页键。 / A long list by pages, with the last row to turn them.
+    /// 一长串东西分页显示，最后一行是翻页键。另外 [`Self::put`] 的格子每一页都在，盖在上面。
+    /// A long list by pages, with the last row to turn them. Slots you [`Self::put`] besides are on
+    /// every page, on top.
     pub fn pages(title: impl Into<Text>, rows: u8, all: Vec<Button>) -> Self {
         let mut menu = Self::chest(title, rows.max(2));
-        menu.pages = Some((all.into(), 0));
+        menu.pages = Some(Pages {
+            all: all.into(),
+            at: 0,
+            own: Arc::default(),
+        });
         menu
     }
     /// 关掉时来一次，玩家关的、掉线、被别的窗口换掉都来。[`input`] 格里的东西在这里
@@ -187,7 +202,7 @@ impl Menu {
     }
     /// 一个按钮都没有。 / Whether it has no button at all.
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty() && self.pages.as_ref().is_none_or(|(all, _)| all.is_empty())
+        self.slots.is_empty() && self.pages.as_ref().is_none_or(|pages| pages.all.is_empty())
     }
     fn size(&self) -> usize {
         usize::from(self.rows) * 9
@@ -200,9 +215,13 @@ impl Menu {
 
     /// 把这一页摆出来，加上翻页键。 / Lays out the page with its turning buttons.
     fn laid_out(mut self, player: Player<'_>) -> Self {
-        let Some((all, at)) = &self.pages else {
+        let Some(Pages { all, at, own }) = &self.pages else {
             return self;
         };
+        let mut own = own.clone();
+        if !self.slots.is_empty() {
+            Arc::make_mut(&mut own).append(&mut self.slots);
+        }
         let size = self.size() - 9;
         let last = all.len().saturating_sub(1) / size;
         let at = (*at).min(last);
@@ -215,12 +234,12 @@ impl Menu {
             .collect();
         let phrase = |key: &str, args: &[(&str, Text)]| player.phrase(key, args);
         let turn = |to: usize, key: &str| {
-            let (title, rows, all, close) = (
-                self.title.clone(),
-                self.rows,
-                all.clone(),
-                self.close.clone(),
-            );
+            let (title, rows, close) = (self.title.clone(), self.rows, self.close.clone());
+            let pages = Pages {
+                all: all.clone(),
+                at: to,
+                own: own.clone(),
+            };
             Button {
                 icon: Some(Icon::new("arrow").name(phrase(key, &[]))),
                 press: Some(Arc::new(move |_, _| {
@@ -228,7 +247,7 @@ impl Menu {
                         title: title.clone(),
                         rows,
                         slots: BTreeMap::new(),
-                        pages: Some((all.clone(), to)),
+                        pages: Some(pages.clone()),
                         close: close.clone(),
                     }))
                 })),
@@ -247,7 +266,7 @@ impl Menu {
             slots.insert(size + 4, show(Icon::new("paper").name(name)));
         }
         // 自己摆的在上面，可以盖住翻页键。 / Your own slots go on top and may cover the turning keys.
-        slots.extend(std::mem::take(&mut self.slots));
+        slots.extend(own.iter().map(|(slot, button)| (*slot, button.clone())));
         self.slots = slots;
         self
     }
@@ -274,40 +293,45 @@ impl Menu {
     /// 打开，换掉他正开着的窗口。人死着、被别的插件拦下时告诉他现在打不开。
     /// Opens it in place of whatever window is open. When they are dead or another plugin refuses,
     /// they are told so.
+    #[track_caller]
     pub fn open(self, player: Player<'_>) -> Result {
-        let server = player.server;
-        let core = server.core;
-        let menu = self.laid_out(player);
-        let slots = menu.build(server)?;
-        let flags = match menu.takes_items() {
-            true => abi::WINDOW_SETTLE_ON_CLOSE,
-            false => abi::WINDOW_LOCK_INVENTORY,
-        };
-        let title = menu.title.json();
-        let open = Arc::new(Open {
-            menu: Mutex::new(Arc::new(menu)),
-            strikes: AtomicU32::new(0),
-        });
-        // 打开的同时可能就有回调来问它，所以先登记。
-        // Callbacks may ask for it while it opens, so it is listed first.
-        let user = core.screens.send(open);
-        let window = Window {
-            title: &title,
-            kind: abi::WINDOW_CHEST,
-            flags,
-            slots: &slots,
-            user,
-        };
-        match core.api.open_window(player.handle(), window) {
-            Ok(_) => Ok(()),
-            Err(status) => {
-                core.screens.finish(user);
-                match status {
-                    Status::REFUSED => Err(Error::say(player.phrase("bamboo.window_busy", &[]))),
-                    status => Err(status.into()),
+        blame!({
+            let server = player.server;
+            let core = server.core;
+            let menu = self.laid_out(player);
+            let slots = menu.build(server)?;
+            let flags = match menu.takes_items() {
+                true => abi::WINDOW_SETTLE_ON_CLOSE,
+                false => abi::WINDOW_LOCK_INVENTORY,
+            };
+            let title = menu.title.json();
+            let open = Arc::new(Open {
+                menu: Mutex::new(Arc::new(menu)),
+                strikes: AtomicU32::new(0),
+            });
+            // 打开的同时可能就有回调来问它，所以先登记。
+            // Callbacks may ask for it while it opens, so it is listed first.
+            let user = core.screens.send(open);
+            let window = Window {
+                title: &title,
+                kind: abi::WINDOW_CHEST,
+                flags,
+                slots: &slots,
+                user,
+            };
+            match core.api.open_window(player.handle(), window) {
+                Ok(_) => Ok(()),
+                Err(status) => {
+                    core.screens.finish(user);
+                    match status {
+                        Status::REFUSED => {
+                            Err(Error::say(player.phrase("bamboo.window_busy", &[])))
+                        }
+                        status => Err(status.into()),
+                    }
                 }
             }
-        }
+        })
     }
     /// 能不能不关窗口直接换成 `next`。 / Whether `next` can take its place without reopening.
     fn becomes(&self, next: &Self) -> bool {
@@ -351,8 +375,9 @@ pub struct Closed<'a> {
 impl<'a> Closed<'a> {
     /// 收走 [`input`] 格里的东西，空着是 `None`。没收的都还给玩家。
     /// Takes what is in an [`input`] slot, `None` when empty. What you leave goes back to the player.
+    #[track_caller]
     pub fn take(self, slot: usize) -> Result<Option<Stack<'a>>> {
-        item(self.player, self.window, slot)
+        blame!(item(self.player, self.window, slot))
     }
 }
 

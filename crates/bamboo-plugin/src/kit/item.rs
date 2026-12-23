@@ -1,7 +1,7 @@
 //! 物品：手上的一份、写在代码里的一种，和能放东西的地方。
 //! Items: a stack at hand, a kind described in code, and the places that hold them.
 use super::{
-    error::{Result, ResultExt},
+    error::{Result, ResultExt, blame},
     server::Server,
     text::Text,
 };
@@ -46,47 +46,66 @@ impl<'a> Stack<'a> {
         self.item
     }
     /// 注册名，例如 `minecraft:diamond`。 / The registry key, such as `minecraft:diamond`.
+    #[track_caller]
     pub fn id(self) -> Result<String> {
-        let api = self.server.core.api;
-        let id = self.item.info(api)?.id;
-        Ok(api.registry_key(abi::REGISTRY_ITEM, id)?)
+        blame!({
+            let api = self.server.core.api;
+            let id = self.item.info(api)?.id;
+            Ok(api.registry_key(abi::REGISTRY_ITEM, id)?)
+        })
     }
     /// 是不是这种物品，不看组件；`minecraft:` 可以省略。认自己的物品用 [`ItemDef::is`]。
     /// Whether it is this kind, whatever its components; `minecraft:` may be left out. For your own
     /// items use [`ItemDef::is`].
+    #[track_caller]
     pub fn is(self, item: &str) -> Result<bool> {
-        let id = self.id()?;
-        Ok(id == item || id.strip_prefix("minecraft:") == Some(item))
+        blame!({
+            let id = self.id()?;
+            Ok(id == item || id.strip_prefix("minecraft:") == Some(item))
+        })
     }
     /// 几件。 / How many.
+    #[track_caller]
     pub fn count(self) -> Result<i32> {
-        Ok(self.item.info(self.server.core.api)?.count)
+        blame!(Ok(self.item.info(self.server.core.api)?.count))
     }
     /// 换个数量。 / With another count.
+    #[track_caller]
     pub fn with_count(self, count: i32) -> Result<Self> {
-        self.item.set_count(self.server.core.api, count)?;
-        Ok(self)
+        blame!({
+            self.item.set_count(self.server.core.api, count)?;
+            Ok(self)
+        })
     }
     /// 起名字，没说要斜体就不是斜体。 / With a name, upright unless you say otherwise.
+    #[track_caller]
     pub fn named(self, name: impl Into<Text>) -> Result<Self> {
-        let json = name.into().settle().json();
-        self.item.set_custom_name(self.server.core.api, &json)?;
-        Ok(self)
+        blame!({
+            let json = name.into().settle().json();
+            self.item.set_custom_name(self.server.core.api, &json)?;
+            Ok(self)
+        })
     }
     /// 写描述，一项一行。 / With a description, one line each.
+    #[track_caller]
     pub fn lore<L: Into<Text>>(self, lines: impl IntoIterator<Item = L>) -> Result<Self> {
-        let lines: Vec<_> = lines.into_iter().map(|line| line.into().settle()).collect();
-        self.item.set_lore(self.server.core.api, &list(&lines))?;
-        Ok(self)
+        blame!({
+            let lines: Vec<_> = lines.into_iter().map(|line| line.into().settle()).collect();
+            self.item.set_lore(self.server.core.api, &list(&lines))?;
+            Ok(self)
+        })
     }
     /// 换一个组件，写法和数据包里一样；没写 `minecraft:` 也认。名字和描述用 [`Self::named`]、
     /// [`Self::lore`]。
     ///
     /// With a component as data packs write it; `minecraft:` may be left out. Names and
     /// descriptions go through [`Self::named`] and [`Self::lore`].
+    #[track_caller]
     pub fn with(self, component: &str, value: impl Serialize) -> Result<Self> {
-        self.put(component, &serde_json::to_value(value)?)?;
-        Ok(self)
+        blame!({
+            self.put(component, &serde_json::to_value(value)?)?;
+            Ok(self)
+        })
     }
     fn put(self, component: &str, value: &Value) -> Result {
         let api = self.server.core.api;
@@ -105,75 +124,94 @@ impl<'a> Stack<'a> {
         Ok(())
     }
     /// 去掉一个组件，连缺省的也去掉。 / Without a component, not even its default.
+    #[track_caller]
     pub fn without(self, component: &str) -> Result<Self> {
-        let short = component.strip_prefix("minecraft:").unwrap_or(component);
-        self.item.remove_component(self.server.core.api, short)?;
-        Ok(self)
+        blame!({
+            let short = component.strip_prefix("minecraft:").unwrap_or(component);
+            self.item.remove_component(self.server.core.api, short)?;
+            Ok(self)
+        })
     }
     /// 读一个组件，没有就是空；名字和描述读出来是文本组件。
     /// Reads a component, if any; names and descriptions come out as text components.
+    #[track_caller]
     pub fn component(self, component: &str) -> Result<Option<Tag>> {
-        let api = self.server.core.api;
-        let short = component.strip_prefix("minecraft:").unwrap_or(component);
-        let text = |json: String| Tag::from_json(&serde_json::from_str(&json).ok()?);
-        // 宿主把这两个按 JSON 给。 / The host hands these two out as JSON.
-        let found = match short {
-            "custom_name" => self.item.custom_name(api).map(text),
-            "lore" => self.item.lore(api).map(text),
-            _ => self.item.component(api, short).map(Some),
-        };
-        match found {
-            Ok(tag) => Ok(Some(tag.ok_or(Status::INVALID)?)),
-            Err(Status::NOT_FOUND) => Ok(None),
-            Err(status) => Err(status.into()),
-        }
+        blame!({
+            let api = self.server.core.api;
+            let short = component.strip_prefix("minecraft:").unwrap_or(component);
+            let text = |json: String| Tag::from_json(&serde_json::from_str(&json).ok()?);
+            // 宿主把这两个按 JSON 给。 / The host hands these two out as JSON.
+            let found = match short {
+                "custom_name" => self.item.custom_name(api).map(text),
+                "lore" => self.item.lore(api).map(text),
+                _ => self.item.component(api, short).map(Some),
+            };
+            match found {
+                Ok(tag) => Ok(Some(tag.ok_or(Status::INVALID)?)),
+                Err(Status::NOT_FOUND) => Ok(None),
+                Err(status) => Err(status.into()),
+            }
+        })
     }
     /// 加一个附魔，`level` 0 去掉它。 / With an enchantment; level 0 removes it.
+    #[track_caller]
     pub fn enchanted(self, enchantment: &str, level: i32) -> Result<Self> {
-        let api = self.server.core.api;
-        let name = match enchantment.contains(':') {
-            true => enchantment.to_owned(),
-            false => format!("minecraft:{enchantment}"),
-        };
-        let mut all = match self.item.enchantments(api) {
-            Err(Status::NOT_FOUND) => BTreeMap::new(),
-            all => all?,
-        };
-        match level {
-            0 => drop(all.remove(&name)),
-            _ => drop(all.insert(name, level)),
-        }
-        self.item.set_enchantments(api, all)?;
-        Ok(self)
+        blame!({
+            let api = self.server.core.api;
+            let name = match enchantment.contains(':') {
+                true => enchantment.to_owned(),
+                false => format!("minecraft:{enchantment}"),
+            };
+            let mut all = match self.item.enchantments(api) {
+                Err(Status::NOT_FOUND) => BTreeMap::new(),
+                all => all?,
+            };
+            match level {
+                0 => drop(all.remove(&name)),
+                _ => drop(all.insert(name, level)),
+            }
+            self.item.set_enchantments(api, all)?;
+            Ok(self)
+        })
     }
     /// 读一项跟着物品走的数据，没有就是空。 / Reads data carried by the item, if any.
+    #[track_caller]
     pub fn read<T: PersistentValue>(self, key: &PersistentKey<'_, T>) -> Result<Option<T>> {
-        Ok(key.get(self.server.core.api, self.item.target())?)
+        blame!(Ok(key.get(self.server.core.api, self.item.target())?))
     }
     /// 写一项跟着物品走的数据。 / With data carried by the item.
+    #[track_caller]
     pub fn write<T: PersistentValue>(self, key: &PersistentKey<'_, T>, value: &T) -> Result<Self> {
-        key.set(self.server.core.api, self.item.target(), value)?;
-        Ok(self)
+        blame!({
+            key.set(self.server.core.api, self.item.target(), value)?;
+            Ok(self)
+        })
     }
     /// 种类和组件都一样，不管数量。 / The same kind and components, whatever the count.
+    #[track_caller]
     pub fn same_as(self, other: Stack<'_>) -> Result<bool> {
-        let api = self.server.core.api;
-        Ok(api.item_matches(self.item, other.item, true)?)
+        blame!({
+            let api = self.server.core.api;
+            Ok(api.item_matches(self.item, other.item, true)?)
+        })
     }
     /// 存档格式的字节，用 [`Server::item_from`] 还原。
     /// Archive bytes, read back by [`Server::item_from`].
+    #[track_caller]
     pub fn to_bytes(self) -> Result<Vec<u8>> {
-        Ok(self.item.encode(self.server.core.api)?)
+        blame!(Ok(self.item.encode(self.server.core.api)?))
     }
 }
 impl<'a> Server<'a> {
     /// 还原 [`Stack::to_bytes`] 存下的物品。 / Reads an item stored by [`Stack::to_bytes`].
+    #[track_caller]
     pub fn item_from(self, bytes: &[u8]) -> Result<Stack<'a>> {
-        Ok(Stack::new(self, self.core.api.decode_item(bytes)?))
+        blame!(Ok(Stack::new(self, self.core.api.decode_item(bytes)?)))
     }
     /// 照着样子造一件。 / Makes an item from its description.
+    #[track_caller]
     pub fn make(self, icon: &Icon) -> Result<Stack<'a>> {
-        icon.build(self)
+        blame!(icon.build(self))
     }
 }
 
@@ -188,50 +226,77 @@ impl<'a> Holder<'a> {
         Self { server, target }
     }
     /// 放进去，返回放不下的件数。 / Puts it in, returning how many did not fit.
+    #[track_caller]
     pub fn give(self, item: Stack<'_>) -> Result<i32> {
-        let count = item.count()?;
-        let api = self.server.core.api;
-        Ok(api.give_item(self.target, item.item, count, 0)?)
+        blame!({
+            let count = item.count()?;
+            let api = self.server.core.api;
+            Ok(api.give_item(self.target, item.item, count, 0)?)
+        })
     }
     /// 全放得下才放，放不下一件都不动，返回 `false`。
     /// Puts all of it in, or nothing and returns `false` when it does not fit.
+    #[track_caller]
     pub fn give_all(self, item: Stack<'_>) -> Result<bool> {
-        let count = item.count()?;
-        let api = self.server.core.api;
-        let rest = api.give_item(self.target, item.item, count, abi::GIVE_ALL_OR_NOTHING)?;
-        Ok(rest == 0)
+        blame!({
+            let count = item.count()?;
+            let api = self.server.core.api;
+            let rest = api.give_item(self.target, item.item, count, abi::GIVE_ALL_OR_NOTHING)?;
+            Ok(rest == 0)
+        })
     }
     /// 正好收走这么多件同样的；不够就一件不拿，返回 `false`。
     /// Takes exactly this many of the same item, or none and returns `false`.
+    #[track_caller]
     pub fn take(self, item: Stack<'_>, count: i32) -> Result<bool> {
-        let api = self.server.core.api;
-        let taken = api.take_items(self.target, item.item, count, abi::TAKE_ALL_OR_NOTHING)?;
-        Ok(taken == count)
+        blame!({
+            let api = self.server.core.api;
+            let taken = api.take_items(self.target, item.item, count, abi::TAKE_ALL_OR_NOTHING)?;
+            Ok(taken == count)
+        })
     }
     /// 有几件同样的。 / How many of the same item it holds.
+    #[track_caller]
     pub fn count(self, item: Stack<'_>) -> Result<i32> {
-        Ok(self.server.core.api.count_items(self.target, item.item)?.0)
+        blame!(Ok(self
+            .server
+            .core
+            .api
+            .count_items(self.target, item.item)?
+            .0))
     }
     /// 还放得下几件同样的。 / How many more of the same item fit.
+    #[track_caller]
     pub fn room(self, item: Stack<'_>) -> Result<i32> {
-        Ok(self.server.core.api.count_items(self.target, item.item)?.1)
+        blame!(Ok(self
+            .server
+            .core
+            .api
+            .count_items(self.target, item.item)?
+            .1))
     }
     /// 一格里的东西。 / What a slot holds.
+    #[track_caller]
     pub fn slot(self, slot: i32) -> Result<Option<Stack<'a>>> {
-        match self.server.core.api.copy_slot(self.target, slot) {
-            // 空格读出来是 0 件的空气。 / An empty slot reads as air with no count.
-            Ok(item) if item.info(self.server.core.api)?.count <= 0 => Ok(None),
-            item => Stack::found(self.server, item),
-        }
+        blame!({
+            match self.server.core.api.copy_slot(self.target, slot) {
+                // 空格读出来是 0 件的空气。 / An empty slot reads as air with no count.
+                Ok(item) if item.info(self.server.core.api)?.count <= 0 => Ok(None),
+                item => Stack::found(self.server, item),
+            }
+        })
     }
     /// 换掉一格，`None` 清空。 / Replaces a slot; `None` empties it.
+    #[track_caller]
     pub fn set_slot(self, slot: i32, item: Option<Stack<'_>>) -> Result {
-        let api = self.server.core.api;
-        let item = match item {
-            Some(item) => item.item,
-            None => api.new_item(0, 0)?,
-        };
-        Ok(api.write_slot(self.target, slot, item)?)
+        blame!({
+            let api = self.server.core.api;
+            let item = match item {
+                Some(item) => item.item,
+                None => api.new_item(0, 0)?,
+            };
+            Ok(api.write_slot(self.target, slot, item)?)
+        })
     }
 }
 
@@ -379,13 +444,17 @@ impl ItemDef {
         &self.name
     }
     /// 造几件。 / Makes this many.
+    #[track_caller]
     pub fn make<'a>(&self, server: Server<'a>, count: i32) -> Result<Stack<'a>> {
-        let stack = self.icon.build(server)?.with_count(count)?;
-        stack.write(&MARK, &self.name)
+        blame!({
+            let stack = self.icon.build(server)?.with_count(count)?;
+            stack.write(&MARK, &self.name)
+        })
     }
     /// 是不是这种物品。 / Whether a stack is this kind.
+    #[track_caller]
     pub fn is(&self, item: Stack<'_>) -> Result<bool> {
-        Ok(item.read(&MARK)?.as_deref() == Some(&self.name))
+        blame!(Ok(item.read(&MARK)?.as_deref() == Some(&self.name)))
     }
     /// 写出数据包配方的 JSON，合成出来的就是这种物品，带同样的记号。存成
     /// `data/<命名空间>/recipe/<名字>.json` 放进数据包，`/reload` 后生效。

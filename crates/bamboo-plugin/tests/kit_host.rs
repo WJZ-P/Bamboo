@@ -506,86 +506,15 @@ fn saving_works_without_background_tasks() {
     assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
 }
 
-/// 这些函数的宿主那一半还没接上，真世界里跑不到，先核对交过去的参数。
-/// The host's half of these is still on its way, so no world can run them yet; this checks what is
-/// handed over.
+/// `remote` 和 `run_command` 的宿主那一半还没接上，真世界里跑不到，先核对交过去的参数。
+/// The host's half of `remote` and `run_command` is still on its way, so no world can run them yet;
+/// this checks what is handed over.
 mod wired {
     use super::*;
     pub static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    pub static DIR: Mutex<String> = Mutex::new(String::new());
     fn note(line: String) -> Status {
         CALLS.lock().unwrap().push(line);
         Status::OK
-    }
-    fn say(line: &str) {
-        note(line.into());
-    }
-    fn hold(user: u64, call: abi::TaskFn, retired: Option<abi::TaskFn>) {
-        let call = Some(call);
-        let retired = retired.or(call);
-        let task = abi::Task {
-            call,
-            retired,
-            user,
-        };
-        TASKS.lock().unwrap().push(task);
-    }
-    extern "C" fn world_directory(out: *mut abi::TextBuffer) -> Status {
-        let (dir, out) = (DIR.lock().unwrap(), unsafe { &mut *out });
-        out.len = dir.len();
-        if out.capacity < dir.len() {
-            return Status::TOO_SMALL;
-        }
-        unsafe { out.ptr.copy_from_nonoverlapping(dir.as_ptr(), dir.len()) };
-        Status::OK
-    }
-    extern "C" fn run_command(
-        who: abi::Handle,
-        level: u8,
-        line: abi::Str,
-        user: u64,
-        done: Option<abi::TaskFn>,
-    ) -> Status {
-        let line = unsafe { line.as_str() }.unwrap();
-        if let Some(done) = done {
-            hold(user, done, None);
-        }
-        note(format!("run {who} {level} {line} {}", done.is_some()))
-    }
-    extern "C" fn when_loaded(
-        dim: abi::Handle,
-        x: i32,
-        z: i32,
-        radius: i32,
-        timeout: u32,
-        ticket: *mut abi::Handle,
-        user: u64,
-        done: Option<abi::TaskFn>,
-        lost: Option<abi::TaskFn>,
-    ) -> Status {
-        assert!(ticket.is_null());
-        hold(user, done.unwrap(), lost);
-        note(format!("load {dim} {x} {z} {radius} {timeout}"))
-    }
-    extern "C" fn run_at(dim: abi::Handle, x: i32, z: i32, delay: u32, t: abi::Task) -> Status {
-        TASKS.lock().unwrap().push(t);
-        note(format!("at {dim} {x} {z} {delay}"))
-    }
-    extern "C" fn acquire(
-        dim: abi::Handle,
-        x: i32,
-        z: i32,
-        radius: i32,
-        level: u8,
-        persist: u8,
-        out: *mut abi::Handle,
-    ) -> Status {
-        assert_eq!(level, abi::TICKET_ENTITIES);
-        unsafe { *out = 42 };
-        note(format!("keep {dim} {x} {z} {radius} {persist}"))
-    }
-    extern "C" fn release(ticket: abi::Handle) -> Status {
-        note(format!("release {ticket}"))
     }
     extern "C" fn remote(out: *mut abi::Handle) -> Status {
         unsafe { *out = 9 };
@@ -606,76 +535,64 @@ mod wired {
             uuid.low
         ))
     }
+    extern "C" fn run_command(
+        who: abi::Handle,
+        level: u8,
+        line: abi::Str,
+        user: u64,
+        done: Option<abi::TaskFn>,
+    ) -> Status {
+        let line = unsafe { line.as_str() }.unwrap();
+        if done.is_some() {
+            TASKS.lock().unwrap().push(abi::Task {
+                call: done,
+                retired: done,
+                user,
+            });
+        }
+        note(format!("run {who} {level} {line} {}", done.is_some()))
+    }
     extern "C" fn remote_log(from: abi::Handle, _: u8, line: abi::Str) -> Status {
         note(format!("log {from} {}", unsafe { line.as_str() }.unwrap()))
     }
-    extern "C" fn run_together(
-        players: *const abi::Uuid,
-        count: u32,
-        delay: u32,
-        user: u64,
-        call: Option<abi::TaskFn>,
-        retired: Option<abi::TaskFn>,
-    ) -> Status {
-        let all = unsafe { std::slice::from_raw_parts(players, count as usize) };
-        let all: Vec<_> = all.iter().map(|id| id.low).collect();
-        hold(user, call.unwrap(), retired);
-        note(format!("together {all:?} {delay}"))
-    }
-    extern "C" fn metrics(out: *mut abi::ServerMetrics, size: u32) -> Status {
-        assert_eq!(size as usize, size_of::<abi::ServerMetrics>());
-        unsafe { *out = Default::default() };
-        note("metrics".into())
-    }
     pub fn host() -> abi::HostTable {
         abi::HostTable {
-            world_directory: Some(world_directory),
             run_command: Some(run_command),
-            when_loaded: Some(when_loaded),
-            run_at: Some(run_at),
-            acquire_chunk_ticket_at: Some(acquire),
-            release_chunk_ticket: Some(release),
             remote: Some(remote),
             remote_schedule: Some(remote_schedule),
             remote_log: Some(remote_log),
-            run_together: Some(run_together),
-            server_metrics: Some(metrics),
             ..table()
         }
     }
 
-    pub struct Wired(Saved<Vec<i32>>);
+    struct Wired;
     impl Plugin for Wired {
-        fn load(app: &mut App<Self>) -> Result<Self> {
-            Ok(Self(app.saved_in_world("claims")?))
+        fn load(_: &mut App<Self>) -> Result<Self> {
+            Ok(Self)
         }
         fn enable(&self, server: Server) -> Result {
-            assert_eq!(*self.0.read(), [5]);
-            let [one, two] = [1, 2].map(|low| PlayerId::from(abi::Uuid { high: 0, low }));
-            server.metrics()?;
+            let two = PlayerId::from(abi::Uuid { high: 0, low: 2 });
             server.run_command("list")?;
-            drop(server.keep_loaded(Dimension::Nether, [3, -4], 2)?);
-            server
-                .together([one, two])
-                .run(|_: &Self, _: Island| say("joined"))?;
-            let remote = server.remote()?;
-            std::thread::spawn(move || -> Result {
-                remote.info("hello")?;
-                let done = |_: &Self, _: Player| say("back");
-                remote.with(two).after(7).run(done)?;
-                let done = |_: &Self, _: Island| say("there");
-                remote.at(Dimension::Overworld, [6, 8]).run(done)?;
-                Ok(())
-            })
-            .join()
-            .unwrap()?;
             server.flow(|_: Me<Self>, cx: Flow| async move {
-                cx.load(Dimension::End, [1, 2], 3, 60).await?;
                 let result = cx.run_command("seed").await?;
                 note(format!("result {result}"));
                 Ok(())
             })?;
-            Ok(())
+            let remote = server.remote()?;
+            std::thread::spawn(move || -> Result {
+                remote.info("hello")?;
+                let done = |_: &Self, _: Player| {
+                    note("back".into());
+                };
+                remote.with(two).after(7).run(done)?;
+                let done = |_: &Self, _: Island| {
+                    note("there".into());
+                };
+                remote.at(Dimension::Overworld, [6, 8]).run(done)?;
+                Ok(())
+            })
+            .join()
+            .unwrap()
         }
     }
     plugin!(Wired, static_when = test);
@@ -683,9 +600,6 @@ mod wired {
 #[test]
 fn calls_still_on_their_way_hand_over_the_right_arguments() {
     let _guard = alone();
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("claims.json"), "[5]").unwrap();
-    *wired::DIR.lock().unwrap() = dir.path().to_str().unwrap().to_owned();
     let (plugin, status) = load_on(wired::bamboo_plugin_v1, "/tmp", wired::host());
     assert_eq!(status, Status::OK, "{}", said());
     assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
@@ -695,32 +609,250 @@ fn calls_still_on_their_way_hand_over_the_right_arguments() {
     assert!(all.iter().all(|s| *s == Status::OK), "{all:?}");
     assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
     let mut calls = std::mem::take(&mut *wired::CALLS.lock().unwrap());
-    let mut expected = [
-        "metrics",
-        "run 0 4 list false",
-        "keep 1 3 -4 2 0",
-        "release 42",
-        "together [1, 2] 1",
-        "log 9 hello",
-        "remote 9 3 7 2 0 0",
-        "remote 9 2 1 0 6 8",
-        "load 2 1 2 3 60",
-        "run 0 4 seed true",
-        "at 2 1 2 1",
-        "joined",
-        "back",
-        "there",
-        "result 7",
-    ];
     calls.sort_unstable();
-    expected.sort_unstable();
+    let expected = [
+        "back",
+        "log 9 hello",
+        "remote 9 2 1 0 6 8",
+        "remote 9 3 7 2 0 0",
+        "result 7",
+        "run 0 4 list false",
+        "run 0 4 seed true",
+        "there",
+    ];
     assert_eq!(calls, expected, "{}", said());
 }
 /// 服务端没有这些函数时是错误，不是空指针。 / Without these calls it is an error, not a crash.
 #[test]
 fn calls_the_server_lacks_are_errors() {
     let _guard = alone();
-    let (_, status) = load(wired::bamboo_plugin_v1);
-    assert_eq!(status, Status::INVALID);
+    let (plugin, status) = load(wired::bamboo_plugin_v1);
+    assert_eq!(status, Status::OK);
+    assert_ne!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
     assert!(said().contains("TOO_OLD"), "{}", said());
+    // 说的是插件里的那一行。 / It names the plugin's own line.
+    assert!(said().contains("kit_host.rs:"), "{}", said());
+}
+
+mod early {
+    use super::*;
+    struct Early;
+    impl Plugin for Early {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            app.server().global().run(|_: &Self, _: Server| {})?;
+            Ok(Self)
+        }
+    }
+    plugin!(Early, static_when = test);
+}
+/// `load` 里投任务的，报错里说放到哪里去。 / Submitting in `load` says where it belongs.
+#[test]
+fn tasks_in_load_are_told_to_wait() {
+    let _guard = alone();
+    let host = abi::HostTable {
+        run_global: Some(refuse),
+        ..table()
+    };
+    let (_, status) = load_on(early::bamboo_plugin_v1, "/tmp", host);
+    assert_ne!(status, Status::OK);
+    assert!(said().contains("`enable`"), "{}", said());
+}
+
+mod odd {
+    use super::*;
+    use std::{future::Future, pin::pin, task::Poll};
+    pub static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub static AWAY: Mutex<Option<Flow>> = Mutex::new(None);
+    fn hear(line: impl ToString) {
+        HEARD.lock().unwrap().push(line.to_string());
+    }
+    struct Odd;
+    impl Plugin for Odd {
+        fn load(_: &mut App<Self>) -> Result<Self> {
+            Ok(Self)
+        }
+        fn enable(&self, server: Server) -> Result {
+            // 同时等两件：第二件当场是错误，第一件照等。
+            // Two at once: the second is an error at once and the first goes on.
+            server.flow(|_: Me<Self>, cx: Flow| async move {
+                let (mut one, mut two) = (pin!(cx.sleep(1)), pin!(cx.sleep(2)));
+                let mut second = None;
+                std::future::poll_fn(|task| {
+                    let first = one.as_mut().poll(task);
+                    if second.is_none()
+                        && let Poll::Ready(result) = two.as_mut().poll(task)
+                    {
+                        second = Some(result.unwrap_err().to_string());
+                    }
+                    first
+                })
+                .await?;
+                hear(second.unwrap().contains("join"));
+                Ok(())
+            })?;
+            // 投出去了又不等，流程先结束，任务后回来。
+            // Submits a step, abandons it and ends; the task comes back later.
+            let keep = Witness;
+            server.flow(|_: Me<Self>, cx: Flow| async move {
+                let _keep = keep;
+                let mut step = Box::pin(cx.sleep(5));
+                std::future::poll_fn(|task| {
+                    assert!(step.as_mut().poll(task).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                drop(step);
+                hear("left");
+                Ok(())
+            })?;
+            // 把 `Flow` 带出去。 / Takes the `Flow` away.
+            server.flow(|_: Me<Self>, cx: Flow| async move {
+                *AWAY.lock().unwrap() = Some(cx);
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+    plugin!(Odd, static_when = test);
+}
+/// 手写的 `join`、丢下的一步、带出流程的 `Flow`，都不会让宿主手里的任务指着放掉的地方。
+/// A hand-written `join`, an abandoned step and a `Flow` taken away never leave the host with a task
+/// pointing at freed memory.
+#[test]
+fn odd_ways_to_poll_a_flow_stay_sound() {
+    use std::{future::Future, pin::pin, task};
+    let _guard = alone();
+    let before = DROPPED.load(Relaxed);
+    let (plugin, _) = load(odd::bamboo_plugin_v1);
+    assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    let all = drive(false);
+    // 每个流程的开头，加上等着的两步。 / The start of each flow and the two steps waiting.
+    assert_eq!(all, [Status::OK; 5]);
+    let mut heard = std::mem::take(&mut *odd::HEARD.lock().unwrap());
+    heard.sort();
+    assert_eq!(heard, ["left", "true"]);
+    assert_eq!(DROPPED.load(Relaxed) - before, 1);
+    let away = odd::AWAY.lock().unwrap().take().unwrap();
+    let polled = pin!(away.sleep(1)).poll(&mut task::Context::from_waker(task::Waker::noop()));
+    assert!(matches!(polled, task::Poll::Ready(Err(_))));
+    assert!(TASKS.lock().unwrap().is_empty());
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+    drop(away);
+}
+
+mod keeper {
+    use super::*;
+    use std::collections::BTreeMap;
+    #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+    pub struct Data {
+        pub rate: f64,
+        pub at: BTreeMap<String, i32>,
+        pub cells: std::collections::HashMap<Vec<i32>, i32>,
+    }
+    pub static DATA: Mutex<Option<Saved<Data>>> = Mutex::new(None);
+    pub static TWICE: AtomicBool = AtomicBool::new(false);
+    struct Keeper;
+    impl Plugin for Keeper {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            let data = app.saved::<Data>("data")?;
+            if TWICE.load(Relaxed) {
+                app.saved::<Data>("data")?;
+            }
+            *DATA.lock().unwrap() = Some(data);
+            Ok(Self)
+        }
+    }
+    plugin!(Keeper, static_when = test);
+}
+/// 存不下的当场是错误，好的那份还在；闭包里再改一次是错误而不是卡死；写不进去过会儿再试；
+/// 没有宿主任务可用时自己也写得出去。
+///
+/// What cannot be stored is an error at once and the good version stays; changing it again within
+/// the closure is an error instead of a hang; a failed write is tried again; and it is written even
+/// when the host takes no tasks.
+#[test]
+fn saved_data_refuses_what_it_could_not_read_back() {
+    let _guard = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let host = abi::HostTable {
+        run_async: Some(run_async),
+        ..table()
+    };
+    let (plugin, status) = load_on(keeper::bamboo_plugin_v1, path, host);
+    assert_eq!(status, Status::OK, "{}", said());
+    assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    let data = keeper::DATA.lock().unwrap().take().unwrap();
+    let set = |rate| {
+        data.edit(|data| {
+            data.rate = rate;
+            Ok(())
+        })
+    };
+    set(1.5).unwrap();
+    let nan = set(f64::NAN).unwrap_err();
+    assert!(nan.to_string().contains("NaN"), "{nan}");
+    assert!(nan.at().file().ends_with("kit_host.rs"));
+    let key = data.edit(|data| {
+        data.cells.insert(vec![1, 2], 3);
+        Ok(())
+    });
+    assert!(key.is_err());
+    assert_eq!(data.read().rate, 1.5);
+    let again = data.edit(|_| set(2.)).unwrap_err();
+    assert!(again.to_string().contains("cannot change it again"));
+    set(3.).unwrap();
+    // 写不进去：那里是个目录。 / It cannot be written: a directory is in the way.
+    let file = dir.path().join("data.json");
+    std::fs::create_dir(&file).unwrap();
+    let once = |call: abi::Task| unsafe { call.call.unwrap()(0, call.user) };
+    let next = || {
+        let tasks = std::mem::take(&mut *TASKS.lock().unwrap());
+        assert_eq!(tasks.len(), 1);
+        once(tasks[0])
+    };
+    // 每次都是先到点，再上后台。 / Each time first the delay, then the background.
+    assert_eq!(next(), Status::OK);
+    assert_ne!(next(), Status::OK);
+    assert!(said().contains("data.json"), "{}", said());
+    std::fs::remove_dir(&file).unwrap();
+    assert_eq!([next(), next()], [Status::OK; 2]);
+    let read = || serde_json::from_slice::<keeper::Data>(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(read().rate, 3.);
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+    // 关服时后台还在改的。 / Changed by background work after the stop.
+    let refuse = abi::HostTable {
+        run_global: Some(refuse),
+        ..table()
+    };
+    let (plugin, status) = load_on(keeper::bamboo_plugin_v1, path, refuse);
+    assert_eq!(status, Status::OK, "{}", said());
+    let data = keeper::DATA.lock().unwrap().take().unwrap();
+    assert_eq!(data.read().rate, 3.);
+    data.edit(|data| {
+        data.rate = 4.;
+        Ok(())
+    })
+    .unwrap();
+    for _ in 0..200 {
+        if read().rate == 4. {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(read().rate, 4.);
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+    // 同一个文件开两次。 / The same file opened twice.
+    keeper::TWICE.store(true, Relaxed);
+    let (_, status) = load_at(keeper::bamboo_plugin_v1, path);
+    assert_eq!(status, Status::INVALID);
+    assert!(said().contains("opened twice"), "{}", said());
+    keeper::DATA.lock().unwrap().take();
+}
+extern "C" fn run_async(task: abi::Task) -> Status {
+    TASKS.lock().unwrap().push(task);
+    Status::OK
+}
+extern "C" fn refuse(_: u32, _: abi::Task) -> Status {
+    Status::NO_CONTEXT
 }

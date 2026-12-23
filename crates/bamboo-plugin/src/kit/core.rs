@@ -15,7 +15,7 @@ use std::{
     any::TypeId,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -38,6 +38,9 @@ pub struct Core {
     /// 停用时要写完的数据。 / Data to finish writing when disabled.
     pub(super) saves: Mutex<Vec<Arc<dyn Flush>>>,
     pub(super) phrases: OnceLock<Messages>,
+    /// 有任务因为关服作废过，之后投不出去的都是这个原因。
+    /// A task was retired by the stop, which is then why nothing more can be submitted.
+    pub(super) stopping: AtomicBool,
     plugin: OnceLock<Erased>,
 }
 pub(super) type Forget = Box<dyn Fn(abi::Handle) + Send + Sync>;
@@ -59,6 +62,7 @@ impl Core {
             forget: Mutex::default(),
             saves: Mutex::default(),
             phrases: OnceLock::new(),
+            stopping: AtomicBool::new(false),
             plugin: OnceLock::new(),
         }))
     }
@@ -76,10 +80,14 @@ impl Core {
             Some(Erased(plugin, id)) if *id == TypeId::of::<P>() => {
                 Ok(unsafe { &*plugin.cast::<P>() })
             }
+            None => Err(early()),
             _ => Err(Error::new(
                 "第一个参数的类型不是装着的这个插件 / the first parameter is not this plugin's type",
             )),
         }
+    }
+    pub(super) fn seated(&self) -> bool {
+        self.plugin.get().is_some()
     }
     /// 流程要留着插件状态，所以多拿一份引用计数。
     /// Flows keep the state across steps and so take a reference count.
@@ -171,6 +179,11 @@ impl Core {
     }
 }
 
+pub(super) fn early() -> Error {
+    Error::new(
+        "`load` 还没返回，插件还没造出来：任务和流程放到 `enable` 里开始 / `load` has not returned the plugin yet: start tasks and flows in `enable`",
+    )
+}
 pub(super) fn check(status: Status) -> Result<(), Status> {
     result(status)
 }

@@ -4,7 +4,7 @@
 //! Event data that can be read and changed. What each event allows is part of its type, and others
 //! lack the method. Changes count once the listener returns normally; observers only read.
 use super::{
-    error::Result,
+    error::{Result, blame},
     event::{Acting, On},
     id::PlayerId,
     item::Stack,
@@ -27,16 +27,14 @@ macro_rules! editable {
 
 editable! { BlockExplode BlockFertilize SpongeAbsorb StructureGrow =>
     /// 这件事要改的格。 / The cells this is about to change.
-    pub fn cells(self) -> Result<Vec<abi::BlockPos>> {
-        Ok(self.server.core.api.event_blocks()?)
-    }
+    #[track_caller]
+    pub fn cells(self) -> Result<Vec<abi::BlockPos>> { blame!(Ok(self.server.core.api.event_blocks()?)) }
     /// 只留下满足条件的格，其余的不动。 / Keeps the cells that pass; the rest stay as they are.
+    #[track_caller]
     pub fn retain(self, keep: impl FnMut(&abi::BlockPos) -> bool) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.retain_event_blocks(keep)?)
-    }
+    { blame!(Ok(self.server.core.api.retain_event_blocks(keep)?)) }
 }
 
 editable! {
@@ -45,108 +43,100 @@ editable! {
     /// 现在的数值，包含前面监听器改过的。每种事件是什么意思见 `docs/plugin-api.md` 的「可编辑的事件数据」。
     /// The current amount, including earlier listeners' changes. See the editable event data in
     /// `docs/plugin-api.md` for what it means in each event.
-    pub fn amount(self) -> Result<i32> {
-        Ok(self.server.core.api.event_amount()?)
-    }
+    #[track_caller]
+    pub fn amount(self) -> Result<i32> { blame!(Ok(self.server.core.api.event_amount()?)) }
     /// 换个数值；超出这种事件允许的范围返回错误。
     /// Changes the amount; values outside the event's range are an error.
+    #[track_caller]
     pub fn set_amount(self, amount: i32) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.set_event_amount(amount)?)
-    }
+    { blame!(Ok(self.server.core.api.set_event_amount(amount)?)) }
 }
 
 editable! {
     BlockDropItem BlockShearEntity CrafterCraft BlockDispenseLoot PlayerHarvestBlock
     PlayerShearEntity PlayerFish EntityDrops =>
     /// 这件事产生的物品，带完整组件。 / The items it produces, with all their components.
-    pub fn items(self) -> Result<Vec<Stack<'a>>> {
+    #[track_caller]
+    pub fn items(self) -> Result<Vec<Stack<'a>>> { blame!({
         let api = self.server.core.api;
         let count = api.event_items()?.len() as u32;
         (0..count)
             .map(|at| Ok(Stack::new(self.server, api.event_item_copy(at)?)))
             .collect()
-    }
+    }) }
     /// 换成这些物品，可以比原来多，最多 64 件；空的就是什么都不出。
     /// Produces these instead, up to 64 and possibly more than before; none for nothing at all.
+    #[track_caller]
     pub fn set_items(self, items: &[Stack<'_>]) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let items: Vec<_> = items.iter().map(|item| item.raw()).collect();
         Ok(self.server.core.api.set_event_item_copies(&items)?)
-    }
+    }) }
 }
 
 editable! { PrepareResult CraftResult =>
     /// 成品，没有就是空。 / The result, `None` when there is none.
-    pub fn result(self) -> Result<Option<Stack<'a>>> {
-        Stack::found(self.server, self.server.core.api.event_item_copy(0))
-    }
+    #[track_caller]
+    pub fn result(self) -> Result<Option<Stack<'a>>> { blame!(Stack::found(self.server, self.server.core.api.event_item_copy(0))) }
     /// 第几格材料，从 0 数。 / An ingredient cell, counted from 0.
-    pub fn ingredient(self, at: u32) -> Result<Option<Stack<'a>>> {
-        Stack::found(self.server, self.server.core.api.event_grid(at))
-    }
+    #[track_caller]
+    pub fn ingredient(self, at: u32) -> Result<Option<Stack<'a>>> { blame!(Stack::found(self.server, self.server.core.api.event_grid(at))) }
     /// 换掉成品，材料照扣；`None` 是做不成。
     /// Replaces the result while still using the ingredients; `None` makes nothing.
+    #[track_caller]
     pub fn set_result(self, item: Option<Stack<'_>>) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let item = item.map(|item| item.raw());
         Ok(self.server.core.api.set_event_result(item)?)
-    }
+    }) }
 }
 
 editable! { ContainerChange =>
     /// 变之前那一格的东西。 / What the slot held before.
-    pub fn old(self) -> Result<Option<Stack<'a>>> {
-        Stack::found(self.server, self.server.core.api.event_item_copy(0))
-    }
+    #[track_caller]
+    pub fn old(self) -> Result<Option<Stack<'a>>> { blame!(Stack::found(self.server, self.server.core.api.event_item_copy(0))) }
     /// 变之后那一格的东西。 / What the slot holds now.
-    pub fn new_item(self) -> Result<Option<Stack<'a>>> {
-        Stack::found(self.server, self.server.core.api.event_item_copy(1))
-    }
+    #[track_caller]
+    pub fn new_item(self) -> Result<Option<Stack<'a>>> { blame!(Stack::found(self.server, self.server.core.api.event_item_copy(1))) }
 }
 
 editable! { PlayerHurt EntityHurt EntityDeath ProjectileHit EntityDamaged =>
     /// 攻击用的那件物品，弹射物是发射它的那件；空手和环境伤害是空。
     /// The item attacked with, or the one a projectile was shot from; `None` for bare hands and
     /// the environment.
-    pub fn weapon(self) -> Result<Option<Stack<'a>>> {
-        Stack::found(self.server, self.server.core.api.event_weapon())
-    }
+    #[track_caller]
+    pub fn weapon(self) -> Result<Option<Stack<'a>>> { blame!(Stack::found(self.server, self.server.core.api.event_weapon())) }
 }
 
 editable! { PlayerHurt EntityHurt =>
     /// 现在的伤害，包含前面监听器改过的。 / The damage so far, including earlier changes.
-    pub fn damage(self) -> Result<f32> {
-        Ok(self.server.core.api.event_damage()?)
-    }
+    #[track_caller]
+    pub fn damage(self) -> Result<f32> { blame!(Ok(self.server.core.api.event_damage()?)) }
     /// 改伤害，护甲和附魔之前的数。 / Changes the damage before armour and enchantments.
+    #[track_caller]
     pub fn set_damage(self, amount: f32) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.set_event_damage(amount)?)
-    }
+    { blame!(Ok(self.server.core.api.set_event_damage(amount)?)) }
     /// 伤害来源：种类、攻击者、直接造成伤害的实体。
     /// The source: its type, the attacker and the entity that dealt it directly.
-    pub fn source(self) -> Result<abi::DamageInfo> {
-        Ok(self.server.core.api.damage_source()?)
-    }
+    #[track_caller]
+    pub fn source(self) -> Result<abi::DamageInfo> { blame!(Ok(self.server.core.api.damage_source()?)) }
 }
 
 editable! { EntityKnockback PlayerVelocity =>
     /// 换掉整个速度，每轴最多 10。 / Replaces the whole velocity, at most 10 per axis.
+    #[track_caller]
     pub fn set_velocity(self, to: impl Into<Vec3>) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.set_event_vector(to.into().into())?)
-    }
+    { blame!(Ok(self.server.core.api.set_event_vector(to.into().into())?)) }
 }
 
 /// 这次死亡留下什么。可以连着写：`Outcome::default().keep_items().keep_experience()`。
@@ -174,44 +164,42 @@ impl Outcome {
 }
 editable! { PlayerDeath =>
     /// 决定这一次死亡留下什么。 / Decides what this death leaves.
+    #[track_caller]
     pub fn set_outcome(self, outcome: Outcome) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.set_death_outcome(outcome.0)?)
-    }
+    { blame!(Ok(self.server.core.api.set_death_outcome(outcome.0)?)) }
 }
 
 editable! { PlayerChat =>
     /// 换掉整句话，作为系统消息发出去，不再带签名。
     /// Replaces the whole line, sent as a system message without the signature.
+    #[track_caller]
     pub fn replace(self, line: impl Into<Text>) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.replace_chat_json(&line.into().json())?)
-    }
+    { blame!(Ok(self.server.core.api.replace_chat_json(&line.into().json())?)) }
     /// 只换显示的正文，签名照走，客户端会标成改过。1.4 的 `chat_content`，服务端没接上时返回错误。
     /// Replaces only the displayed body and keeps the signature; clients mark it as modified. Uses
     /// 1.4 `chat_content` and fails where the server does not provide it.
+    #[track_caller]
     pub fn show_as(self, body: impl Into<Text>) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.chat_content(&body.into().json())?)
-    }
+    { blame!(Ok(self.server.core.api.chat_content(&body.into().json())?)) }
     /// 只发给这些人，发送者自己总收得到。1.4 的 `chat_recipients`，服务端没接上时返回错误。
     /// Sends it to these players only; the sender always sees it. Uses 1.4 `chat_recipients` and
     /// fails where the server does not provide it.
+    #[track_caller]
     pub fn only_to(self, players: impl IntoIterator<Item = PlayerId>) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let core = self.server.core;
         let handles = players.into_iter().map(|id| core.handle(id));
         let handles: Vec<_> = handles.filter(|handle| *handle != 0).collect();
         Ok(core.api.chat_recipients(&handles)?)
-    }
+    }) }
 }
 
 editable! { SignEdit =>
@@ -222,35 +210,36 @@ editable! { SignEdit =>
     /// 换掉四行。1.4 的 `set_event_sign_lines`，服务端没接上时返回错误。
     /// Replaces the four lines. Uses 1.4 `set_event_sign_lines` and fails where the server does
     /// not provide it.
+    #[track_caller]
     pub fn set_lines(self, lines: [Text; 4]) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let lines = lines.map(|line| line.json());
         let lines = lines.each_ref().map(String::as_str);
         Ok(self.server.core.api.set_event_sign_lines(lines)?)
-    }
+    }) }
 }
 
 editable! { Announcement =>
     /// 换成别的话。1.4 的 `set_event_text`，服务端没接上时返回错误。
     /// Announces something else. Uses 1.4 `set_event_text` and fails where the server does not
     /// provide it.
+    #[track_caller]
     pub fn set_text(self, line: impl Into<Text>) -> Result
     where
         M: Acting,
-    {
-        Ok(self.server.core.api.set_event_text(&line.into().json())?)
-    }
+    { blame!(Ok(self.server.core.api.set_event_text(&line.into().json())?)) }
 }
 
 editable! { PreLogin LoginVerdict =>
     /// 拒绝登录，写明原因。更旧的服务端只收纯文字，样式会去掉。
     /// Refuses the login with a reason. Older servers take plain text only and drop the style.
+    #[track_caller]
     pub fn deny(self, reason: impl Into<Text>) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let reason = reason.into();
         let host = self.server.core.host();
         let json = reason.json();
@@ -273,22 +262,22 @@ editable! { PreLogin LoginVerdict =>
         }
         self.cancelled.set(true);
         Ok(())
-    }
+    }) }
 }
 
 editable! { ServerListPing =>
     /// 服务器列表里显示的各项。 / What the server list shows.
-    pub fn listing_fields(self) -> Result<ServerList> {
-        Ok(serde_json::from_str(self.listing())?)
-    }
+    #[track_caller]
+    pub fn listing_fields(self) -> Result<ServerList> { blame!(Ok(serde_json::from_str(self.listing())?)) }
     /// 换掉显示的各项，只管这一次查询。有一项不合格就整份不改。
     /// Replaces what is shown for this query. One bad field leaves everything unchanged.
+    #[track_caller]
     pub fn set_listing(self, listing: &ServerList) -> Result
     where
         M: Acting,
-    {
+    { blame!({
         let reply = self.reply.ok_or(Status::REFUSED)?;
         let json = serde_json::to_string(listing)?;
         Ok(result(unsafe { reply(abi::Str::borrowed(&json)) })?)
-    }
+    }) }
 }

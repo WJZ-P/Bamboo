@@ -1,6 +1,6 @@
 //! 方块的名字、属性和朝向。 / Block names, properties and directions.
 use super::{
-    error::{Error, Result},
+    error::{Error, Result, blame},
     id::Dimension,
     island::Sight,
     math::BlockPosExt,
@@ -198,25 +198,32 @@ impl FromStr for Block {
 
 impl Server<'_> {
     /// 状态编号拆成名字和属性。 / The name and properties behind a state id.
+    #[track_caller]
     pub fn block_of(self, state: abi::Handle) -> Result<Block> {
-        self.core.api.format_state(state)?.parse()
+        blame!(self.core.api.format_state(state)?.parse())
     }
     /// 方块的状态编号，写很多格时只查一次。 / A block's state id, looked up once for many writes.
+    #[track_caller]
     pub fn state_of(self, block: &Block) -> Result<abi::Handle> {
-        let text = block.to_string();
-        match self.core.api.parse_state(&text) {
-            Err(Status::INVALID | Status::NOT_FOUND) => Err(Error::new(format!(
-                "没有这种方块或属性 / no such block or property: {text}"
-            ))),
-            state => Ok(state?),
-        }
+        blame!({
+            let text = block.to_string();
+            match self.core.api.parse_state(&text) {
+                Err(Status::INVALID | Status::NOT_FOUND) => Err(Error::new(format!(
+                    "没有这种方块或属性 / no such block or property: {text}"
+                ))),
+                state => Ok(state?),
+            }
+        })
     }
     /// 先镜像再旋转，朝向、连接这些属性一起变。
     /// Mirrors, then turns, carrying facings, connections and the like along.
+    #[track_caller]
     pub fn turn(self, block: &Block, mirror: Mirror, turn: Turn) -> Result<Block> {
-        let state = self.state_of(block)?;
-        let (turn, mirror) = (turn as u8, mirror as u8);
-        self.block_of(self.core.api.turn_state(state, turn, mirror)?)
+        blame!({
+            let state = self.state_of(block)?;
+            let (turn, mirror) = (turn as u8, mirror as u8);
+            self.block_of(self.core.api.turn_state(state, turn, mirror)?)
+        })
     }
 }
 
@@ -224,17 +231,20 @@ impl Sight<'_> {
     /// 双箱的另一半在哪里；单箱、别的方块是 `None`。锁箱子、记商店时两半都要认。
     /// Where a double chest's other half is, `None` for single chests and other blocks. Locks and
     /// shops must recognise both halves.
+    #[track_caller]
     pub fn other_half(self, dim: Dimension, pos: abi::BlockPos) -> Result<Option<abi::BlockPos>> {
-        let block = self.block(dim, pos)?;
-        let turn = match block.get("type") {
-            Some("left") => Turn::Right,
-            Some("right") => Turn::Left,
-            _ => return Ok(None),
-        };
-        let Some(facing) = block.facing() else {
-            return Ok(None);
-        };
-        Ok(Some(pos.toward(facing.turned(turn), 1)))
+        blame!({
+            let block = self.block(dim, pos)?;
+            let turn = match block.get("type") {
+                Some("left") => Turn::Right,
+                Some("right") => Turn::Left,
+                _ => return Ok(None),
+            };
+            let Some(facing) = block.facing() else {
+                return Ok(None);
+            };
+            Ok(Some(pos.toward(facing.turned(turn), 1)))
+        })
     }
 }
 

@@ -134,9 +134,6 @@ mod tests {
     use bamboo_plugin_test::{Mode, Output, World};
     use std::fs;
 
-    /// 同一个入口同一时间只能属于一个世界。 / One entry belongs to one world at a time.
-    static ONE_WORLD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn messages(world: &mut World, player: bamboo_plugin_test::Player) -> Vec<String> {
         world
             .take_output(player)
@@ -155,9 +152,9 @@ mod tests {
     }
 
     fn start(dir: &std::path::Path, mode: Mode) -> World {
-        let mut builder = World::builder().mode(mode);
-        unsafe { builder.register("bamboo_welcome", dir, bamboo_plugin_v1) };
-        builder.build().unwrap()
+        let builder = World::builder().mode(mode);
+        let builder = builder.plugin("bamboo_welcome", bamboo_plugin_v1);
+        builder.directory(dir).build().unwrap()
     }
 
     #[test]
@@ -202,7 +199,6 @@ mod tests {
 
     #[test]
     fn greetings_and_commands_only_reach_the_intended_player() {
-        let _guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("config.toml"),
@@ -242,7 +238,6 @@ mod tests {
 
     #[test]
     fn rules_are_paged_and_shown_to_whoever_asked() {
-        let _guard = ONE_WORLD.lock().unwrap_or_else(|e| e.into_inner());
         for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
             let dir = tempfile::tempdir().unwrap();
             fs::write(dir.path().join("config.toml"),
@@ -323,9 +318,9 @@ mod tests {
                     "welcome = ['Hi {player}']\nfirst_join = ['Guide for {player}']\nrules = ['A']",
                 )
                 .unwrap();
-                let mut builder = World::builder().mode(mode);
-                unsafe { builder.register("bamboo_welcome", dir.path(), bamboo_plugin_v1) };
-                let mut world = builder.build().unwrap();
+                let builder = World::builder().mode(mode);
+                let builder = builder.plugin("bamboo_welcome", bamboo_plugin_v1);
+                let mut world = builder.directory(dir.path()).build().unwrap();
                 let new = world.join("New").unwrap();
                 assert_eq!(
                     messages(&mut world, new),
@@ -342,15 +337,12 @@ mod tests {
                 assert!(world.command(new, "/again"));
                 world.tick(3);
                 assert_eq!(messages(&mut world, new), ["Hi New"]);
-                // 测试服给下一个连接新的身份，同名也一样。
-                // The harness gives the next connection a new identity even under the same name.
+                // 重进还是同一个人，指引不再来一遍。
+                // Rejoining is the same person, who does not get the guide again.
                 assert!(world.leave(new));
                 world.tick(2);
-                let namesake = world.join("New").unwrap();
-                assert_eq!(
-                    messages(&mut world, namesake),
-                    ["Hi New", "Guide for New", "verified marker"]
-                );
+                let back = world.join("New").unwrap();
+                assert_eq!(messages(&mut world, back), ["Hi New", "verified marker"]);
             }
         }
     }

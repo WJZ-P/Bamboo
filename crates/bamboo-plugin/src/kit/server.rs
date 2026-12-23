@@ -2,7 +2,7 @@
 //! What needs no island, and the way back from your own threads.
 use super::{
     core::{Core, check},
-    error::Result,
+    error::{Result, blame},
     id::PlayerId,
     island::Ticket,
     item::Stack,
@@ -54,25 +54,32 @@ impl<'a> Server<'a> {
         self.core.log.log(abi::LOG_ERROR, &line.to_string());
     }
     /// 发给所有在线玩家。 / A message to everyone online.
+    #[track_caller]
     pub fn broadcast(self, text: impl Into<Text>) -> Result {
-        Ok(self.core.tell(0, &text.into())?)
+        blame!(Ok(self.core.tell(0, &text.into())?))
     }
     /// 发给有这个权限的人，返回发给了几个。
     /// A message to everyone holding a permission, returning how many got it.
+    #[track_caller]
     pub fn broadcast_to(self, node: &str, text: impl Into<Text>) -> Result<usize> {
-        let (text, mut sent) = (text.into(), 0);
-        for player in self.online()?.into_iter().filter(|player| player.has(node)) {
-            // 刚好这时下线的不算错。 / Leaving right now is no error.
-            sent += usize::from(self.core.tell(player.handle(), &text).is_ok());
-        }
-        Ok(sent)
+        blame!({
+            let (text, mut sent) = (text.into(), 0);
+            for player in self.online()?.into_iter().filter(|player| player.has(node)) {
+                // 刚好这时下线的不算错。 / Leaving right now is no error.
+                sent += usize::from(self.core.tell(player.handle(), &text).is_ok());
+            }
+            Ok(sent)
+        })
     }
     /// 所有在线玩家，隐身的也在，给别人看之前用 [`Player::is_hidden`] 筛掉。
     /// Everyone online, hidden players included; filter with [`Player::is_hidden`] before showing
     /// it to others.
+    #[track_caller]
     pub fn online(self) -> Result<Vec<Seat<'a>>> {
-        let rows = self.core.api.online_players()?;
-        Ok(rows.into_iter().map(|row| self.seat(row)).collect())
+        blame!({
+            let rows = self.core.api.online_players()?;
+            Ok(rows.into_iter().map(|row| self.seat(row)).collect())
+        })
     }
     fn seat(self, row: abi::PlayerRef) -> Seat<'a> {
         Player::known(self, row.player, row.uuid.into())
@@ -98,39 +105,45 @@ impl<'a> Server<'a> {
         self.core.api.known_name(id.uuid()).ok()
     }
     /// 造一件东西，`item` 是注册名。 / Makes an item from its registry key.
+    #[track_caller]
     pub fn item(self, item: &str, count: i32) -> Result<Stack<'a>> {
-        let api = self.core.api;
-        let id = api.registry_id(abi::REGISTRY_ITEM, item)?;
-        Ok(Stack::new(self, api.new_item(id, count)?))
+        blame!({
+            let api = self.core.api;
+            let id = api.registry_id(abi::REGISTRY_ITEM, item)?;
+            Ok(Stack::new(self, api.new_item(id, count)?))
+        })
     }
     /// 占住一片区块不卸载，`radius` 0 就这一块；里面照常刻方块和实体。区块还在路上，要等到齐用
-    /// [`Flow::load`](super::Flow::load)。1.4 的 `acquire_chunk_ticket_at`，服务端没接上时返回错误。
+    /// [`Flow::load`](super::Flow::load)。
     ///
     /// Keeps chunks loaded and ticking, radius 0 for this one. They may still be on their way;
-    /// [`Flow::load`](super::Flow::load) waits for them. Uses 1.4 `acquire_chunk_ticket_at` and
-    /// fails where the server does not provide it.
+    /// [`Flow::load`](super::Flow::load) waits for them.
+    #[track_caller]
     pub fn keep_loaded(
         self,
         dim: super::Dimension,
         chunk: [i32; 2],
         radius: i32,
     ) -> Result<Ticket> {
-        let ([x, z], level) = (chunk, abi::TICKET_ENTITIES);
-        let api = self.core.api;
-        let id = api.acquire_chunk_ticket_at(dim.handle(), x, z, radius, level, false)?;
-        Ok(Ticket::new(self.core, id))
+        blame!({
+            let ([x, z], level) = (chunk, abi::TICKET_ENTITIES);
+            let api = self.core.api;
+            let id = api.acquire_chunk_ticket_at(dim.handle(), x, z, radius, level, false)?;
+            Ok(Ticket::new(self.core, id))
+        })
     }
-    /// TPS、每刻耗时、人数和岛数。1.4 的 `server_metrics`，服务端没接上时返回错误。
-    /// TPS, tick times, players and islands. Uses 1.4 `server_metrics` and fails where the server
-    /// does not provide it.
+    /// TPS、每刻耗时、人数和岛数。
+    /// TPS, tick times, players and islands.
+    #[track_caller]
     pub fn metrics(self) -> Result<abi::ServerMetrics> {
-        Ok(self.core.api.server_metrics()?)
+        blame!(Ok(self.core.api.server_metrics()?))
     }
     /// 排一条命令，以控制台身份执行，不带斜杠。1.4 的 `run_command`，服务端没接上时返回错误。
     /// Queues a command as the console, without its slash. Uses 1.4 `run_command` and fails where
     /// the server does not provide it.
+    #[track_caller]
     pub fn run_command(self, line: &str) -> Result {
-        Ok(self.core.api.run_command(None, 4, line, None)?)
+        blame!(Ok(self.core.api.run_command(None, 4, line, None)?))
     }
     /// 插件目录，放配置。 / The plugin's directory, for settings.
     pub fn dir(self) -> PathBuf {
@@ -139,11 +152,12 @@ impl<'a> Server<'a> {
     /// 取一个能带到自己线程上的入口，取一次就够。1.4 的 `remote`，服务端没接上时返回错误。
     /// A way back for your own threads; once is enough. Uses 1.4 `remote` and fails where the
     /// server does not provide it.
+    #[track_caller]
     pub fn remote(self) -> Result<Remote> {
-        Ok(Remote {
+        blame!(Ok(Remote {
             core: self.core,
             handle: self.core.api.remote()?.handle(),
-        })
+        }))
     }
     /// 控制台语言的一句，见 [`Messages`](super::Messages)；给玩家看的用 [`Player::phrase`]。
     /// A phrase in the console's language, see [`Messages`](super::Messages). For players use
@@ -170,11 +184,14 @@ pub struct Remote {
 }
 impl Remote {
     /// 一行日志，记在本插件名下。 / A log line under this plugin's name.
+    #[track_caller]
     pub fn info(self, line: impl fmt::Display) -> Result {
-        let line = line.to_string();
-        let log = self.core.host().remote_log.ok_or(Status::TOO_OLD)?;
-        let line = abi::Str::borrowed(&line);
-        Ok(check(unsafe { log(self.handle, abi::LOG_INFO, line) })?)
+        blame!({
+            let line = line.to_string();
+            let log = self.core.host().remote_log.ok_or(Status::TOO_OLD)?;
+            let line = abi::Str::borrowed(&line);
+            Ok(check(unsafe { log(self.handle, abi::LOG_INFO, line) })?)
+        })
     }
     /// 到主控上去做。 / Continues on the master.
     pub fn global(self) -> super::Schedule<'static, super::jobs::Everywhere> {

@@ -5,6 +5,31 @@ use super::text::Text;
 use crate::{Status, abi};
 use std::{fmt, panic::Location};
 
+/// 出错的地方算在插件调用 SDK 的那一行；闭包里插件自己的错误不动。
+/// Puts a failure at the line where the plugin called the SDK. The plugin's own errors from within
+/// its closures stay where they are.
+pub(super) fn located<T>(
+    at: &'static Location<'static>,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    const HERE: &str = file!();
+    let sdk = &HERE[..HERE.len() - "kit/error.rs".len()];
+    f().map_err(|mut error| {
+        if error.0.at.file().starts_with(sdk) {
+            error.0.at = at;
+        }
+        error
+    })
+}
+/// 包住公开方法的内容，方法上写 `#[track_caller]`。
+/// Wraps the body of a public method marked `#[track_caller]`.
+macro_rules! blame {
+    ($body:expr) => {
+        $crate::kit::error::located(std::panic::Location::caller(), || $body)
+    };
+}
+pub(super) use blame;
+
 /// 处理函数的返回值。 / What handlers return.
 pub type Result<T = (), E = Error> = std::result::Result<T, E>;
 
@@ -54,6 +79,18 @@ impl Gone {
             abi::RETIRED_TIMEOUT => Self::Timeout,
             abi::RETIRED_STOPPING => Self::Stopping,
             _ => Self::Vanished,
+        }
+    }
+    /// 反过来，说不清原因的是 255，不会是 0。 / The reverse; an unknown reason is 255, never 0.
+    pub(super) fn code(self) -> u8 {
+        match self {
+            Self::NotLoaded => abi::RETIRED_NOT_LOADED,
+            Self::Offline => abi::RETIRED_OFFLINE,
+            Self::Refused => abi::RETIRED_REFUSED,
+            Self::Replaced => abi::RETIRED_REPLACED,
+            Self::Timeout => abi::RETIRED_TIMEOUT,
+            Self::Stopping => abi::RETIRED_STOPPING,
+            Self::Vanished => u8::MAX,
         }
     }
     fn why(self) -> &'static str {
@@ -210,6 +247,9 @@ plain!(
     std::str::Utf8Error,
     std::string::FromUtf8Error,
     serde_json::Error,
+    super::markup::MarkupError,
+    crate::PayError,
+    crate::AmountError,
     Box<dyn std::error::Error>,
     Box<dyn std::error::Error + Send + Sync>,
 );

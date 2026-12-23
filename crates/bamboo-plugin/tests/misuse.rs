@@ -130,6 +130,31 @@ const CASES: &[Case] = &[
             "used across an await",
         ],
     },
+    // 拿着存盘数据的一个版本去等，改数据的人就一直等它。
+    // Holding a version of saved data while waiting would keep whoever changes it waiting.
+    Case {
+        wrong: r#"let list = app.saved::<Vec<i32>>("list")?;
+        app.command(cmd("wait").run(move |_: &Self, player: Player| -> Result {
+            let list = list.clone();
+            player.flow(move |_: Me<Self>, cx: Flow| async move {
+                let now = list.read();
+                cx.sleep(20).await?;
+                cx.player()?.send(now.len().to_string())
+            })?;
+            Ok(())
+        }));"#,
+        right: r#"let list = app.saved::<Vec<i32>>("list")?;
+        app.command(cmd("wait").run(move |_: &Self, player: Player| -> Result {
+            let list = list.clone();
+            player.flow(move |_: Me<Self>, cx: Flow| async move {
+                let now = list.read().len();
+                cx.sleep(20).await?;
+                cx.player()?.send(now.to_string())
+            })?;
+            Ok(())
+        }));"#,
+        says: &["future cannot be sent between threads safely", "Snapshot"],
+    },
     Case {
         wrong: r#"app.command(cmd("all").run(|_: &Self, world: World, call: Call| call.reply(world.online()?.len().to_string())));"#,
         right: r#"app.command(cmd("all").whole_world().run(|_: &Self, world: World, call: Call| call.reply(world.online()?.len().to_string())));"#,

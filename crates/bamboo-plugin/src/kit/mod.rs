@@ -75,6 +75,7 @@ mod math;
 mod menu;
 mod messages;
 mod near;
+mod own;
 mod player;
 mod rcu;
 mod saved;
@@ -126,12 +127,12 @@ pub mod prelude {
         Dimension, Direction, Entity, Error, Flow, Gone, Hints, Holder, Icon, Island, IslandState,
         ItemDef, LocationExt, Markup, Me, Menu, Messages, Next, On, Player, PlayerId, PlayerMap,
         Plugin, Press, Priority, Query, Recipe, Result, ResultExt, Saved, Seat, Seen, Server,
-        Signal, Span, Stack, Stored, Target, Task, TaskGroup, Text, Turn, Vec3, World, button, cmd,
-        event::events::*, input, keybind, show, text, tr,
+        Signal, Span, Stack, Stored, Target, Task, TaskGroup, Text, Ticket, Turn, Vec3, World,
+        button, cmd, event::events::*, input, keybind, show, text, tr,
     };
     #[cfg(feature = "config")]
     pub use super::{Config, Live, Problem};
-    pub use crate::{PersistentKey, TitleTimes, abi, plugin};
+    pub use crate::{PayError, PersistentKey, TitleTimes, abi, plugin};
     /// 命令参数，单独放一个模块免得撞名：`arg::int("页码")`。
     /// Command arguments, in a module of their own to avoid clashes: `arg::int("page")`.
     pub mod arg {

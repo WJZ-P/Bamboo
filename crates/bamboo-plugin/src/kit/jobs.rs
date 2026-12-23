@@ -5,8 +5,8 @@
 //! job; for one-off tasks the host calls exactly one of call and retired, and whatever remains is
 //! freed from the roster when the plugin is disabled.
 use super::{
-    core::{Core, check, discard, guard},
-    error::{Error, Gone, Outcome, Result},
+    core::{Core, check, discard, early, guard},
+    error::{Error, Gone, Outcome, Result, blame},
     flow::Start,
     group::TaskGroup,
     id::{Dimension, PlayerId},
@@ -81,9 +81,14 @@ pub(super) struct Job {
     group: Option<TaskGroup>,
     strikes: AtomicU32,
     body: Mutex<Option<Body>>,
-    gone: Mutex<Option<OnGone>>,
+    /// 多半没有。有些平台的锁第一次用要分配，没有就不碰。
+    /// Mostly absent. On some platforms a lock allocates on first use, so none is made then.
+    gone: Option<Mutex<Option<OnGone>>>,
 }
 impl Job {
+    fn take_gone(&self) -> Option<OnGone> {
+        self.gone.as_ref().and_then(take)
+    }
     fn dropped(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
             || self.group.as_ref().is_some_and(TaskGroup::is_cancelled)
@@ -150,7 +155,7 @@ impl Roster<Job> {
     pub(super) fn clear(&self) {
         for job in self.drain() {
             discard(take(&job.body));
-            discard(take(&job.gone));
+            discard(job.take_gone());
         }
     }
 }
@@ -173,7 +178,7 @@ impl Stop for Job {
         drop(body);
         let stopped = rest.is_some();
         discard(rest);
-        discard(take(&self.gone));
+        discard(self.take_gone());
         stopped
     }
 }
@@ -281,7 +286,7 @@ fn hire(
         group,
         strikes: AtomicU32::new(0),
         body: Mutex::new(Some(body)),
-        gone: Mutex::new(gone),
+        gone: gone.map(|gone| Mutex::new(Some(gone))),
     })
 }
 
@@ -304,7 +309,7 @@ extern "C" fn call(target: abi::Handle, user: u64) -> Status {
             let _ = core.api.cancel_task(timer);
         }
         core.jobs.finish(user);
-        discard(take(&job.gone));
+        discard(job.take_gone());
     };
     let mut slot = job.body.lock().unwrap_or_else(|e| e.into_inner());
     if job.dropped() || slot.is_none() {
@@ -354,7 +359,7 @@ extern "C" fn retired(_: abi::Handle, user: u64) -> Status {
     let dropped = job.dropped();
     job.cancelled.store(true, Ordering::Release);
     discard(take(&job.body));
-    match take(&job.gone) {
+    match job.take_gone() {
         // 取消过的不算没办成。 / A cancelled task did not fail.
         Some(gone) if !dropped => {
             let why = why(core);
@@ -367,7 +372,11 @@ extern "C" fn retired(_: abi::Handle, user: u64) -> Status {
     }
 }
 pub(super) fn why(core: &Core) -> Gone {
-    Gone::from_code(core.api.retire_reason().unwrap_or(0))
+    let why = Gone::from_code(core.api.retire_reason().unwrap_or(0));
+    if why == Gone::Stopping {
+        core.stopping.store(true, Ordering::Relaxed);
+    }
+    why
 }
 
 /// 任务在哪里跑，决定闭包第二个参数是什么。
@@ -543,14 +552,18 @@ impl<T: Place> Schedule<'_, T> {
         Ok((self.core, start))
     }
     /// 提交一次性任务。 / Submits a one-off task.
+    #[track_caller]
     pub fn run<P: 'static, O: Outcome, F>(self, f: F) -> Result<Task>
     where
         F: FnOnce(&P, T::Here<'_>) -> O + Send + 'static,
     {
-        let place = self.place.clone();
-        let body: Once =
-            Box::new(move |core, target| f(core.plugin()?, place.here(core, target)).into_result());
-        self.submit(type_name::<F>(), body)
+        blame!({
+            let place = self.place.clone();
+            let body: Once = Box::new(move |core, target| {
+                f(core.plugin()?, place.here(core, target)).into_result()
+            });
+            self.submit(type_name::<F>(), body)
+        })
     }
     pub(super) fn submit(self, name: &'static str, body: Once) -> Result<Task> {
         let core = self.core;
@@ -564,7 +577,13 @@ impl<T: Place> Schedule<'_, T> {
             host(user),
         ) {
             core.jobs.finish(user);
-            return Err(status.into());
+            return Err(match status {
+                Status::NO_CONTEXT if !core.seated() => early(),
+                Status::NO_CONTEXT if core.stopping.load(Ordering::Relaxed) => {
+                    Error::gone(Gone::Stopping)
+                }
+                status => status.into(),
+            });
         }
         Ok(Task(job))
     }
@@ -574,45 +593,49 @@ impl<T: Place> Schedule<'_, T> {
     /// Submits a repeating task: first after [`Self::after`], then every `ticks`. The closure is
     /// `FnMut`, so a countdown is just a captured variable. `Err(Error::say(..))` speaks and stops;
     /// other errors are logged and the next run still comes.
+    #[track_caller]
     pub fn every<P: 'static, O: Turned, F>(self, ticks: u32, mut f: F) -> Result<Task>
     where
         F: FnMut(&P, T::Here<'_>) -> O + Send + 'static,
         T: Timed,
     {
-        let core = self.core;
-        let Spot::Plan(plan) = self.place.spot() else {
-            return Err(Status::INVALID.into());
-        };
-        if self.remote.is_some() {
-            return Err(Error::new(
-                "从自己的线程只能投一次性任务，到了那边再 every / only one-off tasks from your own threads; repeat once there",
-            ));
-        }
-        let place = self.place;
-        let body: Repeat =
-            Box::new(move |core, target| f(core.plugin()?, place.here(core, target)).into_next());
-        let name = type_name::<F>();
-        let job = hire(core, name, Body::Repeat(body), self.gone, self.group);
-        let user = core.jobs.send(job.clone());
-        let plan = abi::TaskPlan {
-            delay: self.delay,
-            period: ticks.max(1),
-            ..plan
-        };
-        // 从后台线程投时，头一次可能在编号写好之前就到，让它在这把锁上等着。
-        // Submitted from a background thread, the first run may come before the id is in place;
-        // it waits on this lock.
-        let slot = job.body.lock().unwrap_or_else(|e| e.into_inner());
-        let schedule = core.host().schedule.ok_or(Status::TOO_OLD);
-        let mut timer = 0;
-        let status = schedule.and_then(|f| check(unsafe { f(plan, host(user), &mut timer) }));
-        job.timer.store(timer, Ordering::Relaxed);
-        drop(slot);
-        if let Err(status) = status {
-            core.jobs.finish(user);
-            return Err(status.into());
-        }
-        Ok(Task(job))
+        blame!({
+            let core = self.core;
+            let Spot::Plan(plan) = self.place.spot() else {
+                return Err(Status::INVALID.into());
+            };
+            if self.remote.is_some() {
+                return Err(Error::new(
+                    "从自己的线程只能投一次性任务，到了那边再 every / only one-off tasks from your own threads; repeat once there",
+                ));
+            }
+            let place = self.place;
+            let body: Repeat = Box::new(move |core, target| {
+                f(core.plugin()?, place.here(core, target)).into_next()
+            });
+            let name = type_name::<F>();
+            let job = hire(core, name, Body::Repeat(body), self.gone, self.group);
+            let user = core.jobs.send(job.clone());
+            let plan = abi::TaskPlan {
+                delay: self.delay,
+                period: ticks.max(1),
+                ..plan
+            };
+            // 从后台线程投时，头一次可能在编号写好之前就到，让它在这把锁上等着。
+            // Submitted from a background thread, the first run may come before the id is in place;
+            // it waits on this lock.
+            let slot = job.body.lock().unwrap_or_else(|e| e.into_inner());
+            let schedule = core.host().schedule.ok_or(Status::TOO_OLD);
+            let mut timer = 0;
+            let status = schedule.and_then(|f| check(unsafe { f(plan, host(user), &mut timer) }));
+            job.timer.store(timer, Ordering::Relaxed);
+            drop(slot);
+            if let Err(status) = status {
+                core.jobs.finish(user);
+                return Err(status.into());
+            }
+            Ok(Task(job))
+        })
     }
 }
 fn host(user: u64) -> abi::Task {
@@ -649,12 +672,10 @@ impl<'a> Server<'a> {
         self.schedule(Whole)
     }
     /// 把这几名玩家（最多 8 名）的岛合在一起跑一次，别的岛照走，用来面对面交易。用
-    /// [`Island::player_here`] 取出每个人；有人不在线走 `gone`。1.4 的 `run_together`，服务端没接上
-    /// 时返回错误。
+    /// [`Island::player_here`] 取出每个人；有人不在线走 `gone`。
     ///
     /// Joins the islands of up to 8 players for one run while the others go on, for face-to-face
-    /// trades. Get each with [`Island::player_here`]; `gone` runs when someone is offline. Uses 1.4
-    /// `run_together` and fails where the server does not provide it.
+    /// trades. Get each with [`Island::player_here`]; `gone` runs when someone is offline.
     pub fn together(self, players: impl IntoIterator<Item = PlayerId>) -> Schedule<'a, Together> {
         self.schedule(Together(players.into_iter().map(PlayerId::uuid).collect()))
     }
@@ -687,30 +708,33 @@ impl<P: 'static, T: Send + 'static> Later<'_, P, T> {
         self
     }
     /// 算完在主控上继续。 / Continues on the master.
+    #[track_caller]
     pub fn then<O: Outcome>(
         self,
         f: impl FnOnce(&P, Server<'_>, T) -> O + Send + 'static,
     ) -> Result<Task> {
-        self.back(Everywhere, f)
+        blame!(self.back(Everywhere, f))
     }
     /// 算完在这名玩家的岛上继续；玩家下线了就算了。
     /// Continues on this player's island, or not at all once they left.
+    #[track_caller]
     pub fn then_with<O: Outcome>(
         self,
         player: PlayerId,
         f: impl FnOnce(&P, Player<'_>, T) -> O + Send + 'static,
     ) -> Result<Task> {
-        self.back(With(player), f)
+        blame!(self.back(With(player), f))
     }
     /// 算完在拥有这个区块的岛上继续；没加载就算了。
     /// Continues on the island owning this chunk, or not at all when it is unloaded.
+    #[track_caller]
     pub fn then_at<O: Outcome>(
         self,
         dim: Dimension,
         chunk: [i32; 2],
         f: impl FnOnce(&P, Island<'_>, T) -> O + Send + 'static,
     ) -> Result<Task> {
-        self.back(At(dim, chunk), f)
+        blame!(self.back(At(dim, chunk), f))
     }
     fn back<L: Place, O: Outcome, F>(self, place: L, f: F) -> Result<Task>
     where
@@ -723,6 +747,12 @@ impl<P: 'static, T: Send + 'static> Later<'_, P, T> {
             back.group = group;
             back.run(move |plugin: &P, here: L::Here<'_>| f(plugin, here, value))
                 .map(|_| ())
+                .map_err(|error| match error.status() {
+                    // 后台线程上只有关服时才投不回去。
+                    // From a background thread only a stop makes this impossible.
+                    Some(Status::NO_CONTEXT) => Error::gone(Gone::Stopping),
+                    _ => error,
+                })
         });
         let job = spawn(self.server.core, type_name::<F>(), self.group, body)?;
         Ok(Task(job))
@@ -733,26 +763,29 @@ impl<P: 'static, T: Send + 'static> Later<'_, P, T> {
 impl<'a, R> Player<'a, R> {
     /// 过这么多刻，在他届时所在的岛上跑一次；下线就算了。
     /// Runs once after this many ticks on whatever island they are on, or not if they left.
+    #[track_caller]
     pub fn after<P: 'static, O: Outcome, F>(self, ticks: u32, f: F) -> Result<Task>
     where
         F: FnOnce(&P, Player<'_>) -> O + Send + 'static,
     {
-        self.server.with(self.id()).after(ticks).run(f)
+        blame!(self.server.with(self.id()).after(ticks).run(f))
     }
     /// 只借到部分状态的回调用它推到下一刻，那时能同步读写整个玩家。
     /// Continues next tick with the whole player, for callbacks that borrow only a part.
+    #[track_caller]
     pub fn defer<P: 'static, O: Outcome, F>(self, f: F) -> Result<Task>
     where
         F: FnOnce(&P, Player<'_>) -> O + Send + 'static,
     {
-        self.after(1, f)
+        blame!(self.after(1, f))
     }
     /// 每隔这么多刻跑一次，直到返回 [`Next::Stop`]、取消或下线。
     /// Runs every this many ticks until [`Next::Stop`], cancellation or quitting.
+    #[track_caller]
     pub fn every<P: 'static, O: Turned, F>(self, ticks: u32, f: F) -> Result<Task>
     where
         F: FnMut(&P, Player<'_>) -> O + Send + 'static,
     {
-        self.server.with(self.id()).after(ticks).every(ticks, f)
+        blame!(self.server.with(self.id()).after(ticks).every(ticks, f))
     }
 }

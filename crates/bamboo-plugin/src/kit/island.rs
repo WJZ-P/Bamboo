@@ -3,7 +3,7 @@
 use super::{
     block::Block,
     core::Core,
-    error::Result,
+    error::{Result, blame},
     id::{Dimension, PlayerId},
     item::{Holder, Stack},
     math::{LocationExt, Vec3},
@@ -23,13 +23,15 @@ impl<'a> Sight<'a> {
     }
     /// 读一格；区块没加载或归别的岛时返回错误。
     /// Reads a block; an error where the chunk is unloaded or on another island.
+    #[track_caller]
     pub fn block(self, dim: Dimension, pos: abi::BlockPos) -> Result<Block> {
-        self.0.block_of(self.state(dim, pos)?)
+        blame!(self.0.block_of(self.state(dim, pos)?))
     }
     /// 同上，只要状态编号，比拆出名字和属性便宜得多。
     /// As above but only the state id, far cheaper than its name and properties.
+    #[track_caller]
     pub fn state(self, dim: Dimension, pos: abi::BlockPos) -> Result<abi::Handle> {
-        Ok(self.0.core.api.read_block(dim.handle(), pos)?)
+        blame!(Ok(self.0.core.api.read_block(dim.handle(), pos)?))
     }
 }
 impl<'a> Deref for Sight<'a> {
@@ -75,9 +77,12 @@ impl<'a> Island<'a> {
     }
     /// 写一格，和玩家放的一样通知邻居、触发回调。
     /// Writes a block, notifying neighbours and running callbacks as a player's would.
+    #[track_caller]
     pub fn set_block(self, dim: Dimension, pos: abi::BlockPos, block: &Block) -> Result {
-        let state = self.state_of(block)?;
-        Ok(self.core().api.write_block(dim.handle(), pos, state)?)
+        blame!({
+            let state = self.state_of(block)?;
+            Ok(self.core().api.write_block(dim.handle(), pos, state)?)
+        })
     }
     /// 用一种方块填满一片，两头的角都算在内，返回改了几格。最多 65,536 格，一次写完；
     /// `quietly` 只写方块，不通知邻居、不掉东西，快得多。
@@ -85,6 +90,7 @@ impl<'a> Island<'a> {
     /// Fills a box with one block, both corners included, and returns how many changed. At most
     /// 65,536 blocks at once. `quietly` writes only the blocks without neighbour updates or drops,
     /// and is much faster.
+    #[track_caller]
     pub fn fill(
         self,
         dim: Dimension,
@@ -92,14 +98,16 @@ impl<'a> Island<'a> {
         block: &Block,
         quietly: bool,
     ) -> Result<u32> {
-        let edit = if quietly {
-            abi::EDIT_QUIET
-        } else {
-            abi::EDIT_ALL
-        };
-        let state = self.state_of(block)?;
-        let area = area(dim, corners);
-        Ok(self.core().api.fill_blocks(area, state, &[], edit)?)
+        blame!({
+            let edit = if quietly {
+                abi::EDIT_QUIET
+            } else {
+                abi::EDIT_ALL
+            };
+            let state = self.state_of(block)?;
+            let area = area(dim, corners);
+            Ok(self.core().api.fill_blocks(area, state, &[], edit)?)
+        })
     }
     /// 一个箱子之类的容器，双箱算一个。 / A container such as a chest; a double chest is one.
     pub fn container(self, dim: Dimension, pos: abi::BlockPos) -> Holder<'a> {
@@ -107,42 +115,54 @@ impl<'a> Island<'a> {
         Holder::new(*self.0, target)
     }
     /// 掉一件东西在这里。 / Drops an item here.
+    #[track_caller]
     pub fn drop_item(self, at: abi::Location, item: Stack<'_>) -> Result<Entity<'a>> {
-        let handle = self.core().api.drop_item(at, item.raw(), None, None)?;
-        Ok(Entity::new(self, handle))
+        blame!({
+            let handle = self.core().api.drop_item(at, item.raw(), None, None)?;
+            Ok(Entity::new(self, handle))
+        })
     }
     /// 生成一只，`kind` 是注册名，例如 `minecraft:zombie`。
     /// Spawns an entity by registry key, such as `minecraft:zombie`.
+    #[track_caller]
     pub fn spawn(self, kind: &str, at: abi::Location) -> Result<Entity<'a>> {
-        let api = self.core().api;
-        let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, kind)?;
-        Ok(Entity::new(self, api.spawn_entity(kind, at)?))
+        blame!({
+            let api = self.core().api;
+            let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, kind)?;
+            Ok(Entity::new(self, api.spawn_entity(kind, at)?))
+        })
     }
     /// 这个半径里的玩家，由近到远。碰到没加载或别的岛上的区块就跳过，跳过了几个写在结果里。
     /// Players within this radius, nearest first. Chunks that are unloaded or on another island are
     /// skipped and counted in the result.
+    #[track_caller]
     pub fn players_near(self, at: abi::Location, radius: f64) -> Result<Nearby<Player<'a>>> {
-        super::near::players(self, at, radius)
+        blame!(super::near::players(self, at, radius))
     }
     /// 这个半径里玩家以外的实体，由近到远；`kind` 是注册名，`None` 不挑。区块的规矩同上。
     /// Other entities within this radius, nearest first, of one kind or any. Chunks as above.
+    #[track_caller]
     pub fn entities_near(
         self,
         at: abi::Location,
         radius: f64,
         kind: Option<&str>,
     ) -> Result<Nearby<Entity<'a>>> {
-        super::near::entities(self, at, radius, kind)
+        blame!(super::near::entities(self, at, radius, kind))
     }
     /// 在这里播放一个声音，附近的人都听得到。声音可以是资源包里的。
     /// Plays a sound here for everyone nearby. It may come from a resource pack.
+    #[track_caller]
     pub fn sound(self, at: abi::Location, sound: &str, volume: f32, pitch: f32) -> Result {
-        let source = abi::SOURCE_MASTER;
-        let api = self.core().api;
-        Ok(api.sound_at(at, sound, source, volume, pitch, None)?)
+        blame!({
+            let source = abi::SOURCE_MASTER;
+            let api = self.core().api;
+            Ok(api.sound_at(at, sound, source, volume, pitch, None)?)
+        })
     }
     /// 在这里撒粒子，写法同 `/particle`，`spread` 是各轴散开多远。
     /// Spawns particles here, named as in `/particle`; `spread` is how far they scatter.
+    #[track_caller]
     pub fn particles(
         self,
         at: abi::Location,
@@ -150,22 +170,25 @@ impl<'a> Island<'a> {
         count: i32,
         spread: impl Into<Vec3>,
     ) -> Result {
-        let spread = spread.into();
-        let point = abi::ParticlePoint {
-            x: at.x,
-            y: at.y,
-            z: at.z,
-            dx: spread.x as f32,
-            dy: spread.y as f32,
-            dz: spread.z as f32,
-            count,
-            ..Default::default()
-        };
-        let api = self.core().api;
-        Ok(api.particles_at(at.dimension, particle, &[point], None, false)?)
+        blame!({
+            let spread = spread.into();
+            let point = abi::ParticlePoint {
+                x: at.x,
+                y: at.y,
+                z: at.z,
+                dx: spread.x as f32,
+                dy: spread.y as f32,
+                dz: spread.z as f32,
+                count,
+                ..Default::default()
+            };
+            let api = self.core().api;
+            Ok(api.particles_at(at.dimension, particle, &[point], None, false)?)
+        })
     }
     /// 视线碰到的第一格方块，`fluids` 连液体也算。
     /// The first block a ray meets, counting fluids if asked.
+    #[track_caller]
     pub fn ray(
         self,
         from: abi::Location,
@@ -173,19 +196,21 @@ impl<'a> Island<'a> {
         range: f64,
         fluids: bool,
     ) -> Result<Option<abi::BlockHit>> {
-        let to = from.plus(toward.unit() * range);
-        let flags = if fluids {
-            abi::RAY_OUTLINE | abi::RAY_FLUIDS
-        } else {
-            abi::RAY_OUTLINE
-        };
-        Ok(self.core().api.raycast_block(from, to, flags)?)
+        blame!({
+            let to = from.plus(toward.unit() * range);
+            let flags = if fluids {
+                abi::RAY_OUTLINE | abi::RAY_FLUIDS
+            } else {
+                abi::RAY_OUTLINE
+            };
+            Ok(self.core().api.raycast_block(from, to, flags)?)
+        })
     }
-    /// 这座岛这一刻还剩多少微秒，分多刻做的活照着它停手。1.4 的 `island_time_left`，服务端没接上时返回错误。
-    /// Microseconds this island has left in the tick, for work spread over ticks. Uses 1.4
-    /// `island_time_left` and fails where the server does not provide it.
+    /// 这座岛这一刻还剩多少微秒，分多刻做的活照着它停手。
+    /// Microseconds this island has left in the tick, for work spread over ticks.
+    #[track_caller]
     pub fn time_left(self) -> Result<u32> {
-        Ok(self.core().api.island_time_left()?)
+        blame!(Ok(self.core().api.island_time_left()?))
     }
 }
 
@@ -250,8 +275,9 @@ impl<'a> Entity<'a> {
         self.island
     }
     /// 种类、UUID 和位置。 / Kind, UUID and position.
+    #[track_caller]
     pub fn info(self) -> Result<abi::EntitySubject> {
-        Ok(self.island.core().api.entity_subject(self.handle)?)
+        blame!(Ok(self.island.core().api.entity_subject(self.handle)?))
     }
     /// 数据目标，给持久键、属性和旧接口用。
     /// The data target for persistent keys, attributes and the lower-level API.
@@ -259,24 +285,32 @@ impl<'a> Entity<'a> {
         abi::DataTarget::entity(self.handle)
     }
     /// 起个名字，`None` 去掉。 / Names it, or removes the name.
+    #[track_caller]
     pub fn set_name(self, name: Option<super::Text>) -> Result {
-        let api = self.island.core().api;
-        let json = name.map(|name| name.json()).unwrap_or_default();
-        Ok(api.set_entity_name(self.handle, &json)?)
+        blame!({
+            let api = self.island.core().api;
+            let json = name.map(|name| name.json()).unwrap_or_default();
+            Ok(api.set_entity_name(self.handle, &json)?)
+        })
     }
     /// 移除，不算死亡。 / Removes it without a death.
+    #[track_caller]
     pub fn remove(self) -> Result {
-        Ok(self.island.core().api.remove_entity(self.handle)?)
+        blame!(Ok(self.island.core().api.remove_entity(self.handle)?))
     }
     /// 在现有速度上推一把。 / Pushes it, adding to its velocity.
+    #[track_caller]
     pub fn push(self, by: impl Into<Vec3>) -> Result {
-        let by = by.into().into();
-        Ok(self.island.core().api.push(self.data(), by)?)
+        blame!({
+            let by = by.into().into();
+            Ok(self.island.core().api.push(self.data(), by)?)
+        })
     }
     /// 造成伤害，和 `/damage` 同一条路，返回打掉多少。`by` 是攻击的玩家。
     /// Damages it the way `/damage` does and returns how much it lost. `by` is the attacker.
+    #[track_caller]
     pub fn hurt(self, amount: f32, kind: &str, by: Option<Player<'_>>) -> Result<f32> {
-        hurt(self.island.core(), self.data(), amount, kind, by)
+        blame!(hurt(self.island.core(), self.data(), amount, kind, by))
     }
 }
 pub(super) fn hurt(
@@ -312,7 +346,24 @@ impl Drop for Ticket {
     fn drop(&mut self) {
         // 插件停用时宿主会收走全部的票。 / The host takes every ticket back on disable.
         if self.id != 0 {
-            let _: Result<(), Status> = self.core.api.release_chunk_ticket(self.id);
+            give_back(self.core, self.id, crate::Api::release_chunk_ticket);
         }
+    }
+}
+
+/// 还给宿主。后台线程和自己的线程上还不了，投到主控上去还；插件停用以后宿主自己收。
+/// Gives something back to the host. Off the world's threads that is not possible, so a task on the
+/// master does it; once the plugin is disabled the host takes it itself.
+fn give_back(
+    core: &'static Core,
+    id: abi::Handle,
+    release: fn(crate::Api, abi::Handle) -> Result<(), Status>,
+) {
+    if release(core.api, id) == Err(Status::NO_CONTEXT) {
+        let later = Box::new(move |core: &'static Core, _| {
+            let _ = release(core.api, id);
+            Ok(())
+        });
+        let _ = Server::new(core).global().submit("give back", later);
     }
 }
