@@ -183,7 +183,17 @@ impl Plugins {
 
     /// 用这个目录里的插件打开一个测试世界。 / Open a test world with this directory's plugins.
     pub fn world(&self, mode: Mode) -> World {
-        let mut builder = World::builder().mode(mode);
+        self.open(World::builder().mode(mode))
+    }
+
+    /// 同 [`Self::world`]，但是会存盘：人走了有存档，区块卸载了在盘上。新玩家是生存模式。
+    /// As [`Self::world`] but saved: people who leave have a save and unloaded chunks are on disk.
+    /// New players are in survival.
+    pub fn saved_world(&self, mode: Mode) -> World {
+        self.open(World::builder().mode(mode).view_distance(2))
+    }
+
+    fn open(&self, mut builder: bamboo_plugin_test::WorldBuilder) -> World {
         unsafe { builder.plugin_directory(self.path()) };
         builder.build().expect("open the test world")
     }

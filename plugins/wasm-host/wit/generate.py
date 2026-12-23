@@ -60,6 +60,8 @@ SPECIAL_FIELDS = {
     ("PistonMove", "destroyed"): "list<block-pos>",
     ("BookEdit", "pages"): "list<string>",
     ("BookEdit", "count"): None,
+    ("BlockChanges", "changes"): "list<block-change>",
+    ("BlockChanges", "count"): None,
 }
 
 
@@ -212,6 +214,25 @@ TYPES = """\
         parent: u32, name: string, kind: u8, level: u8, %flags: u8, min: s64, max: s64,
         execute: option<u64>, suggest: option<u64>,
     }
+    /// 215 里的一格，按发生的先后。 / One cell of 215, in the order it happened.
+    record block-change {
+        pos: block-pos, cause: u8, before: u64, after: u64, actor: u64, actor-uuid: uuid,
+        actor-type: s32,
+    }
+    /// 一段 4096 格的状态。`bits` 是 0 时整段都是 `palette` 的第一个；否则每格 `bits` 位，装进 `data`，
+    /// 不跨两个数，格子按 y、z、x 排。
+    /// States of 4096 cells. With 0 `bits` all are the first of `palette`; otherwise `data` holds
+    /// `bits` bits per cell in y, z, x order, never split over two numbers.
+    record section-copy { palette: list<u64>, bits: u32, data: list<u64> }
+    /// `nbt` 是一个无名的网络格式标签。一块里的加起来超过 4 MiB 时，放不下的是 `none`。
+    /// `nbt` is one nameless network tag. Those that would take a chunk's total over 4 MiB are `none`.
+    record block-entity-copy { pos: block-pos, kind: s32, nbt: option<list<u8>> }
+    /// `heightmaps` 是四张连着放，按 `HEIGHT_*` 的顺序，每张 z、x 共 256 项。
+    /// `heightmaps` holds four maps in `HEIGHT_*` order with 256 z, x entries each.
+    record chunk-copy {
+        x: s32, z: s32, min-section: s32, sections: list<section-copy>, heightmaps: list<s32>,
+        block-entities: list<block-entity-copy>, entity-count: u32,
+    }
     record command-target { handle: u64, dimension: u64, %flags: u8 }
     record command-argument {
         name: string, kind: u8, integer: s64, number: f64, text: string, location: location,
@@ -362,6 +383,10 @@ EXPORTS = """\
     export on-task: func(player: u64, user: u64) -> s32;
     /// 等不到了。`retire-reason` 说为什么。 / It will not happen; `retire-reason` says why.
     export on-retired: func(user: u64) -> s32;
+    /// `read-chunk` 要的那一块，没有就是 `none`。在后台线程上，不能读写世界。
+    /// The chunk `read-chunk` asked for, `none` when there is none. Runs on a background thread
+    /// without access to the world.
+    export on-chunk: func(chunk: option<chunk-copy>, user: u64) -> s32;
     /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的。返回错误就留 `kept`。
     /// Two islands merge: combine both values of a slot. `kept` is the receiving island's and
     /// stays when this fails.
@@ -475,6 +500,8 @@ SPECIAL_CONVERT = {
     ("PistonMove", "destroyed"): "cells(e.destroyed)",
     ("BookEdit", "pages"): "texts(e.pages, e.count)",
     ("BookEdit", "count"): None,
+    ("BlockChanges", "changes"): "changes(e.changes, e.count)",
+    ("BlockChanges", "count"): None,
 }
 
 PRELUDE = """\
@@ -551,6 +578,23 @@ fn cells(b: abi::Bytes) -> Vec<wit::BlockPos> {
             x: int(cell, 0),
             y: int(cell, 4),
             z: int(cell, 8),
+        })
+        .collect()
+}
+fn changes(list: *const abi::BlockChange, count: u32) -> Vec<wit::BlockChange> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    unsafe { core::slice::from_raw_parts(list, count as usize) }
+        .iter()
+        .map(|change| wit::BlockChange {
+            pos: pos(change.pos),
+            cause: change.cause,
+            before: change.before,
+            after: change.after,
+            actor: change.actor,
+            actor_uuid: uuid(change.actor_uuid),
+            actor_type: change.actor_type,
         })
         .collect()
 }

@@ -72,14 +72,6 @@ fn uuid(u: wit::Uuid) -> abi::Uuid {
     }
 }
 
-fn target(t: wit::DataTarget) -> abi::DataTarget {
-    abi::DataTarget {
-        owner: t.owner,
-        pos: pos(t.pos),
-        kind: t.kind,
-    }
-}
-
 /// 原生宿主说缓冲不够长：1.4 的函数返回 `TOO_SMALL`，更早的返回 `TOO_OLD`。
 /// The native host found the buffer too short: `TOO_SMALL` since 1.4, `TOO_OLD` before.
 fn too_short(status: Status) -> bool {
@@ -410,6 +402,12 @@ impl State {
     /// hand to the native host.
     fn receipt(&mut self, user: u64, schedule: impl FnOnce(u64) -> Status) -> Done {
         self.needs(Entry::Task)?;
+        self.token(user, schedule)
+    }
+    /// 记下组件的 `user`，把换来的令牌交给原生宿主。没排上就收回来。
+    /// Note the component's `user` and hand the token for it to the native host, taking it back when
+    /// that refuses.
+    fn token(&mut self, user: u64, schedule: impl FnOnce(u64) -> Status) -> Done {
         let token = self.shared.tasks.lock().insert(self.shared.index, user);
         let Some(token) = token else {
             return self.refuse(REFUSED, TASKS);
@@ -452,10 +450,22 @@ impl State {
             _ => self.refuse(NO_CONTEXT, "this only works during `load`"),
         }
     }
-    /// 上次没还成的模板再还一次，给新的腾地方。
-    /// Try again to free structures that could not be before, making room for a new one.
-    fn sweep(&self) {
-        host::free_structures(&self.shared, self.shared.structures.strays());
+    /// 离线存档也能当玩家传，句柄的高 32 位不是 0。记下用过它。
+    /// An offline save can stand for a player; its handle has high bits set. Note its use.
+    fn save(&self, player: u64) {
+        if player >> 32 != 0 {
+            self.shared.saves.used(self.id, player);
+        }
+    }
+    fn target(&self, t: wit::DataTarget) -> abi::DataTarget {
+        if t.kind == abi::DATA_PLAYER_FILE {
+            self.save(t.owner);
+        }
+        abi::DataTarget {
+            owner: t.owner,
+            pos: pos(t.pos),
+            kind: t.kind,
+        }
     }
 }
 
@@ -576,6 +586,19 @@ impl wit::PluginImports for State {
         let bytes = self.native(|| buffer(|out| unsafe { f(out) }))?;
         String::from_utf8(bytes).map_err(|_| INVALID)
     }
+    fn read_chunk(&mut self, dim: u64, x: i32, z: i32, flags: u32, user: u64) -> Done {
+        let f = entry!(self.run()?, read_chunk);
+        self.needs(Entry::Chunk)?;
+        self.token(user, |token| unsafe {
+            f(dim, x, z, flags, Some(host::chunk), token)
+        })
+    }
+    fn watch_blocks(&mut self, causes: u32) -> Done {
+        self.register(|| {
+            let f = entry!(host::table().ok_or(NO_CONTEXT)?, watch_blocks);
+            done(unsafe { f(causes) })
+        })
+    }
     fn currency_top(
         &mut self,
         name: String,
@@ -607,7 +630,8 @@ impl wit::PluginImports for State {
     fn count_items(&mut self, of: wit::DataTarget, sample: u64) -> Done<wit::ItemStock> {
         let f = entry!(self.run()?, count_items);
         let (mut count, mut room) = (0, 0);
-        done(self.native(|| unsafe { f(target(of), sample, &mut count, &mut room) }))?;
+        let of = self.target(of);
+        done(self.native(|| unsafe { f(of, sample, &mut count, &mut room) }))?;
         Ok(wit::ItemStock { count, room })
     }
     /// 一次抽完：先问个数再抽的话，`seed` 是 0 时两次抽出来的不一样。
@@ -1061,14 +1085,10 @@ impl wit::PluginImports for State {
             })
             .collect();
         let mut conflict = 0;
-        done(self.native(|| unsafe {
-            write(
-                target(to),
-                edits.as_ptr(),
-                edits.len() as u32,
-                &mut conflict,
-            )
-        }))?;
+        let to = self.target(to);
+        done(
+            self.native(|| unsafe { write(to, edits.as_ptr(), edits.len() as u32, &mut conflict) }),
+        )?;
         Ok((conflict >= 0).then_some(conflict))
     }
     fn food(&mut self, player: u64) -> Done<wit::FoodView> {
@@ -1116,7 +1136,8 @@ impl wit::PluginImports for State {
     }
     fn persistent_keys(&mut self, of: wit::DataTarget) -> Done<Vec<String>> {
         let read = entry!(self.run()?, persistent_keys);
-        let bytes = self.native(|| buffer(|out| unsafe { read(target(of), out) }))?;
+        let of = self.target(of);
+        let bytes = self.native(|| buffer(|out| unsafe { read(of, out) }))?;
         guest_keys(&bytes, &self.shared.id)
     }
     fn has_permission(&mut self, player: u64, node: String) -> Done<bool> {
@@ -1288,13 +1309,15 @@ impl wit::PluginImports for State {
     fn item_from_slot(&mut self, from: wit::DataTarget, slot: i32) -> Done<u64> {
         let copy = entry!(self.run()?, item_from_slot);
         let mut out = 0;
-        done(self.native(|| unsafe { copy(target(from), slot, &mut out) }))?;
+        let from = self.target(from);
+        done(self.native(|| unsafe { copy(from, slot, &mut out) }))?;
         Ok(out)
     }
 
     fn item_to_slot(&mut self, to: wit::DataTarget, slot: i32, item: u64) -> Done {
         let write = entry!(self.run()?, item_to_slot);
-        done(self.native(|| unsafe { write(target(to), slot, item) }))
+        let to = self.target(to);
+        done(self.native(|| unsafe { write(to, slot, item) }))
     }
 
     fn item_new(&mut self, value: wit::Item) -> Done<u64> {
@@ -1336,9 +1359,8 @@ impl wit::PluginImports for State {
     fn persistent_get(&mut self, of: wit::DataTarget, key: String, kind: u8) -> Done<Vec<u8>> {
         let read = entry!(self.run()?, persistent_get);
         let key = self.key(&key)?;
-        self.native(|| {
-            buffer(|out| unsafe { read(target(of), abi::Str::borrowed(&key), kind, out) })
-        })
+        let of = self.target(of);
+        self.native(|| buffer(|out| unsafe { read(of, abi::Str::borrowed(&key), kind, out) }))
     }
 
     fn persistent_set(
@@ -1351,9 +1373,10 @@ impl wit::PluginImports for State {
         let write = entry!(self.run()?, persistent_set);
         let key = self.key(&key)?;
         self.short(data.len())?;
+        let of = self.target(of);
         done(self.native(|| unsafe {
             write(
-                target(of),
+                of,
                 abi::Str::borrowed(&key),
                 kind,
                 abi::Bytes::borrowed(&data),
@@ -1364,14 +1387,16 @@ impl wit::PluginImports for State {
     fn persistent_remove(&mut self, of: wit::DataTarget, key: String) -> Done {
         let remove = entry!(self.run()?, persistent_remove);
         let key = self.key(&key)?;
-        done(self.native(|| unsafe { remove(target(of), abi::Str::borrowed(&key)) }))
+        let of = self.target(of);
+        done(self.native(|| unsafe { remove(of, abi::Str::borrowed(&key)) }))
     }
 
     fn persistent_has(&mut self, of: wit::DataTarget, key: String) -> Done<bool> {
         let has = entry!(self.run()?, persistent_has);
         let key = self.key(&key)?;
         let mut out = 0;
-        done(self.native(|| unsafe { has(target(of), abi::Str::borrowed(&key), &mut out) }))?;
+        let of = self.target(of);
+        done(self.native(|| unsafe { has(of, abi::Str::borrowed(&key), &mut out) }))?;
         Ok(out != 0)
     }
 

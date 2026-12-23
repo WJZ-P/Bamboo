@@ -83,6 +83,23 @@ fn cells(b: abi::Bytes) -> Vec<wit::BlockPos> {
         })
         .collect()
 }
+fn changes(list: *const abi::BlockChange, count: u32) -> Vec<wit::BlockChange> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    unsafe { core::slice::from_raw_parts(list, count as usize) }
+        .iter()
+        .map(|change| wit::BlockChange {
+            pos: pos(change.pos),
+            cause: change.cause,
+            before: change.before,
+            after: change.after,
+            actor: change.actor,
+            actor_uuid: uuid(change.actor_uuid),
+            actor_type: change.actor_type,
+        })
+        .collect()
+}
 fn texts(pages: *const abi::Str, count: usize) -> Vec<String> {
     if pages.is_null() || count > 100 {
         return Vec::new();
@@ -2376,6 +2393,14 @@ pub(crate) unsafe fn call<T: 'static>(
             };
             exports.event(store, kind, &event, flags, user)
         }
+        abi::BLOCK_CHANGES => {
+            let e = record!(abi::BlockChanges);
+            let event = wit::BlockChanges {
+                dimension: e.dimension,
+                changes: changes(e.changes, e.count),
+            };
+            exports.event(store, kind, &event, flags, user)
+        }
         abi::REGION_CROSS => {
             let e = record!(abi::RegionCross);
             let event = wit::RegionCross {
@@ -2682,6 +2707,7 @@ pub(crate) fn form<T>(kind: u16, func: &Func, store: &Store<T>) -> wasmtime::Res
         abi::ANNOUNCEMENT => typed::<wit::Announcement, T>(func, store),
         abi::LOGIN_VERDICT => typed::<wit::LoginVerdict, T>(func, store),
         abi::CONTAINER_CHANGE => typed::<wit::ContainerChange, T>(func, store),
+        abi::BLOCK_CHANGES => typed::<wit::BlockChanges, T>(func, store),
         abi::REGION_CROSS => typed::<wit::RegionCross, T>(func, store),
         _ => Err(wasmtime::Error::msg("unknown event")),
     }
@@ -2919,5 +2945,6 @@ pub(crate) const EVENTS: &[(u16, &str)] = &[
     (abi::ANNOUNCEMENT, "on-announcement"),
     (abi::LOGIN_VERDICT, "on-login-verdict"),
     (abi::CONTAINER_CHANGE, "on-container-change"),
+    (abi::BLOCK_CHANGES, "on-block-changes"),
     (abi::REGION_CROSS, "on-region-cross"),
 ];

@@ -85,6 +85,9 @@ macro_rules! events {
             fn on_retired(user: u64) -> i32 {
                 Self::retired(user)
             }
+            fn on_chunk(chunk: Option<bindings::ChunkCopy>, user: u64) -> i32 {
+                Self::chunk(chunk, user)
+            }
             fn on_islands_merged(
                 slot: u64,
                 kept: String,

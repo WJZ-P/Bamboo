@@ -26,7 +26,7 @@ NEW_RECORDS = ("PlayerView PlayerRef SpawnPoint ParticlePoint BlockWrite DamageS
                "ServerMetrics AccountRow SenderInfo").split()
 # 只取 0 和 1 的字段和参数。 / Fields and arguments that only hold 0 or 1.
 BOOL_FIELDS = {"has_ceiling", "has_skylight", "persist"}
-BOOL_ARGS = {"allowed", "flying", "forced", "reset", "required", "persist", "sees"}
+BOOL_ARGS = {"allowed", "flying", "forced", "reset", "required", "persist", "sees", "save"}
 # 「不动」写成 `none`。 / "Leave alone" becomes `none`.
 OPTIONAL_FIELDS = {("BlockWrite", "state")}
 # 每次都要扫一片、解一份数据的，算进一次回调的 64 次查询里。
@@ -36,12 +36,16 @@ QUERIES = set("raycast_block is_free block_entities_in capture_structure decode_
               "restore_player".split())
 # 一整个玩家、实体或结构，比一般的参数大得多。 / Whole players, entities or structures are far larger.
 LARGE = {"restore_player", "spawn_entity_data", "merge_entity_data", "decode_structure"}
-# 结构模板的句柄记在拿到它的实例名下，见 `state.rs` 的 `Structures`：拿到的、用过的、放掉的。
-# Structure handles are noted under the instance that got them, see `Structures` in `state.rs`:
-# those handed out, used and freed.
-HELD = {"capture_structure": "gained(out)", "decode_structure": "gained(out)",
-        "encode_structure": "used(structure)", "structure_info": "used(structure)",
-        "free_structure": "freed(structure)"}
+# 结构模板和离线存档的句柄记在拿到它的实例名下，见 `state.rs` 的 `Held`：拿到的、用过的、放掉的。
+# Handles of structures and offline saves are noted under the instance that got them, see `Held` in
+# `state.rs`: those handed out, used and freed.
+HELD = {"capture_structure": "structures.gained(out)", "decode_structure": "structures.gained(out)",
+        "encode_structure": "structures.used(structure)", "structure_info": "structures.used(structure)",
+        "free_structure": "structures.freed(structure)", "close_player": "saves.freed(data)"}
+# 做完时交来一个要记账的句柄的。 / Those whose completion hands over a handle to note.
+DONE = {"open_player": "opened"}
+# 收玩家句柄、也收存档句柄的。 / Those taking a player's handle or a save's.
+SAVES = {"capture_player", "restore_player"}
 BYTE_RESULTS = {"item_encode", "capture_player", "entity_data", "encode_structure"}
 # Interfaces whose shapes cannot be expressed by a simple out-pointer transformation.
 MANUAL = {
@@ -69,6 +73,8 @@ MANUAL = {
     "permission_node_at": "index: u32",
     "override_command": "root: string",
     "last_error": "",
+    "read_chunk": "dim: u64, x: s32, z: s32, %flags: u32, user: u64",
+    "watch_blocks": "causes: u32",
 }
 SPECIAL_RESULT = {"open_chest": "s32", "entities_in": "list<entity-subject>", "count_items": "item-stock",
                   "roll_loot": "list<u64>", "open_window": "s32", "write_area": "u32",
@@ -96,6 +102,11 @@ COMMENTS = {
     "override_command": "只在 `load` 里，先登记这条命令。 / During `load` only, after registering the command.",
     "last_error": "这次回调里的，组件宿主自己拒绝的也算；没有是 4（NOT_FOUND）。 / Within this callback, refusals of "
                   "the component host included; 4 (NOT_FOUND) if none.",
+    "open_player": "句柄从 `on-task` 的 `player` 来，没来过的进 `on-retired`。记着它的实例出了错，宿主替它存好关掉。 / "
+                   "The handle comes as `player` of `on-task`; `on-retired` for someone unknown. If the "
+                   "instance holding it fails, the host saves and closes it.",
+    "read_chunk": "走 `on-chunk`。 / Answers through `on-chunk`.",
+    "watch_blocks": "只在 `load` 里。 / During `load` only.",
     "world_directory": "组件打不开文件，自己的数据用 `kv-*`。 / Components cannot open files; use `kv-*`.",
 }
 # 组件 SDK 里手写的，见 `sdk/src/api/`。 / Written by hand in the guest SDK, see `sdk/src/api/`.
@@ -106,7 +117,7 @@ restore_player set_entity_rotation spawn_entity_data entity_data merge_entity_da
 teleport particles_at sound_at capture_structure paint_map send_map write_blocks
 give_item take_items drop_item event_weapon event_item_copy set_event_item_copies event_grid
 set_event_result set_event_vector window_item set_window_slots close_window open_merchant
-set_event_sign_lines deny_login_json reply refresh_commands
+set_event_sign_lines deny_login_json reply refresh_commands open_player close_player regenerate_chunk
 """.split())
 # Names shared with native convenience methods.
 NAMES = {"chat_replace": "replace_chat", "chat_decorate": "decorate_chat",
@@ -317,8 +328,8 @@ def generate(src, static, wit_name):
         # `load` 里也能问的只有这一个。 / The only one that also answers during `load`.
         phase = "self.tables(false)?" if name == "world_directory" else "self.run()?"
         native.append(f"let f=entry!({phase}, {name});")
-        if HELD.get(name, "").startswith("gained"):
-            native.append("self.sweep();")
+        if name in SAVES:
+            native.append("self.save(player);")
         if name in QUERIES or name in {"can_navigate_to", "navigate_to", "return_home", "raycast_entity",
                                        "read_block_entity", "write_block_entity", "open_currency"}:
             native.append("self.charge_query()?;")
@@ -329,7 +340,11 @@ def generate(src, static, wit_name):
                     native.append(f"let {k}=self.text(&{k})?;")
                 if t == "Bytes":
                     native.append(f"self.{'large' if name in LARGE else 'short'}({k}.len())?;")
-                call.append(forward_in(src, k, t))
+                if t == "DataTarget":
+                    native.append(f"let {k}=self.target({k});")
+                    call.append(k)
+                else:
+                    call.append(forward_in(src, k, t))
             elif how == "list":
                 if t == "Str":
                     native.append(f"let {k}=self.texts(&{k})?;")
@@ -345,7 +360,7 @@ def generate(src, static, wit_name):
                 native.append(f"let {k}={forward_in(src, k, t)};")
                 call.append(f"&{k}")
             elif how == "receipt":
-                call += ["user", "Some(host::task)", "Some(host::retired)"]
+                call += ["user", f"Some(host::{DONE.get(name, 'task')})", "Some(host::retired)"]
             elif byte_result or text_result:
                 call.append("out")
             elif how == "rows":
@@ -355,7 +370,7 @@ def generate(src, static, wit_name):
                 if how == "sized":
                     call.append(f"size_of::<abi::{t}>() as u32")
         native_call = f"f({','.join(call)})"
-        note = f"self.shared.structures.{HELD[name].replace('(', '(self.id,', 1)};" if name in HELD else ""
+        note = f"self.shared.{HELD[name].replace('(', '(self.id,', 1)};" if name in HELD else ""
         if byte_result or text_result:
             helper = "block_buffer" if out == "ByteBuffer" else "buffer"
             native.append(f"let bytes=self.native(|| {helper}(|out|unsafe{{{native_call}}}))?;")

@@ -194,6 +194,22 @@ impl Registrar {
     pub fn override_command(&self, root: &str) -> Result<(), Status> {
         done(bindings::override_command(root))
     }
+    /// 说好 `BlockChanges` 要哪些原因的变化，`causes` 是几个 `1 << CAUSE_*` 合起来，说几次就加在一起。
+    /// 没说就一条都不来。事件本身照常用 [`Self::monitor`] 登记。
+    ///
+    /// Choose which causes `BlockChanges` reports, as `1 << CAUSE_*` bits that add up over calls.
+    /// Without this none arrive. The event itself is registered as usual with [`Self::monitor`].
+    ///
+    /// ```no_run
+    /// # use bamboo_wasm::{Registrar, Status, abi, kind};
+    /// # fn load(registrar: &Registrar) -> Result<(), Status> {
+    /// registrar.watch_blocks(1 << abi::CAUSE_PLAYER | 1 << abi::CAUSE_EXPLOSION)?;
+    /// registrar.monitor(kind::BLOCK_CHANGES, false, 0)
+    /// # }
+    /// ```
+    pub fn watch_blocks(&self, causes: u32) -> Result<(), Status> {
+        done(bindings::watch_blocks(causes))
+    }
     /// 登记带一段原文参数的根命令。 / Register a root command taking one raw argument.
     pub fn command(&self, name: &str, level: u8, user: u64) -> Result<(), Status> {
         done(bindings::command(name, level, user))
@@ -323,6 +339,15 @@ pub trait Plugin: Sized + 'static {
     }
     /// 目标已经消失、不会再执行的任务。 / A task whose target is gone and will not run.
     fn on_retired(&mut self, _user: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// [`read_chunk`](crate::api::read_chunk) 要的那一块，没有就是 `None`。在后台线程上，碰不到世界，要改
+    /// 方块就排 [`run_at`](crate::api::run_at)。预算 20 ms。
+    ///
+    /// The chunk [`read_chunk`](crate::api::read_chunk) asked for, `None` when there is none. Runs on
+    /// a background thread without a world; schedule [`run_at`](crate::api::run_at) to change blocks.
+    /// The budget is 20 ms.
+    fn on_chunk(&mut self, _chunk: Option<crate::ChunkCopy>, _user: u64) -> Result<(), Status> {
         Ok(())
     }
     /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的，缺省留它。要先
@@ -458,6 +483,11 @@ impl<P: Plugin> Adapter<P> {
     #[doc(hidden)]
     pub fn task(player: u64, user: u64) -> i32 {
         code(with::<P, _>(|p| p.on_task(player, user)))
+    }
+    #[doc(hidden)]
+    pub fn chunk(chunk: Option<bindings::ChunkCopy>, user: u64) -> i32 {
+        let chunk = chunk.map(crate::ChunkCopy::new);
+        code(with::<P, _>(|p| p.on_chunk(chunk, user)))
     }
     #[doc(hidden)]
     pub fn retired(user: u64) -> i32 {

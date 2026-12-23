@@ -7,6 +7,7 @@ const DATA_ENTITY: u8 = 2;
 const DATA_CHUNK: u8 = 3;
 const DATA_BLOCK_ENTITY: u8 = 4;
 const DATA_ITEM: u8 = 5;
+const DATA_PLAYER_FILE: u8 = 6;
 
 fn target(kind: u8, owner: u64, pos: crate::BlockPos) -> DataTarget {
     DataTarget { owner, pos, kind }
@@ -17,6 +18,11 @@ impl DataTarget {
     /// 玩家。 / A player.
     pub fn player(player: u64) -> Self {
         target(DATA_PLAYER, player, ORIGIN)
+    }
+    /// 离线玩家的存档，句柄来自 [`api::open_player`]。
+    /// An offline player's save, with the handle from [`api::open_player`].
+    pub fn player_file(data: u64) -> Self {
+        target(DATA_PLAYER_FILE, data, ORIGIN)
     }
     /// 非玩家实体。 / A non-player entity.
     pub fn entity(entity: u64) -> Self {

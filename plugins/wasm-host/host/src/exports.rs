@@ -30,9 +30,10 @@ pub(crate) enum Entry {
     Retired,
     IslandsMerged,
     ServiceCall,
+    Chunk,
 }
 
-const ENTRIES: [(Entry, &str); 14] = [
+const ENTRIES: [(Entry, &str); 15] = [
     (Entry::Manifest, "manifest"),
     (Entry::Load, "load"),
     (Entry::Enable, "enable"),
@@ -47,6 +48,7 @@ const ENTRIES: [(Entry, &str); 14] = [
     (Entry::Retired, "on-retired"),
     (Entry::IslandsMerged, "on-islands-merged"),
     (Entry::ServiceCall, "on-service-call"),
+    (Entry::Chunk, "on-chunk"),
 ];
 
 impl Entry {
@@ -317,6 +319,15 @@ impl Exports {
     ) -> Result<i32> {
         Ok(self.run(store, Entry::Retired, (user,))?.unwrap_or(0))
     }
+    pub(crate) fn call_on_chunk<T: 'static>(
+        &self,
+        store: &mut Store<T>,
+        chunk: Option<wit::ChunkCopy>,
+        user: u64,
+    ) -> Result<i32> {
+        self.run(store, Entry::Chunk, (chunk, user))?
+            .ok_or_else(missing)
+    }
     pub(crate) fn call_on_islands_merged<T: 'static>(
         &self,
         store: &mut Store<T>,
@@ -389,6 +400,7 @@ fn check<T>(
             Entry::Retired => is::<(u64,), i32, T>(func, store),
             Entry::IslandsMerged => is::<(u64, String, String, u64), Answer, T>(func, store),
             Entry::ServiceCall => is::<(String, String, u64), Answer, T>(func, store),
+            Entry::Chunk => is::<(Option<wit::ChunkCopy>, u64), i32, T>(func, store),
         }
         .map_err(|error| wrong(name, error))?;
     }

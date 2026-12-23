@@ -24,7 +24,13 @@ pub(crate) struct Shared {
     /// Tickets acquired in this run; true for those kept over a restart, which stay when disabled.
     pub tickets: Mutex<Vec<(u64, bool)>>,
     /// 还没放掉的结构模板。 / Structures not freed yet.
-    pub structures: Structures,
+    pub structures: Held,
+    /// 打开着的离线存档。 / Offline saves that are open.
+    pub saves: Held,
+    /// 有主人没了、还没还成的句柄。每次借实例都看一眼。
+    /// Some handle lost its holder and is not given back yet. Looked at whenever an instance is
+    /// borrowed.
+    pub owing: AtomicBool,
     /// 已经建过几个实例，从 1 编号。 / Instances created so far, numbered from 1.
     instances: AtomicU32,
     /// 它有哪些导出。 / The exports it has.
@@ -50,10 +56,12 @@ pub(crate) enum Warning {
     Permissions,
     /// 要回调却没有导出。 / A callback was asked for without the export.
     Export,
+    /// 一块里的方块实体数据太多。 / Too much block entity data in a chunk.
+    Chunk,
 }
 
 impl Warning {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 }
 
 struct LogWindow {
@@ -71,7 +79,9 @@ impl Shared {
             failure: Mutex::new(None),
             tasks: Mutex::new(Tasks::default()),
             tickets: Mutex::new(Vec::new()),
-            structures: Structures::default(),
+            structures: Held::default(),
+            saves: Held::default(),
+            owing: AtomicBool::new(false),
             instances: AtomicU32::new(0),
             exports,
             store: kv::Store::default(),
@@ -154,37 +164,39 @@ impl Shared {
     }
 }
 
-/// 结构模板的句柄归谁。句柄只是一个数，拿着它的实例被丢掉以后没人还得了，而每个插件只有 256 份的
-/// 名额，所以在这里记着，由宿主替它还。别的实例用过的就算整个组件的，丢掉谁都不还，停用时才还。
+/// 一种要自己还的句柄归谁：结构模板、离线存档。句柄只是一个数，拿着它的实例被丢掉以后没人还得了：
+/// 模板占着 256 份的名额，存档让别人一直打不开这个人，所以在这里记着，由宿主替它还。别的实例用过的就
+/// 算整个组件的，丢掉谁都不还，停用时才还。
 ///
-/// Who holds which structure. A handle is a mere number: once the instance keeping it is discarded
-/// nobody can free it, and a plugin may hold only 256. They are noted here and the host frees them.
-/// One that another instance has used belongs to the whole component and stays until that is
-/// disabled, whichever instance goes.
+/// Who holds which handle of a kind that must be given back: structures and offline saves. A handle
+/// is a mere number: once the instance keeping it is discarded nobody can give it back, and a
+/// structure takes one of 256 places while an open save keeps everyone else out. They are noted here
+/// and the host gives them back. One that another instance has used belongs to the whole component
+/// and stays until that is disabled, whichever instance goes.
 #[derive(Default)]
-pub(crate) struct Structures(Mutex<HashMap<u64, u32>>);
+pub(crate) struct Held(Mutex<HashMap<u64, u32>>);
 
 /// 归整个组件。 / Belongs to the whole component.
 const COMMON: u32 = 0;
 /// 主人没了，还没还成。 / Its holder is gone and it could not be freed yet.
 const STRAY: u32 = u32::MAX;
 
-impl Structures {
+impl Held {
     /// 一个实例拿到一份。 / An instance got one.
-    pub(crate) fn gained(&self, instance: u32, structure: u64) {
-        self.0.lock().insert(structure, instance);
+    pub(crate) fn gained(&self, instance: u32, handle: u64) {
+        self.0.lock().insert(handle, instance);
     }
     /// 一个实例用了一份。 / An instance used one.
-    pub(crate) fn used(&self, instance: u32, structure: u64) {
-        if let Some(holder) = self.0.lock().get_mut(&structure)
+    pub(crate) fn used(&self, instance: u32, handle: u64) {
+        if let Some(holder) = self.0.lock().get_mut(&handle)
             && *holder != instance
         {
             *holder = COMMON;
         }
     }
     /// 放掉了一份。 / One was freed.
-    pub(crate) fn freed(&self, _: u32, structure: u64) {
-        self.0.lock().remove(&structure);
+    pub(crate) fn freed(&self, _: u32, handle: u64) {
+        self.0.lock().remove(&handle);
     }
     /// 一个实例没了。 / An instance is gone.
     pub(crate) fn lost(&self, instance: u32) {
@@ -197,7 +209,7 @@ impl Structures {
     pub(crate) fn strays(&self) -> Vec<u64> {
         let held = self.0.lock();
         let strays = held.iter().filter(|(_, holder)| **holder == STRAY);
-        strays.map(|(&structure, _)| structure).collect()
+        strays.map(|(&handle, _)| handle).collect()
     }
     /// 组件停用，全部要还。 / The component is disabled, so all of them.
     pub(crate) fn all(&self) -> Vec<u64> {
@@ -475,10 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn structures_go_with_the_instance_that_alone_knew_them() {
-        let held = Structures::default();
-        for (instance, structure) in [(1, 10), (1, 11), (1, 12), (2, 20)] {
-            held.gained(instance, structure);
+    fn handles_go_with_the_instance_that_alone_knew_them() {
+        let held = Held::default();
+        for (instance, handle) in [(1, 10), (1, 11), (1, 12), (2, 20)] {
+            held.gained(instance, handle);
         }
         held.used(1, 10);
         // 二号实例用过 11，它就不随一号走。 / The second instance used 11, so it outlives the first.

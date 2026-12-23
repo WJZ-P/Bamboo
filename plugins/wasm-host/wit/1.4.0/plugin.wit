@@ -60,6 +60,25 @@ interface types {
         parent: u32, name: string, kind: u8, level: u8, %flags: u8, min: s64, max: s64,
         execute: option<u64>, suggest: option<u64>,
     }
+    /// 215 里的一格，按发生的先后。 / One cell of 215, in the order it happened.
+    record block-change {
+        pos: block-pos, cause: u8, before: u64, after: u64, actor: u64, actor-uuid: uuid,
+        actor-type: s32,
+    }
+    /// 一段 4096 格的状态。`bits` 是 0 时整段都是 `palette` 的第一个；否则每格 `bits` 位，装进 `data`，
+    /// 不跨两个数，格子按 y、z、x 排。
+    /// States of 4096 cells. With 0 `bits` all are the first of `palette`; otherwise `data` holds
+    /// `bits` bits per cell in y, z, x order, never split over two numbers.
+    record section-copy { palette: list<u64>, bits: u32, data: list<u64> }
+    /// `nbt` 是一个无名的网络格式标签。一块里的加起来超过 4 MiB 时，放不下的是 `none`。
+    /// `nbt` is one nameless network tag. Those that would take a chunk's total over 4 MiB are `none`.
+    record block-entity-copy { pos: block-pos, kind: s32, nbt: option<list<u8>> }
+    /// `heightmaps` 是四张连着放，按 `HEIGHT_*` 的顺序，每张 z、x 共 256 项。
+    /// `heightmaps` holds four maps in `HEIGHT_*` order with 256 z, x entries each.
+    record chunk-copy {
+        x: s32, z: s32, min-section: s32, sections: list<section-copy>, heightmaps: list<s32>,
+        block-entities: list<block-entity-copy>, entity-count: u32,
+    }
     record command-target { handle: u64, dimension: u64, %flags: u8 }
     record command-argument {
         name: string, kind: u8, integer: s64, number: f64, text: string, location: location,
@@ -335,6 +354,7 @@ interface types {
     record announcement { player: u64, uuid: uuid, kind: u32, killer: u64, text: string }
     record login-verdict { uuid: uuid, name: string, address: string, verdict: u32, reason: string }
     record container-change { player: u64, container: s32, dimension: u64, pos: block-pos, entity: u64, slot: s32, before: item, after: item }
+    record block-changes { dimension: u64, changes: list<block-change> }
     record region-cross { player: u64, region: u64, user: u64, entered: u32, cause: u32, can-cancel: u32, %from: location, to: location }
 }
 
@@ -650,6 +670,11 @@ world base {
     import set-name-tag: func(player: u64, tag: option<name-tag>) -> result<_, s32>;
     /// 设置列表里的次序 / Set the order in the tab list.
     import set-tab-order: func(player: u64, order: s32) -> result<_, s32>;
+    /// 打开离线玩家的存档 / Open an offline player's save.
+    /// 句柄从 `on-task` 的 `player` 来，没来过的进 `on-retired`。记着它的实例出了错，宿主替它存好关掉。 / The handle comes as `player` of `on-task`; `on-retired` for someone unknown. If the instance holding it fails, the host saves and closes it.
+    import open-player: func(uuid: uuid, user: u64) -> result<_, s32>;
+    /// 关掉离线存档，可选存盘 / Close an offline save, optionally writing it.
+    import close-player: func(data: u64, save: bool) -> result<_, s32>;
     /// 发送标题、副标题和时间，-1 不改 / Send a title, subtitle and times, -1 to keep a time.
     import title-json: func(player: u64, title: string, subtitle: string, fade-in: s32, stay: s32, fade-out: s32) -> result<_, s32>;
     /// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
@@ -812,6 +837,9 @@ world base {
     /// 只听自己区域里的事件，只在 on_load / Listen inside your regions only, during on_load.
     /// 只在 `load` 里。 / During `load` only.
     import listen-in: func(kind: u16, priority: u8, %flags: u8, user: u64) -> result<_, s32>;
+    /// 要哪些原因的方块变化，只在 on_load / Choose the causes of reported block changes, during on_load.
+    /// 只在 `load` 里。 / During `load` only.
+    import watch-blocks: func(causes: u32) -> result<_, s32>;
     /// 新建一张地图 / Create a map.
     import create-map: func() -> result<s32, s32>;
     /// 画地图 / Paint a map.
@@ -822,6 +850,11 @@ world base {
     import island-time-left: func() -> result<u32, s32>;
     /// 读取运行状况，任何线程 / Read server health on any thread.
     import server-metrics: func() -> result<server-health, s32>;
+    /// 后台读一块区块 / Read a chunk in the background.
+    /// 走 `on-chunk`。 / Answers through `on-chunk`.
+    import read-chunk: func(dim: u64, x: s32, z: s32, %flags: u32, user: u64) -> result<_, s32>;
+    /// 丢掉一块，下次重新生成 / Drop a chunk so it generates again.
+    import regenerate-chunk: func(dim: u64, x: s32, z: s32, user: u64) -> result<_, s32>;
     /// 回给执行命令的人 / Answer whoever ran the command.
     /// 只在命令回调里，`text` 是 JSON。 / In command callbacks only; `text` is JSON.
     import reply: func(text: string) -> result<_, s32>;
@@ -877,44 +910,44 @@ world base {
 world plugin {
     include base;
     use types.{
-        command-target, command-argument, suggestion-request, permission-subject-v2, window-slot,
-        player-join, player-quit, player-chat, player-command, block-break, block-place,
-        bucket-fill, bucket-empty, use-block, use-air, use-entity-v2, sign-edit, move-block,
-        move-chunk, player-teleport-v2, change-dimension, player-respawn, change-game-mode,
-        player-death-v2, player-hurt, food-change, experience-change, inventory-click,
-        container-open-v2, container-close-v2, item-drop, item-pickup, entity-spawn,
-        entity-remove, entity-hurt, entity-death, player-attack-entity, chunk-delivered,
-        chunk-reclaimed, weather-change, time-jump, world-save, datapack-reload, held-slot-change,
-        item-consume, inventory-drag, craft-result, entity-tame, entity-breed, projectile-hit,
-        target-change, entity-ride, console-command, pre-login, server-list-ping, plugin-message,
-        block-explode, piston-move, fluid-flow, block-burn, fire-spread, block-grow, block-spread,
-        leaves-decay, block-form, block-fade, entity-change-block, block-fertilize,
-        moisture-change, sponge-absorb, cauldron-level-change, block-teleport, block-ignite,
-        tnt-prime, structure-grow, fluid-level-change, block-dispense, furnace-burn, block-cook,
-        brew, inventory-move-item, note-play, bell-ring, block-receive-game-event, block-exp,
-        portal-create, block-drop-item, cook-start, furnace-extract, brewing-fuel,
-        inventory-pickup-item, block-dispense-armor, block-shear-entity, crafter-craft,
-        compost-item, spawner-spawn, beacon-effect, block-dispense-loot, vault-change-state,
-        entity-receive-game-event, block-damage, block-damage-abort, block-can-build,
-        player-harvest-block, player-shear-entity, player-fish, player-bed-enter,
-        player-bed-leave, explosion-prime, entity-portal, player-toggle, player-swap-hands,
-        player-item-damage, player-item-break, entity-pickup-item, entity-teleport,
-        entity-combust, item-despawn, item-merge, entity-resurrect, player-item-mend,
-        inventory-creative, player-animation, enchant-item, trade-select, player-trade-v2,
-        stonecutter-select, loom-select, prepare-result, recipe-discover, recipe-book-click,
-        prepare-enchant, lectern-take, book-edit, player-move, inventory-search, client-options,
-        locale-change, resource-pack-status, player-input, player-jump, player-kick,
-        advancement-criterion, advancement-done, player-open-sign, player-item-cooldown,
-        player-leash-entity, player-unleash-entity, entity-unleash, entity-potion-effect,
-        entity-knockback, entity-drop-item, entity-toggle-glide, entity-toggle-swim,
-        entity-interact, player-item-frame-change, player-name-entity, player-riptide,
-        player-elytra-boost, player-armor-change, player-set-spawn, player-stop-using-item,
-        potion-splash, lingering-potion-splash, area-effect-cloud-apply, exp-bottle,
-        firework-explode, entity-place, sheep-dye-wool, sheep-regrow-wool, slime-split,
-        creeper-power, pig-zap, strider-temperature-change, bat-toggle-sleep, piglin-barter,
-        villager-career-change, villager-acquire-trade, villager-replenish-trade, horse-jump,
-        entity-enter-love-mode, entity-spell-cast, player-changed-main-hand, player-ready-arrow,
-        player-velocity, player-flower-pot-manipulate, player-health-change,
+        block-change, section-copy, block-entity-copy, chunk-copy, command-target,
+        command-argument, suggestion-request, permission-subject-v2, window-slot, player-join,
+        player-quit, player-chat, player-command, block-break, block-place, bucket-fill,
+        bucket-empty, use-block, use-air, use-entity-v2, sign-edit, move-block, move-chunk,
+        player-teleport-v2, change-dimension, player-respawn, change-game-mode, player-death-v2,
+        player-hurt, food-change, experience-change, inventory-click, container-open-v2,
+        container-close-v2, item-drop, item-pickup, entity-spawn, entity-remove, entity-hurt,
+        entity-death, player-attack-entity, chunk-delivered, chunk-reclaimed, weather-change,
+        time-jump, world-save, datapack-reload, held-slot-change, item-consume, inventory-drag,
+        craft-result, entity-tame, entity-breed, projectile-hit, target-change, entity-ride,
+        console-command, pre-login, server-list-ping, plugin-message, block-explode, piston-move,
+        fluid-flow, block-burn, fire-spread, block-grow, block-spread, leaves-decay, block-form,
+        block-fade, entity-change-block, block-fertilize, moisture-change, sponge-absorb,
+        cauldron-level-change, block-teleport, block-ignite, tnt-prime, structure-grow,
+        fluid-level-change, block-dispense, furnace-burn, block-cook, brew, inventory-move-item,
+        note-play, bell-ring, block-receive-game-event, block-exp, portal-create, block-drop-item,
+        cook-start, furnace-extract, brewing-fuel, inventory-pickup-item, block-dispense-armor,
+        block-shear-entity, crafter-craft, compost-item, spawner-spawn, beacon-effect,
+        block-dispense-loot, vault-change-state, entity-receive-game-event, block-damage,
+        block-damage-abort, block-can-build, player-harvest-block, player-shear-entity,
+        player-fish, player-bed-enter, player-bed-leave, explosion-prime, entity-portal,
+        player-toggle, player-swap-hands, player-item-damage, player-item-break,
+        entity-pickup-item, entity-teleport, entity-combust, item-despawn, item-merge,
+        entity-resurrect, player-item-mend, inventory-creative, player-animation, enchant-item,
+        trade-select, player-trade-v2, stonecutter-select, loom-select, prepare-result,
+        recipe-discover, recipe-book-click, prepare-enchant, lectern-take, book-edit, player-move,
+        inventory-search, client-options, locale-change, resource-pack-status, player-input,
+        player-jump, player-kick, advancement-criterion, advancement-done, player-open-sign,
+        player-item-cooldown, player-leash-entity, player-unleash-entity, entity-unleash,
+        entity-potion-effect, entity-knockback, entity-drop-item, entity-toggle-glide,
+        entity-toggle-swim, entity-interact, player-item-frame-change, player-name-entity,
+        player-riptide, player-elytra-boost, player-armor-change, player-set-spawn,
+        player-stop-using-item, potion-splash, lingering-potion-splash, area-effect-cloud-apply,
+        exp-bottle, firework-explode, entity-place, sheep-dye-wool, sheep-regrow-wool,
+        slime-split, creeper-power, pig-zap, strider-temperature-change, bat-toggle-sleep,
+        piglin-barter, villager-career-change, villager-acquire-trade, villager-replenish-trade,
+        horse-jump, entity-enter-love-mode, entity-spell-cast, player-changed-main-hand,
+        player-ready-arrow, player-velocity, player-flower-pot-manipulate, player-health-change,
         player-absorption-change, player-air-change, player-freeze-change, player-burning-change,
         player-level-change, player-saturation-change, player-exhaustion-change,
         player-ground-change, player-hand-change, player-attribute-change, entity-health-change,
@@ -923,7 +956,7 @@ world plugin {
         entity-arrow-count-change, entity-stinger-count-change, entity-flags-change,
         entity-equipment-change, entity-attribute-change, entity-drops, entity-damaged,
         entity-loaded, custom-click, window-click, window-close, player-dying, announcement,
-        login-verdict, container-change, region-cross,
+        login-verdict, container-change, block-changes, region-cross,
     };
 
     /// 0 不允许，1 允许，2 没有意见（按登记的缺省等级算），负数是取负的状态码，也按缺省等级算。
@@ -949,6 +982,10 @@ world plugin {
     export on-task: func(player: u64, user: u64) -> s32;
     /// 等不到了。`retire-reason` 说为什么。 / It will not happen; `retire-reason` says why.
     export on-retired: func(user: u64) -> s32;
+    /// `read-chunk` 要的那一块，没有就是 `none`。在后台线程上，不能读写世界。
+    /// The chunk `read-chunk` asked for, `none` when there is none. Runs on a background thread
+    /// without access to the world.
+    export on-chunk: func(chunk: option<chunk-copy>, user: u64) -> s32;
     /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的。返回错误就留 `kept`。
     /// Two islands merge: combine both values of a slot. `kept` is the receiving island's and
     /// stays when this fails.
@@ -1395,6 +1432,8 @@ world plugin {
     export on-login-verdict: func(event: login-verdict, %flags: u16, user: u64) -> s32;
     /// 214
     export on-container-change: func(event: container-change, %flags: u16, user: u64) -> s32;
+    /// 215
+    export on-block-changes: func(event: block-changes, %flags: u16, user: u64) -> s32;
     /// 216
     export on-region-cross: func(event: region-cross, %flags: u16, user: u64) -> s32;
 }

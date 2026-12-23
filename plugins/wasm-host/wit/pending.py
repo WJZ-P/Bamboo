@@ -8,12 +8,8 @@ error; an addition that is not listed gets carried or fails to generate, and `ge
 --check` reports the stale files.
 """
 
-# 离线存档、区块副本、重新生成和 `BlockChanges`（连同 `watch_blocks`）：等 abi14-last。
-# Offline saves, chunk copies, regeneration and `BlockChanges` with `watch_blocks` wait for
-# abi14-last.
-FUNCTIONS = set("""
-open_player close_player read_chunk regenerate_chunk watch_blocks
-""".split())
+# 等着接的函数。 / Functions waiting to be carried.
+FUNCTIONS = set()
 
 # 不会接的。`remote*` 是给插件自己起的线程回到世界用的：那条线程不在任何回调里，凭句柄排任务、写日志。
 # 组件起不了线程（`wasm32-wasip2` 没有，宿主也不给），它的代码只在宿主叫它时跑，那时 `schedule`、
@@ -27,9 +23,8 @@ NEVER = set("""
 remote remote_schedule remote_log
 """.split())
 
-EVENTS = set("""
-BLOCK_CHANGES
-""".split())
+# 等着接的事件。 / Events waiting to be carried.
+EVENTS = set()
 
 # 旧记录末尾补的、还没接的字段。 / Fields appended to older records that are not carried yet.
 FIELDS = set()

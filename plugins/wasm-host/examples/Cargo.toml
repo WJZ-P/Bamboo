@@ -123,3 +123,8 @@ crate-type = ["cdylib"]
 name = "warden"
 path = "fixtures/warden.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "archive"
+path = "fixtures/archive.rs"
+crate-type = ["cdylib"]

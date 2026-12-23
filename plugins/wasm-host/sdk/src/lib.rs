@@ -33,6 +33,7 @@ pub use api::{
     BossBar, BossBarEdit, MapRect, NameTag, Objective, ResourcePack, ScoreboardEdit, Slot, Team,
     TitleTimes, Trade, Window,
 };
+mod chunk;
 mod command;
 mod event;
 mod guest;
@@ -51,6 +52,7 @@ pub use bindings::{
     StructureDetails as StructureInfo, SuggestionRequest, TaskPlan, Uuid, Velocity, WeatherInfo,
     WindowEdit, WindowSlot, WindowSpec, WorldCounts, XpView,
 };
+pub use chunk::ChunkCopy;
 pub use command::{ArgumentKind, Arguments, CommandNode, CommandScope, Suggestions};
 pub use event::{Event, EventData, kind};
 #[doc(hidden)]

@@ -61,9 +61,10 @@ pub(crate) enum Wait {
     /// Commands, tasks and services: up to [`limits::ACQUIRE_WAIT`] every time. There are few and a
     /// skipped one does not come again.
     Call,
-    /// 登录检查：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
+    /// 登录检查和读来的区块，都不占世界的线程：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
     /// 和一个这样的抢。
-    /// Login checks: up to [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
+    /// Login checks and chunks that were read, neither of which holds a world thread: up to
+    /// [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
     /// the rest queued behind it, so island callbacks compete with at most one of them.
     Login,
 }

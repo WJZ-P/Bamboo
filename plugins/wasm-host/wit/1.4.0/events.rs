@@ -217,5 +217,6 @@ events! {
     212, ANNOUNCEMENT, Announcement, on_announcement, player, Announcement;
     213, LOGIN_VERDICT, LoginVerdict, on_login_verdict, none, LoginVerdict;
     214, CONTAINER_CHANGE, ContainerChange, on_container_change, player, ContainerChange;
+    215, BLOCK_CHANGES, BlockChanges, on_block_changes, none, BlockChanges;
     216, REGION_CROSS, RegionCross, on_region_cross, player, RegionCross;
 }
