@@ -18,6 +18,8 @@ static GONE: AtomicU32 = AtomicU32::new(0);
 static BOOM: AtomicBool = AtomicBool::new(false);
 static HANDLES: Mutex<Vec<Task>> = Mutex::new(Vec::new());
 static SENT: Mutex<Vec<abi::Handle>> = Mutex::new(Vec::new());
+/// 打开过的窗口的旗标。 / Flags of the windows opened.
+static WINDOWS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// 每条命令根节点的执行函数和它的 `user`。 / Each root's handler and its `user`.
 static ROOTS: Mutex<Vec<(abi::ParsedCommandFn, u64)>> = Mutex::new(Vec::new());
 
@@ -64,10 +66,18 @@ extern "C" fn cancel_task(_: abi::Handle, done: *mut u8) -> Status {
     unsafe { *done = 1 };
     Status::OK
 }
+extern "C" fn open_window(_: abi::Handle, spec: *const abi::WindowSpec, id: *mut i32) -> Status {
+    WINDOWS.lock().unwrap().push(unsafe { (*spec).flags });
+    unsafe { *id = 1 };
+    Status::OK
+}
 
 type Entry = extern "C" fn() -> *const abi::PluginDescriptor;
 /// 装上插件，返回描述符和装载的状态。 / Loads a plugin and returns its descriptor and the result.
 fn load(entry: Entry) -> (&'static abi::PluginDescriptor, Status) {
+    load_at(entry, "/tmp")
+}
+fn load_at(entry: Entry, dir: &str) -> (&'static abi::PluginDescriptor, Status) {
     let host = abi::HostTable {
         size: size_of::<abi::HostTable>() as u32,
         abi_minor: abi::ABI_MINOR,
@@ -79,11 +89,12 @@ fn load(entry: Entry) -> (&'static abi::PluginDescriptor, Status) {
         run_global: Some(run_global),
         schedule: Some(schedule),
         cancel_task: Some(cancel_task),
+        open_window: Some(open_window),
         ..Default::default()
     };
     let info = abi::LoadInfo {
         size: size_of::<abi::LoadInfo>() as u32,
-        plugin_dir: abi::Str::borrowed("/tmp"),
+        plugin_dir: abi::Str::borrowed(dir),
     };
     let descriptor = unsafe { &*entry() };
     let status = unsafe { descriptor.on_load.unwrap()(&host, &info) };
@@ -384,4 +395,74 @@ fn a_waiting_flow_goes_on_once_whoever_comes_first() {
     assert_eq!(DROPPED.load(Relaxed) - before, 1);
     assert!(waiting::WOKEN.lock().unwrap().is_empty());
     assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+}
+
+mod chest {
+    use super::*;
+    struct Chest;
+    impl Plugin for Chest {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            app.command(
+                cmd("put").run(|_: &Self, player: Player| {
+                    Menu::chest("", 1).put(0, input()).open(player)
+                }),
+            );
+            app.command(
+                cmd("look").run(|_: &Self, player: Player| Menu::chest("", 1).open(player)),
+            );
+            Ok(Self)
+        }
+    }
+    plugin!(Chest, static_when = test);
+}
+/// 能放东西的菜单崩服也不吞东西；只看的菜单锁住背包。
+/// A menu that takes items loses none in a crash, and one that only shows locks the inventory.
+#[test]
+fn menus_open_with_what_they_need() {
+    let _guard = alone();
+    let (plugin, status) = load(chest::bamboo_plugin_v1);
+    assert_eq!(status, Status::OK);
+    for (call, user) in ROOTS.lock().unwrap().drain(..) {
+        let args = abi::CommandArguments::default();
+        assert_eq!(unsafe { call(5, args, user) }, Status::OK);
+    }
+    let flags = std::mem::take(&mut *WINDOWS.lock().unwrap());
+    assert_eq!(
+        flags,
+        [abi::WINDOW_SETTLE_ON_CLOSE, abi::WINDOW_LOCK_INVENTORY]
+    );
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+}
+
+mod stuck {
+    use super::*;
+    struct Stuck(Saved<Vec<i32>>);
+    impl Plugin for Stuck {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            let list = app.saved::<Vec<i32>>("list")?;
+            Ok(Self(list))
+        }
+        fn enable(&self, _: Server) -> Result {
+            self.0.edit(|list| {
+                list.push(4);
+                Ok(())
+            })?;
+            Err(Error::say("还缺东西"))
+        }
+    }
+    plugin!(Stuck, static_when = test);
+}
+/// 没启用成的插件等不到 `on_disable`，改过的要当场写完；说给人听的话也算没启用成。
+/// A plugin that fails to enable never sees `on_disable`, so its changes are written at once. A
+/// spoken line counts as failing too.
+#[test]
+fn a_failed_enable_still_saves_what_changed() {
+    let _guard = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, status) = load_at(stuck::bamboo_plugin_v1, dir.path().to_str().unwrap());
+    assert_eq!(status, Status::OK);
+    assert_ne!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    let saved = std::fs::read_to_string(dir.path().join("list.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Vec<i32>>(&saved).unwrap(), [4]);
+    TASKS.lock().unwrap().clear();
 }
