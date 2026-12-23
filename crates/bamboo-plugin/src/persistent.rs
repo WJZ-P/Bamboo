@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, marker::PhantomData};
 /// 带原始 NBT 类型的复合字段。 / Compound fields retaining their NBT types.
 pub type Compound = Vec<(String, Tag)>;
 
-fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
+pub(crate) fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
     let mut r = Reader::new(bytes, Accounter::new(DEFAULT_QUOTA));
     let tag = r.tag().map_err(|_| Status::INVALID)?;
     if r.read() != bytes.len() {
@@ -18,7 +18,7 @@ fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
     }
     Ok(tag)
 }
-fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
+pub(crate) fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
     let mut bytes = Vec::with_capacity(16);
     tag.write_network(&mut bytes);
     if !matches!(tag, Tag::String(_) | Tag::List(_) | Tag::Compound(_)) {
@@ -148,7 +148,7 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
 }
 /// 当前回调内宿主持有的完整物品副本。 / A complete stack copy owned by the current callback.
 #[derive(Clone, Copy)]
-pub struct ItemCopy(abi::Handle);
+pub struct ItemCopy(pub(crate) abi::Handle);
 impl Api {
     /// 打开 1–6 行只读箱子。物品在返回前复制，None 留空。返回窗口号。
     /// Open 1–6 read-only rows. Icons are copied before returning the window ID.

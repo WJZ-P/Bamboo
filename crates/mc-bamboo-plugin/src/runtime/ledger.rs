@@ -42,6 +42,8 @@ pub(crate) unsafe extern "C" fn currency_top(
     count: *mut u32,
 ) -> Status {
     access(|_| unsafe {
+        // 分页取的，后面还有人也不算装不下：接的时候最多交回 `capacity` 行。
+        // Paged: more accounts after this page is not a short buffer, so return at most `capacity`.
         rows(out, capacity, count, || {
             registered(name)?;
             Err(Status::UNAVAILABLE)

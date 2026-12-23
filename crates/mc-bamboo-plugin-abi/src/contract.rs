@@ -2614,7 +2614,7 @@ macro_rules! records {
             ServiceCallFn(caller: Str, request: Str, answer: ServiceAnswerFn, output: *mut u8, user: u64) -> Status);
         callback!(/// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
             ShareCurrencyFn(name: Str, plugin: Str) -> Status);
-        callback!(/// 按余额排名 / Rank accounts by balance.
+        callback!(/// 按余额排名，写最多 capacity 行，count 是写了几行 / Rank accounts by balance, writing up to capacity rows with count set to the rows written.
             CurrencyTopFn(name: Str, offset: u32, out: *mut AccountRow, capacity: u32, count: *mut u32) -> Status);
         callback!(/// 等账本落盘，只在后台任务里 / Wait for the ledger to reach disk, in background tasks only.
             SyncCurrencyFn(name: Str) -> Status);

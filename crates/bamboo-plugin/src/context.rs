@@ -14,6 +14,9 @@ pub struct Entries {
     pub suggestion: abi::SuggestionFn,
     pub retired: abi::TaskFn,
     pub permission: abi::PermissionProviderFn,
+    pub chunk: abi::ChunkViewFn,
+    pub merge: abi::MergeFn,
+    pub service: abi::ServiceCallFn,
 }
 
 /// 可保存的宿主函数表，访问权限由调用时的线程决定。只有两个指针，随便拷。
@@ -32,7 +35,7 @@ pub(crate) fn read<T: Default>(f: impl FnOnce(&mut T) -> Status) -> Result<T, St
     result(f(&mut value))?;
     Ok(value)
 }
-fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
+pub(crate) fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
     with_bytes(f, |bytes| match std::str::from_utf8(bytes) {
         Ok(text) => Ok(text.to_owned()),
         Err(_) => Err(Status::INVALID),
@@ -61,13 +64,57 @@ pub(crate) fn with_bytes<T>(
     let mut small = [0; 512];
     let (mut status, mut len) = fill(&mut small);
     let mut large = Vec::new();
-    while status == Status::TOO_OLD && len > small.len().max(large.len()) {
+    // 1.4 以前的函数用 TOO_OLD 说缓冲不够长。 / Functions before 1.4 say TOO_OLD for a short buffer.
+    while matches!(status, Status::TOO_OLD | Status::TOO_SMALL)
+        && len > small.len().max(large.len())
+    {
         large = vec![0; len];
         (status, len) = fill(&mut large);
     }
     result(status)?;
     let filled = if large.is_empty() { &small[..] } else { &large };
     read(filled.get(..len).ok_or(Status::INVALID)?)
+}
+/// 1.4 的一列记录。多数查询几十项以内，先用栈上的；不够再按宿主说的个数要。
+/// Rows of a 1.4 call. Most queries have a few dozen, so try the stack first and then ask again
+/// for the count the host reports.
+pub(crate) fn rows<T: Default + Copy>(
+    f: impl Fn(*mut T, u32, *mut u32) -> Status,
+) -> Result<Vec<T>, Status> {
+    let fill = |out: &mut [T]| {
+        let mut count = 0;
+        let status = f(out.as_mut_ptr(), out.len() as u32, &mut count);
+        (status, count as usize)
+    };
+    let mut few = [T::default(); 32];
+    let (mut status, mut count) = fill(&mut few);
+    if status == Status::OK {
+        return few.get(..count).map(<[T]>::to_vec).ok_or(Status::INVALID);
+    }
+    let mut many = Vec::new();
+    while status == Status::TOO_SMALL && count > few.len().max(many.len()) {
+        many = vec![T::default(); count];
+        (status, count) = fill(&mut many);
+    }
+    result(status)?;
+    if count > many.len() {
+        return Err(Status::INVALID);
+    }
+    many.truncate(count);
+    Ok(many)
+}
+/// 宿主只写自己有的那部分，后加的字段留零。 / The host writes what it has; later fields stay zero.
+pub(crate) fn sized<T: Default>(f: impl FnOnce(&mut T, u32) -> Status) -> Result<T, Status> {
+    read(|out| f(out, size_of::<T>() as u32))
+}
+/// 数组变成指针和个数。 / An array as pointer and count.
+pub(crate) fn list<T>(values: &[T]) -> Result<(*const T, u32), Status> {
+    let count = u32::try_from(values.len()).map_err(|_| Status::INVALID)?;
+    Ok((values.as_ptr(), count))
+}
+/// `None` 是空指针。 / `None` as a null pointer.
+pub(crate) fn optional<T>(value: &Option<T>) -> *const T {
+    value.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)
 }
 impl Api {
     /// 查询在线玩家的命名权限。 / Check an online player's named permission.
@@ -1057,6 +1104,59 @@ pub enum EventData<'a> {
     EntityEquipmentChange(abi::EntityEquipmentChange),
     /// 生物属性变化，只读 / Mob attribute changed, read only.
     EntityAttributeChange(abi::EntityAttributeChange),
+    /// 战利品和装备算好、掉出来之前，玩家也问；物品用 [`Api::event_item_copy`] 和
+    /// [`Api::set_event_item_copies`]，经验用 [`Api::event_amount`] / Loot is rolled but not yet
+    /// dropped, players included; items through the item copies, experience through the amount.
+    EntityDrops(abi::EntityDrops),
+    /// 扣完血之后，玩家和生物都有，只读 / After health was lost, for players and mobs, read only.
+    EntityDamaged(abi::EntityDamaged),
+    /// 带着本插件持久键的实体随区块载入，只读 / An entity carrying your persistent keys was loaded, read only.
+    EntityLoaded(abi::EntityLoaded),
+    /// 点了对话框或聊天里 `你的插件ID:…` 的自定义点击：编号和 NBT，只读 / A custom click under
+    /// your plugin's namespace with its ID and NBT payload, read only.
+    CustomClick(&'a str, &'a [u8]),
+    /// 点了自己开的窗口，可取消 / A click in your window, cancellable.
+    WindowClick(abi::WindowClick),
+    /// 自己开的窗口关了，还能 [`Api::window_item`]，只读 / Your window closed, slots still readable.
+    WindowClose(abi::WindowClose),
+    /// 血量归零、图腾没救下来、还没进死亡流程；取消就停在 1 点血 / Health reached zero before the
+    /// death sequence; cancel to stay at one health.
+    PlayerDying(abi::PlayerDying),
+    /// 进出、死亡、进度的广播发出之前，可取消；换字用 [`Api::set_event_text`] / Before a join,
+    /// quit, death or advancement message, cancellable; replace it with [`Api::set_event_text`].
+    Announcement {
+        /// `ANNOUNCE_*`。 / `ANNOUNCE_*`.
+        kind: u32,
+        /// 玩家 UUID。 / Player UUID.
+        uuid: abi::Uuid,
+        /// 凶手或零。 / Killer or zero.
+        killer: Handle,
+        /// JSON 组件。 / JSON component.
+        text: &'a str,
+    },
+    /// 原版检查做完；[`Event::cancelled`] 一开始就是原版结论，清掉就放行 / After the vanilla
+    /// checks; [`Event::cancelled`] starts as their verdict, clear it to let the player in.
+    LoginVerdict {
+        /// 认证身份。 / Authenticated identity.
+        uuid: abi::Uuid,
+        /// 名字。 / Name.
+        name: &'a str,
+        /// 地址。 / Address.
+        address: &'a str,
+        /// `VERDICT_*`。 / `VERDICT_*`.
+        verdict: u32,
+        /// 拒绝原因，JSON 组件。 / Refusal reason as a JSON component.
+        reason: &'a str,
+    },
+    /// 容器里真正变了的一格，完整物品是 [`Api::event_item_copy`] 的 0（原来）和 1（现在），只读 /
+    /// A container slot that really changed; full stacks are item copies 0 (before) and 1 (after).
+    ContainerChange(abi::ContainerChange),
+    /// 一个维度这一刻的方块变化，要先 [`crate::Registrar::watch_blocks`]，只读 / A tick's block
+    /// changes in one dimension, after [`crate::Registrar::watch_blocks`], read only.
+    BlockChanges(Handle, &'a [abi::BlockChange]),
+    /// 进出 [`Api::watch_region`] 圈的区域；登记成要问的，走、骑、传送可取消 / Crossing a region
+    /// from [`Api::watch_region`]; cancellable for walks, rides and teleports when asked for.
+    RegionCross(abi::RegionCross),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1074,9 +1174,17 @@ pub struct Event<'a> {
 impl Event<'_> {
     /// 拒绝登录并复制断开原因。 / Refuse login and copy the reason.
     pub fn deny_login(&mut self, reason: &str) -> Result<(), Status> {
-        if !matches!(self.data, EventData::PreLogin { .. }) {
-            return Err(Status::INVALID);
-        }
+        // 早先的登录检查收纯文字，1.4 的收 JSON，字符串本身就是合法的组件。
+        // The early login check takes plain text, the 1.4 one JSON; a JSON string is a component.
+        let encoded;
+        let reason = match self.data {
+            EventData::PreLogin { .. } => reason,
+            EventData::LoginVerdict { .. } => {
+                encoded = serde_json::Value::from(reason).to_string();
+                &encoded
+            }
+            _ => return Err(Status::INVALID),
+        };
         let write = self.network_reply.ok_or(Status::REFUSED)?;
         result(unsafe { write(abi::Str::borrowed(reason)) })?;
         self.cancelled = true;
@@ -1888,12 +1996,73 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::ItemPickup);
             (e.player, EventData::ItemPickup(e))
         }
+        abi::ENTITY_DROPS => (0, EventData::EntityDrops(record!(abi::EntityDrops))),
+        abi::ENTITY_DAMAGED => (0, EventData::EntityDamaged(record!(abi::EntityDamaged))),
+        abi::ENTITY_LOADED => (0, EventData::EntityLoaded(record!(abi::EntityLoaded))),
+        abi::WINDOW_CLICK => {
+            let e = record!(abi::WindowClick);
+            (e.player, EventData::WindowClick(e))
+        }
+        abi::WINDOW_CLOSE => {
+            let e = record!(abi::WindowClose);
+            (e.player, EventData::WindowClose(e))
+        }
+        abi::PLAYER_DYING => {
+            let e = record!(abi::PlayerDying);
+            (e.player, EventData::PlayerDying(e))
+        }
+        abi::CONTAINER_CHANGE => {
+            let e = record!(abi::ContainerChange);
+            (e.player, EventData::ContainerChange(e))
+        }
+        abi::REGION_CROSS => {
+            let e = record!(abi::RegionCross);
+            (e.player, EventData::RegionCross(e))
+        }
+        abi::CUSTOM_CLICK => {
+            let e = record!(abi::CustomClick);
+            let id = unsafe { e.id.as_str() }.ok_or(Status::INVALID)?;
+            let payload = unsafe { e.payload.as_slice() }.ok_or(Status::INVALID)?;
+            (e.player, EventData::CustomClick(id, payload))
+        }
+        abi::ANNOUNCEMENT => {
+            let e = record!(abi::Announcement);
+            (
+                e.player,
+                EventData::Announcement {
+                    kind: e.kind,
+                    uuid: e.uuid,
+                    killer: e.killer,
+                    text: unsafe { e.text.as_str() }.ok_or(Status::INVALID)?,
+                },
+            )
+        }
+        abi::LOGIN_VERDICT => {
+            let e = record!(abi::LoginVerdict);
+            network_reply = e.reply;
+            (
+                0,
+                EventData::LoginVerdict {
+                    uuid: e.uuid,
+                    name: unsafe { e.name.as_str() }.ok_or(Status::INVALID)?,
+                    address: unsafe { e.address.as_str() }.ok_or(Status::INVALID)?,
+                    verdict: e.verdict,
+                    reason: unsafe { e.reason.as_str() }.ok_or(Status::INVALID)?,
+                },
+            )
+        }
+        abi::BLOCK_CHANGES => {
+            let e = record!(abi::BlockChanges);
+            let changes = unsafe { crate::blocks::lent(e.changes, e.count as usize) }?;
+            (0, EventData::BlockChanges(e.dimension, changes))
+        }
         _ => return Err(Status::INVALID),
     };
     Ok(Event {
         network_reply,
         can_cancel: abi::cancellable(header.kind)
             && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0)
+            && !matches!(&data, EventData::RegionCross(v) if v.can_cancel == 0)
             && !matches!(&data, EventData::PlayerFish(v) if v.state == abi::FISH_FAILED_ATTEMPT),
         player,
         data,

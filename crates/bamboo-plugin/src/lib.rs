@@ -1,12 +1,19 @@
 //! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
 //! 只有骑乘 46、生物状态 163、164、166–169 和施法 176 的监听让持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行；此时即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。其余实体事件保留配置的实体并行度，在原检查点或命令落地处同步询问持岛线程，空监听与无插件结果一致。
 //! Only rides 46, mob state events 163, 164 and 166–169 and spell casts 176 select precise island-thread entity ticks, including their world random stream; islands can still run concurrently. Other entity events keep the configured entity parallelism and ask the island thread at the original check or where commands land, so an empty listener matches no plugin.
+mod blocks;
 mod boss_bar;
 mod combat;
 mod context;
 mod dev_state;
+mod entities;
 mod extensions;
 mod instance;
+mod ledger;
+mod players;
+mod regions;
+mod server;
+mod stacks;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;
@@ -15,6 +22,7 @@ pub use abi::DataTarget;
 pub use abi::Status;
 pub use world_events::Positions;
 mod command;
+pub use blocks::{ChunkCopy, MapRect};
 pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
@@ -25,6 +33,9 @@ pub use instance::Instance;
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
 pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, SlotEdit, Tag};
+pub use players::{ResourcePack, TitleTimes};
+pub use server::{NameTag, Remote};
+pub use stacks::{Slot, Trade, Window};
 use std::{
     cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -53,6 +64,8 @@ pub struct PermissionPlayer<'a> {
     pub name: &'a str,
     /// OP 等级。 / OP level.
     pub level: u8,
+    /// 所在的维度。 / Current dimension.
+    pub dimension: abi::Handle,
 }
 
 /// 插件自己的状态必须能由多个岛同时访问。 / State must support concurrent island callbacks.
@@ -60,6 +73,19 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     /// 权限提供者回答一次玩家节点检查。 / Answer one named permission query as the provider.
     fn on_permission(&self, _: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
         Ok(false)
+    }
+    /// 同 [`Self::on_permission`]，能答 `None` 表示没有意见，按登记的缺省等级算。写了它就不用再写
+    /// 上面那个。
+    ///
+    /// As [`Self::on_permission`], but `None` abstains and leaves it to the registered default level.
+    /// Implement this one instead of the above, not both.
+    fn on_permission_query(
+        &self,
+        player: PermissionPlayer<'_>,
+        node: &str,
+        user: u64,
+    ) -> Result<Option<bool>, Status> {
+        self.on_permission(player, node, user).map(Some)
     }
 
     /// 读取配置并登记监听器。 / Read configuration and register listeners.
@@ -117,6 +143,27 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     /// 目标消失 / Target retired.
     fn on_retired(&self, _: u64) -> Result<(), Status> {
         Ok(())
+    }
+    /// [`Api::read_chunk`] 读到的一块，`None` 是没有这一块。在后台线程上，不能碰世界。
+    /// A chunk from [`Api::read_chunk`], `None` when there is none. Runs on a background thread
+    /// without world access.
+    fn on_chunk(&self, _: Option<ChunkCopy<'_>>, _: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的，缺省留它。要先
+    /// [`Registrar::on_islands_merged`]。同样的两个值要得出同样的结果，宿主可能多问一次。
+    ///
+    /// Two islands merge: combine both values of a slot. `kept` is the receiving island's and the
+    /// default. Register with [`Registrar::on_islands_merged`]. Equal inputs must give equal answers;
+    /// the host may ask twice.
+    fn on_islands_merged(&self, _: u64, kept: &str, _: &str, _: u64) -> Result<String, Status> {
+        Ok(kept.to_owned())
+    }
+    /// 别的插件用 [`Api::call_service`] 直接调过来，返回回信。在对方的线程上、借着对方的岛。
+    /// Another plugin called through [`Api::call_service`]; return the answer. Runs on the caller's
+    /// thread with the caller's island.
+    fn on_service_call(&self, _: &str, _: &str, _: u64) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
     }
 }
 
@@ -382,7 +429,7 @@ macro_rules! export_plugin {
                 host: *const abi::HostTable,
                 info: *const abi::LoadInfo,
             ) -> abi::Status {
-                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired,parsed_command,suggestion,permission}) }
+                unsafe { INSTANCE.load(host, info,$crate::Entries{event,monitor,command,task,retired,parsed_command,suggestion,permission,chunk,merge,service}) }
             }
             unsafe extern "C" fn event(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,false)}}
             unsafe extern "C" fn monitor(p:*mut abi::EventHeader,user:u64)->abi::Status{unsafe{INSTANCE.event(p,user,true)}}
@@ -400,18 +447,16 @@ macro_rules! export_plugin {
                 })
             }
             unsafe extern "C" fn permission(subject: *const abi::PermissionSubject, key: abi::Str, user: u64, out: *mut u8) -> abi::Status {
-                INSTANCE.callback(|plugin| {
-                    let subject = unsafe { subject.as_ref() }.ok_or(abi::Status::INVALID)?;
-                    let key = unsafe { key.as_str() }.ok_or(abi::Status::INVALID)?;
-                    let name = unsafe { subject.name.as_str() }.ok_or(abi::Status::INVALID)?;
-                    if out.is_null() { return Err(abi::Status::INVALID); }
-                    let player = $crate::PermissionPlayer {
-                        player: subject.player, uuid: subject.uuid, name, level: subject.level,
-                    };
-                    let answer = <$plugin as $crate::Plugin>::on_permission(plugin, player, key, user)?;
-                    unsafe { out.write(u8::from(answer)) };
-                    Ok(())
-                })
+                unsafe { INSTANCE.permission(subject, key, user, out) }
+            }
+            unsafe extern "C" fn chunk(view: *const abi::ChunkView, user: u64) -> abi::Status {
+                unsafe { INSTANCE.chunk(view, user) }
+            }
+            unsafe extern "C" fn merge(slot: u64, kept: abi::Str, dropped: abi::Str, out: *mut abi::TextBuffer, user: u64) -> abi::Status {
+                unsafe { INSTANCE.merge(slot, kept, dropped, out, user) }
+            }
+            unsafe extern "C" fn service(caller: abi::Str, request: abi::Str, answer: abi::ServiceAnswerFn, output: *mut u8, user: u64) -> abi::Status {
+                unsafe { INSTANCE.service(caller, request, answer, output, user) }
             }
             extern "C" fn task(p:abi::Handle,user:u64)->abi::Status{INSTANCE.callback(|plugin|<$plugin as $crate::Plugin>::on_task(plugin,p,user))}
             extern "C" fn retired(_:abi::Handle,user:u64)->abi::Status{
@@ -436,6 +481,8 @@ macro_rules! export_plugin {
     };
 }
 
+#[cfg(test)]
+mod calls_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

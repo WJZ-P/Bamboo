@@ -163,6 +163,94 @@ impl<P: Plugin> Instance<P> {
         })
     }
 
+    /// # Safety
+    /// 记录、视图和出参在本次调用内有效。 / The record, views and output are valid for this call.
+    #[doc(hidden)]
+    pub unsafe fn permission(
+        &self,
+        subject: *const abi::PermissionSubject,
+        key: abi::Str,
+        user: u64,
+        out: *mut u8,
+    ) -> Status {
+        self.callback(|plugin| {
+            let subject = unsafe { subject.as_ref() }.ok_or(Status::INVALID)?;
+            let (key, name) = unsafe { (key.as_str(), subject.name.as_str()) };
+            if out.is_null() {
+                return Err(Status::INVALID);
+            }
+            let player = crate::PermissionPlayer {
+                player: subject.player,
+                uuid: subject.uuid,
+                name: name.ok_or(Status::INVALID)?,
+                level: subject.level,
+                dimension: subject.dimension,
+            };
+            let answer = plugin.on_permission_query(player, key.ok_or(Status::INVALID)?, user)?;
+            unsafe { out.write(answer.map_or(abi::PERMISSION_DEFAULT, u8::from)) };
+            Ok(())
+        })
+    }
+
+    /// # Safety
+    /// 副本里的指针在本次调用内有效。 / The copy's pointers are valid for this call.
+    #[doc(hidden)]
+    pub unsafe fn chunk(&self, view: *const abi::ChunkView, user: u64) -> Status {
+        self.callback(|plugin| {
+            let chunk = unsafe { crate::ChunkCopy::from_abi(view) }?;
+            plugin.on_chunk(chunk, user)
+        })
+    }
+
+    /// # Safety
+    /// 视图和出参在本次调用内有效。 / The views and output are valid for this call.
+    #[doc(hidden)]
+    pub unsafe fn merge(
+        &self,
+        slot: u64,
+        kept: abi::Str,
+        dropped: abi::Str,
+        out: *mut abi::TextBuffer,
+        user: u64,
+    ) -> Status {
+        self.callback(|plugin| {
+            let (kept, dropped) = unsafe { (kept.as_str(), dropped.as_str()) };
+            let out = unsafe { out.as_mut() }.ok_or(Status::INVALID)?;
+            let (kept, dropped) = kept.zip(dropped).ok_or(Status::INVALID)?;
+            let value = plugin.on_islands_merged(slot, kept, dropped, user)?;
+            out.len = value.len();
+            if value.len() > out.capacity {
+                return Err(Status::TOO_SMALL);
+            }
+            if !value.is_empty() {
+                if out.ptr.is_null() {
+                    return Err(Status::INVALID);
+                }
+                unsafe { ptr::copy_nonoverlapping(value.as_ptr(), out.ptr, value.len()) };
+            }
+            Ok(())
+        })
+    }
+
+    /// # Safety
+    /// 视图和回信出口在本次调用内有效。 / The views and answer sink are valid for this call.
+    #[doc(hidden)]
+    pub unsafe fn service(
+        &self,
+        caller: abi::Str,
+        request: abi::Str,
+        answer: abi::ServiceAnswerFn,
+        output: *mut u8,
+        user: u64,
+    ) -> Status {
+        self.callback(|plugin| {
+            let (caller, request) = unsafe { (caller.as_str(), request.as_str()) };
+            let (caller, request) = caller.zip(request).ok_or(Status::INVALID)?;
+            let text = plugin.on_service_call(caller, request, user)?;
+            context::result(unsafe { answer(output, abi::Str::borrowed(&text)) })
+        })
+    }
+
     #[doc(hidden)]
     pub fn enable(&self) -> Status {
         let status = self
