@@ -371,8 +371,7 @@ fn named_bytes(tag: &Tag) -> Vec<u8> {
 }
 
 fn parse_named(bytes: &[u8]) -> Result<Tag, String> {
-    let (name, entries) =
-        read_named(bytes, Accounter::uncompressed_quota()).map_err(|e| e.to_string())?;
+    let (name, entries) = read_named(bytes, Accounter::saved()).map_err(|e| e.to_string())?;
     if !name.is_empty() {
         return Err(format!("chunk NBT root name is {name:?}, expected empty"));
     }

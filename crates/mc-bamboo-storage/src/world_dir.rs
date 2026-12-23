@@ -67,10 +67,25 @@ pub fn player_uuid_string(bytes: &[u8; 16]) -> String {
     )
 }
 
-/// 坏玩家文件的备份名按保存时的服务器本地时间生成。
-/// Use server local time for the corrupted player backup name.
+/// 坏玩家文件和坏区域文件的备份名按保存时的服务器本地时间生成。
+/// Use server local time for the backup names of corrupted player and region files.
 fn file_name_stamp(time: chrono::DateTime<chrono::Local>) -> String {
     time.format("%Y-%m-%d_%H-%M-%S").to_string()
+}
+
+/// 读不出来的文件要被新内容盖掉之前，副本放在旁边：`<名字>_corrupted_<日期>.<后缀>`。
+/// Where the copy of an unreadable file goes before something new replaces it: next to it, as
+/// `<name>_corrupted_<date>.<extension>`.
+pub(crate) fn corrupted_copy_path(path: &Path) -> PathBuf {
+    let part = |name: Option<&std::ffi::OsStr>| {
+        name.map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    path.with_file_name(format!(
+        "{}_corrupted_{}.{}",
+        part(path.file_stem()),
+        file_name_stamp(chrono::Local::now()),
+        part(path.extension())
+    ))
 }
 
 /// 一个世界目录。所有路径都从根派生，不在这里创建任何文件。
@@ -591,6 +606,10 @@ pub enum LevelSource {
     Fallback,
     /// 老布局，返回的占位数据不能作为新世界保存。
     Legacy,
+    /// 文件在，可是一份都读不出来。不能当成新世界：那样会换一个新种子，再接着写原来的区块。
+    /// The files are there but none can be read. This is no fresh world: that would pick a new
+    /// seed and carry on writing over the old chunks.
+    Damaged,
     /// 两个文件都没有，是全新世界。
     Fresh,
 }
@@ -600,38 +619,81 @@ pub enum LevelSource {
 pub struct LoadedLevel {
     pub data: LevelData,
     pub source: LevelSource,
+    /// 读不出来的文件各是为什么，都读得出来时是空的。
+    /// Why each unreadable file could not be read; empty when none was.
+    pub problems: Vec<String>,
 }
 
-fn read_level_file(path: &Path) -> Result<LevelData, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    LevelData::from_gzip(&bytes).map_err(|e| e.to_string())
+/// 没有这个文件是 `Ok(None)`。 / `Ok(None)` when there is no such file.
+fn read_level_file(path: &Path) -> Result<Option<LevelData>, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    LevelData::from_gzip(&bytes)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 /// 启动读 `level.dat`：正常文件优先，坏文件退回 `level.dat_old`（官方
-/// `LevelStorageAccess.getUnfixedDataTagWithFallback`）。老布局单独标记，交给存档会话拒绝。
+/// `LevelStorageAccess.getUnfixedDataTagWithFallback`）。老布局和两份都读不出来的单独标记，
+/// 交给存档会话拒绝。
 pub fn load_level_data(dir: &WorldDir) -> LoadedLevel {
+    let mut problems = Vec::new();
+    let mut found = None;
     if dir.has_legacy_layout() {
-        return LoadedLevel {
-            data: LevelData::default(),
-            source: LevelSource::Legacy,
-        };
+        found = Some((LevelData::default(), LevelSource::Legacy));
+    } else {
+        for (path, source) in [
+            (dir.level_dat(), LevelSource::Primary),
+            (dir.level_dat_old(), LevelSource::Fallback),
+        ] {
+            match read_level_file(&path) {
+                Ok(Some(data)) => {
+                    found = Some((data, source));
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => problems.push(format!("{}: {error}", path.display())),
+            }
+        }
     }
-    if let Ok(data) = read_level_file(&dir.level_dat()) {
-        return LoadedLevel {
-            data,
-            source: LevelSource::Primary,
+    let (data, source) = found.unwrap_or_else(|| {
+        // 官方 `hasWorldData` 只看文件在不在，在而读不出来就停下来。
+        // Vanilla `hasWorldData` only asks whether a file exists, and stops when one does but
+        // cannot be read.
+        let source = if problems.is_empty() {
+            LevelSource::Fresh
+        } else {
+            LevelSource::Damaged
         };
-    }
-    if let Ok(data) = read_level_file(&dir.level_dat_old()) {
-        return LoadedLevel {
-            data,
-            source: LevelSource::Fallback,
-        };
-    }
+        (LevelData::default(), source)
+    });
     LoadedLevel {
-        data: LevelData::default(),
-        source: LevelSource::Fresh,
+        data,
+        source,
+        problems,
     }
+}
+
+/// 官方 `LevelStorageAccess.restoreLevelDataFromOld`：读不出来的 `level.dat` 改名留着，
+/// `level.dat_old` 顶上来。不这么做，下一次存盘会把坏的那份轮换过去，盖掉唯一的好备份。
+///
+/// Vanilla `LevelStorageAccess.restoreLevelDataFromOld`: an unreadable `level.dat` is renamed and
+/// kept, and `level.dat_old` takes its place. Otherwise the next save would rotate the bad one over
+/// the only good copy.
+pub fn restore_level_from_old(dir: &WorldDir) -> io::Result<()> {
+    let current = dir.level_dat();
+    let kept = dir.root().join(format!(
+        "level.dat_corrupted_{}",
+        file_name_stamp(chrono::Local::now())
+    ));
+    match fs::rename(&current, kept) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::rename(dir.level_dat_old(), current)
 }
 
 /// 编出 `level.dat` 的 gzip 字节。世界线程只编码，写盘交给 IO 线程。
@@ -681,29 +743,54 @@ pub fn read_player_bytes(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
 }
 
 fn read_valid_player(dir: &WorldDir, uuid: &str) -> Option<(Vec<u8>, PlayerData)> {
-    let read = |path: &Path| {
-        let bytes = fs::read(path).ok()?;
-        let data = PlayerData::from_gzip(&bytes).ok();
-        Some((bytes, data))
+    let read = |path: &Path| match fs::read(path) {
+        Ok(bytes) => match PlayerData::from_gzip(&bytes) {
+            Ok(data) => Ok(Some((bytes, data))),
+            Err(error) => Err(error.to_string()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
     };
     let primary = dir.player_dat(uuid);
-    match read(&primary) {
-        Some((bytes, Some(data))) => return Some((bytes, data)),
-        Some((_, None)) => backup_corrupted_player(dir, uuid, &primary),
-        None => {}
+    let damaged = match read(&primary) {
+        Ok(Some(found)) => return Some(found),
+        Ok(None) => false,
+        Err(error) => {
+            // 官方 `PlayerDataStorage.backup`。 / Official `PlayerDataStorage.backup`.
+            let copy = corrupted_copy_path(&primary);
+            match fs::copy(&primary, &copy) {
+                Ok(_) => {
+                    tracing::error!(player = uuid, %error, copy = %copy.display(), "this player's save cannot be read; a copy was kept");
+                }
+                Err(copy) => {
+                    tracing::error!(player = uuid, %error, %copy, file = %primary.display(), "this player's save cannot be read, and could not be copied aside either");
+                }
+            }
+            true
+        }
+    };
+    let old = dir.player_dat_old(uuid);
+    match read(&old) {
+        Ok(Some(found)) => {
+            if damaged {
+                tracing::warn!(player = uuid, file = %old.display(), "using this player's previous save instead");
+            }
+            Some(found)
+        }
+        Ok(None) => {
+            if damaged {
+                tracing::error!(
+                    player = uuid,
+                    "this player has no previous save either and starts over"
+                );
+            }
+            None
+        }
+        Err(error) => {
+            tracing::error!(player = uuid, %error, file = %old.display(), "this player's previous save cannot be read either; they start over");
+            None
+        }
     }
-    let (bytes, data) = read(&dir.player_dat_old(uuid))?;
-    Some((bytes, data?))
-}
-
-fn backup_corrupted_player(dir: &WorldDir, uuid: &str, primary: &Path) {
-    // 官方 `PlayerDataStorage.backup`：`<uuid>_corrupted_<FileNameDateFormatter 日期>.dat`。
-    // Official `PlayerDataStorage.backup`: `<uuid>_corrupted_<date>.dat`.
-    let backup = dir.players_data_dir().join(format!(
-        "{uuid}_corrupted_{}.dat",
-        file_name_stamp(chrono::Local::now())
-    ));
-    let _ = fs::copy(primary, backup);
 }
 
 /// 写一份 `data/` saved data。官方 `SavedDataStorage` 的根是
@@ -733,18 +820,47 @@ pub fn write_saved_data_at(path: &Path, data: &Tag) -> io::Result<()> {
     safe_replace(path, &encode_saved_data(data)?, None)
 }
 
-/// 读一份 `data/` saved data 的 `data` 内容；不存在或坏了返回 `None`。
+/// 读一份 `data/` saved data 的 `data` 内容，见 [`read_saved_data_at`]。
+/// Read the `data` of one file under `data/`, see [`read_saved_data_at`].
 pub fn read_saved_data(dir: &WorldDir, id: &str) -> Option<Tag> {
     read_saved_data_at(&dir.saved_data(id))
 }
 
-/// 按绝对路径读一份 saved data 的 `data` 内容；不存在或坏了返回 `None`。
-/// Read a saved-data `data` compound from an absolute path; `None` on missing/bad.
+/// 按绝对路径读一份 saved data 的 `data` 内容。读不出来就当成没有，和官方
+/// `SavedDataStorage.readSavedData` 一样从头建一份；下次存盘会盖掉它，所以先在旁边留一份副本。
+///
+/// Read a saved-data `data` compound from an absolute path. An unreadable file counts as missing
+/// and starts over, as vanilla `SavedDataStorage.readSavedData` does; the next save replaces it, so
+/// a copy is kept next to it first.
 pub fn read_saved_data_at(path: &Path) -> Option<Tag> {
-    let bytes = fs::read(path).ok()?;
-    let (_name, entries) =
-        read_compressed(&bytes, Compression::Gzip, Accounter::uncompressed_quota()).ok()?;
-    field(&Tag::Compound(entries), "data").cloned()
+    try_read_saved_data_at(path).unwrap_or_else(|error| {
+        let copy = corrupted_copy_path(path);
+        match fs::copy(path, &copy) {
+            Ok(_) => {
+                tracing::error!(file = %path.display(), %error, copy = %copy.display(), "this world data cannot be read and starts over; a copy was kept");
+            }
+            Err(copy) => {
+                tracing::error!(file = %path.display(), %error, %copy, "this world data cannot be read and starts over, and could not be copied aside either");
+            }
+        }
+        None
+    })
+}
+
+/// 同 [`read_saved_data_at`]，但读不出来时交给调用方决定，什么文件都不动。没有这个文件是
+/// `Ok(None)`。
+///
+/// Like [`read_saved_data_at`], but leaves an unreadable file to the caller and touches nothing.
+/// `Ok(None)` when there is no such file.
+pub fn try_read_saved_data_at(path: &Path) -> io::Result<Option<Tag>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (_name, entries) = read_compressed(&bytes, Compression::Gzip, Accounter::saved())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(field(&Tag::Compound(entries), "data").cloned())
 }
 
 /// 补 10：Bamboo 没建模的 saved data **不写空
@@ -1151,6 +1267,43 @@ mod tests {
         let loaded = load_level_data(&dir);
         assert_eq!(loaded.source, LevelSource::Fallback);
         assert_eq!(loaded.data.time, 777);
+        assert_eq!(loaded.problems.len(), 1);
+
+        // 好的那份顶上来，坏的改名留着；再存一次也不会盖掉唯一的好备份。
+        // The good one moves up and the bad one is kept under another name, so another save does
+        // not cost the only good copy.
+        restore_level_from_old(&dir).unwrap();
+        assert_eq!(load_level_data(&dir).source, LevelSource::Primary);
+        assert!(!dir.level_dat_old().exists());
+        save_level_data(&dir, &newer).unwrap();
+        assert_eq!(
+            read_level_file(&dir.level_dat_old()).unwrap().unwrap().time,
+            777
+        );
+        let kept: Vec<_> = fs::read_dir(&tmp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("level.dat_corrupted_"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(fs::read(&kept[0]).unwrap(), b"not gzip nbt");
+    }
+
+    /// 文件在却读不出来不是新世界，哪怕另一份干脆没有。
+    /// Files that are there but unreadable are no fresh world, even with the other one gone.
+    #[test]
+    fn unreadable_level_files_are_not_a_fresh_world() {
+        let tmp = TempDir::new("damaged-level");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        fs::write(dir.level_dat_old(), b"cut off").unwrap();
+        let loaded = load_level_data(&dir);
+        assert_eq!(loaded.source, LevelSource::Damaged);
+        assert_eq!(loaded.problems.len(), 1);
+        fs::write(dir.level_dat(), b"").unwrap();
+        let loaded = load_level_data(&dir);
+        assert_eq!(loaded.source, LevelSource::Damaged);
+        assert_eq!(loaded.problems.len(), 2);
     }
 
     #[test]
@@ -1217,6 +1370,37 @@ mod tests {
         }
         let instant = chrono::DateTime::parse_from_rfc3339("2026-12-31T16:02:03Z").unwrap();
         assert_eq!(file_name_stamp(instant.into()), "2027-01-01_00-02-03");
+    }
+
+    /// 官方存档时不看有多深，读档到 512 层就整份放弃。自己存的要读得回来：外面多包几层也不丢。
+    ///
+    /// Vanilla does not look at the nesting while saving and gives up on all of it past 512 levels
+    /// while loading. What we save has to load again, a few more levels around it included.
+    #[test]
+    fn a_player_with_deeply_nested_data_loads_again() {
+        let tmp = TempDir::new("deep-player");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let uuid = player_uuid_string(&[0xcd; 16]);
+        let deep = (0..mc_bamboo_nbt::MAX_DEPTH + 60).fold(Tag::Int(5), |inner, _| {
+            Tag::Compound(vec![("in".to_owned(), inner)])
+        });
+        let mut player = PlayerData::default();
+        player.preserved.push(("BukkitValues".to_owned(), deep));
+        fs::write(dir.player_dat(&uuid), encode_player_data(&player).unwrap()).unwrap();
+        let loaded = read_player_data(&dir, &uuid).expect("读得回来");
+        assert_eq!(loaded.preserved, player.preserved);
+        assert!(!has_corrupted_copy(&dir));
+    }
+
+    fn has_corrupted_copy(dir: &WorldDir) -> bool {
+        fs::read_dir(dir.players_data_dir()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("_corrupted_")
+        })
     }
 
     #[test]

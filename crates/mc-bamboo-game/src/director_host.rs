@@ -1194,6 +1194,7 @@ impl DirectorHost {
             error => {
                 let error = error.to_string();
                 if let Some(io) = &self.io {
+                    io.keep_aside(pos);
                     crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
                 }
                 TaskResult::DecodeFailed { error }
@@ -4338,7 +4339,7 @@ impl DirectorHost {
                     let bytes = match error {
                         Some(message) => {
                             self.check_disk_space();
-                            tracing::error!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            tracing::error!(%message, ?pos, generation, "chunk read failed; generating it anew");
                             if let Some(io) = &self.io {
                                 crate::diagnostics::chunk_io_failure(
                                     io, pos, "load", "chunk", &message,
