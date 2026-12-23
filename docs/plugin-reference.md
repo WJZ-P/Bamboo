@@ -380,7 +380,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 标题、侧栏和假画面（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 除了 `show_blocks`、`particles_at`、`sound_at`，实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
 这些函数只给客户端发东西，不改世界。带 `player` 的不用持有这个人：他在别的岛时由宿主转交，返回 `OK`；已经不在线返回 `GONE`。文字是 JSON 组件，坏的 JSON 是 `INVALID`。
 
@@ -392,9 +392,9 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `kick_json` | 用组件写原因踢人 | `api.kick_json(player, r#"{"text":"Bye"}"#)?` | 照发 `PlayerKick`，可能被监听器拦下。 |
 | `set_sidebar` | 给一个人看的侧栏 | `api.set_sidebar(player, Some(title), &lines)?` | 最多 15 行，不显示数字，不进计分板。每次传整份，宿主只发变了的行。标题传 `None` 撤掉。 |
 | `show_experience` | 只改经验条的显示 | `api.show_experience(player, Some(30), Some(0.5))?` | 做倒计时用，真的经验不动。进度 0–1，`None` 恢复真的。 |
-| `show_blocks` | 给一个人看假方块 | `api.show_blocks(player, dim, &cells)?` | `BlockWrite` 列表，`BLOCK_UNCHANGED` 恢复真的。重发区块会补上，他一点就变回真的。 |
-| `particles_at` | 在一组点上显示粒子 | `api.particles_at(dim, "minecraft:flame", &points, None, false)?` | 一次发一整圈，比逐个调省。`None` 发给附近的人，也可以列出观众。最后一项强制显示。 |
-| `sound_at` | 在一个位置播放声音 | `api.sound_at(at, "minecraft:block.bell.use", abi::SOURCE_BLOCKS, 1.0, 1.0, None)?` | 声音可以是资源包里的名字。音高 0–2。`None` 发给听得到的人。 |
+| `show_blocks` | 给一个人看假方块 | `api.show_blocks(player, dim, &cells)?` | 最多 1,024 个 `BlockWrite`，`BLOCK_UNCHANGED` 恢复真的，只能撤自己放的。重发区块、真方块变了都会补上，他一点就变回真的；换维度全部忘掉。每人最多 65,536 格，超了 `REFUSED`。 |
+| `particles_at` | 在一组点上显示粒子 | `api.particles_at(dim, "minecraft:flame", &points, None, false)?` | 一次发一整圈，比逐个调省。`None` 发给 32 格内的人，列出观众就不看远近，只要在同一维度。最后一项强制显示，附近改成 512 格。粒子写错 `INVALID`。 |
+| `sound_at` | 在一个位置播放声音 | `api.sound_at(at, "minecraft:block.bell.use", abi::SOURCE_BLOCKS, 1.0, 1.0, None)?` | 声音可以是资源包里的名字。音高 0–2，实体回调里也能放。`None` 发给听得到的人：16 格，音量大于 1 时乘上音量。 |
 | `send_resource_pack` | 推送资源包 | `api.send_resource_pack(player, pack)?` | `ResourcePack` 填编号、地址、SHA-1、是否必须和提示。结果看 `ResourcePackStatus` 事件。 |
 | `remove_resource_pack` | 撤掉资源包 | `api.remove_resource_pack(player, None)?` | 传编号撤一个，`None` 撤掉全部。 |
 
@@ -476,28 +476,28 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 方块、结构和地图（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `read_chunk`、`regenerate_chunk`、`watch_blocks` 还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
 
-`edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。
+`edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。这些写法都不发事件，和 `write_block` 一样。先后顺序、出错和各种场合的结果见[批量写方块和结构](plugin-api.md#批量写方块和结构14)。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `block_info` | 读方块状态的固定资料 | `api.block_info(state)?` | 任何线程。返回硬度、发光、地图颜色、`BLOCK_*` 和这种方块的全部状态范围。没有这个状态 `INVALID`。 |
-| `turn_state` | 旋转或镜像方块状态 | `api.turn_state(state, 1, 0)?` | 任何线程。顺时针几个 90°；镜像 0 不、1 左右、2 前后。 |
-| `block_entities_in` | 列出一片里的方块实体 | `api.block_entities_in(area)?` | 返回位置列表，内容用 `read_block_entity`。 |
+| `turn_state` | 旋转或镜像方块状态 | `api.turn_state(state, 1, 0)?` | 任何线程。先镜像（0 不、1 左右、2 前后），再顺时针转几个 90°，和 `place_structure` 一样。 |
+| `block_entities_in` | 列出一片里的方块实体 | `api.block_entities_in(area)?` | 返回位置列表，按 y、z、x 排，内容用 `read_block_entity`。不限大小，整片都要在手里。 |
 | `fill_blocks` | 用一种状态填满 | `api.fill_blocks(area, state, &[], abi::EDIT_QUIET)?` | 第三项只换这几种状态，空切片不过滤。返回改了几格。超过 65,536 格 `REFUSED`。 |
 | `write_area` | 按快照的顺序写一片 | `api.write_area(area, &states, abi::EDIT_QUIET)?` | 顺序和 `snapshot_blocks` 一样，长度要等于格数。返回改了几格。超过 65,536 格 `REFUSED`。 |
-| `write_blocks` | 写零散的格 | `api.write_blocks(dim, &cells, abi::EDIT_ALL)?` | 最多 4,096 个 `BlockWrite`。不在手里的跳过，返回真写了几格。 |
-| `capture_structure` | 把一片抓成模板 | `api.capture_structure(area, false)?` | 第二项带上实体。返回的模板跨回调、跨线程都能用，每个插件最多 256 份、共 64 MB，超了 `REFUSED`。 |
+| `write_blocks` | 写零散的格 | `api.write_blocks(dim, &cells, abi::EDIT_ALL)?` | 最多 4,096 个 `BlockWrite`。不在手里的跳过，返回写到了几格，本来就一样的也算。 |
+| `capture_structure` | 把一片抓成模板 | `api.capture_structure(area, false)?` | 第二项带上实体。返回的模板跨回调、跨线程都能用，每个插件最多 256 份、共 64 MB，超了 `REFUSED`。一百万格约几毫秒，竞技场开服抓一次就够。 |
 | `decode_structure` | 解码结构文件 | `api.decode_structure(&file)?` | 任何线程。认官方结构方块存的 NBT，压没压都行。数据版本比服务端新 `TOO_OLD`。 |
-| `encode_structure` | 编码成结构文件 | `api.encode_structure(structure)?` | 任何线程。返回字节，`/place template` 和结构方块都能用。 |
+| `encode_structure` | 编码成结构文件 | `api.encode_structure(structure)?` | 任何线程。返回字节，`/place template` 和结构方块都能用。只有它要展开成官方格式，大模板在 `run_async` 里编。 |
 | `structure_info` | 读模板概要 | `api.structure_info(structure)?` | 任何线程。返回尺寸、方块数、方块实体数、实体数和数据版本。 |
-| `free_structure` | 释放模板 | `api.free_structure(structure)?` | 任何线程。用完就放，占着名额。 |
-| `place_structure` | 放置模板 | `api.place_structure(structure, spec, 1)?` | 缺省分给各岛、每刻写一点，写完在 `on_task` 收到 `1`，没办成进 `on_retired`。`PLACE_NOW` 就地写完再返回，不回调，要整片都在手里。 |
-| `set_biome` | 设置群系 | `api.set_biome(area, biome)?` | 按 4×4×4 对齐，返回改了几份。 |
-| `create_map` | 新建一张地图 | `api.create_map()?` | 返回地图编号，写进物品的 `minecraft:map_id` 组件。 |
-| `paint_map` | 画地图 | `api.paint_map(map, MapRect::ALL, &colors)?` | 颜色是官方 0–247 调色板，一个像素一字节。所有拿着这张图的人都看得到，也存盘。没有这张图 `NOT_FOUND`。 |
-| `send_map` | 只给一个人看的地图画面 | `api.send_map(player, map, MapRect::ALL, &colors)?` | 不存盘。不用持有这个人，已经不在线 `GONE`。 |
+| `free_structure` | 释放模板 | `api.free_structure(structure)?` | 任何线程。用完就放，占着名额。已经排上的放置不受影响。 |
+| `place_structure` | 放置模板 | `api.place_structure(structure, spec, 1)?` | 缺省分给各岛、每刻写一点，区块自己加载，写完在 `at` 那座岛上 `on_task` 收到 `1`，没办成进 `on_retired`。每个插件同时最多 64 次，超了 `REFUSED`。`PLACE_NOW` 就地写完再返回，不回调，要整片都在手里。 |
+| `set_biome` | 设置群系 | `api.set_biome(area, biome)?` | 按 4×4×4 对齐，返回改了几份。看得见的人下一刻收到，已经在客户端的天空颜色会变，方块不变。没有这个编号 `INVALID`。 |
+| `create_map` | 新建一张地图 | `api.create_map()?` | 返回地图编号，写进物品的 `minecraft:map_id` 组件。建出来就是锁着的，拿在手里不会画上地形。 |
+| `paint_map` | 画地图 | `api.paint_map(map, MapRect::ALL, &colors)?` | 颜色是官方 0–247 调色板，一个像素一字节。所有拿着这张图的人都看得到，也存盘。同一刻画几次合成一次发。没有这张图 `NOT_FOUND`。 |
+| `send_map` | 只给一个人看的地图画面 | `api.send_map(player, map, MapRect::ALL, &colors)?` | 不存盘，别人看不到。不用持有这个人，已经不在线 `GONE`。真的地图以后变了，变的那块会盖回去。 |
 | `read_chunk` | 在后台线程读一块区块 | `api.read_chunk(dim, 0, 0, abi::READ_FROM_DISK, 1)?` | 副本交给 `Plugin::on_chunk`，不占岛的时间。没加载时要加 `READ_FROM_DISK`，盘上也没有要再加 `READ_GENERATE`，否则收到 `None`。每个插件同时最多等 256 块。 |
 | `regenerate_chunk` | 丢掉一块，下次重新生成 | `api.regenerate_chunk(dim, 0, 0, 1)?` | 丢掉以后 `on_task`，有人看着或有票持着进 `on_retired`。 |
 | `watch_blocks` | 要哪些原因的方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_EXPLOSION)?` | 只在 `on_load`。登记以后 `BlockChanges` 才会来，没人要的原因不记。 |
