@@ -558,6 +558,96 @@ fn a_sidebar_stays_over_the_real_one_and_puts_it_back() {
     }
 }
 
+/// 收的人正在换岛、换维度：答了 `OK` 的一条不丢、一条不重；下线以后是 `GONE`。
+/// The receiver is crossing islands and dimensions: whatever was answered `OK` arrives exactly once
+/// and `GONE` follows once they left.
+#[test]
+fn nothing_forwarded_is_lost_while_the_receiver_moves() {
+    let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
+    for threads in WORLDS {
+        let mut h = world(threads);
+        let (near, far) = two_islands(&mut h, "Alex", "Steve");
+        far.take_frames();
+        let to = handle(&far);
+        let (send, answers) = std::sync::mpsc::channel();
+        let post = |h: &mut Harness, step: usize| {
+            let cookie = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let send = send.clone();
+            let work: Work = Box::new(move |api, _| {
+                let text = format!("\"step {step}\"");
+                let _ = send.send((step, api.action_bar_json(to, &text)));
+            });
+            WORK.lock().unwrap().insert(cookie, work);
+            if let Some(p) = h.player_region(&near).players.get_mut(&near.id) {
+                p.spam = Default::default();
+            }
+            let place = if step.is_multiple_of(2) {
+                "island"
+            } else {
+                "global"
+            };
+            let command = format!("first {place} {cookie}");
+            h.request(&near, PlayRequest::unsigned_command(&command));
+            h.tick();
+        };
+        let nether = crate::dimension_change::DimensionTransition::absolute(
+            Vec3::new(8.5, 70., 8.5),
+            0.,
+            0.,
+        );
+        for step in 0..60 {
+            match step {
+                5 => h.move_to(&far, 8.5, 8.5),
+                15 => h.move_to(&far, 408.5, 8.5),
+                25 | 45 => {
+                    let to = [DimId::Nether, DimId::Overworld][(step - 25) / 20];
+                    let there = crate::dimension_change::TransitTarget::Exact(nether);
+                    crate::dimension_change::request(h.player_region(&far), far.id, to, there);
+                }
+                _ => {}
+            }
+            post(&mut h, step);
+            if step == 44 {
+                assert_eq!(h.player(&far).dim, DimId::Nether);
+            }
+        }
+        assert_eq!(h.player(&far).dim, DimId::Overworld);
+        for _ in 0..6 {
+            h.tick();
+        }
+        let mut sent: Vec<_> = answers.try_iter().collect();
+        assert_eq!(sent.len(), 60);
+        assert!(sent.iter().all(|(_, status)| status.is_ok()));
+        let frames = far.take_frames();
+        let mut got: Vec<_> = bodies(&frames, clientbound::SET_ACTION_BAR_TEXT)
+            .iter()
+            .map(|body| {
+                String::from_utf8_lossy(body)
+                    .trim_start_matches(|c: char| c != 's')
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(got.len(), 60, "{got:?}");
+        got.sort();
+        sent.sort_by_key(|(step, _)| format!("step {step}"));
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|(step, _)| format!("step {step}"))
+            .collect();
+        assert_eq!(got, sent);
+        h.leave(&far);
+        for step in 60..66 {
+            post(&mut h, step);
+        }
+        for _ in 0..4 {
+            h.tick();
+        }
+        let last = answers.try_iter().last().unwrap();
+        assert_eq!(last.1, Err(Status::GONE));
+        h.shut_down();
+    }
+}
+
 /// 让插件在回调里 panic，宿主就停用它。 / Panic inside a callback, which disables the plugin.
 fn disable(h: &mut Harness, plugin: &'static str, from: &Client) {
     let cookie = SERIAL.fetch_add(1, Ordering::Relaxed);
@@ -700,6 +790,49 @@ fn hovering_with_permission_never_gets_kicked() {
     }
     // 没有许可的那个照旧被踢。 / The one without permission is kicked as before.
     assert!(!alex.is_closed() && steve.is_closed());
+    h.shut_down();
+}
+
+/// 飞着降下来的高度不算摔落：插件停用时离地一格，落地不该按飞过的整段摔死。
+/// Height descended on the wing is no fall: a plugin going away one block above the ground must not
+/// kill the player for the whole flight.
+#[test]
+fn losing_flight_near_the_ground_does_not_count_the_descent() {
+    let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
+    let mut h = world(None);
+    let (alex, steve) = (h.join_and_settle("Alex"), h.join_and_settle("Steve"));
+    player(&mut h, &alex).game_mode = GameMode::Survival;
+    ask(&mut h, &alex, |api, p| api.set_flight(p, true, true, None)).unwrap();
+    let ground = player(&mut h, &alex).position().y;
+    let step = |h: &mut Harness, up: i32| {
+        h.load_player(&alex);
+        h.request(
+            &alex,
+            PlayRequest::MovePlayer {
+                position: Some(Vec3::new(8.5, ground + f64::from(up), 8.5)),
+                rotation: None,
+                on_ground: up == 0,
+                horizontal_collision: false,
+            },
+        );
+        h.client_tick_end(&alex);
+        h.tick();
+        h.tick();
+    };
+    h.move_to_position(&alex, Vec3::new(8.5, ground + 41., 8.5));
+    for up in (1..=40).rev() {
+        step(&mut h, up);
+    }
+    let state = player(&mut h, &alex);
+    assert!(state.sync.flying && state.position().y < ground + 1.5);
+    disable(&mut h, "first", &steve);
+    let state = player(&mut h, &alex);
+    assert!(!state.sync.flying && !state.may_fly());
+    let health = state.health.health;
+    step(&mut h, 0);
+    let state = player(&mut h, &alex);
+    assert!(state.on_ground && !state.dead);
+    assert_eq!(state.health.health, health);
     h.shut_down();
 }
 
@@ -914,6 +1047,21 @@ fn a_restore_that_cannot_be_done_leaves_everything_as_it_was() {
             ("count".into(), Tag::Int(1)),
         ])
     };
+    let text = |value: &str| Tag::String(value.into());
+    // 1.20.5 以前的写法。 / The layout before 1.20.5.
+    let old_item = |slot: i8| {
+        Tag::Compound(vec![
+            ("Slot".into(), Tag::Byte(slot)),
+            ("id".into(), Tag::String("minecraft:dirt".into())),
+            ("Count".into(), Tag::Byte(64)),
+        ])
+    };
+    let attribute = |id: &str, base: f64| {
+        Some(Tag::List(vec![Tag::Compound(vec![
+            ("id".into(), Tag::String(id.into())),
+            ("base".into(), Tag::Double(base)),
+        ])]))
+    };
     let version = mc_bamboo_data::version::DATA_VERSION;
     let bad = [
         (with("DataVersion", None), Status::INVALID),
@@ -954,6 +1102,68 @@ fn a_restore_that_cannot_be_done_leaves_everything_as_it_was() {
         (with("Health", Some(Tag::Float(0.))), Status::INVALID),
         (with("Health", Some(Tag::Float(f32::NAN))), Status::INVALID),
         (with("XpLevel", Some(Tag::Int(-1))), Status::INVALID),
+        // 类型不对、旧写法、多出来的键：读存档会换成缺省值或者跳过，这里要整份退回。
+        // Wrong types, old layouts and stray keys: loading a file would fall back or skip, but here
+        // the whole thing is refused.
+        (with("Health", Some(text("20"))), Status::INVALID),
+        (with("foodLevel", Some(text("20"))), Status::INVALID),
+        (with("XpTotal", Some(text("300"))), Status::INVALID),
+        (with("XpP", Some(Tag::List(vec![]))), Status::INVALID),
+        (with("SelectedItemSlot", Some(text("1"))), Status::INVALID),
+        (with("playerGameType", Some(Tag::Int(7))), Status::INVALID),
+        (with("attributes", Some(Tag::Int(1))), Status::INVALID),
+        (
+            with("attributes", attribute("minecraft:generic.max_health", 20.)),
+            Status::INVALID,
+        ),
+        (
+            with("attributes", attribute("minecraft:max_health", f64::NAN)),
+            Status::INVALID,
+        ),
+        (with("active_effects", Some(Tag::Int(1))), Status::INVALID),
+        (
+            with(
+                "active_effects",
+                Some(Tag::List(vec![Tag::Compound(vec![
+                    ("id".into(), text("minecraft:speed")),
+                    ("duration".into(), text("1000")),
+                ])])),
+            ),
+            Status::INVALID,
+        ),
+        (
+            with("Inventory", Some(Tag::List(vec![old_item(0)]))),
+            Status::INVALID,
+        ),
+        (
+            with("EnderItems", Some(Tag::List(vec![old_item(0)]))),
+            Status::INVALID,
+        ),
+        (
+            with(
+                "equipment",
+                Some(Tag::Compound(vec![("head".into(), old_item(0))])),
+            ),
+            Status::INVALID,
+        ),
+        (
+            with(
+                "equipment",
+                Some(Tag::Compound(vec![(
+                    "hat".into(),
+                    item(0, "minecraft:stone"),
+                )])),
+            ),
+            Status::INVALID,
+        ),
+        // 1.21.5 以前盔甲在背包的 100–103 格。 / Before 1.21.5 armour sat in slots 100 to 103.
+        (
+            with(
+                "Inventory",
+                Some(Tag::List(vec![item(103, "minecraft:iron_helmet")])),
+            ),
+            Status::INVALID,
+        ),
         // 名字叫 Modal 的人换模式会被拦。 / Modal's mode changes are vetoed.
         (with("playerGameType", Some(Tag::Int(1))), Status::REFUSED),
     ];
@@ -1041,6 +1251,112 @@ fn restoring_items_closes_the_window_without_spilling() {
         .iter_public()
         .any(|row| matches!(row.kind, mc_bamboo_blocks::entity::KindPublic::Item { .. }));
     assert!(!spilled);
+    h.shut_down();
+}
+
+/// 反复存取：身上、光标、合成格和地上加起来一件不多一件不少；换下来的不会冒出来。
+/// Capturing and restoring over and over: worn, carried, in the grid and on the ground, nothing is
+/// gained or lost, and what was replaced never resurfaces.
+#[test]
+fn saving_and_restoring_repeatedly_neither_makes_nor_loses_items() {
+    let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
+    for threads in WORLDS {
+        let mut h = world(threads);
+        let c = h.join_and_settle("Alex");
+        let total = |h: &mut Harness, item| {
+            let region = h.player_region(&c);
+            let p = &region.players[&c.id];
+            let menu = region.menus.get(&c.id).map(|menu| menu.carried().clone());
+            let mine = p.inventory.slots.iter().chain(&p.ender_chest.slots);
+            let mine = mine.chain([p.inventory_cursor.carried()]).chain(&menu);
+            let held: i32 = mine.filter(|s| s.item == item).map(|s| s.count).sum();
+            let ground = region.entities.iter_public().filter(|row| {
+                matches!(row.kind, mc_bamboo_blocks::entity::KindPublic::Item { .. })
+            });
+            (held, ground.count())
+        };
+        let p = player(&mut h, &c);
+        fill(p);
+        p.inventory.slots[9] = ItemStack::new(items::DIRT, 33);
+        p.inventory.slots[2] = ItemStack::new(items::STICK, 3);
+        for round in 0..6 {
+            // 单数轮光标在自己手上，双数轮在开着的窗口里。
+            // The cursor is their own on odd rounds and an open window's on even ones.
+            let taken = {
+                let p = player(&mut h, &c);
+                p.inventory.slots[9].count -= 5;
+                ItemStack::new(items::DIRT, 5)
+            };
+            if round % 2 == 0 {
+                let region = h.player_region(&c);
+                let slots = vec![ItemStack::empty(); 27];
+                crate::menu::virtual_chest::open(region, c.id, 0, "x", slots, 0).unwrap();
+                region.menus.get_mut(&c.id).unwrap().set_carried(taken);
+            } else {
+                player(&mut h, &c).inventory_cursor.hold(taken);
+            }
+            assert_eq!(total(&mut h, items::DIRT), (33, 0));
+            let parts = abi::PART_ALL & !abi::PART_LOCATION;
+            let saved = ask(&mut h, &c, move |api, p| api.capture_player(p, parts)).unwrap();
+            assert_eq!(total(&mut h, items::DIRT), (33, 0), "round {round}");
+            // 中间换成竞技场的一套，连光标和合成格也拿着。
+            // In between they carry an arena kit, on the cursor and in the grid too.
+            for slot in &mut player(&mut h, &c).inventory.slots[1..] {
+                *slot = ItemStack::new(items::EMERALD, 64);
+            }
+            let p = player(&mut h, &c);
+            p.inventory_cursor.hold(ItemStack::new(items::EMERALD, 64));
+            for _ in 0..2 {
+                let saved = saved.clone();
+                ask(&mut h, &c, move |api, p| {
+                    api.restore_player(p, &saved, parts, 0)
+                })
+                .unwrap();
+                let left = [items::DIRT, items::STICK, items::DIAMOND, items::EMERALD]
+                    .map(|item| total(&mut h, item));
+                assert_eq!(left, [(33, 0), (3, 0), (7, 0), (0, 0)], "round {round}");
+            }
+            // 下一轮要有一整叠在 9 号格。 / The next round takes from slot 9 again.
+            let p = player(&mut h, &c);
+            for slot in p.inventory.slots.iter_mut() {
+                if slot.item == items::DIRT {
+                    *slot = ItemStack::empty();
+                }
+            }
+            p.inventory.slots[9] = ItemStack::new(items::DIRT, 33);
+        }
+        h.shut_down();
+    }
+}
+
+/// 只还生命、不还效果：吸收血量不会超过现在的上限。
+/// Restoring health without the effects keeps absorption within what the player can have now.
+#[test]
+fn restored_absorption_needs_its_effect() {
+    let _turn = TURN.lock().unwrap_or_else(|held| held.into_inner());
+    let mut h = world(None);
+    let c = h.join_and_settle("Alex");
+    let parts = abi::PART_HEALTH | abi::PART_EFFECTS;
+    let saved = ask(&mut h, &c, move |api, p| {
+        let effect = abi::MobEffect {
+            id: mob_effect::ABSORPTION,
+            duration: 1000,
+            amplifier: 1,
+            ..Default::default()
+        };
+        api.add_effect(p, effect).unwrap();
+        let saved = api.capture_player(p, parts).unwrap();
+        api.remove_effect(p, -1).unwrap();
+        saved
+    });
+    for (what, hearts) in [(abi::PART_HEALTH, 0.), (parts, 8.)] {
+        let saved = saved.clone();
+        ask(&mut h, &c, move |api, p| {
+            api.restore_player(p, &saved, what, 0)
+        })
+        .unwrap();
+        assert_eq!(player(&mut h, &c).health.absorption, hearts);
+    }
     h.shut_down();
 }
 
