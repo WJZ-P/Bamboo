@@ -354,8 +354,10 @@ fn a_rewarded_trade_spawns_a_single_orb() {
 fn a_wandering_trader_draws_nothing_for_a_trade_without_experience() {
     let mut scene = Scene::open_with(MobType::WanderingTrader, false);
     let random = |scene: &Scene| scene.region.entities.get(scene.villager).unwrap().random;
-    let before = random(&scene);
+    // 放付款时商人应一声，音高从它自己的随机源取，不算在成交里。
+    // The answer to the payment draws its pitch from the trader's own random, before the trade.
     scene.pay(PAY_A, ItemStack::new(items::EMERALD, 1));
+    let before = random(&scene);
 
     scene.click(RESULT, 0, ContainerInput::Pickup);
 
@@ -364,8 +366,8 @@ fn a_wandering_trader_draws_nothing_for_a_trade_without_experience() {
     assert!(orbs(&scene.region).is_empty());
 
     let mut scene = Scene::open_with(MobType::WanderingTrader, true);
-    let before = random(&scene);
     scene.pay(PAY_A, ItemStack::new(items::EMERALD, 1));
+    let before = random(&scene);
 
     scene.click(RESULT, 0, ContainerInput::Pickup);
 

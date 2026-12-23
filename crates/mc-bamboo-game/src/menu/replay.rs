@@ -287,12 +287,14 @@ impl Replay {
                 &mut self.inventory,
                 &mut self.container[0],
                 &offer.base_cost_a,
+                |_| {},
             );
             if let Some(cost) = &offer.cost_b {
                 crate::merchant::move_from_inventory_to_payment(
                     &mut self.inventory,
                     &mut self.container[1],
                     cost,
+                    |_| {},
                 );
             }
         }
@@ -449,6 +451,7 @@ impl Replay {
         }
         let mut thrown = Vec::new();
         let mut sounds = Vec::new();
+        let mut answer = Default::default();
         let mut ctx = Ctx {
             kind: self.menu.kind,
             container_size: self.menu.container_size,
@@ -463,6 +466,7 @@ impl Replay {
             merchant: self.merchant.as_mut().map(|m| MerchantCtx {
                 offers: &mut m.offers,
                 selection_hint: &mut m.selection_hint,
+                answer: &mut answer,
             }),
             sounds: &mut sounds,
         };
@@ -536,6 +540,7 @@ impl Replay {
         let before = self.menu_slots();
         let mut thrown = Vec::new();
         let mut sounds = Vec::new();
+        let mut answer = Default::default();
         let mut ctx = Ctx {
             kind: self.menu.kind,
             container_size: self.menu.container_size,
@@ -550,6 +555,7 @@ impl Replay {
             merchant: self.merchant.as_mut().map(|m| MerchantCtx {
                 offers: &mut m.offers,
                 selection_hint: &mut m.selection_hint,
+                answer: &mut answer,
             }),
             sounds: &mut sounds,
         };

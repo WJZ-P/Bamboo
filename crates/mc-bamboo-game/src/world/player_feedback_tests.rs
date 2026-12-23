@@ -5,16 +5,22 @@
 //! turtle shell. Each case checks who hears it: what the client plays by itself is not sent to
 //! that player, while `playSound(null, …)` reaches everyone.
 
-use mc_bamboo_blocks::entity::{Entity, JavaRandom, mob::MobType};
+use mc_bamboo_blocks::entity::{Entity, EntityKind, JavaRandom, mob::MobType};
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{
     blocks, items, packets::play::clientbound, registries::mob_effect, sounds, sounds::SoundSource,
 };
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::{codec::Reader, item::ItemStack, packet::play::GameMode};
+use mc_bamboo_protocol::{
+    codec::Reader,
+    item::ItemStack,
+    merchant::{ItemCost, MerchantOffer},
+    packet::play::{ContainerInput, GameMode, HashedStack},
+};
 
 use crate::{
     experience::Change,
+    menu::ClickPacket,
     player::Player,
     world::tests::{Client, Harness, frames_with_id},
 };
@@ -336,4 +342,228 @@ fn a_turtle_shell_gives_ten_seconds_of_water_breathing() {
     assert!(stage.player().effects.has(mob_effect::WATER_BREATHING));
     stage.server.tick();
     assert!(!stage.player().effects.has(mob_effect::WATER_BREATHING));
+}
+
+fn offer(cost: ItemCost, cost_b: Option<ItemCost>, result: i32) -> MerchantOffer {
+    MerchantOffer {
+        base_cost_a: cost,
+        cost_b,
+        result: ItemStack::new(result, 1),
+        uses: 0,
+        max_uses: 16,
+        reward_exp: false,
+        special_price_diff: 0,
+        demand: 0,
+        price_multiplier: 0.05,
+        xp: 1,
+    }
+}
+
+/// `eater` 打开了一个商人的交易界面：一颗绿宝石换面包，五颗绿宝石加一本书换指南针。
+///
+/// `eater` has a merchant's screen open: an emerald for bread, five emeralds and a book for a
+/// compass.
+struct Shop {
+    stage: Stage,
+    merchant: i32,
+    yes: i32,
+    no: i32,
+}
+
+impl Shop {
+    const PAY: i16 = 0;
+    const RESULT: i16 = 2;
+    const FIRST_INVENTORY: i16 = 3;
+
+    fn open(kind: MobType) -> Self {
+        let mut stage = Stage::new();
+        let at = stage.player().position();
+        let merchant = stage
+            .server
+            .region()
+            .entities
+            .spawn(Entity::by_mob_type(kind, at));
+        stage.server.region().entities.with_mut(merchant, |entity| {
+            if let EntityKind::Mob(mob) = &mut entity.kind {
+                mob.villager.profession =
+                    mc_bamboo_data::villager::profession_id("minecraft:farmer").unwrap();
+                mob.villager.kind = mc_bamboo_data::villager::type_id("minecraft:plains").unwrap();
+                // 二级的不会因为没有工作站点丢掉职业。
+                // At level two it keeps the profession without a job site.
+                mob.villager.level = 2;
+                mob.villager.offers = Some(vec![
+                    offer(ItemCost::new(items::EMERALD, 1), None, items::BREAD),
+                    offer(
+                        ItemCost::new(items::EMERALD, 5),
+                        Some(ItemCost::new(items::BOOK, 1)),
+                        items::COMPASS,
+                    ),
+                ]);
+            }
+        });
+        let player = stage.eater.id;
+        crate::interaction::on_interact_entity(
+            stage.server.region(),
+            player,
+            merchant,
+            Hand::Main,
+            false,
+        );
+        assert!(stage.server.region().menus.contains_key(&player));
+        let voice = if kind == MobType::Villager {
+            "villager"
+        } else {
+            "wandering_trader"
+        };
+        Self {
+            stage,
+            merchant,
+            yes: id(&format!("minecraft:entity.{voice}.yes")),
+            no: id(&format!("minecraft:entity.{voice}.no")),
+        }
+    }
+
+    /// 商人上一次出声已经过去很久。
+    ///
+    /// The merchant last spoke long ago.
+    fn rested(&mut self, silent: bool) {
+        self.stage
+            .server
+            .region()
+            .entities
+            .with_mut(self.merchant, |entity| {
+                if let EntityKind::Mob(mob) = &mut entity.kind {
+                    mob.ambient_sound_time = 0;
+                    mob.silent = silent;
+                }
+            });
+    }
+
+    fn inventory(&mut self, slot: i16) -> &mut ItemStack {
+        let index = slot as usize - 3 + crate::menu::INVENTORY_MENU_START;
+        &mut self.stage.player().inventory.slots[index]
+    }
+
+    fn click(&mut self, slot: i16, button: i8, input: ContainerInput) {
+        let player = self.stage.eater.id;
+        let region = self.stage.server.region();
+        let menu = &region.menus[&player];
+        let packet = ClickPacket {
+            container_id: menu.container_id,
+            state_id: menu.state_id,
+            slot,
+            button,
+            input,
+            changed_slots: Default::default(),
+            carried: HashedStack::Empty,
+        };
+        crate::menu::on_click(region, player, packet);
+    }
+
+    /// 本人和旁人这段时间听到的 yes / no，两边必须一样。
+    ///
+    /// The yes and no sounds since the last call; both players must hear the same.
+    fn voices(&mut self) -> Vec<i32> {
+        self.stage.server.tick();
+        let pick = |client: &Client| -> Vec<Heard> {
+            heard(client)
+                .into_iter()
+                .filter(|h| h.sound == self.yes || h.sound == self.no)
+                .collect()
+        };
+        let (customer, witness) = (pick(&self.stage.eater), pick(&self.stage.witness));
+        assert_eq!(customer, witness);
+        for voice in &customer {
+            assert_eq!(voice.source, source(sounds::NEUTRAL));
+            assert_eq!(voice.volume, 1.0);
+            assert!((0.8..=1.2).contains(&voice.pitch), "{voice:?}");
+        }
+        customer.iter().map(|h| h.sound).collect()
+    }
+}
+
+/// `MerchantContainer.updateSellItem` → `AbstractVillager.notifyTradeUpdated`：付款格里有东西就
+/// 按有没有结果说 yes / no，20 刻内只说一次；空格不说。村民和流浪商人各有各的声音。
+///
+/// `MerchantContainer.updateSellItem` → `AbstractVillager.notifyTradeUpdated`: with a payment in,
+/// the merchant says yes or no by whether there is a result, at most once in 20 ticks, and
+/// nothing for empty slots. Villagers and wandering traders have their own voices.
+#[test]
+fn a_merchant_answers_what_is_put_into_the_payment_slots() {
+    for kind in [MobType::Villager, MobType::WanderingTrader] {
+        let mut shop = Shop::open(kind);
+        let (yes, no) = (shop.yes, shop.no);
+        shop.rested(false);
+        *shop.inventory(Shop::FIRST_INVENTORY) = ItemStack::new(items::STICK, 1);
+        *shop.inventory(Shop::FIRST_INVENTORY + 1) = ItemStack::new(items::EMERALD, 4);
+        shop.click(Shop::FIRST_INVENTORY, 0, ContainerInput::Pickup);
+        assert_eq!(shop.voices(), [0; 0], "nothing paid yet");
+
+        shop.click(Shop::PAY, 0, ContainerInput::Pickup);
+        assert_eq!(shop.voices(), [no]);
+        shop.click(Shop::PAY, 0, ContainerInput::Pickup);
+        shop.click(Shop::FIRST_INVENTORY, 0, ContainerInput::Pickup);
+        shop.rested(false);
+        assert_eq!(
+            shop.voices(),
+            [0; 0],
+            "taking the last payment out is silent"
+        );
+
+        shop.click(Shop::FIRST_INVENTORY + 1, 0, ContainerInput::Pickup);
+        shop.click(Shop::PAY, 1, ContainerInput::Pickup);
+        shop.click(Shop::PAY, 1, ContainerInput::Pickup);
+        assert_eq!(shop.voices(), [yes], "at most once in 20 ticks");
+
+        // 数字键换进去、空手点一下付款格，也都重算一次。
+        // Swapping in with a number key and clicking the payment both update.
+        shop.rested(false);
+        shop.click(Shop::PAY, 1, ContainerInput::Pickup);
+        assert_eq!(shop.voices(), [yes]);
+
+        // 成交把间隔重新计起，取走结果不另外出声。
+        // A completed trade restarts the interval; taking the result adds no voice.
+        shop.click(Shop::FIRST_INVENTORY + 5, 0, ContainerInput::Pickup);
+        shop.rested(false);
+        shop.click(Shop::RESULT, 0, ContainerInput::QuickMove);
+        assert_eq!(shop.voices(), [0; 0]);
+        assert_eq!(shop.stage.player().inventory.slots[44].item, items::BREAD);
+    }
+}
+
+/// 选中一条交易自动填入两样付款：先放进第一样时还换不到东西，商人说的是 no
+/// （`MerchantMenu.tryMoveItems` 逐格 `setItem`）。静音的村民不出声。
+///
+/// Selecting a trade fills two payments one by one; with only the first in there is no result, so
+/// the merchant says no (`MerchantMenu.tryMoveItems` calls `setItem` slot by slot). A silent
+/// villager says nothing.
+#[test]
+fn selecting_a_trade_answers_the_first_payment_filled_in() {
+    let mut shop = Shop::open(MobType::Villager);
+    let (yes, no) = (shop.yes, shop.no);
+    let player = shop.stage.eater.id;
+    *shop.inventory(Shop::FIRST_INVENTORY) = ItemStack::new(items::EMERALD, 7);
+    *shop.inventory(Shop::FIRST_INVENTORY + 1) = ItemStack::new(items::BOOK, 1);
+
+    shop.rested(false);
+    crate::merchant::on_select_trade(shop.stage.server.region(), player, 1);
+    let menu = &shop.stage.server.region().menus[&player];
+    assert_eq!(
+        menu.merchant.as_ref().unwrap().result.item,
+        items::COMPASS,
+        "both payments are in"
+    );
+    assert_eq!(shop.voices(), [no]);
+
+    // 改选第一条：提示一变就按旧付款算一次，两格都在，配不上面包。
+    // Selecting the first trade recomputes with the old payments before they move out.
+    shop.rested(true);
+    crate::merchant::on_select_trade(shop.stage.server.region(), player, 0);
+    assert_eq!(shop.voices(), [0; 0]);
+
+    // 只有一样付款的交易，填进去就有结果；上一次的付款已经和它相配。
+    // A single payment gives the result at once.
+    shop.rested(false);
+    crate::merchant::on_select_trade(shop.stage.server.region(), player, 0);
+    assert_eq!(shop.voices(), [yes]);
 }

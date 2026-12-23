@@ -48,6 +48,48 @@ pub(crate) struct MerchantMenu {
     pub(crate) active: Option<usize>,
 }
 
+/// 商人对付款格的反应。`MerchantContainer.updateSellItem` 每次都通知商人，但
+/// `AbstractVillager.notifyTradeUpdated` 20 刻里只应一次，所以一次点击或一次选择里只有第一次有
+/// 付款的更新算数；成交会把间隔重新计起，在那之后的更新都不出声。
+///
+/// The merchant's answer to the payment slots. `MerchantContainer.updateSellItem` notifies the
+/// merchant every time, but `AbstractVillager.notifyTradeUpdated` answers once in 20 ticks, so
+/// within one click or selection only the first update with a payment counts; a completed trade
+/// restarts the interval and mutes every later one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Answer {
+    #[default]
+    Unasked,
+    /// 这两样付款有没有换得到的东西。
+    ///
+    /// Whether the payments buy anything.
+    Offer(bool),
+    Traded,
+}
+
+impl Answer {
+    /// 一次 `updateSellItem`：两格都空时官方直接返回，不通知。
+    ///
+    /// One `updateSellItem`: vanilla returns without notifying when both slots are empty.
+    pub(crate) fn update(
+        &mut self,
+        offers: &[MerchantOffer],
+        a: &ItemStack,
+        b: &ItemStack,
+        hint: i32,
+    ) {
+        if *self == Self::Unasked && !(a.is_empty() && b.is_empty()) {
+            *self = Self::Offer(active_offer_index(offers, a, b, hint).is_some());
+        }
+    }
+
+    pub(crate) fn traded(&mut self) {
+        if *self == Self::Unasked {
+            *self = Self::Traded;
+        }
+    }
+}
+
 /// 生成（或取回）村民的交易表：官方 `getOffers()` 在 `offers == null` 时 `updateTrades`。
 ///
 /// Generates (or keeps) the villager's offers: vanilla `getOffers()` runs `updateTrades`
@@ -357,13 +399,60 @@ fn set_unhappy(region: &mut Region, villager_id: i32, position: Vec3) {
     else {
         return;
     };
+    speak(region, position, "minecraft:entity.villager.no", pitch);
+}
+
+/// `AbstractVillager.notifyTradeUpdated`：离上一次出声超过 20 刻才应，重新计起间隔，按换不换得到
+/// 东西说 yes / no。静音的商人照样取音高的随机数，只是不发。
+///
+/// `AbstractVillager.notifyTradeUpdated`: answers only when the last sound is over 20 ticks old,
+/// restarts the interval, and says yes or no by whether the payment buys anything. A silent
+/// merchant still draws the pitch but sends nothing.
+pub(crate) fn answer(region: &mut Region, villager_id: i32, answer: Answer) {
+    let Answer::Offer(happy) = answer else {
+        return;
+    };
+    let voice = region
+        .entities
+        .with_mut(villager_id, |entity| {
+            let position = entity.position;
+            entity.with_mob(|entity, mob| {
+                let interval = mob.mob_type.ambient_sound_interval();
+                if mob.ambient_sound_time <= 20 - interval {
+                    return None;
+                }
+                mob.ambient_sound_time = -interval;
+                // `LivingEntity.getVoicePitch`；幼年村民没有交易界面。
+                // `LivingEntity.getVoicePitch`; babies have no trade screen.
+                let first = entity.random.next_float();
+                let pitch = (first - entity.random.next_float()) * 0.2 + 1.0;
+                (!mob.silent).then_some((position, mob.mob_type, pitch))
+            })
+        })
+        .flatten()
+        .flatten();
+    let Some((position, kind, pitch)) = voice else {
+        return;
+    };
+    let name = match (kind == MobType::WanderingTrader, happy) {
+        (false, true) => "minecraft:entity.villager.yes",
+        (false, false) => "minecraft:entity.villager.no",
+        (true, true) => "minecraft:entity.wandering_trader.yes",
+        (true, false) => "minecraft:entity.wandering_trader.no",
+    };
+    speak(region, position, name, pitch);
+}
+
+/// `makeSound` → `level.playSound(null, …)`：在场的人都由服务端发，包括正在交易的那一位。
+///
+/// `makeSound` → `level.playSound(null, …)`: the server sends it to everyone in range, the
+/// customer included.
+fn speak(region: &mut Region, position: Vec3, name: &str, pitch: f32) {
     crate::interaction::send_sound(
         region,
         None,
         &Sound {
-            sound: i32::from(mc_bamboo_data::sounds::sound_event(
-                "minecraft:entity.villager.no",
-            )),
+            sound: i32::from(mc_bamboo_data::sounds::sound_event(name)),
             inline: None,
             source: mc_bamboo_data::sounds::NEUTRAL,
             x: position.x,
@@ -488,11 +577,23 @@ pub(crate) fn on_select_trade(region: &mut Region, player: PlayerId, slot: i32) 
             send_offers(region, player, &menu);
         } else {
             state.selection_hint = slot.max(0);
+            // `setSelectionHint` 先按旧付款更新一次，`tryMoveItems` 再逐格 `setItem`。
+            // `setSelectionHint` updates once with the old payments, then `tryMoveItems` calls
+            // `setItem` slot by slot.
+            let offers = trader.offers.as_deref().unwrap_or_default();
+            let mut reply = Answer::default();
+            reply.update(
+                offers,
+                &state.payment[0],
+                &state.payment[1],
+                state.selection_hint,
+            );
             if let Some(offer) = offer
                 && let Some(p) = region.players.get_mut(&player)
             {
-                try_move_items(&mut p.inventory, state, offer);
+                try_move_items(&mut p.inventory, state, offer, offers, &mut reply);
             }
+            answer(region, state.villager, reply);
             slots_changed(region, player, &mut menu);
         }
     }
@@ -505,7 +606,10 @@ fn try_move_items(
     inventory: &mut crate::inventory::Inventory,
     state: &mut MerchantMenu,
     offer: &MerchantOffer,
+    offers: &[MerchantOffer],
+    reply: &mut Answer,
 ) {
+    let hint = state.selection_hint;
     // 旧的付款搬回背包；搬不动就停下，不自动填。
     for payment in [0, 1] {
         if state.payment[payment].is_empty() {
@@ -514,11 +618,17 @@ fn try_move_items(
         if !move_payment_to_inventory(inventory, &mut state.payment[payment]) {
             return;
         }
+        reply.update(offers, &state.payment[0], &state.payment[1], hint);
     }
-    if state.payment[0].is_empty() && state.payment[1].is_empty() {
-        move_from_inventory_to_payment(inventory, &mut state.payment[0], &offer.base_cost_a);
+    let [first, second] = &mut state.payment;
+    if first.is_empty() && second.is_empty() {
+        move_from_inventory_to_payment(inventory, first, &offer.base_cost_a, |first| {
+            reply.update(offers, first, &ItemStack::empty(), hint);
+        });
         if let Some(cost) = &offer.cost_b {
-            move_from_inventory_to_payment(inventory, &mut state.payment[1], cost);
+            move_from_inventory_to_payment(inventory, second, cost, |second| {
+                reply.update(offers, first, second, hint);
+            });
         }
     }
 }
@@ -565,11 +675,16 @@ pub(crate) fn move_payment_to_inventory(
     moved
 }
 
-/// `moveFromInventoryToPaymentSlot`：在背包里找匹配 `cost` 的堆，填进付款格。
+/// `moveFromInventoryToPaymentSlot`：在背包里找匹配 `cost` 的堆，填进付款格。每放进一堆就是
+/// 一次 `setItem`，用 `placed` 告诉调用方。
+///
+/// `moveFromInventoryToPaymentSlot`: fill a payment slot from the stacks matching `cost`. Every
+/// stack put in is one `setItem`, reported through `placed`.
 pub(crate) fn move_from_inventory_to_payment(
     inventory: &mut crate::inventory::Inventory,
     payment: &mut ItemStack,
     cost: &ItemCost,
+    mut placed: impl FnMut(&ItemStack),
 ) {
     for index in crate::menu::INVENTORY_MENU_START..crate::inventory::OFF_HAND {
         let stack = &mut inventory.slots[index];
@@ -589,6 +704,7 @@ pub(crate) fn move_from_inventory_to_payment(
         }
         let filled = combined.count;
         *payment = combined;
+        placed(payment);
         if filled < max {
             continue;
         }
@@ -1181,6 +1297,7 @@ mod tests {
             &mut inventory,
             &mut payment,
             &ItemCost::new(items::EMERALD, 3),
+            |_| {},
         );
         assert_eq!(payment.item, items::EMERALD);
         assert_eq!(payment.count, 4);

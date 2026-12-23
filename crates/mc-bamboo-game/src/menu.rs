@@ -332,6 +332,10 @@ pub(crate) struct ClickPacket {
 struct MerchantCtx<'a> {
     offers: &'a mut [MerchantOffer],
     selection_hint: &'a mut i32,
+    /// 这次点击里商人怎么应付款格的变化。
+    ///
+    /// How the merchant answers the payment changes of this click.
+    answer: &'a mut crate::merchant::Answer,
 }
 
 /// 点击时菜单和物品栏的联合视图，对应官方 `doClick` 里能碰到的东西。
@@ -381,6 +385,9 @@ impl Ctx<'_> {
     fn set(&mut self, index: usize, stack: ItemStack) {
         if index < self.container_size {
             self.container[index] = stack;
+            if index < RESULT_SLOT {
+                self.ask_merchant();
+            }
         } else {
             let slot = self.inv_slot(index);
             self.inventory.slots[slot] = stack;
@@ -494,6 +501,7 @@ impl Ctx<'_> {
         self.container[0] = a;
         self.container[1] = b;
         merchant.offers[index].uses += 1;
+        merchant.answer.traded();
     }
 
     /// 商人菜单点击后重算结果格（`MerchantContainer.updateSellItem`）。
@@ -507,6 +515,21 @@ impl Ctx<'_> {
             crate::merchant::active_offer_index(merchant.offers, &a, &b, *merchant.selection_hint)
                 .map(|index| merchant.offers[index].result.clone())
                 .unwrap_or_else(ItemStack::empty);
+    }
+
+    /// `MerchantContainer.updateSellItem` 通知商人的那一半：付款格变了，商人会应一声。
+    ///
+    /// The half of `MerchantContainer.updateSellItem` that notifies the merchant, who may answer
+    /// a change of the payment slots.
+    fn ask_merchant(&mut self) {
+        if let Some(merchant) = &mut self.merchant {
+            merchant.answer.update(
+                merchant.offers,
+                &self.container[0],
+                &self.container[1],
+                *merchant.selection_hint,
+            );
+        }
     }
 
     /// 官方 `Slot.tryRemove`，`allowModification` 和 `mayPickup` 在我们的槽上恒为真。
@@ -726,10 +749,12 @@ fn do_click(ctx: &mut Ctx, slot_index: i32, button: i32, input: ContainerInput) 
         if handled {
             if ctx.merchant.is_some() {
                 ctx.settle_merchant();
+                if index <= RESULT_SLOT {
+                    ctx.ask_merchant();
+                }
             }
             return;
         }
-        let _ = index;
     }
     if input == ContainerInput::QuickCraft {
         quick_craft(ctx, slot_index, button);
@@ -786,6 +811,12 @@ fn pickup_or_quick_move(ctx: &mut Ctx, slot_index: i32, button: i32, quick: bool
         }
     } else {
         pickup(ctx, index, button == 0);
+        // `doClick` 的 PICKUP 分支末尾总有 `slot.setChanged()`，商人菜单的三格据此再更新一次。
+        // The PICKUP branch of `doClick` always ends in `slot.setChanged()`, one more update for
+        // the three merchant slots.
+        if index <= RESULT_SLOT {
+            ctx.ask_merchant();
+        }
     }
 }
 
@@ -2366,11 +2397,13 @@ fn on_click_default_with_maps(
         .and_then(|state| crate::merchant::villager_offers(region, state.villager))
         .unwrap_or_default();
     let uses_before: Vec<i32> = offers.iter().map(|offer| offer.uses).collect();
+    let mut answer = crate::merchant::Answer::default();
     if let Some(player) = region.players.get_mut(&id) {
         let mut apply = |menu: &mut Menu, inventory: &mut Inventory| {
             let merchant = menu.merchant.as_mut().map(|state| MerchantCtx {
                 offers: &mut offers,
                 selection_hint: &mut state.selection_hint,
+                answer: &mut answer,
             });
             let mut ctx = Ctx {
                 kind: menu.kind,
@@ -2455,6 +2488,9 @@ fn on_click_default_with_maps(
             (0..offer.uses - before).map(move |_| (index, offer.result.clone()))
         })
         .collect();
+    if let Some(state) = &menu.merchant {
+        crate::merchant::answer(region, state.villager, answer);
+    }
     crate::merchant::complete_trades(region, id, &menu, &trades);
     if ender {
         if let Some(player) = region.players.get_mut(&id) {
