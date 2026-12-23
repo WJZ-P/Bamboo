@@ -211,6 +211,14 @@ impl Desk {
                 self.meter = Meter::new();
                 return;
             }
+            LagEvent::Merged { from, into, place } => {
+                let now = self.report.now.as_mut();
+                let Some(detail) = now.filter(|detail| detail.island == Some(from)) else {
+                    return;
+                };
+                detail.island = Some(into);
+                detail.place = place;
+            }
             LagEvent::Slow(evidence) => {
                 let machine = self.meter.as_mut().map(Meter::read);
                 self.slow(*evidence, machine, now);

@@ -300,6 +300,7 @@ impl World {
         self.master.host.merge_posts(into, from, &moved);
         self.give_held_writes(into, held);
         self.land_merge_effects(into, effects);
+        self.lag_islands_merged(into, from);
     }
 
     /// 把岛 `from` 里属于 `sections` 的区块（已加载的和信箱里的）和站在那里的玩家拆成

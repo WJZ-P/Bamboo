@@ -204,6 +204,30 @@ fn the_report_keeps_the_last_spell_and_the_log_stays_short() {
     assert_eq!(logged(&desk), None);
 }
 
+/// 报着的岛并进别的岛：报告跟过去，别的岛合并和它无关。
+/// The report follows its island into another one and ignores the merges of others.
+#[test]
+fn the_report_follows_a_merged_island() {
+    let latest = Latest::default();
+    let mut desk = Desk::new(latest.clone());
+    let now = Instant::now();
+    let merged = |from, into| LagEvent::Merged {
+        from,
+        into,
+        place: area(&["Steve", "Alex"]),
+    };
+    desk.take(merged(3, 1), now);
+    desk.take(LagEvent::Slow(Box::new(crowded())), now);
+    let reported = || latest.snapshot().unwrap().now.clone().unwrap();
+    desk.take(merged(4, 1), now);
+    assert_eq!(reported().island, Some(3));
+    let since = reported().since_ms;
+    desk.take(merged(3, 1), now);
+    let detail = reported();
+    assert_eq!((detail.island, detail.since_ms), (Some(1), since));
+    assert_eq!(detail.place, area(&["Steve", "Alex"]));
+}
+
 #[test]
 fn the_line_reads_as_a_sentence() {
     let mut desk = Desk::new(Latest::default());

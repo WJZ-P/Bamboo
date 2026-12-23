@@ -127,6 +127,42 @@ fn a_slow_master_is_reported_after_two_windows_and_ends_after_two_good_ones() {
     assert!(matches!(seen[..], [LagEvent::Calm(_)]), "{seen:?}");
 }
 
+/// 报着的岛并走以后，报告和这个窗口里记下的都算到合成的岛上，旧编号不再出现。
+/// Once the reported island is merged, the report and what this window noted go to the one it
+/// joined, and the old number does not come up again.
+#[test]
+fn a_merged_island_takes_its_lag_along() {
+    let mut clock = Clock::settled();
+    clock.scene.away = vec![(3, Duration::from_secs(60))];
+    clock.run(100, 5);
+    let reported = |seen: &[LagEvent]| {
+        let slow = seen.iter().filter_map(|event| match event {
+            LagEvent::Slow(evidence) => Some(evidence.island),
+            _ => None,
+        });
+        slow.collect::<Vec<_>>()
+    };
+    assert_eq!(reported(&clock.seen()).last(), Some(&Some(3)));
+
+    clock.scene.away.clear();
+    let areas = &mut clock.watch.window.as_mut().unwrap().areas;
+    for (id, seconds) in [(1, 1), (3, 4)] {
+        let runs = areas.entry(id).or_default();
+        (runs.count, runs.wall) = (4, Duration::from_secs(seconds));
+    }
+    let place = || LagPlace::area(DimId::Nether, vec!["Steve".to_owned()]);
+    clock.watch.merged(1, 3, place);
+    assert!(clock.watch.reports(1) && !clock.watch.reports(3));
+    assert!(matches!(
+        &clock.seen()[..],
+        [LagEvent::Merged { from: 3, into: 1, place: told }] if *told == place()
+    ));
+    clock.watch.merged(5, 4, || panic!("没在报它"));
+    assert!(clock.seen().is_empty());
+    clock.run(110, 5);
+    assert_eq!(reported(&clock.seen()), [Some(1)]);
+}
+
 #[test]
 fn one_long_tick_is_a_hitch_and_not_lag() {
     let mut clock = Clock::settled();

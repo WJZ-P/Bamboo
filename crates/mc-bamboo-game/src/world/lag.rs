@@ -74,6 +74,14 @@ impl World {
         }
     }
 
+    /// 岛 `from` 刚并进 `into`。 / Island `from` has just been merged into `into`.
+    pub(super) fn lag_islands_merged(&mut self, into: RegionId, from: RegionId) {
+        if let Some(mut lag) = self.master.lag.take() {
+            lag.merged(into, from, || self.lag_place(into));
+            self.master.lag = Some(lag);
+        }
+    }
+
     /// 岛 `id` 在哪个维度、上面有谁。 / Where island `id` is and who is on it.
     fn lag_place(&self, id: RegionId) -> LagPlace {
         // 先看它在不在外面：碰一个正在跑的岛会 panic。

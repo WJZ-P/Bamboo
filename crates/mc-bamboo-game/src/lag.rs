@@ -206,6 +206,14 @@ pub enum LagEvent {
     /// Just fell behind: the receiver can take its first reading of the system load.
     Began,
     Slow(Box<LagEvidence>),
+    /// 报着的岛并进了别的岛：从现在起说的是 `into`，`place` 是合完以后的样子。
+    /// The reported island was merged into another: from now on `into` is meant, and `place` is
+    /// what it looks like after the merge.
+    Merged {
+        from: RegionId,
+        into: RegionId,
+        place: LagPlace,
+    },
     Hitch(Box<LagHitch>),
     Calm(Health),
 }
@@ -535,6 +543,48 @@ impl LagWatch {
     pub(crate) fn reports(&self, id: RegionId) -> bool {
         let reported = self.reported.as_ref();
         reported.is_some_and(|islands| islands.is_empty() || islands.contains(&id))
+    }
+
+    /// 岛 `from` 并进了 `into`，记着的都跟过去。`place` 只在正报着它的时候才问。
+    /// Island `from` was merged into `into`, and all that is noted about it goes along. `place` is
+    /// only asked while it is being reported.
+    pub(crate) fn merged(
+        &mut self,
+        into: RegionId,
+        from: RegionId,
+        place: impl FnOnce() -> LagPlace,
+    ) {
+        if let Some(window) = &mut self.window
+            && let Some(runs) = window.areas.remove(&from)
+        {
+            // 两个岛本来是同时跑的，加起来就多算了：留慢的那一个。
+            // The two ran side by side and a sum would count twice: keep the slower one.
+            let kept = window.areas.entry(into).or_default();
+            if runs.wall > kept.wall {
+                *kept = runs;
+            }
+        }
+        for suspect in &mut self.suspects {
+            if *suspect == from {
+                *suspect = into;
+            }
+        }
+        let Some(reported) = &mut self.reported else {
+            return;
+        };
+        let Some(index) = reported.iter().position(|&id| id == from) else {
+            return;
+        };
+        if reported.contains(&into) {
+            reported.remove(index);
+        } else {
+            reported[index] = into;
+        }
+        (self.send)(LagEvent::Merged {
+            from,
+            into,
+            place: place(),
+        });
     }
 
     /// 这个窗口到现在几刻。 / Ticks in this window so far.
