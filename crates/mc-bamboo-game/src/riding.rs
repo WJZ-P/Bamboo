@@ -16,11 +16,11 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::entity::{
-    EntityKind, EntityUid, FIRST_ENTITY_ID, KindPublic, enclosed_in_air, no_block_collision,
-    overlaps_new_blocks,
+    EntityKind, EntityPublic, EntityUid, FIRST_ENTITY_ID, KindPublic, enclosed_in_air,
+    no_block_collision, overlaps_new_blocks,
 };
 use mc_bamboo_blocks::{CollisionContext, EntityContext, world::CollisionBlocks};
-use mc_bamboo_core::{Hand, Vec3, mth};
+use mc_bamboo_core::{BlockPos, Hand, Vec3, mth};
 use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::packet::play::MoveVehicle;
 
@@ -69,6 +69,11 @@ pub(crate) struct Riding {
     /// Vanilla `ServerPlayer.enteredLavaOnVehiclePosition`: the player's position when the
     /// vehicle entered lava.
     pub(crate) entered_lava_on_vehicle_position: Option<Vec3>,
+    /// 已经报给插件的去处，见 [`refuses_step`]；人到这一刻末才挪过去。
+    ///
+    /// The place already reported to plugins, see [`refuses_step`]; the player is moved there
+    /// at the end of the tick.
+    told: Option<Vec3>,
 }
 
 impl Riding {
@@ -455,6 +460,95 @@ pub(crate) fn rejects_ride(
         .rejects_ride(|| anchor, rider, vehicle, mounting, reason)
 }
 
+/// 骑手要跟着坐骑、或者上下坐骑到 `to`：换了格就按走路那样问 12 和 13，返回真表示不许去。
+/// 许了只记下报到了哪儿，下一次从那儿算起；人真的过去以后由 [`settle`] 核对。
+///
+/// A rider is about to be at `to`, carried by the mount or getting on or off it. Another cell
+/// is asked about like a walked one, events 12 and 13; true refuses it. An allowed step only
+/// notes how far plugins were told, where the next one starts; [`settle`] checks it once the
+/// player has really moved.
+fn refuses_step(region: &mut Region, id: PlayerId, to: Vec3) -> bool {
+    if region.hook_mask & crate::plugin::STEPS == 0 {
+        return false;
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    let from = player.riding.told.unwrap_or_else(|| player.position());
+    if BlockPos::containing(from) != BlockPos::containing(to)
+        && crate::plugin::crossing(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            from,
+            to,
+            region.hook_mask,
+        )
+    {
+        return true;
+    }
+    player.riding.told = Some(to);
+    false
+}
+
+/// 报过的去处和人最后在的地方不是一格时（问过以后坐骑又被拉了回去），补报一次，让跟着
+/// 位置走的插件对得上。人已经在那儿，拒绝不算数。
+///
+/// When the player ended up in another cell than the one reported (the mount was pulled back
+/// after the question), report that too, so that plugins tracking positions agree. The player
+/// is already there; a refusal does not count.
+fn settle(region: &mut Region, id: PlayerId, told: Option<Vec3>) {
+    if let Some(player) = region.players.get(&id)
+        && let Some(told) = told
+        && BlockPos::containing(told) != BlockPos::containing(player.position())
+    {
+        crate::plugin::crossing(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            told,
+            player.position(),
+            region.hook_mask,
+        );
+    }
+}
+
+/// 坐骑换成 `change` 之后的样子时，这名玩家坐在哪儿。
+///
+/// Where this player would sit once `change` has been applied to the mount.
+fn seat_after(
+    region: &Region,
+    id: PlayerId,
+    vehicle: EntityUid,
+    change: impl FnOnce(&mut EntityPublic),
+) -> Option<Vec3> {
+    let player = region.players.get(&id)?;
+    let scale = player.attributes.value(attribute::SCALE) as f32;
+    let mut public = region.entities.public_at(vehicle)?.clone();
+    change(&mut public);
+    Some(seat(&public, id, scale, region.tick.game_time()))
+}
+
+/// 玩家要坐上去的座位在另一格：像走过去一样问，不许就坐不上。46 已经报过「上车」，补一次
+/// 「下车」。
+///
+/// The seat this player is about to take is in another cell: asked about like walking there,
+/// and a refusal keeps them off. Event 46 has already reported getting on, so getting off
+/// follows.
+pub(crate) fn refuses_seat(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
+    if region.hook_mask & crate::plugin::STEPS == 0 {
+        return false;
+    }
+    let seat = seat_after(region, id, vehicle, |public| {
+        mc_bamboo_blocks::entity::riding::add_passenger(&mut public.passengers, id.0, true);
+    });
+    if !seat.is_some_and(|seat| refuses_step(region, id, seat)) {
+        return false;
+    }
+    rejects_ride(region, id.0, vehicle, false, RideReason::Other);
+    true
+}
+
 /// 让这名玩家骑上 `vehicle`：官方 `Player.startRiding`，加上 `AbstractHorse.doPlayerRide` 里
 /// 先设朝向的那一步。已经在骑同一只时什么都不做。
 ///
@@ -526,6 +620,9 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         return;
     }
     if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
+    }
+    if refuses_seat(region, id, vehicle) {
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -617,6 +714,9 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
         return;
     }
+    if refuses_seat(region, id, vehicle) {
+        return;
+    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -670,6 +770,9 @@ fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         return;
     }
     if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
+    }
+    if refuses_seat(region, id, vehicle) {
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -737,6 +840,9 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         return;
     }
     if player.riding.is_passenger() && !dismount_with_reason(region, id, RideReason::Voluntary) {
+        return;
+    }
+    if refuses_seat(region, id, vehicle) {
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -905,7 +1011,16 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
     if rejects_ride(region, id.0, vehicle, false, reason) {
         return false;
     }
-    let target = dismount_target(region, id, vehicle);
+    let mut target = dismount_target(region, id, vehicle);
+    // 落点在插件不让去的格子里：就在座位上下来。
+    // The landing spot is in a cell plugins refuse: get off right at the seat.
+    if target.is_some_and(|at| refuses_step(region, id, at)) {
+        target = None;
+    }
+    let told = region
+        .players
+        .get(&id)
+        .and_then(|player| player.riding.told);
     // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
     // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
     //
@@ -914,6 +1029,7 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
     // again right away.
     if unlink(region, id, target, 0) {
         teleport_after_dismount(region, id);
+        settle(region, id, told);
         return true;
     }
     false
@@ -1090,6 +1206,7 @@ pub(crate) fn detach_rider(
     let id = player.id;
     let vehicle = player.riding.vehicle.take()?;
     player.riding.last_vehicle = None;
+    player.riding.told = None;
     player.riding.boarding_cooldown = cooldown;
     entities.with_mut(vehicle, |entity| {
         entity.passengers.remove_uid(id.0);
@@ -1615,6 +1732,12 @@ pub(crate) fn tick(region: &mut Region) {
         .filter(|(_, player)| player.riding.is_passenger())
         .map(|(id, _)| *id)
         .collect();
+    let asks = region.hook_mask & crate::plugin::STEPS != 0;
+    let kept = if asks {
+        ask_riders(region, &riders)
+    } else {
+        Vec::new()
+    };
     for id in riders {
         let Some(player) = region.players.get(&id) else {
             continue;
@@ -1703,6 +1826,11 @@ pub(crate) fn tick(region: &mut Region) {
             // Official `ServerPlayer.rideTick`: the position change across
             // `super.rideTick()` goes to `checkRidingStatistics`, which counts the
             // distance by vehicle type.
+            let target = if kept.contains(&id) {
+                player.position()
+            } else {
+                target
+            };
             let moved = target.subtract(player.position());
             player.set_position(&mut region.player_grid, target);
             if let Some(stat) = distance_stat
@@ -1710,6 +1838,10 @@ pub(crate) fn tick(region: &mut Region) {
                     crate::stats::movement::riding_centimeters(moved.x, moved.y, moved.z)
             {
                 player.item_use_stats.award_custom(stat, centimeters);
+            }
+            if asks {
+                let told = player.riding.told.take();
+                settle(region, id, told);
             }
         }
     }
@@ -1721,6 +1853,110 @@ pub(crate) fn tick(region: &mut Region) {
         "riding links disagree: {:?}",
         check_consistency(region)
     );
+}
+
+/// 坐骑这一刻带着骑手走进了别的格子：把人挪过去之前先问。有人不许时他留在原地，整棵骑乘树
+/// 退回上一刻末的地方停下。返回留在原地的那些人。
+///
+/// The mounts carried their riders into other cells this tick: ask before moving the players.
+/// A refused rider stays, and the whole riding tree goes back to where it ended the last tick
+/// and stops there. Returns the riders who stay.
+#[cold]
+fn ask_riders(region: &mut Region, riders: &[PlayerId]) -> Vec<PlayerId> {
+    let mut kept = Vec::new();
+    for &id in riders {
+        // 这一刻要下来的、坐骑没了的由下车那边问。
+        // Those getting off this tick, or whose mount is gone, are asked about there.
+        let Some(player) = region.players.get(&id).filter(|p| !p.sync.shift_key_down) else {
+            continue;
+        };
+        let Some(vehicle) = player.riding.vehicle else {
+            continue;
+        };
+        let Some(public) = region.entities.public_at(vehicle) else {
+            continue;
+        };
+        let scale = player.attributes.value(attribute::SCALE) as f32;
+        let seat = seat(public, id, scale, region.tick.game_time());
+        let back = player.riding.first_good.subtract(public.position);
+        // 没离开自己站的那一格就没什么可拦的。 / Nothing to refuse without leaving the cell.
+        if public.passengers.contains(&id.0)
+            && BlockPos::containing(player.position()) != BlockPos::containing(seat)
+            && refuses_step(region, id, seat)
+        {
+            kept.push(id);
+            pull_back(region, vehicle, back);
+        }
+    }
+    kept
+}
+
+/// 把 `vehicle` 那棵骑乘树整个挪开 `by` 并停下。控制它的客户端自己算位置，得单独告诉它。
+///
+/// Shift the whole riding tree of `vehicle` by `by` and stop it. A client controlling it works
+/// out the position itself, so it has to be told.
+fn pull_back(region: &mut Region, vehicle: EntityUid, by: Vec3) {
+    let root = root_vehicle(region, vehicle);
+    for uid in riding_subtree(region, root) {
+        region.entities.with_mut(uid, |entity| {
+            entity.position = entity.position.add(by);
+            entity.delta = Vec3::default();
+        });
+    }
+    let Some(public) = region.entities.public_at(root) else {
+        return;
+    };
+    let back = MoveVehicle {
+        position: public.position,
+        yaw: public.yaw,
+        pitch: match &public.kind {
+            KindPublic::Mob(mob) => mob.x_rot,
+            _ => 0.0,
+        },
+    };
+    for &passenger in public.passengers.iter() {
+        let id = PlayerId(passenger);
+        if region
+            .players
+            .get(&id)
+            .is_some_and(|player| player.riding.last_vehicle == Some(root))
+        {
+            region.links.send(id, &back);
+        }
+    }
+}
+
+/// 客户端要把根坐骑 `root` 开到 `to`、转到 `yaw`：树上每名玩家的座位换了格就问，有一个不许
+/// 就返回真。骑在别的乘客身上的人按上一刻末以来根挪了多少（`moved`）估算，差的那点转角到
+/// 这一刻末再核对。
+///
+/// The client drives the root mount `root` to `to`, facing `yaw`: every player in the tree
+/// whose seat changes cell is asked about, and true means one was refused. A player on top of
+/// another passenger is estimated from how far the root has gone since the last tick
+/// (`moved`); the little that turning adds is checked at the end of the tick.
+#[cold]
+fn refuses_drive(region: &mut Region, root: EntityUid, to: Vec3, yaw: f32, moved: Vec3) -> bool {
+    let mut stack = vec![root];
+    while let Some(vehicle) = stack.pop() {
+        for passenger in passengers(region, vehicle) {
+            if passenger >= FIRST_ENTITY_ID {
+                stack.push(passenger);
+                continue;
+            }
+            let id = PlayerId(passenger);
+            let seat = seat_after(region, id, vehicle, |public| {
+                if vehicle == root {
+                    (public.position, public.yaw) = (to, yaw);
+                } else {
+                    public.position = public.position.add(moved);
+                }
+            });
+            if seat.is_some_and(|seat| refuses_step(region, id, seat)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `ServerboundPaddleBoatPacket`：把左右桨状态写到玩家骑的船上。同步层按
@@ -1950,7 +2186,8 @@ pub(crate) fn on_move_vehicle(
     // Vanilla `vehicle.move(MoverType.PLAYER, from lastGood to the packet position)`:
     // sweep the blocks once, then compare with the client's position. The client
     // simulates the vehicle; the server only validates here.
-    let start = public.position;
+    let (start, start_yaw) = (public.position, public.yaw);
+    let since_last_tick = target.subtract(player.riding.first_good);
     let old_box = public.bounding_box();
     // 炽足兽的 `CollisionContext.of(vehicle)` 能站在岩浆源上（`canStandOnFluid`）。
     // A strider's `CollisionContext.of(vehicle)` stands on lava sources (`canStandOnFluid`).
@@ -2022,26 +2259,38 @@ pub(crate) fn on_move_vehicle(
         || colliders
             .iter()
             .any(|other| new_deflated.intersects(*other) && !old_deflated.intersects(*other));
-    if reject {
+    let floating = !reject
+        && requested.y >= -0.03125
+        && !stood
+        && !exempt
+        && !region.global.properties.allow_flight
+        && enclosed_in_air(new_box, |pos| blocks.state(pos));
+    let refused = !reject
+        && region.hook_mask & crate::plugin::STEPS != 0
+        && refuses_drive(region, vehicle, target, target_yaw, since_last_tick);
+    if reject || refused {
+        // 插件不许时连朝向也还原：光是转身就能把后座的人甩进别的格子。
+        // A plugin's refusal restores the facing too: turning alone can swing the back seat
+        // into another cell.
+        let (yaw, pitch) = if refused {
+            (start_yaw, vehicle_pitch)
+        } else {
+            (target_yaw, target_pitch)
+        };
         region.entities.with_mut(vehicle, |entity| {
-            set_pose(entity, start, target_yaw, target_pitch);
+            set_pose(entity, start, yaw, pitch);
             entity.remove_latest_movement_recording();
         });
         region.links.send(
             id,
             &MoveVehicle {
                 position: start,
-                yaw: target_yaw,
-                pitch: target_pitch,
+                yaw,
+                pitch,
             },
         );
         return;
     }
-    let floating = requested.y >= -0.03125
-        && !stood
-        && !exempt
-        && !region.global.properties.allow_flight
-        && enclosed_in_air(new_box, |pos| blocks.state(pos));
     let movement = target.subtract(start);
     if let Some(player) = region.players.get_mut(&id) {
         player.motion.record_known_movement(movement);
