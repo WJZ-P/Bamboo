@@ -94,7 +94,7 @@ struct Scene {
     hash: u64,
 }
 
-fn fold(hash: u64, bits: u64) -> u64 {
+pub(super) fn fold(hash: u64, bits: u64) -> u64 {
     (hash ^ bits)
         .wrapping_mul(0x0000_0100_0000_01b3)
         .rotate_left(29)

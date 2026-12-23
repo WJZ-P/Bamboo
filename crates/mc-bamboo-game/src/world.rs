@@ -7113,6 +7113,9 @@ mod reward_tests;
 #[cfg(test)]
 mod survival_bench;
 #[cfg(test)]
+#[path = "world/typical_day_bench.rs"]
+mod typical_day_bench;
+#[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;
