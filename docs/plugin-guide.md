@@ -187,7 +187,7 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 和网络、异步接口的配合：
 
-- 开发重启和普通关服一样，先关 `run_async` 的入口、最多等正在跑的任务 100 ms，再逆装载序停用插件，顺序不变。
+- 开发重启和普通关服一样，先关 `run_async` 的入口、最多等正在跑的任务 5 秒，在线玩家各发一次离服，再逆装载序停用插件，顺序不变。
 - 新的服务端在插件全部启用完之前不放行登录（仍受连接的 30 秒时限约束），转服连回来的玩家要等新插件启用完才进服。
 - 随插件的数据包 `plugin/<id>` 按新装上的版本重新读：散装目录直接读新的 `datapack/`，zip 每次装载都解压成新的一份。
 
@@ -265,16 +265,14 @@ impl Plugin for Greeter {
         if let EventData::PlayerChat(chat) = &event.data {
             if chat.text.contains("spam") {
                 event.set_cancelled(true);
-                // 发不出去不算错：从回调里返回 Err 会让宿主停用这个插件。
-                let _ = api::message(event.player, "That message was not sent.");
+                api::message(event.player, "That message was not sent.")?;
             }
         }
         Ok(())
     }
 
     fn on_command(&mut self, sender: u64, _arguments: &str, _user: u64) -> Result<(), Status> {
-        let _ = api::message(sender, "Hello!");
-        Ok(())
+        api::message(sender, "Hello!")
     }
 }
 

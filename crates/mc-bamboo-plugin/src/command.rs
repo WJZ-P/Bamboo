@@ -226,17 +226,34 @@ unsafe fn register_tree_impl(
     })
 }
 
+/// 命令名和参数名：官方接受任何不含空格的文字，中文也行。冒号留给 `/插件:命令` 的写法。
+/// Command and argument names: anything without spaces, Chinese included, as in the official
+/// server. The colon is reserved for `/plugin:command`.
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, ':' | '/'))
+}
+
 fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
     let mut nodes = Vec::with_capacity(raw.len());
     let mut depths = Vec::with_capacity(raw.len());
     let mut names = HashSet::with_capacity(raw.len());
     for (index, node) in raw.iter().enumerate() {
         let name = unsafe { node.name.as_str() }?;
-        if !super::manifest::valid_id(name)
-            || node.level > 4
-            || !valid_kind(node)
-            || node.kind == abi::ARG_LITERAL && node.suggest.is_some()
-        {
+        let problem = if !valid_name(name) {
+            "names are 1-64 bytes without spaces, ':' or '/'"
+        } else if node.level > 4 {
+            "the permission level is 0-4"
+        } else if !valid_kind(node) {
+            "the argument kind, bounds or flags are invalid"
+        } else if node.kind == abi::ARG_LITERAL && node.suggest.is_some() {
+            "literals take no suggestions"
+        } else {
+            ""
+        };
+        if !problem.is_empty() {
+            tracing::error!(node = index, name, problem, "command tree refused");
             return None;
         }
         let parent = if index == 0 {
@@ -252,6 +269,8 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
             None => 0,
         };
         if depth >= 64 || !names.insert((parent, node.kind == abi::ARG_LITERAL, name)) {
+            let problem = "the tree is too deep or repeats a sibling";
+            tracing::error!(node = index, name, problem, "command tree refused");
             return None;
         }
         depths.push(depth);

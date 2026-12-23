@@ -608,12 +608,12 @@ fn dispatch_ready(
                 },
             );
         }
-        Some(Action::Plugin(index)) => crate::plugin::command(
-            region,
-            index,
-            source,
-            command.split_once(' ').map_or("", |(_, s)| s),
-        ),
+        Some(Action::Plugin(index)) => {
+            let arguments = command.split_once(' ').map_or("", |(_, s)| s);
+            if let Err(error) = crate::plugin::command(region, index, source, arguments) {
+                feedback::report(region, source, command, &error);
+            }
+        }
         Some(Action::PluginTree(tree, node)) => {
             if let Err(error) = plugin_tree::execute(region, source, &parsed, tree, node) {
                 feedback::report(region, source, command, &error);
@@ -671,15 +671,12 @@ fn run_compiled_here(
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
     match action {
-        Some(Action::Plugin(index)) => {
-            crate::plugin::command(
-                region,
-                index,
-                source,
-                parsed.input.split_once(' ').map_or("", |(_, s)| s),
-            );
-            Ok(())
-        }
+        Some(Action::Plugin(index)) => crate::plugin::command(
+            region,
+            index,
+            source,
+            parsed.input.split_once(' ').map_or("", |(_, s)| s),
+        ),
         Some(Action::PluginTree(tree, node)) => {
             plugin_tree::execute(region, source, parsed, tree, node)
         }

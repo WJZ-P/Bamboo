@@ -156,10 +156,11 @@ world plugin {
     export on-task: func(player: u64, user: u64) -> s32;
     export on-retired: func(user: u64) -> s32;
 
-    // 事件导出返回新的事件标志（只有第 0 位「已取消」有定义），负数是取反的状态码。
-    // 负数和带未定义位的值都让宿主停用这个 guest。
-    // Event exports return the new event flags (only bit 0, cancelled, is defined) or a
-    // negated status. A negative value or undefined bits disable this guest.
+    // 事件导出返回新的事件标志（只有第 0 位「已取消」有定义）。出错时返回负数：取负后低 8 位是
+    // 状态码，第 8 位表示出错之前已经取消了事件。出错和未定义的位只算这一次没做成。
+    // Event exports return the new event flags (only bit 0, cancelled, is defined), or a
+    // negative value on error: once negated, the low byte is the status and bit 8 tells that
+    // the event had been cancelled first. Errors and undefined bits fail that call only.
 
     record velocity { x: f64, y: f64, z: f64 }
     record attack-target { entity: u64, uuid: uuid, kind: u8 }

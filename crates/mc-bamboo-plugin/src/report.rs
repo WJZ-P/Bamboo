@@ -53,7 +53,8 @@ pub enum SkipReason {
 pub enum PluginState {
     /// 已装载，没有被禁用。 / Loaded and not disabled.
     Enabled,
-    /// 回调出错（多为 panic）后被禁用。 / Disabled after a failed callback.
+    /// 回调 panic，或 `on_enable` 没成功，被停用。
+    /// Disabled after a panicking callback or a failed `on_enable`.
     Disabled {
         /// 哪个回调、返回了什么。 / The failing callback and its status.
         reason: String,
@@ -117,6 +118,12 @@ pub struct PluginInfo {
     pub callback_nanos: u64,
     /// 回调次数（不含 `run_async` 任务），精确值。 / Callbacks excluding async tasks, exact.
     pub callback_calls: u64,
+    /// 回调返回错误的次数。这些只算那一次没做成，插件没有停用。
+    /// Callbacks that returned an error; each failed that call only.
+    pub errors: u64,
+    /// 最近记进日志的错误（哪个回调、什么状态），没有时为空。
+    /// The latest logged error, naming the callback and status, or empty.
+    pub last_error: String,
     /// `run_async` 任务的耗时估算，抽样同上。 / Estimated `run_async` task time, sampled alike.
     pub async_nanos: u64,
     /// `run_async` 任务的次数，精确值。 / Number of `run_async` tasks run, exact.
@@ -150,6 +157,8 @@ impl PluginInfo {
             datapack: None,
             callback_nanos: 0,
             callback_calls: 0,
+            errors: 0,
+            last_error: String::new(),
             async_nanos: 0,
             async_calls: 0,
             stats: String::new(),
@@ -190,6 +199,8 @@ impl Report {
                     }
                     (info.callback_nanos, info.callback_calls) = plugin.timing();
                     (info.async_nanos, info.async_calls) = plugin.async_timing();
+                    info.errors = plugin.errors();
+                    info.last_error = plugin.last_error();
                     info.stats = plugin.stats();
                 }
                 info

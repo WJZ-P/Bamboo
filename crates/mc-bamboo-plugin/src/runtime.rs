@@ -991,13 +991,6 @@ pub(super) extern "C" fn current_component() -> u32 {
     })
 }
 
-fn component_status(plugin: &Plugin, status: Status) -> Status {
-    if status == Status::OK && plugin.component.is_some_and(|c| (c.failed)(c.index) != 0) {
-        Status::REFUSED
-    } else {
-        status
-    }
-}
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -1053,12 +1046,12 @@ const COMMAND: usize = abi::EVENT_COUNT;
 const SUGGESTION: usize = COMMAND + 1;
 const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
-const ENABLE: usize = RETIRED + 1;
-const DISABLE: usize = ENABLE + 1;
+pub(super) const ENABLE: usize = RETIRED + 1;
+pub(super) const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
 pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
-const NAMES: [&str; CALLBACK_COUNT] = [
+pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
     "PlayerChat",
@@ -1274,11 +1267,16 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "async task",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
-    p.slots
-        .iter()
-        .zip(NAMES)
-        .find(|(slot, _)| slot.active.load(Ordering::SeqCst) != 0)
-        .map(|(_, name)| name)
+    active_callbacks(p).next().map(|(name, _)| name)
+}
+
+/// 还没回来的回调和个数。 / Callbacks still inside, with their counts.
+pub(super) fn active_callbacks(p: &Plugin) -> impl Iterator<Item = (&'static str, usize)> + '_ {
+    NAMES
+        .into_iter()
+        .enumerate()
+        .map(|(kind, name)| (name, p.meters.active(kind)))
+        .filter(|&(_, count)| count != 0)
 }
 impl HookTable {
     /// 权限提供者注册后，所有在线玩家查询由它回答。 / The registered provider answers all player queries.
@@ -1302,14 +1300,21 @@ impl HookTable {
                 .is_some_and(|level| subject.level >= level);
         };
         let mut answer = 0;
-        let status = self.callback(provider.owner, PERMISSION, &mut (), None, || unsafe {
-            (provider.call)(
-                &subject,
-                abi::Str::borrowed(key),
-                provider.user,
-                &mut answer,
-            )
-        });
+        let status = self.labelled(
+            provider.owner,
+            PERMISSION,
+            Some(key),
+            &mut (),
+            None,
+            || unsafe {
+                (provider.call)(
+                    &subject,
+                    abi::Str::borrowed(key),
+                    provider.user,
+                    &mut answer,
+                )
+            },
+        );
         status == Status::OK && answer == 1
     }
 
@@ -1337,9 +1342,23 @@ impl HookTable {
         lease: Option<&Lease>,
         call: impl FnOnce() -> Status,
     ) -> Status {
+        self.labelled(index, kind, None, ctx, lease, call)
+    }
+
+    /// 同 [`Self::callback`]，`label` 在日志里指明是哪条命令、哪个节点。
+    /// As [`Self::callback`]; `label` tells which command or node in the log.
+    fn labelled(
+        &self,
+        index: usize,
+        kind: usize,
+        label: Option<&str>,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+        call: impl FnOnce() -> Status,
+    ) -> Status {
         assert_callback_thread();
         let plugin = &self.frozen.plugins[index];
-        if plugin.disabled() {
+        if plugin.disabled() && kind != DISABLE {
             return Status::NO_CONTEXT;
         }
         let (depth, outer_timing) = active(|s| s.map_or((1, false), |s| (s.depth + 1, s.timing)));
@@ -1351,7 +1370,7 @@ impl HookTable {
             );
             return Status::INVALID;
         }
-        let slot = &plugin.slots[kind];
+        let slot = &plugin.meters.mine()[kind];
         let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         struct Count<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -1407,9 +1426,7 @@ impl HookTable {
                 });
             }
         }
-        let result = component_status(plugin, result);
-        plugin.result(NAMES[kind], result);
-        result
+        plugin.settle(kind, label, result)
     }
 
     /// 按冻结的顺序分发，每个监听器只可改取消位。 / Dispatch in frozen order, committing only cancellation.
@@ -1495,7 +1512,11 @@ impl HookTable {
                 );
             }
             let accept = status == Status::OK && listener.priority != abi::MONITOR;
-            if accept && event.can_cancel() {
+            // 返回错误的监听器已经设好的取消位照算，它改过的数值和列表不算；panic 的都不算。
+            // A listener that returned an error keeps its veto but not its other edits; one
+            // that panicked keeps neither.
+            if status != Status::PANICKED && listener.priority != abi::MONITOR && event.can_cancel()
+            {
                 flags = copy.header().flags & abi::CANCELLED;
             }
             if matches!(kind, abi::PLAYER_HURT | abi::ENTITY_HURT) {
@@ -1527,7 +1548,7 @@ impl HookTable {
         let Some(cmd) = self.frozen.commands.get(index) else {
             return Status::NOT_FOUND;
         };
-        self.callback(cmd.plugin, COMMAND, ctx, None, || unsafe {
+        self.labelled(cmd.plugin, COMMAND, Some(&cmd.name), ctx, None, || unsafe {
             (cmd.call)(sender, abi::Str::borrowed(args), cmd.user)
         })
     }
@@ -1554,7 +1575,8 @@ impl HookTable {
         let Some(call) = node.execute else {
             return Status::NOT_FOUND;
         };
-        self.callback(tree.plugin, COMMAND, ctx, None, || {
+        let name = tree.nodes.first().map(|root| root.name.as_str());
+        self.labelled(tree.plugin, COMMAND, name, ctx, None, || {
             super::command::with_arguments(args, |args| unsafe { call(sender, args, node.user) })
         })
     }
@@ -1573,7 +1595,7 @@ impl HookTable {
             return;
         };
         let plugin = &self.frozen.plugins[tree.plugin];
-        let slot = &plugin.slots[SUGGESTION];
+        let slot = &plugin.meters.mine()[SUGGESTION];
         let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         if !self.frozen.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
@@ -1584,8 +1606,8 @@ impl HookTable {
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
-            plugin.result(NAMES[SUGGESTION], component_status(plugin, status));
-            if status != Status::OK {
+            let name = tree.nodes.first().map(|root| root.name.as_str());
+            if plugin.settle(SUGGESTION, name, status) != Status::OK {
                 values.clear();
             }
         }
@@ -1667,20 +1689,19 @@ impl HookTable {
         } else {
             true
         };
-        let result = if run {
+        // 周期任务这一次没做成也接着排下一次。 / A failed run does not end a repeating task.
+        if run {
             self.callback(
                 task.plugin,
                 if retired { RETIRED } else { TASK },
                 ctx,
                 lease,
                 || unsafe { call(player, task.task.user) },
-            )
-        } else {
-            Status::OK
-        };
+            );
+        }
         if period != 0 {
-            let valid = result == Status::OK
-                && !plugin.disabled()
+            let valid = !plugin.disabled()
+                && !self.frozen.stopped.load(Ordering::SeqCst)
                 && !lease.is_some_and(Lease::revoked)
                 && ctx.tick().checked_add(i64::from(period)).is_some();
             if !valid
@@ -1700,7 +1721,7 @@ impl HookTable {
         enable: bool,
         ctx: &mut dyn Context,
         call: abi::LifecycleFn,
-    ) {
+    ) -> Status {
         self.callback(
             index,
             if enable { ENABLE } else { DISABLE },
@@ -1713,7 +1734,7 @@ impl HookTable {
                     call()
                 }
             },
-        );
+        )
     }
 }
 

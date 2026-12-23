@@ -16,10 +16,14 @@ pub struct Entries {
     pub permission: abi::PermissionProviderFn,
 }
 
-/// 可保存的宿主函数表副本，访问权限由调用时的线程决定。
-/// An owned host table; the calling thread determines access at use time.
+/// 可保存的宿主函数表，访问权限由调用时的线程决定。只有两个指针，随便拷。
+/// The host's functions; the calling thread determines access at use time. Two pointers
+/// wide, so copies are free.
 #[derive(Clone, Copy)]
-pub struct Api(pub(crate) abi::HostTable, pub(crate) Entries);
+pub struct Api(
+    pub(crate) &'static abi::HostTable,
+    pub(crate) &'static Entries,
+);
 pub(crate) fn result(s: Status) -> Result<(), Status> {
     if s == Status::OK { Ok(()) } else { Err(s) }
 }
@@ -1043,7 +1047,10 @@ pub enum EventData<'a> {
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
-    /// 发起玩家 / Acting player.
+    /// 发起玩家。没有、或者触发者不一定是玩家时为零（钟、方块收到的游戏事件、传送门），
+    /// 后者看记录里的 `entity`。
+    /// The acting player. Zero when there is none or the cause may be something else (bells,
+    /// received game events, portals); see `entity` in those records.
     pub player: Handle,
     /// 只读事件内容 / Event payload.
     pub data: EventData<'a>,
@@ -1380,19 +1387,13 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::NotePlay);
             (e.player, EventData::NotePlay(e))
         }
-        abi::BELL_RING => {
-            let e = record!(abi::BellRing);
-            (e.entity, EventData::BellRing(e))
-        }
-        abi::BLOCK_RECEIVE_GAME_EVENT => {
-            let e = record!(abi::BlockReceiveGameEvent);
-            (e.entity, EventData::BlockReceiveGameEvent(e))
-        }
+        abi::BELL_RING => (0, EventData::BellRing(record!(abi::BellRing))),
+        abi::BLOCK_RECEIVE_GAME_EVENT => (
+            0,
+            EventData::BlockReceiveGameEvent(record!(abi::BlockReceiveGameEvent)),
+        ),
         abi::BLOCK_EXP => (0, EventData::BlockExp(record!(abi::BlockExp))),
-        abi::PORTAL_CREATE => {
-            let e = record!(abi::PortalCreate);
-            (e.entity, EventData::PortalCreate(e))
-        }
+        abi::PORTAL_CREATE => (0, EventData::PortalCreate(record!(abi::PortalCreate))),
         abi::BLOCK_DROP_ITEM => {
             let e = record!(abi::BlockDropItem);
             (e.player, EventData::BlockDropItem(e))
@@ -1722,7 +1723,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::EntityPlace);
             (e.player, EventData::EntityPlace(e))
         }
-        abi::SHEEP_DYE_WOOL => (0, EventData::SheepDyeWool(record!(abi::SheepDyeWool))),
+        abi::SHEEP_DYE_WOOL => {
+            let e = record!(abi::SheepDyeWool);
+            (e.player, EventData::SheepDyeWool(e))
+        }
         abi::SHEEP_REGROW_WOOL => (0, EventData::SheepRegrowWool(record!(abi::SheepRegrowWool))),
         abi::SLIME_SPLIT => (0, EventData::SlimeSplit(record!(abi::SlimeSplit))),
         abi::CREEPER_POWER => (0, EventData::CreeperPower(record!(abi::CreeperPower))),
@@ -1746,10 +1750,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             EventData::VillagerReplenishTrade(record!(abi::VillagerReplenishTrade)),
         ),
         abi::HORSE_JUMP => (0, EventData::HorseJump(record!(abi::HorseJump))),
-        abi::ENTITY_ENTER_LOVE_MODE => (
-            0,
-            EventData::EntityEnterLoveMode(record!(abi::EntityEnterLoveMode)),
-        ),
+        abi::ENTITY_ENTER_LOVE_MODE => {
+            let e = record!(abi::EntityEnterLoveMode);
+            (e.player, EventData::EntityEnterLoveMode(e))
+        }
         abi::ENTITY_SPELL_CAST => (0, EventData::EntitySpellCast(record!(abi::EntitySpellCast))),
         abi::PLAYER_CHANGED_MAIN_HAND => {
             let e = record!(abi::PlayerChangedMainHand);
@@ -1986,7 +1990,8 @@ fn query_rows<T: Default + Copy>(
 
 impl Api {
     /// Run once (period 0) or repeat after the last invocation, resolving the
-    /// target at every delivery. A retired callback terminates the sequence.
+    /// target at every delivery. A retired callback terminates the sequence; an error
+    /// returned from one run does not.
     pub fn schedule(self, plan: abi::TaskPlan, user: u64) -> Result<Handle, Status> {
         let f = self.0.schedule.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(plan, self.task(user), out) })

@@ -6,6 +6,7 @@ mod combat;
 mod context;
 mod dev_state;
 mod extensions;
+mod instance;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;
@@ -19,13 +20,16 @@ pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
 pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
+#[doc(hidden)]
+pub use instance::Instance;
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
 pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, SlotEdit, Tag};
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Once,
 };
 
 /// 当前回调的日志出口，可以由插件保存。 / Log sink scoped by the host to the active callback.
@@ -61,9 +65,14 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     /// 读取配置并登记监听器。 / Read configuration and register listeners.
     fn on_load(registrar: &Registrar) -> Result<Self, Status>;
     /// 世界就绪，第一刻尚未开始。 / The world is ready, before the first tick.
-    fn on_enable(&self) -> Status;
-    /// 正常关服的最后一次存盘之前。 / Before the final save on normal shutdown.
-    fn on_disable(&self) -> Status;
+    fn on_enable(&self) -> Status {
+        Status::OK
+    }
+    /// 正常关服的最后一次存盘之前。在线的人这之前已经各收到一次离服。
+    /// Before the final save on normal shutdown, after everyone online was reported leaving.
+    fn on_disable(&self) -> Status {
+        Status::OK
+    }
     /// 开发重启时在 `on_disable` 之后调用，返回要带到重启后的字节；返回空表示不带。
     /// 普通关服不调用。只限开发用，格式由插件自己定。
     /// Called after `on_disable` during a dev restart only; the bytes are handed back after
@@ -135,16 +144,29 @@ impl Registrar {
         if host.is_null() || info.is_null() {
             return Err(Status::INVALID);
         }
-        // 先读共同前缀，尺寸足够才借完整结构。 / Read the size before borrowing the full record.
-        if unsafe { host.cast::<u32>().read() } < size_of::<abi::HostTable>() as u32
+        // 先读共同前缀里的尺寸。宿主的表比自己短时只拷它有的部分，缺的函数留空，调到返回
+        // TOO_OLD；版本够不够由宿主按描述符里声明的小版本判断。
+        // Read the sizes in the common prefix first. When the host's table is shorter, copy
+        // what it has; calling a missing function returns TOO_OLD. The host checks the minor
+        // version declared in the descriptor.
+        const LOADABLE: usize = std::mem::offset_of!(abi::HostTable, command);
+        let size = unsafe { host.cast::<u32>().read() } as usize;
+        if size < LOADABLE
             || unsafe { info.cast::<u32>().read() } < size_of::<abi::LoadInfo>() as u32
         {
             return Err(Status::TOO_OLD);
         }
-        let host = unsafe { &*host };
-        if !abi::supports_minor(host.abi_minor, abi::ABI_MINOR) {
-            return Err(Status::INVALID);
+        let mut table = abi::HostTable::default();
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                host.cast::<u8>(),
+                (&raw mut table).cast::<u8>(),
+                size.min(size_of::<abi::HostTable>()),
+            );
         }
+        // 每次装载留下一份，不到 2 KB；库本来就到进程结束才走。
+        // One copy per load stays behind, under 2 KB; the library is resident anyway.
+        let host: &'static abi::HostTable = Box::leak(Box::new(table));
         let path = unsafe { (*info).plugin_dir.as_str() }.ok_or(Status::INVALID)?;
         let dir = PathBuf::from(path);
         if !dir.is_absolute() {
@@ -152,7 +174,7 @@ impl Registrar {
         }
         Ok(Self {
             dir,
-            api: Api(*host, entries),
+            api: Api(host, Box::leak(Box::new(entries))),
             log: Logger(host.log.ok_or(Status::INVALID)?),
             listen: host.listen.ok_or(Status::INVALID)?,
         })
@@ -249,7 +271,7 @@ impl Registrar {
             return Err(Status::INVALID);
         }
         let f = self.api.0.permission_tree.ok_or(Status::TOO_OLD)?;
-        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(self.api.1)).collect();
+        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(*self.api.1)).collect();
         let permissions: Vec<_> = permissions
             .iter()
             .map(|key| abi::Str::borrowed(key.unwrap_or("")))
@@ -271,7 +293,7 @@ impl Registrar {
         nodes: &[CommandNode<'_>],
     ) -> Result<(), Status> {
         let call = self.api.0.command_tree.ok_or(Status::TOO_OLD)?;
-        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(self.api.1)).collect();
+        let nodes: Vec<_> = nodes.iter().map(|n| n.to_abi(*self.api.1)).collect();
         let status = unsafe { call(scope as u8, nodes.as_ptr(), nodes.len()) };
         if status == Status::OK {
             Ok(())
@@ -295,6 +317,22 @@ impl Registrar {
     }
 }
 
+thread_local! { static PANICKED_AT: Cell<Option<String>> = const { Cell::new(None) }; }
+
+/// 记下 panic 在哪一行，好写进服务端日志：缺省只打到标准错误，日志文件里看不到。
+/// Remember where a panic happened for the server log; by default it only reaches stderr.
+fn watch_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // 线程正在退出时没有地方可存。 / Nowhere to keep it while the thread exits.
+            let _ = PANICKED_AT.try_with(|at| at.set(info.location().map(ToString::to_string)));
+            previous(info);
+        }));
+    });
+}
+
 fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(status) => status,
@@ -305,7 +343,10 @@ fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
                     .map(String::as_str)
                     .or_else(|| payload.downcast_ref::<&str>().copied())
                     .unwrap_or("plugin panicked");
-                logger.log(abi::LOG_ERROR, text);
+                match PANICKED_AT.take() {
+                    Some(at) => logger.log(abi::LOG_ERROR, &format!("panicked at {at}: {text}")),
+                    None => logger.log(abi::LOG_ERROR, text),
+                };
             }
             // panic_any 的载荷也可能在析构时 panic。 / A panic payload can itself panic on drop.
             if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
@@ -313,111 +354,6 @@ fn guarded(log: Option<Logger>, f: impl FnOnce() -> Status) -> Status {
             }
             Status::PANICKED
         }
-    }
-}
-
-/// 导出宏的状态，每个入口独立。第二项是插件目录，开发重启存取状态用。
-/// Per-entry state for the export macro; the second field is the plugin directory for dev state.
-#[doc(hidden)]
-pub struct Instance<P>(Mutex<Option<(Arc<P>, Logger)>>, Mutex<Option<PathBuf>>);
-
-impl<P: Plugin> Instance<P> {
-    #[doc(hidden)]
-    pub const fn empty() -> Self {
-        Self(Mutex::new(None), Mutex::new(None))
-    }
-
-    /// # Safety
-    /// 两个参数都必须指向带有效尺寸前缀的契约记录，视图在本次调用内有效。
-    /// Both pointers must identify ABI records with valid size prefixes and call-scoped views.
-    pub unsafe fn load(
-        &self,
-        host: *const abi::HostTable,
-        info: *const abi::LoadInfo,
-        entries: Entries,
-    ) -> Status {
-        let reg = match unsafe { Registrar::read(host, info, entries) } {
-            Ok(reg) => reg,
-            Err(status) => return status,
-        };
-        guarded(Some(reg.log), || match P::on_load(&reg) {
-            Ok(mut plugin) => {
-                let mut active = self.0.lock().unwrap();
-                if active.is_some() {
-                    return Status::INVALID;
-                }
-                if let Some(state) = dev_state::read(&reg.dir, reg.log) {
-                    plugin.restore_dev_state(&state);
-                }
-                *active = Some((Arc::new(plugin), reg.log));
-                *self.1.lock().unwrap() = Some(reg.dir.clone());
-                Status::OK
-            }
-            Err(status) if status != Status::OK => status,
-            Err(_) => Status::INVALID,
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn callback(&self, f: impl FnOnce(&P) -> Result<(), Status>) -> Status {
-        guarded(None, || {
-            let Some((plugin, log)) = self.0.lock().unwrap().clone() else {
-                return Status::NO_CONTEXT;
-            };
-            guarded(Some(log), || f(&plugin).err().unwrap_or(Status::OK))
-        })
-    }
-    /// # Safety
-    /// 指针指向完整的对应事件，借用截至回调结束。 / The complete matching event is borrowed for this call.
-    #[doc(hidden)]
-    pub unsafe fn event(&self, p: *mut abi::EventHeader, user: u64, monitor: bool) -> Status {
-        self.callback(|plugin| {
-            let mut e = unsafe { context::event(p) }?;
-            if monitor {
-                plugin.on_monitor(&e, user)
-            } else {
-                plugin.on_event(&mut e, user)?;
-                unsafe { (*p).flags = u16::from(e.cancelled()) };
-                Ok(())
-            }
-        })
-    }
-    #[doc(hidden)]
-    pub fn enable(&self) -> Status {
-        let Some((plugin, log)) = self.0.lock().unwrap().clone() else {
-            return Status::NO_CONTEXT;
-        };
-        guarded(Some(log), || {
-            let status = guarded(Some(log), || plugin.on_enable());
-            if status != Status::OK {
-                self.0.lock().unwrap().take();
-            }
-            drop(plugin);
-            status
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn disable(&self) -> Status {
-        let Some((plugin, log)) = self.0.lock().unwrap().take() else {
-            return Status::NO_CONTEXT;
-        };
-        let status = guarded(Some(log), || plugin.on_disable());
-        let dir = self.1.lock().unwrap().take();
-        let saved = guarded(Some(log), || {
-            if let Some(dir) = &dir {
-                dev_state::save(dir, &*plugin, log);
-            }
-            Status::OK
-        });
-        let dropped = guarded(Some(log), || {
-            drop(plugin);
-            Status::OK
-        });
-        [status, saved, dropped]
-            .into_iter()
-            .find(|status| *status != Status::OK)
-            .unwrap_or(Status::OK)
     }
 }
 
@@ -564,7 +500,17 @@ mod tests {
         }
         for ptr in entries {
             assert_eq!(unsafe { ((*ptr).on_disable.unwrap())() }, Status::PANICKED);
+            assert_eq!(
+                unsafe { ((*ptr).on_disable.unwrap())() },
+                Status::NO_CONTEXT
+            );
         }
+        // 上一局没走到停用，同一个进程里也能再装。 / Loads again even when never disabled.
+        for _ in 0..2 {
+            let load = unsafe { (*entries[0]).on_load.unwrap() };
+            assert_eq!(unsafe { load(&host, &info) }, Status::OK);
+        }
+        assert_eq!(unsafe { ((*entries[0]).on_enable.unwrap())() }, Status::OK);
     }
 }
 

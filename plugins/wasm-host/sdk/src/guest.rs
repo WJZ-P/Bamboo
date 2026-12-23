@@ -191,8 +191,9 @@ pub trait Plugin: Sized + 'static {
     fn disable(&mut self) -> Result<(), Status> {
         Ok(())
     }
-    /// 监听的事件。返回错误会让宿主停用这个插件。
-    /// A subscribed event. Returning an error disables this plugin.
+    /// 监听的事件。返回错误只算这一次没做成：改过的数值和列表不提交，已经设好的取消照算。
+    /// A subscribed event. An error fails this call only: edited amounts and lists are not
+    /// committed, a veto already set stands.
     fn on_event(&mut self, _event: &mut Event, _user: u64) -> Result<(), Status> {
         Ok(())
     }
@@ -339,8 +340,15 @@ impl<P: Plugin> Adapter<P> {
     pub fn event(mut event: Event, user: u64) -> i32 {
         match with::<P>(|p| p.on_event(&mut event, user)) {
             Ok(()) => i32::from(event.flags()),
-            Err(Status(status)) if status > 0 => -status,
-            Err(_) => -Status::INVALID.0,
+            // 出错之前设好的取消照算，和原生插件一样。 / A veto before the error stands, as for native plugins.
+            Err(Status(status)) => {
+                let status = if (1..0x100).contains(&status) {
+                    status
+                } else {
+                    Status::INVALID.0
+                };
+                -(status | i32::from(event.cancelled()) << 8)
+            }
         }
     }
 }

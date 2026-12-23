@@ -85,23 +85,20 @@ fn a_failing_guest_is_disabled_alone() {
     assert_eq!(trap, "disabled");
     assert!(reason.contains("trapped"), "{reason}");
 
+    // 返回约定外的值只算这一次没做成：取消位丢掉，组件没有停用。
+    // A value outside the contract fails that call only: the cancelled flag is dropped and
+    // the guest stays enabled.
     let (heard, cancelled, _) = say(&mut world, alice, "invalid");
     assert_eq!(heard, ["invalid is about to fail"]);
     assert!(!cancelled);
-    let (invalid, reason) = state(&world, "invalid");
-    assert_eq!(invalid, "disabled");
-    assert!(
-        reason.contains("returned undefined flags 0x8001"),
-        "{reason}"
-    );
 
-    // 三个都停用以后不再被调用。 / Once disabled, none of the three is called again.
+    // 停用的两个不再被调用。 / The two disabled guests are not called again.
     let (heard, cancelled, _) = say(&mut world, alice, "spin trap invalid");
-    assert_eq!(heard, [""; 0]);
+    assert_eq!(heard, ["invalid heard spin trap invalid"]);
     assert!(!cancelled);
 
-    // 另一个 guest 照常工作。 / Another guest keeps working.
-    for guest in ["quiet", "rival"] {
+    // 其余 guest 照常工作。 / The other guests keep working.
+    for guest in ["quiet", "rival", "invalid"] {
         assert_eq!(state(&world, guest), ("enabled".into(), String::new()));
     }
     assert!(world.command(alice, "/rival"));

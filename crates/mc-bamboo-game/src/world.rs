@@ -5124,6 +5124,37 @@ impl World {
         self.save_credits_players();
     }
 
+    /// 关服前插件先收到每名在线玩家的离服，这时还碰得到玩家，写进去的数据赶得上最后一次存盘。
+    /// 不然「进服时读、离服时写」的插件会丢掉关服那一刻在线的人。
+    /// Before shutdown, plugins see everyone online leave while the players are still
+    /// reachable and what is written reaches the final save. Plugins that load on join and
+    /// store on quit would otherwise lose whoever was online.
+    fn report_everyone_leaving(&mut self) {
+        let mut online: Vec<_> = self
+            .islands
+            .parked_mut()
+            .filter(|island| {
+                island.region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            })
+            .flat_map(|island| {
+                let id = island.id;
+                island
+                    .region
+                    .players
+                    .keys()
+                    .map(move |&player| (player, id))
+            })
+            .collect();
+        online.sort_unstable();
+        for (player, island) in online {
+            if let Some(host) = self.islands.get_mut(island) {
+                crate::plugin::quit(&mut host.region, player);
+                self.finish_plugin_borrow(island);
+            }
+        }
+        self.report_credits_leaving();
+    }
+
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
     /// 连接任务还没发 `Join` 就结束时走的就是这条路。
     fn on_leave(&mut self, id: PlayerId) {
@@ -6025,6 +6056,7 @@ impl World {
             if dev_restart && let Err(error) = session.hooks.prepare_dev_restart() {
                 warn!(%error, "cannot prepare plugin dev state; plugins restart without it");
             }
+            self.report_everyone_leaving();
             crate::plugin::world_events::save(
                 &mut self.master.global,
                 mc_bamboo_plugin::abi::SAVE_SHUTDOWN,

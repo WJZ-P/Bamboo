@@ -1,6 +1,7 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
 mod channels;
 mod command;
+mod errors;
 mod executor;
 mod logging;
 mod manifest;
@@ -62,11 +63,15 @@ pub struct Plugin {
     extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
     disabled: AtomicBool,
-    /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
+    /// 停用的原因，只在停用时分配。 / Why it was disabled, allocated only then.
     failure: OnceLock<String>,
+    /// 回调返回过的错误，第一次出错时才分配。 / Errors callbacks returned, allocated on the first.
+    errors: OnceLock<Box<errors::Errors>>,
+    /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
+    started: AtomicBool,
     timers: runtime::timers::Timers,
     next_ticket: std::sync::atomic::AtomicU64,
-    slots: [Slot; runtime::CALLBACK_COUNT],
+    meters: Meters,
     abi_minor: u16,
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
@@ -131,6 +136,53 @@ impl ExtendedHooks {
 /// 回调耗时每多少次抽一次。 / One timed callback in this many.
 pub const TIMING_SAMPLE: u64 = 32;
 
+/// 各岛的线程会同时进同一个插件的同一种回调。计数按线程分成这么多份，各写各的缓存行；
+/// 要总数时加起来。
+/// Island threads enter the same callback of one plugin together. Counters are split this
+/// many ways by thread so each writes its own cache line; readers add them up.
+const SHARDS: usize = 16;
+
+fn shard() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! { static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) }; }
+    MINE.with(|mine| {
+        if mine.get() == usize::MAX {
+            mine.set(NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS);
+        }
+        mine.get()
+    })
+}
+
+/// 一个插件全部回调的计数，用到哪一份才分配哪一份。 / One plugin's counters, allocated per shard on use.
+#[derive(Default)]
+struct Meters([OnceLock<Box<[Slot; runtime::CALLBACK_COUNT]>>; SHARDS]);
+
+impl Meters {
+    /// 本线程那一份。 / This thread's share.
+    fn mine(&self) -> &[Slot; runtime::CALLBACK_COUNT] {
+        self.0[shard()].get_or_init(|| Box::new(std::array::from_fn(|_| Slot::default())))
+    }
+
+    fn each(&self, kind: usize) -> impl Iterator<Item = &Slot> {
+        self.0
+            .iter()
+            .filter_map(OnceLock::get)
+            .map(move |slots| &slots[kind])
+    }
+
+    /// 还没回来的个数。 / Callbacks entered and not returned.
+    fn active(&self, kind: usize) -> usize {
+        self.each(kind)
+            .map(|slot| slot.active.load(Ordering::SeqCst))
+            .sum()
+    }
+
+    fn timing(&self, kind: usize) -> (u64, u64) {
+        self.each(kind)
+            .fold((0, 0), |total, slot| add(total, slot.timing()))
+    }
+}
+
 /// 一种回调的在途数、次数和抽中的耗时。进回调时本来就要写在途数，次数和它在同一个对齐的
 /// 32 字节块里，不多碰别的缓存行；块不跨行，和 `disabled` 这类每次都读的字段也不在一行。
 /// 次数那一次 `fetch_add` 的返回值就是抽样序号，不另设计数器。
@@ -183,7 +235,8 @@ impl Plugin {
     pub fn id(&self) -> &str {
         &self.id
     }
-    /// 回调出错后对所有线程可见。 / Visible on every thread after callback failure.
+    /// panic 或没能启用后停用，对所有线程可见。
+    /// Disabled after a panic or a failed `on_enable`, visible on every thread.
     pub fn disabled(&self) -> bool {
         self.disabled.load(Ordering::Acquire)
     }
@@ -193,9 +246,21 @@ impl Plugin {
         self.abi_minor
     }
 
-    /// 禁用它的那次回调失败。 / The callback failure that disabled the plugin.
+    /// 停用它的那次回调。 / The callback failure that disabled the plugin.
     pub fn failure(&self) -> Option<String> {
         self.failure.get().cloned()
+    }
+
+    /// 回调返回错误的次数。这些只算那一次没做成，插件没有停用。
+    /// How many callbacks returned an error. Each only failed that call; none disabled the plugin.
+    pub fn errors(&self) -> u64 {
+        self.errors.get().map_or(0, |errors| errors.total())
+    }
+
+    /// 最近记进日志的错误：哪个回调、什么状态；没有时为空。
+    /// The latest logged error, naming the callback and status, or empty.
+    pub fn last_error(&self) -> String {
+        self.errors.get().map_or_else(String::new, |e| e.last())
     }
 
     /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数，不含
@@ -206,11 +271,9 @@ impl Plugin {
     /// excluding `run_async` tasks (see [`Self::async_timing`]). One callback of each kind
     /// in [`TIMING_SAMPLE`] is timed; the time is the sampled sum times [`TIMING_SAMPLE`].
     pub fn timing(&self) -> (u64, u64) {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|&(kind, _)| kind != runtime::ASYNC)
-            .fold((0, 0), |total, (_, slot)| add(total, slot.timing()))
+        (0..runtime::CALLBACK_COUNT)
+            .filter(|&kind| kind != runtime::ASYNC)
+            .fold((0, 0), |total, kind| add(total, self.meters.timing(kind)))
     }
 
     /// 插件自己报告的统计文本；库没有统计入口、读取失败或不是 UTF-8 时为空。
@@ -243,7 +306,7 @@ impl Plugin {
     /// `run_async` 任务的耗时估算和精确次数，抽样同 [`Self::timing`]。
     /// Estimated time and exact count of `run_async` tasks, sampled as in [`Self::timing`].
     pub fn async_timing(&self) -> (u64, u64) {
-        self.slots[runtime::ASYNC].timing()
+        self.meters.timing(runtime::ASYNC)
     }
 
     /// 当前插件随附的数据包目录。 / Directory containing this plugin's bundled data pack.
@@ -253,19 +316,40 @@ impl Plugin {
             .map_or(&self.pack_folder, |dir| dir.path())
     }
 
-    fn result(&self, callback: &str, status: abi::Status) {
-        if status != abi::Status::OK {
-            self.disabled.store(true, Ordering::Release);
-            let panicked = status == abi::Status::PANICKED;
-            self.failure.get_or_init(|| {
-                if panicked {
-                    format!("{callback} panicked")
-                } else {
-                    format!("{callback} returned status {}", status.0)
-                }
-            });
-            error!(plugin = %self.id, callback, status = status.0, panicked, "plugin callback failed");
+    /// 停用插件，只记第一个原因。 / Disable the plugin, keeping the first reason.
+    fn stop(&self, callback: &str, reason: String) {
+        self.disabled.store(true, Ordering::Release);
+        error!(plugin = %self.id, callback, reason, "plugin disabled");
+        self.failure.get_or_init(|| reason);
+    }
+
+    /// 记下一次回调的结果：panic、没能启用、组件自己停了才停用，别的错误只算这一次没做成。
+    /// Settle one callback: a panic, a failed `on_enable` or a stopped component disables the
+    /// plugin; any other error only fails that call.
+    fn settle(&self, kind: usize, label: Option<&str>, status: abi::Status) -> abi::Status {
+        let callback = runtime::NAMES[kind];
+        if self.component.is_some_and(|c| (c.failed)(c.index) != 0) {
+            if !self.disabled() {
+                self.stop(callback, format!("the component stopped in {callback}"));
+            }
+            return if status == abi::Status::OK {
+                abi::Status::REFUSED
+            } else {
+                status
+            };
         }
+        match status {
+            abi::Status::OK => {}
+            abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
+            _ if kind == runtime::ENABLE => {
+                self.stop(callback, format!("{callback} returned {status}"));
+            }
+            _ => self
+                .errors
+                .get_or_init(Default::default)
+                .note(&self.id, kind, label, status),
+        }
+        status
     }
 }
 
@@ -292,6 +376,29 @@ pub fn current_callback() -> Option<(String, &'static str)> {
     })
 }
 
+/// 各世界的插件表，只给卡死和崩溃报告看。 / Every world's plugin table, read by hang and crash reports.
+static LIVE: std::sync::Mutex<Vec<std::sync::Weak<Frozen>>> = std::sync::Mutex::new(Vec::new());
+
+/// 已经进去、还没回来的插件回调：插件、回调、个数。
+/// Plugin callbacks entered and not yet returned: plugin, callback and count.
+pub fn running_callbacks() -> Vec<(String, &'static str, usize)> {
+    let tables: Vec<_> = {
+        let mut live = LIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.retain(|table| table.strong_count() != 0);
+        live.iter().filter_map(std::sync::Weak::upgrade).collect()
+    };
+    tables
+        .iter()
+        .flat_map(|table| table.plugins.iter())
+        .flat_map(|plugin| {
+            runtime::active_callbacks(plugin)
+                .map(|(callback, count)| (plugin.id.clone(), callback, count))
+        })
+        .collect()
+}
+
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
     runtime::assert_callback_thread();
     let previous = CURRENT.replace(Some(frame));
@@ -299,7 +406,9 @@ fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Fra
     let completed = CURRENT
         .replace(previous)
         .expect("回调上下文 / active callback");
-    completed.plugin.result(completed.callback, status);
+    if status != abi::Status::OK {
+        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, "plugin failed to load");
+    }
     (status, completed)
 }
 
@@ -323,9 +432,11 @@ fn load_frame(
         logs: logging::LogSites::for_id(id),
         disabled: AtomicBool::new(false),
         failure: OnceLock::new(),
+        errors: OnceLock::new(),
+        started: AtomicBool::new(false),
         timers: Default::default(),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
-        slots: std::array::from_fn(|_| Slot::default()),
+        meters: Meters::default(),
         abi_minor: minor,
         enable,
         disable,
@@ -425,11 +536,10 @@ unsafe extern "C" fn register_command(
         let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
             return abi::Status::INVALID;
         };
-        if !manifest::valid_id(name)
-            || level > 4
-            || frame.commands.iter().any(|cmd| cmd.name == name)
-            || frame.trees.iter().any(|tree| tree.nodes[0].name == name)
-        {
+        let taken = frame.commands.iter().any(|cmd| cmd.name == name)
+            || frame.trees.iter().any(|tree| tree.nodes[0].name == name);
+        if !command::valid_name(name) || level > 4 || taken {
+            error!(plugin = %frame.plugin.id, name, level, taken, "command refused");
             return abi::Status::INVALID;
         }
         frame.commands.push(Command {
@@ -834,7 +944,7 @@ impl Loader {
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
-            return Err(format!("on_load returned {}", status.0).into());
+            return Err(format!("on_load returned {status}").into());
         }
         let children = std::mem::take(&mut frame.children);
         let mut registered = Registered {
@@ -942,25 +1052,29 @@ impl Loader {
                 extended.insert(listener.kind);
             }
         }
+        let frozen = Arc::new(Frozen {
+            platform: Default::default(),
+            channels: self.channels,
+            executor: Default::default(),
+            offsets,
+            hook_mask,
+            extended,
+            plugins: self.plugins.into_boxed_slice(),
+            listeners: self.listeners.into_boxed_slice(),
+            commands: self.commands.into_boxed_slice(),
+            trees: self.trees.into_boxed_slice(),
+            permissions: self.permissions,
+            provider: self.provider,
+            enabled: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            directory: self.directory,
+        });
+        LIVE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::downgrade(&frozen));
         Some(HookTable {
-            frozen: Arc::new(Frozen {
-                platform: Default::default(),
-                channels: self.channels,
-                executor: Default::default(),
-                offsets,
-                hook_mask,
-                extended,
-                plugins: self.plugins.into_boxed_slice(),
-                listeners: self.listeners.into_boxed_slice(),
-                commands: self.commands.into_boxed_slice(),
-                trees: self.trees.into_boxed_slice(),
-                permissions: self.permissions,
-                provider: self.provider,
-                enabled: AtomicBool::new(false),
-                stopped: AtomicBool::new(false),
-                ready: AtomicBool::new(false),
-                directory: self.directory,
-            }),
+            frozen,
             parity: false,
             #[cfg(feature = "test-observer")]
             observer: None,
@@ -1231,7 +1345,9 @@ impl HookTable {
             return;
         }
         for (i, p) in self.frozen.plugins.iter().enumerate() {
-            self.lifecycle_context(i, true, ctx, p.enable);
+            let status = self.lifecycle_context(i, true, ctx, p.enable);
+            p.started
+                .store(status == abi::Status::OK, Ordering::Release);
         }
         self.frozen.ready.store(true, Ordering::Release);
     }
@@ -1240,8 +1356,11 @@ impl HookTable {
         self.disable_with(&mut ());
     }
 
-    /// 在最终存盘前逆序停用；仍在原生回调中的插件保持常驻。
-    /// Disable in reverse before saving, retaining plugins still executing native code.
+    /// 在最终存盘前逆序停用。运行中 panic 过的插件也有这一次，好把攒着的数据写出去；没启用
+    /// 成功的没有。仍在原生回调中的插件保持常驻。
+    /// Disable in reverse before saving. A plugin that panicked while running still gets this
+    /// call to write out what it holds; one that never enabled does not. Plugins still
+    /// executing native code are retained.
     pub fn disable_with(&self, ctx: &mut dyn Context) {
         if !self.frozen.enabled.load(Ordering::Acquire)
             || self.frozen.stopped.swap(true, Ordering::SeqCst)
@@ -1256,7 +1375,8 @@ impl HookTable {
                     callback,
                     "plugin callback still running; skipping disable"
                 );
-            } else if !p.disabled() {
+            } else if p.started.load(Ordering::Acquire) && (p.component.is_none() || !p.disabled())
+            {
                 self.lifecycle_context(i, false, ctx, p.disable);
             }
         }

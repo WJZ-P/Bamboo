@@ -2222,7 +2222,7 @@ macro_rules! records {
                 on_load: Option<LoadFn>,
                 /// 第一刻前 / Before the first tick.
                 on_enable: Option<LifecycleFn>,
-                /// 最后一次存盘前 / Before the final save.
+                /// 最后一次存盘前，没有别的回调在跑 / Before the final save, with no other callback running.
                 on_disable: Option<LifecycleFn>,
             });
         number!(/// 切换手持格 / HeldSlotChange.

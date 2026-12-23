@@ -136,9 +136,9 @@ impl Event {
     pub fn flags(&self) -> u16 {
         self.flags
     }
-    /// 直接改事件标志。带未定义位的值会让宿主停用这个插件，平时用 [`Self::set_cancelled`]。
-    /// Replace the raw flags. Undefined bits make the host disable this plugin; prefer
-    /// [`Self::set_cancelled`].
+    /// 直接改事件标志。带未定义位的值会让宿主忽略这一次的结果，平时用 [`Self::set_cancelled`]。
+    /// Replace the raw flags. The host ignores this call's result when undefined bits are
+    /// set; prefer [`Self::set_cancelled`].
     pub fn set_flags(&mut self, flags: u16) {
         self.flags = flags;
     }
@@ -146,8 +146,8 @@ impl Event {
     pub fn cancelled(&self) -> bool {
         self.flags & CANCELLED != 0
     }
-    /// 取消或恢复事件；回调成功返回后生效。
-    /// Cancel or restore the event; applied when the callback returns successfully.
+    /// 取消或恢复事件；回调返回后生效，返回错误也算数。
+    /// Cancel or restore the event; applied when the callback returns, even with an error.
     pub fn set_cancelled(&mut self, cancelled: bool) {
         if cancelled {
             self.flags |= CANCELLED;

@@ -14,7 +14,11 @@ use std::{
 type Job = Box<dyn FnOnce() + Send>;
 const CAPACITY: usize = 256;
 const WORKERS: usize = 2;
-const GRACE: Duration = Duration::from_millis(100);
+/// 关服时等正在跑的后台任务这么久。没有任务在跑就不等；等不到的插件收不到 `on_disable`，
+/// 正在写数据库的多半一两秒就写完。
+/// How long shutdown waits for running background tasks; not at all when none run. A plugin
+/// still busy afterwards gets no `on_disable`, and most database writes finish in time.
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 struct Pool {
     sender: Sender<Job>,

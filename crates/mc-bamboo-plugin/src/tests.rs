@@ -145,6 +145,76 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
 }
 
 #[test]
+fn returned_errors_are_counted_and_only_panics_disable() {
+    unsafe extern "C" fn listener(header: *mut abi::EventHeader, _: u64) -> Status {
+        CALLS.with_borrow_mut(|calls| calls.push(current_callback().unwrap()));
+        // 卡在这里时，报告里要写得出是谁。 / A report must name it if it hung right here.
+        let running = running_callbacks();
+        assert!(
+            running.contains(&("clumsy".into(), "BlockPlace", 1)),
+            "{running:?}"
+        );
+        let header = unsafe { &mut *header };
+        header.flags |= abi::CANCELLED;
+        if CALLS.with_borrow(Vec::len) < 3 {
+            Status::NOT_OWNED
+        } else {
+            Status::PANICKED
+        }
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*host).listen.unwrap()(abi::BLOCK_PLACE, abi::NORMAL, 0, Some(listener), 0) }
+    }
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        on_enable: Some(event_free),
+        on_disable: Some(disable),
+        ..DESCRIPTOR
+    };
+    extern "C" fn event_free() -> Status {
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    unsafe { loader.register("clumsy", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    table.enable();
+    let plugin = table.plugins()[0].clone();
+    let place = || {
+        let mut event = abi::BlockPlace::default();
+        assert_eq!(
+            unsafe { table.dispatch(&mut event, &mut (), None) },
+            Status::OK
+        );
+        event.header.flags & abi::CANCELLED != 0
+    };
+    assert!(
+        place() && place(),
+        "a veto stands although the listener failed afterwards"
+    );
+    assert!(!plugin.disabled());
+    assert_eq!(plugin.errors(), 2);
+    assert_eq!(plugin.last_error(), "BlockPlace: NOT_OWNED");
+    assert!(!place(), "a panicked listener decides nothing");
+    assert!(plugin.disabled());
+    assert_eq!(plugin.failure().unwrap(), "BlockPlace panicked");
+    assert_eq!(plugin.errors(), 2);
+    place();
+    assert!(
+        running_callbacks()
+            .iter()
+            .all(|(plugin, ..)| plugin != "clumsy")
+    );
+    table.disable();
+    CALLS.with_borrow_mut(|calls| {
+        let calls: Vec<_> = calls.drain(..).map(|(_, callback)| callback).collect();
+        assert_eq!(
+            calls,
+            ["BlockPlace", "BlockPlace", "BlockPlace", "on_disable"]
+        );
+    });
+}
+
+#[test]
 fn extended_hook_bits_are_disjoint_and_bounded() {
     let mut bits = ExtendedHooks::default();
     for k in [128, 191, 193, 255] {

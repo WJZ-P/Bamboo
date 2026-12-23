@@ -186,17 +186,18 @@ pub(super) fn execute(
         argument_kind(&session.hooks, tree, node, name)
     })?;
     let sender = crate::plugin::handle(id);
+    let mut status = abi::Status::OK;
     if session.hooks.command_trees()[tree].world {
         let effects = crate::plugin::with_world(world, |ctx| {
-            session.hooks.parsed_command(tree, node, sender, &args, ctx);
+            status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
         });
         world.plugins.as_ref().unwrap().bridge.append(effects);
     } else {
         crate::plugin::scoped(world, |_, ctx, _| {
-            session.hooks.parsed_command(tree, node, sender, &args, ctx)
+            status = session.hooks.parsed_command(tree, node, sender, &args, ctx);
         });
     }
-    Ok(())
+    crate::plugin::command_result(status)
 }
 
 pub(super) fn arguments(

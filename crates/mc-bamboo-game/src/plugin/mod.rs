@@ -201,7 +201,34 @@ pub(crate) fn inventory_index(slot: i32) -> Result<usize, Status> {
     }
 }
 
+/// 玩家也认生物装备那套编号：98 是正拿着的那一格，99 副手，100–103 靴、裤、甲、盔。
+/// Players also take the mob equipment ids: 98 is the slot in hand, 99 the off hand and
+/// 100-103 the boots, leggings, chestplate and helmet.
+fn player_slot(player: &Player, slot: i32) -> Result<usize, Status> {
+    inventory_index(match slot {
+        abi::EQUIP_MAIN_HAND => i32::from(player.inventory.selected),
+        abi::EQUIP_OFF_HAND => 40,
+        abi::EQUIP_FEET..=abi::EQUIP_HEAD => slot - abi::EQUIP_FEET + 36,
+        _ => slot,
+    })
+}
+
 impl Call<'_, '_> {
+    /// 玩家或实体，两种句柄共用一套编号。 / A player or an entity; both share one numbering.
+    fn living_holder(
+        &mut self,
+        target: Handle,
+    ) -> Result<(&mut Region, crate::command::select::Target), Status> {
+        use crate::command::select::Target;
+        if self.owned_region(target).is_ok() {
+            let (r, id) = self.owned_region(target)?;
+            return Ok((r, Target::Player(id)));
+        }
+        let (r, id) = self.entity_owner(target)?;
+        combat::public_mob(r, id)?;
+        Ok((r, Target::World(id)))
+    }
+
     fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {
         let id = player_id(player).ok_or(Status::NOT_OWNED)?;
         match &mut self.access {
@@ -702,9 +729,25 @@ pub(crate) fn run_due(r: &mut Region) {
     }
     r.plugins.as_mut().unwrap().due = due;
 }
-pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, args: &str) {
+/// 插件没做成时，执行的人看到的和官方命令内部出错一样。
+/// A failed plugin command reads to its sender like an official command's internal error.
+pub(crate) fn command_result(status: Status) -> Result<(), crate::command::feedback::CommandFail> {
+    if status == Status::OK {
+        Ok(())
+    } else {
+        Err(crate::command::feedback::fail("command.failed"))
+    }
+}
+
+pub(crate) fn command(
+    r: &mut Region,
+    index: Option<usize>,
+    source: PlayerId,
+    args: &str,
+) -> Result<(), crate::command::feedback::CommandFail> {
     if let Some(index) = index {
-        scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
+        let status = scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
+        command_result(status.unwrap_or(Status::OK))?;
     } else if let Some(local) = &r.plugins {
         let ids = local
             .session
@@ -716,6 +759,7 @@ pub(crate) fn command(r: &mut Region, index: Option<usize>, source: PlayerId, ar
             .join(", ");
         crate::command::feedback::success(r, source, Component::text(ids), false);
     }
+    Ok(())
 }
 
 #[derive(Default)]

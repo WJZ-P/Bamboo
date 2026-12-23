@@ -927,6 +927,27 @@ impl World {
         });
     }
 
+    /// 关服前，片尾中的玩家也各报一次离服。 / Before shutdown, players in the credits are reported too.
+    pub(super) fn report_credits_leaving(&mut self) {
+        let mut players: Vec<_> = (self.master.dim_transits.credits.players)
+            .iter()
+            .filter(|(_, entry)| {
+                entry.carrier.region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        players.sort_unstable();
+        for id in players {
+            let entry = self.master.dim_transits.credits.players.get_mut(&id);
+            let region = &mut entry.expect("上面刚列出来").carrier.region;
+            crate::plugin::quit(region, id);
+            let effects = region.plugins.as_mut().map(|local| local.bridge.take());
+            if let Some(effects) = effects {
+                self.apply_plugin_effects(effects);
+            }
+        }
+    }
+
     /// 自动保存、关服：片尾中的玩家按「人在世界出生点」存。
     ///
     /// Autosave and shutdown: players in the credits are saved as standing

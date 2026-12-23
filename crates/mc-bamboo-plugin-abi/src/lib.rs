@@ -12,12 +12,34 @@ macro_rules! status {
     ($($name:ident = $value:literal),* $(,)?) => {
         /// 宿主和插件之间的结果码。未知值也是错误。
         /// Host/plugin result code. Unknown values also indicate failure.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(transparent)]
         pub struct Status(pub i32);
         impl Status {
             $(#[doc = stringify!($name)] pub const $name: Self = Self($value);)*
+
+            /// 契约里的名字，未知的值没有。 / The name in the contract, or `None` for an unknown value.
+            pub const fn name(self) -> Option<&'static str> {
+                match self.0 {
+                    $($value => Some(stringify!($name)),)*
+                    _ => None,
+                }
+            }
         }
+        impl core::fmt::Display for Status {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match self.name() {
+                    Some(name) => f.write_str(name),
+                    None => write!(f, "status {}", self.0),
+                }
+            }
+        }
+        impl core::fmt::Debug for Status {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                core::fmt::Display::fmt(self, f)
+            }
+        }
+        impl core::error::Error for Status {}
     };
 }
 
@@ -42,6 +64,121 @@ macro_rules! record {
 
 include!("contract.rs");
 records!();
+
+macro_rules! comparable {
+    ($($name:ident($($field:ident),*)),* $(,)?) => {$(
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                ($(self.$field,)*) == ($(other.$field,)*)
+            }
+        }
+    )*};
+}
+macro_rules! keys {
+    ($($name:ident($($field:ident),*)),* $(,)?) => {
+        comparable!($($name($($field),*)),*);
+        $(
+            impl Eq for $name {}
+            impl core::hash::Hash for $name {
+                fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+                    ($(self.$field,)*).hash(state);
+                }
+            }
+            impl Ord for $name {
+                fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+                    ($(self.$field,)*).cmp(&($(other.$field,)*))
+                }
+            }
+            impl PartialOrd for $name {
+                fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                    Some(self.cmp(other))
+                }
+            }
+        )*
+    };
+}
+// 没有浮点的能当键，有浮点的只能比较。 / Records without floats work as map keys.
+keys!(
+    Uuid(high, low),
+    BlockPos(x, y, z),
+    DataTarget(kind, owner, pos),
+    Item(id, count),
+);
+comparable!(
+    Location(dimension, x, y, z),
+    Velocity(x, y, z),
+    MobEffect(id, duration, amplifier, ambient, particles, icon),
+    Food(level, saturation),
+    Experience(level, total, progress),
+);
+
+impl core::fmt::Display for Uuid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            self.high >> 32,
+            self.high >> 16 & 0xffff,
+            self.high & 0xffff,
+            self.low >> 48,
+            self.low & 0xffff_ffff_ffff,
+        )
+    }
+}
+
+impl core::str::FromStr for Uuid {
+    type Err = Status;
+
+    /// 带连字符或不带的 32 位十六进制。 / 32 hex digits, hyphenated or not.
+    fn from_str(text: &str) -> Result<Self, Status> {
+        let mut value = 0u128;
+        let mut digits = 0;
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'-' && matches!(index, 8 | 13 | 18 | 23) && text.len() == 36 {
+                continue;
+            }
+            let digit = (byte as char).to_digit(16).ok_or(Status::INVALID)?;
+            value = value << 4 | u128::from(digit);
+            digits += 1;
+        }
+        if digits != 32 {
+            return Err(Status::INVALID);
+        }
+        Ok(Self {
+            high: (value >> 64) as u64,
+            low: value as u64,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuids_print_and_parse_the_usual_way() {
+        extern crate std;
+        use std::string::ToString;
+        let id = Uuid {
+            high: 0x069a_79f4_44e9_4726,
+            low: 0xa5be_fca9_0e38_aaf5,
+        };
+        let text = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        assert_eq!(id.to_string(), text);
+        assert_eq!(text.parse(), Ok(id));
+        assert_eq!(text.replace('-', "").parse(), Ok(id));
+        for bad in [
+            "",
+            "069a79f4",
+            "069a79f444e94726-a5be-fca90e38aaf5---",
+            &text[1..],
+        ] {
+            assert_eq!(bad.parse::<Uuid>(), Err(Status::INVALID), "{bad}");
+        }
+        assert_eq!(Status::NOT_OWNED.to_string(), "NOT_OWNED");
+        assert_eq!(Status(77).to_string(), "status 77");
+    }
+}
 
 impl DataTarget {
     /// 目标玩家。 / A player target.

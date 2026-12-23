@@ -35,7 +35,12 @@ impl Plugin for Greeter {
         let name = if args.is_empty() { "player" } else { args };
         let greeting = format!("Hello, {name}!");
         self.api.message(player, &greeting)?;
-        self.api.title(player, &greeting, "Welcome")
+        // 控制台执行时句柄是 0，没有屏幕可显示标题。
+        // The console runs commands with handle 0 and has no screen for a title.
+        if player != 0 {
+            self.api.title(player, &greeting, "Welcome")?;
+        }
+        Ok(())
     }
 }
 

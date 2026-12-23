@@ -89,11 +89,26 @@ fn log(level: u8, text: &str) {
 /// Run the body of a native callback. A panic of this library is logged while the callback
 /// still reports success.
 fn guarded(what: &str, body: impl FnOnce()) -> Status {
-    if catch_unwind(AssertUnwindSafe(body)).is_err() {
-        log(abi::LOG_ERROR, &format!("internal error in {what}"));
-    }
-    Status::OK
+    answered(what, || {
+        body();
+        Status::OK
+    })
 }
+
+/// 同上，主体的状态原样交给原生宿主：它丢掉这一次的修改、记日志、计数，组件照常工作。
+/// As above, passing the body's status on: the native host drops that call's edits, logs and
+/// counts it, and the component keeps running.
+fn answered(what: &str, body: impl FnOnce() -> Status) -> Status {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
+        log(abi::LOG_ERROR, &format!("internal error in {what}"));
+        Status::OK
+    })
+}
+
+/// 事件导出出错时，取负后的低 8 位是状态码，这一位表示出错之前已经取消了事件。
+/// When an event export fails, the low byte of the negated value is the status and this bit
+/// tells that the event had been cancelled before the error.
+const FAILED_CANCELLED: u32 = 0x100;
 
 fn engine() -> Result<&'static Engine, String> {
     if let Some(engine) = ENGINE.get() {
@@ -508,22 +523,33 @@ fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
     }
 }
 
-/// 在借到的实例上跑一个返回状态码的导出；非零、trap 和超时都停用这个 guest。
-/// Run a status-returning export on a borrowed instance; a nonzero status, a trap or a
-/// timeout disables the guest.
+/// 在借到的实例上跑一个返回状态码的导出。它返回的错误只算这一次没做成；trap 和超时停用这个
+/// guest。
+/// Run a status-returning export on a borrowed instance. An error it returns only fails this
+/// call; a trap or a timeout disables the guest.
 fn run(
     guest: &'static Guest,
     what: &str,
     budget_ms: u64,
     call: impl FnOnce(&wit::Plugin, &mut wasmtime::Store<crate::state::State>) -> wasmtime::Result<i32>,
-) {
+) -> Status {
     let Some(mut lease) = lease(guest) else {
-        return;
+        return Status::OK;
     };
     match guest::call(lease.instance(), budget_ms, call) {
-        Ok(0) => {}
-        Ok(code) => fail(guest, &format!("{what} returned {code}")),
-        Err(reason) => fail(guest, &format!("{what} {reason}")),
+        Ok(code) => {
+            let status = Status(code.unsigned_abs() as i32);
+            // 和原生插件一样，返回 PANICKED 是主动要求停用。
+            // As for native plugins, returning PANICKED asks to be disabled.
+            if status == Status::PANICKED {
+                fail(guest, &format!("{what} returned {status}"));
+            }
+            status
+        }
+        Err(reason) => {
+            fail(guest, &format!("{what} {reason}"));
+            Status::REFUSED
+        }
     }
 }
 
@@ -539,17 +565,23 @@ pub(crate) unsafe extern "C" fn on_enable() -> Status {
 }
 
 unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
-    guarded("component lifecycle", || {
-        let Some(guest) = instance(index) else { return };
+    answered("component lifecycle", || {
+        let Some(guest) = instance(index) else {
+            return Status::OK;
+        };
         if enabled != 0 {
-            run(
+            let status = run(
                 guest,
                 "enable",
                 limits::LIFECYCLE_BUDGET_MS,
                 |exports, store| exports.call_enable(store),
             );
+            if status != Status::OK {
+                fail(guest, &format!("enable returned {status}"));
+            }
+            status
         } else {
-            run(
+            let status = run(
                 guest,
                 "disable",
                 limits::LIFECYCLE_BUDGET_MS,
@@ -571,6 +603,7 @@ unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
                     log(abi::LOG_WARN, &format!("{}: {reason}", guest.shared.id));
                 }
             }
+            status
         }
     })
 }
@@ -590,15 +623,15 @@ pub(crate) unsafe extern "C" fn on_disable() -> Status {
 
 /// The native dispatcher observes a failed child's status and drops its staged edits.
 unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status {
-    guarded("an event listener", || {
+    answered("an event listener", || {
         let Some((guest, user)) = bound(user) else {
-            return;
+            return Status::OK;
         };
         if event.is_null() {
-            return;
+            return Status::OK;
         }
         let Some(mut lease) = lease(guest) else {
-            return;
+            return Status::OK;
         };
         let (kind, flags) = unsafe { ((*event).kind, (*event).flags) };
         let instance = lease.instance();
@@ -620,19 +653,25 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         });
         instance.store.data_mut().reply = None;
         let edits = std::mem::take(&mut instance.store.data_mut().edits);
-        let failure = match result {
-            Ok(code) if code == 0 || code == i32::from(abi::CANCELLED) => {
+        let status = match result {
+            Ok(code) if code == i32::from(abi::CANCELLED) || code == 0 => {
                 unsafe { (*event).flags = (flags & !abi::CANCELLED) | code as u16 };
-                None
+                Status::OK
             }
-            Ok(code) if code < 0 => Some(format!("returned status {}", code.unsigned_abs())),
-            Ok(code) => Some(format!("returned undefined flags {code:#x}")),
-            Err(reason) => Some(reason),
+            Ok(code) if code < 0 => {
+                let code = code.unsigned_abs();
+                let cancelled = u16::from(code & FAILED_CANCELLED != 0) * abi::CANCELLED;
+                unsafe { (*event).flags = (flags & !abi::CANCELLED) | cancelled };
+                Status((code & 0xFF).max(1) as i32)
+            }
+            Ok(_) => Status::INVALID,
+            Err(reason) => {
+                fail(guest, &format!("the listener of event {kind} {reason}"));
+                Status::REFUSED
+            }
         };
-        settle(edits, failure.is_none());
-        if let Some(reason) = failure {
-            fail(guest, &format!("the listener of event {kind} {reason}"));
-        }
+        settle(edits, status == Status::OK);
+        status
     })
 }
 
@@ -656,19 +695,19 @@ fn settle(edits: Edits, commit: bool) {
 }
 
 unsafe extern "C" fn raw_command(sender: abi::Handle, arguments: abi::Str, user: u64) -> Status {
-    guarded("a command", || {
+    answered("a command", || {
         let Some((guest, user)) = bound(user) else {
-            return;
+            return Status::OK;
         };
         let Some(arguments) = (unsafe { arguments.as_str() }) else {
-            return;
+            return Status::OK;
         };
         run(
             guest,
             "on-command",
             limits::CALL_BUDGET_MS,
             |exports, store| exports.call_on_command(store, sender, arguments, user),
-        );
+        )
     })
 }
 
@@ -715,9 +754,9 @@ unsafe extern "C" fn parsed_command(
     parsed: abi::CommandArguments,
     user: u64,
 ) -> Status {
-    guarded("a command", || {
+    answered("a command", || {
         let Some((guest, user)) = bound(user) else {
-            return;
+            return Status::OK;
         };
         let parsed = unsafe { arguments(parsed) };
         run(
@@ -725,7 +764,7 @@ unsafe extern "C" fn parsed_command(
             "on-parsed-command",
             limits::CALL_BUDGET_MS,
             |exports, store| exports.call_on_parsed_command(store, sender, &parsed, user),
-        );
+        )
     })
 }
 
@@ -735,12 +774,12 @@ unsafe extern "C" fn suggestion(
     output: *mut u8,
     user: u64,
 ) -> Status {
-    guarded("a suggestion", || {
+    answered("a suggestion", || {
         let Some((guest, user)) = bound(user) else {
-            return;
+            return Status::OK;
         };
         let Some(request) = (unsafe { request.as_ref() }) else {
-            return;
+            return Status::OK;
         };
         let request = wit::SuggestionRequest {
             player: text(request.player),
@@ -755,7 +794,7 @@ unsafe extern "C" fn suggestion(
             arguments: unsafe { arguments(request.arguments) },
         };
         let Some(mut lease) = lease(guest) else {
-            return;
+            return Status::OK;
         };
         let instance = lease.instance();
         instance.store.data_mut().suggest = Some(SuggestOut { add, output });
@@ -764,9 +803,11 @@ unsafe extern "C" fn suggestion(
         });
         instance.store.data_mut().suggest = None;
         match result {
-            Ok(0) => {}
-            Ok(code) => fail(guest, &format!("on-suggestion returned {code}")),
-            Err(reason) => fail(guest, &format!("on-suggestion {reason}")),
+            Ok(code) => Status(code.unsigned_abs() as i32),
+            Err(reason) => {
+                fail(guest, &format!("on-suggestion {reason}"));
+                Status::REFUSED
+            }
         }
     })
 }
@@ -779,53 +820,56 @@ fn scheduled(token: u64, retired: bool) -> Option<(&'static Guest, u64)> {
 
 /// 到期的任务。 / A due task.
 pub(crate) unsafe extern "C" fn task(player: abi::Handle, token: u64) -> Status {
-    guarded("a task", || {
-        if let Some((guest, user)) = scheduled(token, false) {
-            run(
-                guest,
-                "on-task",
-                limits::CALL_BUDGET_MS,
-                |exports, store| exports.call_on_task(store, player, user),
-            );
-            if guest.shared.disabled() {
-                let mut tasks = guest.shared.tasks.lock();
-                if let Some(id) = tasks.timer(token)
-                    && let Some(cancel) = table().and_then(|t| t.cancel_task)
-                {
-                    unsafe { cancel(id, &mut 0) };
-                    tasks.take(token);
-                }
+    answered("a task", || {
+        let Some((guest, user)) = scheduled(token, false) else {
+            return Status::OK;
+        };
+        let status = run(
+            guest,
+            "on-task",
+            limits::CALL_BUDGET_MS,
+            |exports, store| exports.call_on_task(store, player, user),
+        );
+        if guest.shared.disabled() {
+            let mut tasks = guest.shared.tasks.lock();
+            if let Some(id) = tasks.timer(token)
+                && let Some(cancel) = table().and_then(|t| t.cancel_task)
+            {
+                unsafe { cancel(id, &mut 0) };
+                tasks.take(token);
             }
         }
+        status
     })
 }
 
 /// 目标已经消失的任务。 / A task whose target is gone.
 pub(crate) unsafe extern "C" fn retired(_: abi::Handle, token: u64) -> Status {
-    guarded("a retired task", || {
-        if let Some((guest, user)) = scheduled(token, true) {
+    answered("a retired task", || {
+        scheduled(token, true).map_or(Status::OK, |(guest, user)| {
             run(
                 guest,
                 "on-retired",
                 limits::CALL_BUDGET_MS,
                 |exports, store| exports.call_on_retired(store, user),
-            );
-        }
+            )
+        })
     })
 }
 
 // Goal user IDs are part of the public goal key, not one-shot task tokens.
 // Resolve the component from the active native callback, never from guest-provided data.
 pub(crate) unsafe extern "C" fn goal(entity: u64, user: u64) -> Status {
-    guarded("AI goal", || {
-        if let Some(guest) = CURRENT_COMPONENT.get().and_then(|read| instance(read())) {
+    answered("AI goal", || {
+        let guest = CURRENT_COMPONENT.get().and_then(|read| instance(read()));
+        guest.map_or(Status::OK, |guest| {
             run(
                 guest,
                 "on-task",
                 limits::CALL_BUDGET_MS,
                 |exports, store| exports.call_on_task(store, entity, user),
-            );
-        }
+            )
+        })
     })
 }
 
@@ -855,12 +899,12 @@ unsafe extern "C" fn permission(
     }
     // Deny if the provider cannot be entered. Never reuse an earlier result.
     unsafe { out.write(0) };
-    guarded("permission check", || {
+    answered("permission check", || {
         let Some((guest, user)) = bound(user) else {
-            return;
+            return Status::OK;
         };
         let Some(mut lease) = lease(guest) else {
-            return;
+            return Status::OK;
         };
         let subject = unsafe { &*subject };
         let query = wit::PermissionSubject {
@@ -875,9 +919,15 @@ unsafe extern "C" fn permission(
             limits::CALL_BUDGET_MS,
             |exports, store| exports.call_permission_check(store, &query, &node, user),
         ) {
-            Ok(value @ 0..=1) => unsafe { out.write(value as u8) },
-            Ok(value) => fail(guest, &format!("permission-check returned {value}")),
-            Err(reason) => fail(guest, &format!("permission-check {reason}")),
+            Ok(value @ 0..=1) => {
+                unsafe { out.write(value as u8) };
+                Status::OK
+            }
+            Ok(value) => Status(value.unsigned_abs() as i32),
+            Err(reason) => {
+                fail(guest, &format!("permission-check {reason}"));
+                Status::REFUSED
+            }
         }
     })
 }
