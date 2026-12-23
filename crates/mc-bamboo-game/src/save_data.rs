@@ -856,9 +856,7 @@ impl StartupData {
             global.state_mut().weather = restore_weather(tag);
         }
         if let Some(tag) = &self.wandering_trader {
-            // `GlobalView` 是全服一份的权威副本，启动时读档只改它。
-            // `GlobalView` is the authoritative global copy; loading changes it.
-            region.global.wandering_trader_data = parse_wandering_trader(tag);
+            global.set_wandering_trader_data(parse_wandering_trader(tag));
         }
         for (namespace, tag) in &self.command_storage {
             global.command_storage.load_namespace(namespace, tag);

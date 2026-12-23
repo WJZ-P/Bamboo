@@ -1674,6 +1674,31 @@ mod tests {
         );
     }
 
+    /// 流浪商人的倒数和概率跨重启接着算，主控下一次发布不会把它冲掉。
+    ///
+    /// The wandering trader's countdown and chance carry on after a restart, and the master's
+    /// next publish does not wipe them.
+    #[test]
+    fn wandering_trader_timer_survives_a_restart() {
+        use mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData;
+        let tmp = TempDir::new("trader");
+        let saved = WanderingTraderData::from_tag(3_600, 75);
+        let mut global = Global::default();
+        global.set_wandering_trader_data(saved);
+        {
+            let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+            session.save_all(&global, 1).unwrap();
+            session.close();
+        }
+        let (session, _) = SaveSession::open(&tmp.0).unwrap();
+        let mut restored = Global::default();
+        let mut region = crate::region::Region::new(2, 20, false);
+        session.startup().apply(&mut restored, &mut region, 0);
+        restored.publish(&mut region);
+        assert_eq!(restored.wandering_trader_data(), saved);
+        assert_eq!(region.global.wandering_trader_data, saved);
+    }
+
     /// 计分板和队伍跨重启存活：每次存盘都写 `data/minecraft/scoreboard.dat`，开服读回。
     ///
     /// The scoreboard and teams survive a restart: every save writes
