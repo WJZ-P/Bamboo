@@ -15,15 +15,8 @@ fn valid_entry(path: &str, world: &str, directory: bool) -> bool {
         return false;
     };
     let relative = relative.strip_suffix('/').unwrap_or(relative);
-    let inside = relative
-        .strip_prefix(PLUGIN_DATA)
-        .and_then(|s| s.strip_prefix('/'));
-    if let Some(inside) = inside
-        && (directory || inside.contains('/'))
-    {
-        let mut parts = inside.split('/');
-        return parts.next().is_some_and(safe_name)
-            && parts.all(|name| safe_name(name) && !excluded(name));
+    if plugin_data(relative) {
+        return relative.split('/').all(safe_name);
     }
     let mut parts = relative.split('/');
     let first = parts.next().unwrap_or_default();

@@ -52,6 +52,10 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
         "datapacks/竹子/data/pack/function/start.mcfunction",
         "data/bamboo_plugins/lands/claims/one.json",
         "data/bamboo_plugins/plugins/state",
+        "data/bamboo_plugins/lands/changes.log",
+        "data/bamboo_plugins/lands/player.key",
+        "data/bamboo_plugins/lands/logs/2026.log.gz",
+        "data/bamboo_plugins/lands/plugins/backups/.env",
     ] {
         let path = world.join(entry);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -68,7 +72,6 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
         "backups/old.zip",
         "data/secret.key",
         "data/logs/recent.txt",
-        "data/bamboo_plugins/lands/secret.key",
         "data/session.lock",
         "dimensions/server.properties",
     ] {
@@ -179,6 +182,10 @@ fn verification_checks_the_world_root_and_file_scope() {
         ("world/level.dat", "world/data/../other"),
         ("world/level.dat", "world/plugins/plugin.toml"),
         ("world/level.dat", "world/data/session.lock"),
+        ("world/level.dat", "world/data/logs/a"),
+        ("world/level.dat", "world/data/bamboo_plugins/a/../../b"),
+        ("world/level.dat", "world/data/bamboo_plugins/a/x:y"),
+        ("world/level.dat", "world/data/bamboo_plugins_2/a.key"),
         ("world/data/level.dat", "world/icon.png"),
     ] {
         let name = format!("bamboo-1-{}.zip", Uuid::new_v4().simple());
@@ -368,4 +375,30 @@ fn never_follows_links_or_reads_special_files() {
     symlink(&world, root.join("alias")).unwrap();
     fs::write(root.join("server.properties"), "level-name=alias\n").unwrap();
     assert!(create(root).is_err());
+}
+
+/// 插件目录里收不了的东西只丢它自己，世界照样有备份。
+/// What cannot be stored inside a plugin's directory costs only itself.
+#[cfg(unix)]
+#[test]
+fn a_plugins_odd_files_do_not_cost_the_world_its_backup() {
+    let (dir, world) = fixture("world");
+    let mine = world.join("data/bamboo_plugins/lands");
+    fs::create_dir_all(mine.join("deep")).unwrap();
+    fs::write(mine.join("claims.json"), "claims").unwrap();
+    fs::write(mine.join("deep/more"), "more").unwrap();
+    fs::write(mine.join("12:30"), "a colon").unwrap();
+    fs::hard_link(dir.path().join("server.properties"), mine.join("hard")).unwrap();
+    std::os::unix::fs::symlink(dir.path(), mine.join("soft")).unwrap();
+    std::os::unix::net::UnixListener::bind(mine.join("socket")).unwrap();
+    let backup = create(dir.path()).unwrap();
+    verify(dir.path(), &backup.name).unwrap();
+    let files = read_zip(&dir.path().join(BACKUPS).join(&backup.name));
+    let names: Vec<_> = files.keys().map(String::as_str).collect();
+    let expected = [
+        "world/data/bamboo_plugins/lands/claims.json",
+        "world/data/bamboo_plugins/lands/deep/more",
+        "world/level.dat",
+    ];
+    assert_eq!(names, expected);
 }
