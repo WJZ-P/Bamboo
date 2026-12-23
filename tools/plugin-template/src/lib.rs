@@ -1,50 +1,46 @@
-use bamboo_plugin::{Api, Event, EventData, Logger, Plugin, Registrar, Status, abi, export_plugin};
+use bamboo_plugin::prelude::*;
 
-struct Greeter {
-    api: Api,
-    log: Logger,
+struct Greeter;
+
+impl Greeter {
+    fn hide_quiet(&self, e: On<PlayerChat>) -> Result {
+        if e.text() == "quiet" {
+            e.cancel();
+            e.player().send("Quiet message hidden.")?;
+        }
+        Ok(())
+    }
+
+    fn hello(&self, call: Call, name: Option<String>) -> Result {
+        let greeting = format!("Hello, {}!", name.as_deref().unwrap_or("player"));
+        call.reply(greeting.clone())?;
+        // 控制台没有屏幕可显示标题。 / The console has no screen for a title.
+        match call.try_player() {
+            Some(player) => player.title(greeting, "Welcome"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Plugin for Greeter {
-    fn on_load(registrar: &Registrar) -> Result<Self, Status> {
-        registrar.event(abi::PLAYER_CHAT, abi::NORMAL, false, 0)?;
-        registrar.command("hello", 0, 0)?;
-        Ok(Self {
-            api: registrar.api(),
-            log: registrar.logger(),
-        })
+    fn load(app: &mut App<Self>) -> Result<Self> {
+        app.on(Self::hide_quiet);
+        app.command(
+            cmd("hello")
+                .about("Say hello")
+                .arg(arg::rest("name").optional())
+                .run(Self::hello),
+        );
+        Ok(Self)
     }
 
-    fn on_enable(&self) -> Status {
-        self.log.log(abi::LOG_INFO, "greeter enabled")
-    }
-
-    fn on_disable(&self) -> Status {
-        self.log.log(abi::LOG_INFO, "greeter disabled")
-    }
-
-    fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
-        if matches!(event.data, EventData::Chat("quiet")) {
-            event.set_cancelled(true);
-            self.api.message(event.player, "Quiet message hidden.")?;
-        }
-        Ok(())
-    }
-
-    fn on_command(&self, player: abi::Handle, args: &str, _: u64) -> Result<(), Status> {
-        let name = if args.is_empty() { "player" } else { args };
-        let greeting = format!("Hello, {name}!");
-        self.api.message(player, &greeting)?;
-        // 控制台执行时句柄是 0，没有屏幕可显示标题。
-        // The console runs commands with handle 0 and has no screen for a title.
-        if player != 0 {
-            self.api.title(player, &greeting, "Welcome")?;
-        }
+    fn enable(&self, server: Server) -> Result {
+        server.info("greeter enabled");
         Ok(())
     }
 }
 
-export_plugin!(Greeter, static_when = test);
+plugin!(Greeter, static_when = test);
 
 #[cfg(test)]
 mod tests {

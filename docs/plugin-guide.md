@@ -130,23 +130,34 @@ WARN plugin.toml has an unknown key "dependancies", did you mean "dependencies";
 
 ## 写监听器和命令
 
-打开 `tools/my-greeter/src/lib.rs`。`on_load` 用 `registrar.event` 登记聊天事件，用 `registrar.command` 登记命令。命令的权限级别是 0，普通玩家可以执行。
+打开 `tools/my-greeter/src/lib.rs`。`load` 里用 `app.on` 登记聊天事件，用 `app.command` 登记命令。没写权限的命令所有玩家都能执行。
 
 ```rust
-registrar.event(abi::PLAYER_CHAT, abi::NORMAL, false, 0)?;
-registrar.command("hello", 0, 0)?;
+app.on(Self::hide_quiet);
+app.command(
+    cmd("hello")
+        .about("Say hello")
+        .arg(arg::rest("name").optional())
+        .run(Self::hello),
+);
 ```
 
-这一监听器收到内容恰好为 `quiet` 的聊天时，会设置取消位，并给发送者回一条系统消息。可以从 `on_event` 里的这一分支开始改。
+订阅哪种事件由处理函数的参数决定。这一个收到内容恰好为 `quiet` 的聊天时取消它，并给发送者回一条系统消息。可以从这里开始改。
 
 ```rust
-if matches!(event.data, EventData::Chat("quiet")) {
-    event.set_cancelled(true);
-    self.api.message(event.player, "Quiet message hidden.")?;
+fn hide_quiet(&self, e: On<PlayerChat>) -> Result {
+    if e.text() == "quiet" {
+        e.cancel();
+        e.player().send("Quiet message hidden.")?;
+    }
+    Ok(())
 }
 ```
 
-`on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+`hello` 用命令参数组装问候语，回给执行的人，玩家还会看到标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
+
+任务、流程、菜单、物品、配置和存储怎么写见[高层写法](plugin-kit.md)。
+照编号登记、在 `on_event` 里分支的底层写法（`export_plugin!`）继续能用，[接口速查](plugin-reference.md)里的示例都是那一种。下一节里的 `on_command`、`run_on_player` 这些名字也是底层的；高层写法对应的是命令处理函数、`server.with(id).run(..)`，线程和规矩一样。
 
 ## 配置文件
 
@@ -322,7 +333,7 @@ fn hides_quiet_chat_and_greets_on_command() {
 cargo test --offline -p my-greeter
 ```
 
-- `World::both_modes("插件 id", bamboo_plugin_v1, |world| ..)` 把同一段测试在单岛和多岛下各跑一遍。`bamboo_plugin_v1` 是 `export_plugin!` 生成的入口，插件里写成 `export_plugin!(Greeter, static_when = test)`。
+- `World::both_modes("插件 id", bamboo_plugin_v1, |world| ..)` 把同一段测试在单岛和多岛下各跑一遍。`bamboo_plugin_v1` 是 `plugin!` 生成的入口，插件里写成 `plugin!(Greeter, static_when = test)`（底层写法是 `export_plugin!`，同样加 `static_when`）。
 - `ID` 是插件 id，模板里写成 `const ID: &str = env!("CARGO_CRATE_NAME")`，因为库名和 id 相同。直接写字符串也行。
 - 只要一个世界时用 `World::open("插件 id", bamboo_plugin_v1)`。要放配置文件、换模式、种子或视距时用 `World::builder()`。
 - `chat`、`click_menu`、`attack` 这类动作排在下一刻，`world.tick(1)` 以后才有结果。`run`、`console`、`walk`、`break_block`、`expect_line`、`wait_until` 自己会推进。

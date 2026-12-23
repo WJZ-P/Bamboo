@@ -1,94 +1,32 @@
 //! 类型化的插件持久数据和回调内的物品副本。 / Typed persistent data and callback-scoped stack copies.
+pub use crate::nbt::Tag;
 use crate::{
     Api, Status, abi,
     context::{bytes, read, result, with_bytes},
 };
-pub use mc_bamboo_nbt::Tag;
-use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader, UNCOMPRESSED_QUOTA};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 /// 带原始 NBT 类型的复合字段。 / Compound fields retaining their NBT types.
 pub type Compound = Vec<(String, Tag)>;
 
 pub(crate) fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
-    unpack_within(bytes, DEFAULT_QUOTA)
+    Tag::decode(bytes).ok_or(Status::INVALID)
 }
-/// 整个实体的 NBT，上限和宿主一样是 100 MiB。 / A whole entity's NBT, up to 100 MiB like the host.
-pub(crate) fn unpack_entity(bytes: &[u8]) -> Result<Tag, Status> {
-    unpack_within(bytes, UNCOMPRESSED_QUOTA)
-}
-fn unpack_within(bytes: &[u8], quota: u64) -> Result<Tag, Status> {
-    let mut r = Reader::new(bytes, Accounter::new(quota));
-    let tag = r.tag().map_err(|_| Status::INVALID)?;
-    if r.read() != bytes.len() {
-        return Err(Status::INVALID);
-    }
-    Ok(tag)
-}
-/// 编成字节；存不下原样的值不提交，日志里写明是 `what` 的哪一项。
+/// 编成字节；存不下原样的值不提交，日志里写明是 `what` 的哪一项。多大算太大由宿主判断。
 /// Encodes a value. One that would not be stored as given is not submitted, and the log names
-/// the part of `what` that is at fault.
-fn pack(api: Api, what: &str, tag: &Tag) -> Result<Vec<u8>, Status> {
-    pack_within(api, what, tag, DEFAULT_QUOTA)
-}
-/// 同 [`unpack_entity`] 的上限。 / The limit of [`unpack_entity`].
-pub(crate) fn pack_entity(api: Api, tag: &Tag) -> Result<Vec<u8>, Status> {
-    pack_within(api, "the entity data", tag, UNCOMPRESSED_QUOTA)
-}
-fn pack_within(api: Api, what: &str, tag: &Tag, quota: u64) -> Result<Vec<u8>, Status> {
-    let mut bytes = Vec::with_capacity(16);
-    tag.write_network(&mut bytes);
-    if !matches!(tag, Tag::String(_) | Tag::List(_) | Tag::Compound(_)) {
-        return Ok(bytes);
-    }
-    // 存档字符串有长度上限；发现截断时让写入失败。
-    // Detect string truncation before submitting the value.
-    let mut reader = Reader::new(&bytes, Accounter::new(quota));
-    let refused = match reader.tag() {
-        Ok(decoded) => match changed(tag, &decoded) {
-            None => return Ok(bytes),
-            Some(at) => {
-                format!(
-                    "{what}{at} cannot be stored: a string or a key takes at most 65535 bytes, \
-                     and a compound takes each key once"
-                )
-            }
-        },
-        Err(e) => format!("{what} cannot be stored: {e}"),
+/// the part of `what` that is at fault. The host decides how large is too large.
+pub(crate) fn pack(api: Api, what: &str, tag: &Tag) -> Result<Vec<u8>, Status> {
+    let Some(at) = tag.flaw() else {
+        return Ok(tag.encode());
     };
+    let refused = format!(
+        "{what}{at} cannot be stored: a string or a key takes at most 65535 bytes, a compound \
+         takes each key once, and nesting stops at 512 levels"
+    );
     if let Some(log) = api.0.log {
         unsafe { log(abi::LOG_ERROR, abi::Str::borrowed(&refused)) };
     }
     Err(Status::INVALID)
-}
-/// 存一遍再读回来，哪一项变了，例如 `.effects[2].id`；没变是 `None`。
-/// The item that changes when stored and read back, such as `.effects[2].id`, or `None`.
-fn changed(a: &Tag, b: &Tag) -> Option<String> {
-    let same = match (a, b) {
-        // 负零读回来是正零。 / A negative zero reads back as a positive one.
-        (Tag::Double(x), Tag::Double(y)) => x == y || x.to_bits() == y.to_bits(),
-        (Tag::Float(x), Tag::Float(y)) => x == y || x.to_bits() == y.to_bits(),
-        (Tag::Compound(x), Tag::Compound(y)) if x.len() == y.len() => {
-            return x.iter().zip(y).find_map(|((k, a), (l, b))| {
-                let rest = if k == l {
-                    changed(a, b)?
-                } else {
-                    String::new()
-                };
-                // 键名太长时只留开头。 / Only the start of an overlong key.
-                Some(format!(".{k:.64}{rest}"))
-            });
-        }
-        (Tag::List(x), Tag::List(y)) if x.len() == y.len() => {
-            return x
-                .iter()
-                .zip(y)
-                .enumerate()
-                .find_map(|(index, (a, b))| Some(format!("[{index}]{}", changed(a, b)?)));
-        }
-        _ => a == b,
-    };
-    (!same).then(String::new)
 }
 
 /// 能存成一项持久数据的值：整数、小数、文本、字节、数组、列表和复合。

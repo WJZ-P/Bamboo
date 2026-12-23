@@ -396,6 +396,7 @@ impl WorldBuilder {
             discovery.hooks
         } else {
             let mut loader = Loader::default();
+            loader.set_world(&save);
             for (plugin, directory) in self.plugins.iter().zip(directories) {
                 stage.enter(format!("{} on_load", plugin.id));
                 let loaded = unsafe { loader.register(&plugin.id, directory, (plugin.entry)()) };

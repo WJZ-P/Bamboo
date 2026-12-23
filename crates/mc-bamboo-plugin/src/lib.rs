@@ -424,6 +424,11 @@ impl Plugin {
         match status {
             abi::Status::OK => {}
             abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
+            // 关窗时自己回 REFUSED 是「不收，还给玩家」，不是出错。
+            // REFUSED of its own on a close means "give the items back", not a failure.
+            abi::Status::REFUSED
+                if kind == usize::from(abi::WINDOW_CLOSE)
+                    && fault.as_ref().is_none_or(|fault| !fault.refused()) => {}
             _ if kind == runtime::ENABLE => {
                 let cause = runtime::fault::cause(fault);
                 self.stop(

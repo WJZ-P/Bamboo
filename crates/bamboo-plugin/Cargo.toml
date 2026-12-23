@@ -15,11 +15,15 @@ default = ["config"]
 config = ["dep:toml"]
 
 [dependencies]
-mc-bamboo-nbt.workspace = true
 mc-bamboo-plugin-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = { workspace = true, optional = true }
 
 [dev-dependencies]
+# 在真的世界里跑高层写法的测试。 / Runs the high-level style in a real world.
+bamboo-plugin-test = { path = "../bamboo-plugin-test" }
+# 只在测试里拿来对照，SDK 自己不能带 AGPL 的代码。
+# Only compared against in tests; the SDK itself carries no AGPL code.
+mc-bamboo-nbt.workspace = true
 tempfile = "3"
