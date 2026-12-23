@@ -114,6 +114,86 @@ if matches!(event.data, EventData::Chat("quiet")) {
 
 `on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
 
+## 你的代码会在哪条线程上跑
+
+世界按玩家聚集的地方切成一座座**岛**，各岛在自己的线程上同时往前走。所以：
+
+- **回调会同时进来。** 两座岛上的玩家可以同时触发同一个监听器。`self` 里要改的东西放进 `Mutex` 或原子变量，编译器会拦住忘了的（插件类型要实现 `Send + Sync`）。
+- **同一个玩家的回调一次只跑一个，而且按他发送的顺序来。** 他说一句话再敲一条命令，一定先收到聊天、再收到命令，换岛也一样。只按玩家分开存的数据不会自己和自己抢。
+- **一次回调只碰得到它那座岛。** 别的岛上的玩家和方块返回 `NOT_OWNED`：对人用 `run_on_player`，对地方用 `run_at`，对实体用 `run_on_entity`，把活送过去做。`message`、`kick` 不受这个限制。
+- **自己开的线程碰不到世界**，全部宿主函数返回 `NO_CONTEXT`。慢活（查数据库、发请求）交给 `run_async`，做完把结果存进 `self`，再让一个任务去取。
+
+### 每种回调在哪条线程
+
+| 回调 | 能碰到什么 | 线程 |
+| --- | --- | --- |
+| `on_enable` `on_disable` `on_retired` `run_global` `WorldSave` | 全局 | `bamboo-world` |
+| `ChunkDelivered` `ChunkReclaimed` | 全局 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_command` `Join` `Quit` `Chat` `Command` | 本岛 | `bamboo-world` |
+| `Break` `UseBlock` `ContainerOpen` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_exclusive` | 全世界 | `bamboo-world` |
+| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
+| `PreLogin` | 都碰不到 | `bamboo-plugin-login-*` |
+| `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
+| `on_suggestion` | 都碰不到 | 每个插件自己一条 |
+
+- `run_…`、`schedule`、`request_teleport` 指它们排的 `on_task`。
+- 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
+- 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。
+- 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。
+- `bamboo-world` 是主控线程。线程名在系统的调试器和采样工具里看得到；插件里的 `thread::current().name()` 是空的，因为动态库带着自己的一份标准库。
+
+### 别拿着自己的锁调宿主
+
+有些函数在返回**之前**就会触发事件，而事件可能又进到你自己的插件里：
+
+```rust,ignore
+// 会死锁：spawn_entity 返回之前先触发 EntitySpawn，
+// 而 on_event 也在等 self.pets 这把锁。
+let mut pets = self.pets.lock().unwrap();
+let pet = self.api.spawn_entity(PIG, at)?;
+pets.insert(pet, player);
+
+// 先调宿主，拿到结果再上锁。
+let pet = self.api.spawn_entity(PIG, at)?;
+self.pets.lock().unwrap().insert(pet, player);
+```
+
+死锁的岛停着不动，30 秒后被判死，岛上的人全部断线，上次存盘以来的改动丢失。
+
+| 函数 | 返回之前可能进来的回调 |
+| --- | --- |
+| `add_effect` `remove_effect` | `EntityPotionEffect` |
+| `clear_entity_target` `set_entity_target` | `TargetChange` |
+| `has_permission` | `on_permission` |
+| `open_chest` | `ContainerClose` `ContainerOpen` |
+| `remove_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRemove` `EntityRide` |
+| `ride_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRide` |
+| `set_entity_health` | `BlockReceiveGameEvent` `EntityDeath` `EntityDropItem` `EntityHurt` `EntityReceiveGameEvent` `EntitySpawn` |
+| `set_entity_velocity` | `PlayerVelocity` |
+| `set_experience` | `ExperienceChange` |
+| `set_food` | `FoodChange` |
+| `set_game_mode` | `ChangeGameMode` |
+| `set_health` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` `PlayerDeath` |
+| `spawn_entity` | `EntitySpawn` |
+| `write_block` | `BlockDropItem` `BlockForm` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` |
+
+表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。
+
+### 合岛、拆岛和区块卸载
+
+- **`IslandLocal` 是缓存，不是账本。** 两座岛碰到一起时只留接收方的那份，另一份直接丢掉；拆开以后新岛从缺省值开始。丢不起的数据用 `PersistentKey` 存在玩家、实体或区块上，或者放进 `self`。
+- 跟着玩家的周期任务（`TASK_PLAYER`）随他换岛接着跑，下线才结束。
+- 留在一块地方的周期任务（`TASK_CHUNK`、`run_at`）等那个区块卸载就**永久结束**，收到一次 `on_retired`，区块再载入也不会恢复。要一直跑，就在 `ChunkDelivered` 里重新排。
+- 实体的句柄只在这次运行里有效，要记住一个实体就记 UUID，用 `entity_by_uuid` 换回来。
+
+这一节的两张表和各条保证由 `crates/bamboo-plugin-test/tests/threads.rs` 在单岛和多岛下跑一遍核对。
+
 ## 写测试
 
 模板的 `hides_quiet_chat_and_greets_on_command` 测试使用 `World::builder` 登记插件，然后在进程内启动超平坦世界。假玩家加入后，测试发送聊天和命令，再用 `world.tick(1)` 推进一刻。`take_events` 读取监听器全部处理完毕后的取消位，`take_output` 读取系统消息、标题和副标题。改动监听器或命令时，在这个测试里更新输入和预期值，再运行它。

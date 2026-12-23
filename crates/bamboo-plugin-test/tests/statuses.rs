@@ -6,7 +6,7 @@
 //! functions are covered on their own.
 include!("../../mc-bamboo-plugin-abi/src/contract.rs");
 
-use bamboo_plugin::{Api, Event, Plugin, Registrar, Status, abi};
+use bamboo_plugin::{Api, Event, EventData, PermissionPlayer, Plugin, Registrar, Status, abi};
 use bamboo_plugin_test::{Mode, World};
 use std::{
     cell::Cell,
@@ -27,7 +27,12 @@ static TABLE: Mutex<Option<abi::HostTable>> = Mutex::new(None);
 /// 各种回调里各撞过几轮。 / Rounds made in each kind of callback.
 static ROUNDS: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
 
+/// 哪个函数返回之前进来过哪些回调。 / The callbacks that ran before each function returned.
+static INSIDE: Mutex<Seen> = Mutex::new(BTreeMap::new());
+
 thread_local! {
+    /// 正停在哪个宿主函数里。 / The host function this thread is inside.
+    static CALLING: Cell<Option<&'static str>> = const { Cell::new(None) };
     static STATE: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
     static OUTPUTS: Cell<Vec<*const u64>> = const { Cell::new(Vec::new()) };
 }
@@ -206,7 +211,9 @@ mod by_type {
 
 fn note(name: &'static str, call: impl FnOnce() -> Status) {
     drop(OUTPUTS.take());
+    let outer = CALLING.replace(Some(name));
     let status = call();
+    CALLING.set(outer);
     let mut seen = SEEN.lock().unwrap();
     let codes = seen.entry(name).or_default();
     if status == Status::OK {
@@ -218,6 +225,18 @@ fn note(name: &'static str, call: impl FnOnce() -> Status) {
         given.drain(..extra);
     } else {
         codes.insert(status.name().unwrap_or("unknown"));
+    }
+}
+
+/// 进了一个回调；停在宿主函数里就记下来。 / Entered a callback, perhaps from inside a host function.
+fn entered(callback: &'static str) {
+    if let Some(name) = CALLING.get() {
+        INSIDE
+            .lock()
+            .unwrap()
+            .entry(name)
+            .or_default()
+            .insert(callback);
     }
 }
 
@@ -238,15 +257,13 @@ struct Statuses(Api);
 impl Plugin for Statuses {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.command("statuses", 0, 0)?;
-        for kind in [
-            abi::PLAYER_JOIN,
-            abi::MOVE_BLOCK,
-            abi::ENTITY_SPAWN,
-            abi::ENTITY_HURT,
-            abi::PLAYER_HURT,
-        ] {
-            reg.event(kind, abi::NORMAL, false, 0)?;
+        for kind in 0..abi::EVENT_COUNT as u16 {
+            // 这两种不在世界里。 / These two are outside the world.
+            if !matches!(kind, abi::PRE_LOGIN | abi::SERVER_LIST_PING) {
+                reg.event(kind, abi::NORMAL, false, 0)?;
+            }
         }
+        reg.permission_provider(0)?;
         rounds(0, effort(), 4);
         Ok(Self(reg.api()))
     }
@@ -254,9 +271,25 @@ impl Plugin for Statuses {
         rounds(1, effort(), 4);
         Status::OK
     }
-    fn on_event(&self, _: &mut Event<'_>, _: u64) -> Result<(), Status> {
-        rounds(2, effort() * 3, 1);
+    fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+        let text = format!("{:?}", event.data);
+        let name = text.split([' ', '(']).next().unwrap();
+        entered(name.to_owned().leak());
+        if matches!(
+            event.data,
+            EventData::Join
+                | EventData::MoveBlock(_)
+                | EventData::EntitySpawn(_)
+                | EventData::EntityHurt(_)
+                | EventData::PlayerHurt(_)
+        ) {
+            rounds(2, effort() * 3, 1);
+        }
         Ok(())
+    }
+    fn on_permission(&self, _: PermissionPlayer<'_>, _: &str, _: u64) -> Result<bool, Status> {
+        entered("on_permission");
+        Ok(true)
     }
     fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
         let api = self.0;
@@ -346,6 +379,9 @@ fn host_functions_return_only_the_codes_the_reference_lists() {
                 codes.iter().copied().collect::<Vec<_>>().join(" ")
             );
         }
+        for (name, callbacks) in &*INSIDE.lock().unwrap() {
+            println!("INSIDE {name} {callbacks:?}");
+        }
     }
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugin-reference.md");
     let Ok(docs) = std::fs::read_to_string(docs) else {
@@ -373,6 +409,29 @@ fn host_functions_return_only_the_codes_the_reference_lists() {
         wrong.push(format!("{name} is no host function"));
     }
     assert!(wrong.is_empty(), "docs/plugin-reference.md: {wrong:#?}");
+
+    // 教程那张「返回之前会进来哪些回调」的表没有漏的。
+    // The tutorial's table of callbacks that run before a function returns misses none.
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugin-guide.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let (_, section) = guide.split_once("### 别拿着自己的锁调宿主").unwrap();
+    let rows: Vec<_> = section
+        .lines()
+        .skip_while(|line| !line.starts_with("| `"))
+        .take_while(|line| line.starts_with("| `"))
+        .filter_map(|line| line[1..].split_once('|'))
+        .collect();
+    for (name, callbacks) in &*INSIDE.lock().unwrap() {
+        for callback in callbacks {
+            assert!(
+                rows.iter().any(|(functions, inside)| {
+                    functions.contains(&format!("`{name}`"))
+                        && inside.contains(&format!("`{callback}`"))
+                }),
+                "docs/plugin-guide.md: {callback} ran inside {name}, which the table lacks"
+            );
+        }
+    }
 }
 
 /// 速查表里每个函数写的错误码。 / The codes the reference lists for every function.
