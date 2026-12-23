@@ -126,3 +126,26 @@ fn named_stations_open_with_their_name_as_the_title() {
         assert_eq!(reader.rest(), title, "{id}: title");
     }
 }
+
+/// `GrindstoneBlock` 的标题键带 `_title`。
+///
+/// The title key of `GrindstoneBlock` ends in `_title`.
+#[test]
+fn a_grindstone_opens_with_its_own_title() {
+    let mut fixture = Fixture::new();
+    let pos = Fixture::chest_pos();
+    fixture.place(pos, blocks::GRINDSTONE);
+    fixture.take_frames();
+    assert!(open_block(&mut fixture.region, fixture.id, pos));
+    let frames = fixture.take_frames();
+    let open = frames
+        .iter()
+        .find(|frame| frame.id == clientbound::OPEN_SCREEN)
+        .expect("open screen");
+    let mut reader = open.reader();
+    reader.varint().expect("container id");
+    reader.varint().expect("menu type");
+    let mut title = Vec::new();
+    Component::translate("container.grindstone_title", []).write(&mut title);
+    assert_eq!(reader.rest(), title);
+}

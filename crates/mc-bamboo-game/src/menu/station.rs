@@ -393,7 +393,7 @@ impl Kind {
             Self::Smithing => "container.upgrade",
             Self::Brewing => "container.brewing",
             Self::Loom => "container.loom",
-            Self::Grindstone => "container.grindstone",
+            Self::Grindstone => "container.grindstone_title",
             Self::Anvil => "container.repair",
             Self::Cartography => "container.cartography_table",
             Self::Enchantment => "container.enchant",
