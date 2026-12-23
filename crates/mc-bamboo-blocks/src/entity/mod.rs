@@ -306,7 +306,6 @@ pub struct ExperienceOrb {
 
 impl ExperienceOrb {
     pub const DEFAULT_HEALTH: i32 = 5;
-    pub const DEFAULT_VALUE: i32 = 0;
     pub const DEFAULT_COUNT: i32 = 1;
 
     pub const fn new(value: i32) -> Self {

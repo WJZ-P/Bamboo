@@ -1456,36 +1456,6 @@ impl Generator {
         })
     }
 
-    pub fn features_flat(
-        &self,
-        input: &crate::feature::FeatureChunks,
-        steps_mask: i32,
-        allowed_kinds: Option<&[String]>,
-        structures: Option<&crate::structure::place_step::StructurePlacement<'_>>,
-        flat: &crate::feature::flat::FlatDecoration<'_>,
-    ) -> Result<
-        (
-            crate::feature::FeatureResult,
-            Option<crate::structure::place_step::PlaceStats>,
-        ),
-        String,
-    > {
-        self.decorate(
-            input,
-            input.blocks.each_ref(),
-            steps_mask,
-            allowed_kinds,
-            structures,
-            Some(flat),
-        )
-        .map(|(mut result, layers, stats)| {
-            result.blocks = layers
-                .each_ref()
-                .map(crate::feature::ChunkLayers::to_blocks);
-            (result, stats)
-        })
-    }
-
     /// 跑一遍 `applyBiomeDecoration`，方块从 `blocks` 读（`input.blocks` 不看）。写过的层
     /// 以 [`ChunkLayers`](crate::feature::ChunkLayers) 交出，结果里的 `blocks` 留空，
     /// 这样共享的地形快照不用整份复制。
