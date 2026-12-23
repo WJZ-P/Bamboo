@@ -198,6 +198,13 @@ pub(crate) struct PlayerAdvancements {
     pub selected_tab: Option<usize>,
     /// 首个玩家 tick 的无条件进度是否已经处理过。
     pub automatic_done: bool,
+    /// 命令在别的岛上给他触发的、只差 `player` 谓词没判的判据：回到自己脚下的地再判
+    /// （[`crate::advancement_triggers::judge_at_home`]）。
+    ///
+    /// Criteria a command triggered from another island with only the `player` predicate left to
+    /// judge, which waits for the ground the player is on
+    /// ([`crate::advancement_triggers::judge_at_home`]).
+    pub(crate) unjudged: Vec<Listener>,
 }
 
 /// 判据完成时刻。官方用 `Instant.now()`（墙上时钟）；Bamboo 用同一个钟表，
@@ -229,6 +236,7 @@ impl Default for PlayerAdvancements {
             first_packet: true,
             selected_tab: None,
             automatic_done: false,
+            unjudged: Vec::new(),
         }
     }
 }
@@ -703,6 +711,7 @@ pub(crate) fn tick(region: &mut Region) {
         crate::advancement_triggers::trigger_levitation(region, id);
         crate::advancement_triggers::track_start_falling(region, id);
         crate::advancement_triggers::track_lava_vehicle(region, id);
+        crate::advancement_triggers::judge_at_home(region, id);
         // 方块侧 / 实体侧这一刻攒下的事件，统一在玩家 tick 末尾 dispatch。
         crate::advancement_triggers::drain(region);
         if region

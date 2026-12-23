@@ -655,6 +655,22 @@ pub(crate) fn record(region: &mut Region, player: PlayerId, trigger: &'static st
     });
 }
 
+/// 从 `events` 里取出 `players` 的事件，先后不变：玩家借去别的岛、还回来或者搬走时带着走。
+///
+/// Take the events of `players` out of `events`, keeping the order: they go along when players are
+/// lent to another island, given back or moved.
+pub(crate) fn split_off(
+    events: &mut Vec<PendingEvent>,
+    players: &std::collections::BTreeSet<PlayerId>,
+) -> Vec<PendingEvent> {
+    if events.is_empty() || players.is_empty() {
+        return Vec::new();
+    }
+    events
+        .extract_if(.., |event| players.contains(&event.player))
+        .collect()
+}
+
 /// 玩家 tick 里统一 dispatch 这一刻攒下的事件。
 pub(crate) fn drain(region: &mut Region) {
     let events = std::mem::take(&mut region.pending_triggers);
@@ -712,18 +728,21 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
                     conditions.get("player").is_some(),
                     tool.is_some() && conditions.get("location").is_some(),
                 );
-                (listener.advancement(), criterion.as_str(), needs)
+                (*listener, criterion.as_str(), needs)
             })
         })
         .collect();
+    let candidates = leave_for_home(region, id, candidates, |(listener, _, needs)| {
+        needs.0.then_some(*listener)
+    });
     if candidates.is_empty() {
         return;
     }
-    let looking_at = candidates.iter().any(|(index, criterion, needs)| {
+    let looking_at = candidates.iter().any(|(listener, criterion, needs)| {
         (needs.0 || needs.1)
             && source
                 .conditions()
-                .get(*index, criterion)
+                .get(listener.advancement(), criterion)
                 .is_some_and(|cached| cached.looking_at)
     });
     let mut view = candidates
@@ -735,8 +754,8 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
         let region: &Region = region;
         candidates
             .into_iter()
-            .filter(|(index, criterion, needs)| {
-                let cached = source.conditions().get(*index, criterion);
+            .filter(|(listener, criterion, needs)| {
+                let cached = source.conditions().get(listener.advancement(), criterion);
                 (!needs.0 || player_condition_holds(region, id, &mut view, cached))
                     && (!needs.1
                         || cached
@@ -754,7 +773,7 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
                                 )
                             }))
             })
-            .map(|(index, criterion, _)| (index, criterion))
+            .map(|(listener, criterion, _)| (listener.advancement(), criterion))
             .collect()
     };
     award_each(region, id, tree, matched);
@@ -770,6 +789,10 @@ pub(crate) fn award_matched(
     matched: Vec<crate::advancements::Listener>,
 ) {
     let tree = source.tree();
+    let matched = leave_for_home(region, id, matched, |listener| {
+        let (_, criterion) = listener.criterion(tree);
+        criterion.conditions.get("player").map(|_| *listener)
+    });
     let mut view = None;
     let matched = matched
         .into_iter()
@@ -795,6 +818,60 @@ pub(crate) fn award_matched(
         })
         .collect();
     award_each(region, id, tree, matched);
+}
+
+/// `player` 谓词看的是玩家脚下的地。命令在别的岛上动他时那块地不在 `region` 里，`needs_player`
+/// 挑出来的判据记到他身上，等 [`judge_at_home`]；返回可以当场判的。
+///
+/// A `player` predicate looks at the ground the player is on. When a command handles them on
+/// another island `region` lacks it, so the criteria `needs_player` picks are noted on the player
+/// for [`judge_at_home`]; returns those that can be judged now.
+fn leave_for_home<T>(
+    region: &mut Region,
+    id: PlayerId,
+    mut matched: Vec<T>,
+    needs_player: impl Fn(&T) -> Option<crate::advancements::Listener>,
+) -> Vec<T> {
+    if matched.is_empty() {
+        return matched;
+    }
+    let Region {
+        players,
+        chunks,
+        dim,
+        ..
+    } = region;
+    if let Some(player) = players.get_mut(&id)
+        && !(player.dim == *dim && chunks.is_loaded(player.chunk_pos()))
+    {
+        let unjudged = &mut player.advancements.unjudged;
+        matched.retain(|criterion| {
+            let Some(listener) = needs_player(criterion) else {
+                return true;
+            };
+            if !unjudged.contains(&listener) {
+                unjudged.push(listener);
+            }
+            false
+        });
+    }
+    matched
+}
+
+/// 玩家在自己的岛上，补判 [`leave_for_home`] 留下的判据。
+///
+/// With the player on their own island, judge the criteria [`leave_for_home`] left.
+pub(crate) fn judge_at_home(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.advancements.unjudged.is_empty() {
+        return;
+    }
+    let left = std::mem::take(&mut player.advancements.unjudged);
+    let data = region.global.data.clone();
+    data.loot
+        .scope(|| award_matched(region, id, &data.advancements, left));
 }
 
 fn award_each(

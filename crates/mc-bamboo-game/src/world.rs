@@ -7158,6 +7158,9 @@ mod island_split_bench;
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
 #[cfg(test)]
+#[path = "world/island_trigger_tests.rs"]
+mod island_trigger_tests;
+#[cfg(test)]
 #[path = "world/island_wide_tests.rs"]
 mod island_wide_tests;
 #[cfg(test)]

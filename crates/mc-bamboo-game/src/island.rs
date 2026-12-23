@@ -1529,7 +1529,7 @@ impl Islands {
 
     /// 主控要在岛停放时执行一件跟别的岛上的玩家有关的事（经 `World::on_master` 这个唯一
     /// 入口：全局类命令、控制台命令、交回的全局改动、进出服的全局部分、跨岛命令、聊天）：
-    /// 先把 `borrow` 说的那些岛上的玩家连同跟着玩家走的七类表（`region/island_split.rs`
+    /// 先把 `borrow` 说的那些岛上的玩家连同跟着玩家走的八类表（`region/island_split.rs`
     /// 的 `PlayerTables`）整套借到 `into` 上，事情做完再按原样还回去（[`Self::scatter`]）。
     /// 借过来的玩家和本来就在这里的玩家一起按编号排，所以选择器、给 OP 的广播、每名接收者
     /// 的签名聊天状态都和所有人在一个岛上时一样。这些岛这时都停放着，主控写进借来的链路
@@ -1541,7 +1541,7 @@ impl Islands {
     /// the islands are parked (through the single entry `World::on_master`:
     /// global or console commands, handed-back global changes, the global part
     /// of joins and leaves, cross-island commands, chat): first borrow the
-    /// players of the islands named by `borrow`, with all seven
+    /// players of the islands named by `borrow`, with all eight
     /// player-following tables (`PlayerTables` in `region/island_split.rs`),
     /// onto `into`, and give them back unchanged afterwards
     /// ([`Self::scatter`]). Borrowed players sort with the local ones by id, so
@@ -1648,10 +1648,10 @@ impl Islands {
             .collect()
     }
 
-    /// 把 [`Self::gather`] 借来的玩家（七类表整套）还回原来的岛。原来的岛不在了（不会发生：
+    /// 把 [`Self::gather`] 借来的玩家（八类表整套）还回原来的岛。原来的岛不在了（不会发生：
     /// 借着的时候不拆合）就留在 `into`。
     ///
-    /// Give the players borrowed by [`Self::gather`] (all seven tables) back to
+    /// Give the players borrowed by [`Self::gather`] (all eight tables) back to
     /// their islands; if an island vanished meanwhile (cannot happen: nothing
     /// splits or merges while borrowed) they stay on `into`.
     pub(crate) fn scatter(&mut self, into: RegionId, gathered: Gathered) {

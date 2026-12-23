@@ -656,6 +656,10 @@ impl Region {
         let peer_ips = split_players(&mut self.peer_ips, pick(IslandPart::PeerIps));
         let last_action_millis =
             split_players(&mut self.last_action_millis, pick(IslandPart::LastAction));
+        let pending_triggers = crate::advancement_triggers::split_off(
+            &mut self.pending_triggers,
+            pick(IslandPart::Players),
+        );
         lap("Players");
 
         let IslandRandom {
@@ -685,7 +689,7 @@ impl Region {
             player_grid,
             chunk_observers,
             links,
-            pending_triggers: Vec::new(),
+            pending_triggers,
             pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
@@ -1187,14 +1191,15 @@ impl Region {
     }
 }
 
-/// 一批玩家在一个岛上的全部「跟着玩家走」的表（计划 3.3 表里按玩家分的七类：玩家、
-/// 玩家网格、出站链路、菜单、讲台视图和待发格子、对端 IP、最后操作时刻）。主控借玩家
+/// 一批玩家在一个岛上的全部「跟着玩家走」的表（计划 3.3 表里按玩家分的八类：玩家、
+/// 玩家网格、出站链路、菜单、讲台视图和待发格子、对端 IP、最后操作时刻、待判的进度事件）。主控借玩家
 /// （[`Region::lend_players`]）时整套借出、整套还回，和拆合时搬的是同一套，少一类都会
 /// 让借来的玩家在发起人的岛上留下东西（比如 `/tp` 写进网格的登记）。
 ///
 /// Every player-following table of a batch of players on one island (the
-/// seven per-player classes of plan 3.3: players, player grid, outbound
-/// links, menus, lectern views and pending slots, peer IPs, last action).
+/// eight per-player classes of plan 3.3: players, player grid, outbound
+/// links, menus, lectern views and pending slots, peer IPs, last action, advancement
+/// events awaiting judgement).
 /// The master's borrowing ([`Region::lend_players`]) moves the whole set out
 /// and back, the same set a split moves; missing one would leave something of
 /// a borrowed player on the sender's island (such as a grid entry written by
@@ -1207,6 +1212,10 @@ pub(crate) struct PlayerTables {
     lecterns: crate::lectern::Tables,
     peer_ips: BTreeMap<PlayerId, String>,
     last_action_millis: BTreeMap<PlayerId, i64>,
+    /// 触发了还没判的进度事件，在玩家自己的岛上派发。
+    ///
+    /// Advancement events not judged yet, dispatched on the player's own island.
+    pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
     /// 借出时岛的时钟。玩家身上有按岛时钟记的绝对时刻（传送确认的 `sent_at`、讲台待发
     /// 格子的 `deliver_at`），放进另一个岛时按两岛时钟差平移（计划 5.5.2）。
     ///
@@ -1275,10 +1284,10 @@ impl LentViews {
 }
 
 impl Region {
-    /// 把 `players` 的七类表整套借出去（见 [`PlayerTables`]）。不在这个岛上的编号跳过。
+    /// 把 `players` 的八类表整套借出去（见 [`PlayerTables`]）。不在这个岛上的编号跳过。
     /// 区块观察者索引不动，见 [`LentViews`]。
     ///
-    /// Lend the seven tables of `players` (see [`PlayerTables`]); ids not on
+    /// Lend the eight tables of `players` (see [`PlayerTables`]); ids not on
     /// this island are skipped. The chunk-observer index stays as it is, see
     /// [`LentViews`].
     pub(crate) fn lend_players(&mut self, players: &BTreeSet<PlayerId>) -> PlayerTables {
@@ -1292,7 +1301,7 @@ impl Region {
         self.split_player_tables(moved, players, views)
     }
 
-    /// 七类表里除了玩家本身以外的六类跟着 `players` 拆出来。
+    /// 八类表里除了玩家本身以外的七类跟着 `players` 拆出来。
     fn split_player_tables(
         &mut self,
         moved: crate::player::PlayerMap,
@@ -1308,6 +1317,10 @@ impl Region {
             lecterns: self.lecterns.split_off(&BTreeSet::new(), players),
             peer_ips: split_players(&mut self.peer_ips, players),
             last_action_millis: split_players(&mut self.last_action_millis, players),
+            pending_triggers: crate::advancement_triggers::split_off(
+                &mut self.pending_triggers,
+                players,
+            ),
             clock: self.tick.game_time(),
             views,
         }
@@ -1409,6 +1422,7 @@ impl Region {
             mut lecterns,
             peer_ips,
             last_action_millis,
+            pending_triggers,
             clock,
             views,
         } = tables;
@@ -1432,6 +1446,7 @@ impl Region {
         self.lecterns.absorb(lecterns);
         self.peer_ips.extend(peer_ips);
         self.last_action_millis.extend(last_action_millis);
+        self.pending_triggers.extend(pending_triggers);
     }
 }
 
