@@ -83,16 +83,39 @@ fn parse(bytes: Option<&[u8]>) -> Tag {
     Tag::Compound(entries)
 }
 
-/// 官方改了也不标脏的：待过的刻数、方块实体里只是走着的计时、宝库下一次探测的时刻。
+/// 官方改了也不标脏的：待过的刻数、方块实体里只是走着的计时、宝库下一次探测的时刻、刷怪笼挑好的
+/// 下一只、潮涌核心正在打的目标、信标的层数（读盘时不读）。只认方块实体自己的键：放在里面的物品
+/// 带着同名的自定义数据时照比。
 /// Changed by vanilla without marking the chunk: inhabited time, timers merely running inside
-/// block entities, and a vault's next scan.
-fn ignored(path: &str, key: &str) -> bool {
-    match key {
-        "InhabitedTime" => path == "region",
-        "ticks_in_hive" | "TicksInHive" => path.contains("bees") || path.contains("Bees"),
-        "Delay" | "Age" | "state_updating_resumes_at" => path.contains("block_entities"),
-        _ => false,
+/// block entities, a vault's next scan, a spawner's next pick, a conduit's current target and a
+/// beacon's levels (never read back). Only the block entity's own keys count: an item inside with
+/// custom data of the same name is still compared.
+fn ignored(path: &str, inside: &[(String, Tag)], key: &str) -> bool {
+    if key == "InhabitedTime" {
+        return path == "region";
     }
+    let Some(rest) = path.strip_prefix("region.block_entities[") else {
+        return false;
+    };
+    let (_, rest) = rest.split_once(']').unwrap_or_default();
+    if rest.starts_with(".bees[") && !rest[".bees[".len()..].contains('.') {
+        return key == "ticks_in_hive";
+    }
+    if rest == ".server_data" {
+        return key == "state_updating_resumes_at";
+    }
+    let id = inside.iter().find_map(|(name, value)| match value {
+        Tag::String(id) if name == "id" => id.strip_prefix("minecraft:"),
+        _ => None,
+    });
+    rest.is_empty()
+        && matches!(
+            (id, key),
+            (Some("mob_spawner"), "Delay" | "SpawnData")
+                | (Some("end_gateway"), "Age")
+                | (Some("conduit"), "Target")
+                | (Some("beacon"), "Levels")
+        )
 }
 
 fn compare(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
@@ -105,7 +128,7 @@ fn compare(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
                     .map(|(_, v)| v.clone())
             };
             for (key, _) in saved.iter().chain(now) {
-                if ignored(path, key) {
+                if ignored(path, now, key) {
                     continue;
                 }
                 let at = format!("{path}.{key}");
