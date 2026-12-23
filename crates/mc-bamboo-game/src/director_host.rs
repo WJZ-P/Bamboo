@@ -418,6 +418,12 @@ pub(crate) struct DirectorHost {
     /// Each chunk's newest entity-only write that has not landed; until then the disk's
     /// entities do not count.
     entity_writes: HashMap<ChunkPos, SaveSeq>,
+    /// 读盘时还有快照排着没交给 IO 线程的区块（拿着它的岛被判死了）：读到的比那份快照旧，等它
+    /// 写下去盘上就不是读出来的那一份了。
+    /// Chunks read while a snapshot of theirs was still queued here (the island holding them was
+    /// declared dead). What was read is older, and once the snapshot lands the disk no longer
+    /// holds it.
+    stale_reads: HashSet<ChunkPos>,
     /// 停服时报出来。 / Reported at shutdown.
     unloads: UnloadCounters,
     /// 测试用：每次收回的盒子完整编一份，最后和盘上比，见 `world/unload_save_tests.rs`。
@@ -659,6 +665,7 @@ impl DirectorHost {
             write_counters: WriteCounters::default(),
             entity_only_seqs: HashSet::new(),
             entity_writes: HashMap::new(),
+            stale_reads: HashSet::new(),
             unloads: UnloadCounters::default(),
             #[cfg(test)]
             reclaimed: None,
@@ -3458,6 +3465,11 @@ impl DirectorHost {
         // Each position is ranked once, see `Director::drive`.
         queued.sort_by_cached_key(|&(pos, _, _)| self.demand_rank(pos));
         for (pos, id, generation) in queued {
+            if self.save_queue.get(pos).is_some() {
+                self.stale_reads.insert(pos);
+            } else {
+                self.stale_reads.remove(&pos);
+            }
             io.submit_read(pos, id, generation);
         }
     }
@@ -3625,7 +3637,7 @@ impl DirectorHost {
                             let status = decoded.persisted_status;
                             self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
                             TaskResult::Decoded {
-                                column: read_back(decoded),
+                                column: self.read_back(pos, decoded),
                                 status,
                             }
                         }
@@ -3842,6 +3854,24 @@ impl DirectorHost {
             reclaimed.insert(pos, encode_column(pos, column).expect("收回的盒子编得出"));
         }
         let _ = (pos, column, write);
+    }
+
+    /// 刚读出来的盒子。读完整了的记下盘上就是这一份；半成品还要续跑，读坏过几项的重写一遍，读的
+    /// 时候还有更新的快照没写下去的也不算。
+    /// A box just read. One read in full is noted as what the disk holds. Not so a half-generated
+    /// one, which still changes, one with unreadable entries, due to be rewritten, or one read
+    /// ahead of a newer snapshot.
+    fn read_back(
+        &mut self,
+        pos: ChunkPos,
+        decoded: crate::chunk_codec::DecodedColumn,
+    ) -> Box<RegionColumn> {
+        let mut column = decoded.column;
+        let stale = self.stale_reads.remove(&pos);
+        if decoded.persisted_status == ChunkStatus::Full && decoded.intact && !stale {
+            column.mark_read_from_disk();
+        }
+        column
     }
 
     /// 从现在起记下每个收回的盒子；`trusting` 是故意不看写失败和在途的写。
@@ -4304,7 +4334,7 @@ impl DirectorHost {
                 let status = decoded.persisted_status;
                 self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
                 TaskResult::Decoded {
-                    column: read_back(decoded),
+                    column: self.read_back(pos, decoded),
                     status,
                 }
             }
@@ -5069,17 +5099,6 @@ impl DirectorHost {
         self.flush_mail(&mut IslandAccess::Lent(island), &mut events);
         events
     }
-}
-
-/// 刚读出来的盒子。读完整了的记下盘上就是这一份；半成品还要续跑，读坏过几项的重写一遍。
-/// A box just read. One read in full is noted as what the disk holds; a half-generated one still
-/// changes, and one with unreadable entries is due to be rewritten.
-fn read_back(decoded: crate::chunk_codec::DecodedColumn) -> Box<RegionColumn> {
-    let mut column = decoded.column;
-    if decoded.persisted_status == ChunkStatus::Full && decoded.intact {
-        column.mark_read_from_disk();
-    }
-    column
 }
 
 /// 把每个岛上次存盘以后的改动按编号顺序接成一份，交给主控统一判脏。
@@ -6217,6 +6236,83 @@ mod tests {
         assert!(host.io().unwrap().has_chunk(pos), "盘上有这个区块");
         drop(host);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 读盘时更新的快照还排着没写（拿着这个区块的岛被判死了）：读出来的是旧的，写成以后盘上已经是
+    /// 另一份，不能当成「盘上就是它」。
+    /// Read while a newer snapshot is still queued (the island holding the chunk was declared
+    /// dead): what was read is older than what the disk holds once the snapshot lands, so it does
+    /// not count as on disk.
+    #[test]
+    fn a_box_read_ahead_of_a_queued_snapshot_is_not_what_the_disk_holds() {
+        use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+        use mc_bamboo_world::director::ChunkBundle;
+
+        for queued in [false, true] {
+            let tmp = std::env::temp_dir()
+                .join(format!("bamboo-read-ahead-{queued}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            let dir = WorldDir::new(&tmp);
+            dir.create_layout().unwrap();
+            let mut host = DirectorHost::new(DirectorConfig::default());
+            host.set_io(ChunkIo::open(&dir).unwrap());
+            let pos = ChunkPos::new(3, 5);
+            let snapshot = |y: i32| {
+                let mut column = parked_column_with_block_entity(ChunkStatus::Full);
+                let chunk = column.column_mut().chunk_mut();
+                chunk.set_block(2, y, 2, mc_bamboo_data::blocks::STONE);
+                encode_column(pos, &column).unwrap()
+            };
+            let mut island = bare_island();
+            let save = |host: &mut DirectorHost, seq, y| {
+                let packed = snapshot(y);
+                host.enqueue_snapshot(PendingWrite {
+                    pos,
+                    seq,
+                    chunk: packed.chunk,
+                    entities: None,
+                    poi: None,
+                    entities_only: false,
+                });
+            };
+            save(&mut host, 1, -50);
+            host.pace_saves(1);
+            host.io().unwrap().flush().unwrap();
+            host.poll_io(&mut IslandAccess::Lent(&mut island));
+            if queued {
+                save(&mut host, 2, -40);
+            }
+            assert!(host.run_task(7, 0, Task::Read { pos }).is_none());
+            host.submit_reads();
+            host.pace_saves(2);
+            host.io().unwrap().flush().unwrap();
+            let mut replies: Vec<Reply> =
+                std::iter::from_fn(|| host.io().unwrap().try_recv()).collect();
+            let bytes = host
+                .absorb_io_replies(&mut replies)
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::TaskDone {
+                        result: TaskResult::Read { bytes },
+                        ..
+                    } => bytes,
+                    _ => None,
+                })
+                .expect("盘上有");
+            let decoded = host.run_task(8, 0, Task::Decode { pos, bytes });
+            let Some(Event::TaskDone {
+                result: TaskResult::Decoded { column, .. },
+                ..
+            }) = decoded
+            else {
+                panic!("内联解码当场回来");
+            };
+            let current = host.unload_write(pos, &column) != UnloadWrite::Whole;
+            assert_eq!(current, !queued);
+            assert_eq!(column.is_pristine(), !queued);
+            drop(host);
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 
     /// 取消的 `Generate` 把半成品盒子带回、被停放；票回来后 `Task::Read` 命中停放表
