@@ -506,9 +506,8 @@ fn saving_works_without_background_tasks() {
     assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
 }
 
-/// `remote` 和 `run_command` 的宿主那一半还没接上，真世界里跑不到，先核对交过去的参数。
-/// The host's half of `remote` and `run_command` is still on its way, so no world can run them yet;
-/// this checks what is handed over.
+/// `remote` 和 `run_command` 交给宿主的参数；真世界里的效果在 `kit_islands.rs`。
+/// What `remote` and `run_command` hand to the host; `kit_islands.rs` runs them in real worlds.
 mod wired {
     use super::*;
     pub static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -598,7 +597,7 @@ mod wired {
     plugin!(Wired, static_when = test);
 }
 #[test]
-fn calls_still_on_their_way_hand_over_the_right_arguments() {
+fn commands_and_own_threads_hand_over_the_right_arguments() {
     let _guard = alone();
     let (plugin, status) = load_on(wired::bamboo_plugin_v1, "/tmp", wired::host());
     assert_eq!(status, Status::OK, "{}", said());

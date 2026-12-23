@@ -138,9 +138,9 @@ impl<'a> Server<'a> {
     pub fn metrics(self) -> Result<abi::ServerMetrics> {
         blame!(Ok(self.core.api.server_metrics()?))
     }
-    /// 排一条命令，以控制台身份执行，不带斜杠。1.4 的 `run_command`，服务端没接上时返回错误。
-    /// Queues a command as the console, without its slash. Uses 1.4 `run_command` and fails where
-    /// the server does not provide it.
+    /// 排一条命令，以控制台身份执行，不带斜杠。1.4 的 `run_command`，更旧的服务端返回错误。
+    /// Queues a command as the console, without its slash. Uses 1.4 `run_command` and fails on
+    /// older servers.
     #[track_caller]
     pub fn run_command(self, line: &str) -> Result {
         blame!(Ok(self.core.api.run_command(None, 4, line, None)?))
@@ -149,9 +149,9 @@ impl<'a> Server<'a> {
     pub fn dir(self) -> PathBuf {
         self.core.registrar.plugin_dir().to_owned()
     }
-    /// 取一个能带到自己线程上的入口，取一次就够。1.4 的 `remote`，服务端没接上时返回错误。
-    /// A way back for your own threads; once is enough. Uses 1.4 `remote` and fails where the
-    /// server does not provide it.
+    /// 取一个能带到自己线程上的入口，取一次就够。1.4 的 `remote`，更旧的服务端返回错误。
+    /// A way back for your own threads; once is enough. Uses 1.4 `remote` and fails on
+    /// older servers.
     #[track_caller]
     pub fn remote(self) -> Result<Remote> {
         blame!(Ok(Remote {

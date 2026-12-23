@@ -54,10 +54,11 @@ pub enum After {
     Stay,
     /// 关掉。 / It closes.
     Close,
-    /// 关掉，然后以玩家身份执行一条命令，等级按 0 算，写了命名权限的照看权限。1.4 的 `run_command`，
-    /// 服务端没接上时返回错误。
-    /// It closes and the player runs a command at level 0, with named permissions still checked.
-    /// Uses 1.4 `run_command` and fails where the server does not provide it.
+    /// 关掉，然后以玩家身份执行一条命令，等级按 0 算，他自己的等级和权限都不看。1.4 的 `run_command`，
+    /// 更旧的服务端返回错误。
+    /// It closes and the player runs a command at level 0; his own level and permissions do not
+    /// count.
+    /// Uses 1.4 `run_command` and fails on older servers.
     Run(String),
     /// 换成另一个菜单；标题和行数都一样时原地换，光标不会跳。
     /// Another menu takes its place. With the same title and size it changes in place, so the

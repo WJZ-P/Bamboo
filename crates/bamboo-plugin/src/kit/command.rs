@@ -40,12 +40,11 @@ impl<'a> Call<'a> {
     pub fn try_player(self) -> Option<Player<'a>> {
         (self.sender != 0).then(|| Player::new(self.server, self.sender))
     }
-    /// 回给执行的人：玩家看聊天，控制台看日志。命令方块、RCON 靠 1.4 的 `reply` 才收得到，服务端没接上
-    /// 时这些来源的回话写进日志。
+    /// 回给执行的人：玩家看聊天，控制台看日志。命令方块、RCON 靠 1.4 的 `reply` 才收得到，更旧的
+    /// 服务端上这些来源的回话写进日志。
     ///
     /// Answers whoever ran it: players in chat, the console in its log. Command blocks and RCON
-    /// only hear it through 1.4 `reply`; where the server does not provide it, answers to them go
-    /// to the log.
+    /// only hear it through 1.4 `reply`; on older servers answers to them go to the log.
     #[track_caller]
     pub fn reply(self, text: impl Into<Text>) -> Result {
         blame!({
@@ -301,12 +300,12 @@ impl<A: 'static, W: 'static> Cmd<A, W> {
         self.head.permission = Some((node.into(), level));
         self
     }
-    /// 占住和原版重名的短名，原版那条改叫 `/minecraft:<名字>`。1.4 的 `override_command`，服务端没
-    /// 接上时插件装不上。只写在最上面那条。
+    /// 占住和原版重名的短名，原版那条改叫 `/minecraft:<名字>`。1.4 的 `override_command`，更旧的
+    /// 服务端上插件装不上。只写在最上面那条。
     ///
     /// Takes the short name from a vanilla command, which stays as `/minecraft:<name>`. Uses 1.4
-    /// `override_command`; where the server does not provide it the plugin fails to load. Only on
-    /// the topmost command.
+    /// `override_command`; on older servers the plugin fails to load. Only on the topmost
+    /// command.
     pub fn replace_vanilla(mut self) -> Self {
         self.head.replace = true;
         self

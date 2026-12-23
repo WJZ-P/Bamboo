@@ -240,11 +240,11 @@ impl<'a, R> Player<'a, R> {
             Ok(self.server.core.api.kick_json(self.handle, &json)?)
         })
     }
-    /// 让他对别人隐身，再现身传 `false`；按身份记，重进还在。1.4 的 `set_hidden`，服务端没接上时返回
+    /// 让他对别人隐身，再现身传 `false`；按身份记，重进还在。1.4 的 `set_hidden`，更旧的服务端返回
     /// 错误。
     ///
     /// Hides them from others, or shows them again. Remembered across logins. Uses 1.4
-    /// `set_hidden` and fails where the server does not provide it.
+    /// `set_hidden` and fails on older servers.
     #[track_caller]
     pub fn set_hidden(self, hidden: bool) -> Result {
         blame!({

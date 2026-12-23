@@ -522,11 +522,11 @@ impl Flow {
             located(at, || done)
         }
     }
-    /// 以控制台身份执行一条命令，等它做完，返回结果值，再回原来的地方。1.4 的 `run_command`，服务端
-    /// 没接上时返回错误。
+    /// 以控制台身份执行一条命令，等它做完，返回结果值，再回原来的地方。1.4 的 `run_command`，更旧的
+    /// 服务端返回错误。
     ///
     /// Runs a command as the console, waits for it, returns its result and goes back to where this
-    /// was. Uses 1.4 `run_command` and fails where the server does not provide it.
+    /// was. Uses 1.4 `run_command` and fails on older servers.
     #[track_caller]
     pub fn run_command(&self, line: &str) -> impl Future<Output = Result<i64>> {
         let at = std::panic::Location::caller();

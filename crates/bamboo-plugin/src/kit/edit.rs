@@ -179,17 +179,17 @@ editable! { PlayerChat =>
     where
         M: Acting,
     { blame!(Ok(self.server.core.api.replace_chat_json(&line.into().json())?)) }
-    /// 只换显示的正文，签名照走，客户端会标成改过。1.4 的 `chat_content`，服务端没接上时返回错误。
+    /// 只换显示的正文，签名照走，客户端会标成改过。1.4 的 `chat_content`，更旧的服务端返回错误。
     /// Replaces only the displayed body and keeps the signature; clients mark it as modified. Uses
-    /// 1.4 `chat_content` and fails where the server does not provide it.
+    /// 1.4 `chat_content` and fails on older servers.
     #[track_caller]
     pub fn show_as(self, body: impl Into<Text>) -> Result
     where
         M: Acting,
     { blame!(Ok(self.server.core.api.chat_content(&body.into().json())?)) }
-    /// 只发给这些人，发送者自己总收得到。1.4 的 `chat_recipients`，服务端没接上时返回错误。
+    /// 只发给这些人，发送者自己总收得到。1.4 的 `chat_recipients`，更旧的服务端返回错误。
     /// Sends it to these players only; the sender always sees it. Uses 1.4 `chat_recipients` and
-    /// fails where the server does not provide it.
+    /// fails on older servers.
     #[track_caller]
     pub fn only_to(self, players: impl IntoIterator<Item = PlayerId>) -> Result
     where
@@ -207,9 +207,9 @@ editable! { SignEdit =>
     pub fn lines(self) -> [&'a str; 4] {
         [self.first(), self.second(), self.third(), self.fourth()]
     }
-    /// 换掉四行。1.4 的 `set_event_sign_lines`，服务端没接上时返回错误。
-    /// Replaces the four lines. Uses 1.4 `set_event_sign_lines` and fails where the server does
-    /// not provide it.
+    /// 换掉四行。1.4 的 `set_event_sign_lines`，更旧的服务端返回错误。
+    /// Replaces the four lines. Uses 1.4 `set_event_sign_lines` and fails on
+    /// older servers.
     #[track_caller]
     pub fn set_lines(self, lines: [Text; 4]) -> Result
     where
@@ -222,9 +222,9 @@ editable! { SignEdit =>
 }
 
 editable! { Announcement =>
-    /// 换成别的话。1.4 的 `set_event_text`，服务端没接上时返回错误。
-    /// Announces something else. Uses 1.4 `set_event_text` and fails where the server does not
-    /// provide it.
+    /// 换成别的话。1.4 的 `set_event_text`，更旧的服务端返回错误。
+    /// Announces something else. Uses 1.4 `set_event_text` and fails on
+    /// older servers.
     #[track_caller]
     pub fn set_text(self, line: impl Into<Text>) -> Result
     where

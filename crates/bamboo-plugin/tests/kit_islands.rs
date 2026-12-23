@@ -231,6 +231,86 @@ mod till {
     plugin!(Till, static_when = test);
 }
 
+/// 命令、自己的线程、隐身、聊天和公告的改写：服务端那一半接上以后，用高层写法各走一遍。
+/// Commands, own threads, hiding and edited chat and announcements, each through the high-level style
+/// against the real server.
+mod desk {
+    use super::*;
+    pub struct Desk;
+    impl Plugin for Desk {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            app.on(|_: &Self, e: On<PlayerChat>| {
+                if let Some(rest) = e.text().strip_prefix('!') {
+                    e.show_as(format!("喊：{rest}"))?;
+                } else if e.text().starts_with('~') {
+                    e.only_to([])?;
+                }
+                Ok(())
+            });
+            app.on(|_: &Self, e: On<Announcement>| {
+                e.set_text(format!("{} 有动静", e.player().name()))
+            });
+            let run = |_: &Self, player: Player| {
+                let me = player.id();
+                player.flow(move |_: Me<Self>, cx: Flow| async move {
+                    let mut all = Vec::new();
+                    for line in ["list", "time set 500", "no such command"] {
+                        all.push(cx.run_command(line).await?);
+                    }
+                    cx.hop(me).await?.send(format!("{all:?}"))
+                })?;
+                player.server().run_command("say 控制台")
+            };
+            let thread = |_: &Self, player: Player| {
+                let (remote, me) = (player.server().remote()?, player.id());
+                std::thread::spawn(move || {
+                    remote.info("线程里").unwrap();
+                    let back = |_: &Self, player: Player| player.send("回到玩家");
+                    remote.with(me).run(back).unwrap();
+                    let there = move |_: &Self, island: Island| {
+                        assert!(island.owns(WORLD, [0, 0]));
+                        island.player_here(me).unwrap().send("回到区块")
+                    };
+                    remote.at(WORLD, [0, 0]).after(3).run(there).unwrap();
+                    let all = |_: &Self, server: Server| server.broadcast("回到全局");
+                    remote.global().after(6).run(all).unwrap();
+                });
+                Ok(())
+            };
+            let hide = |_: &Self, player: Player, hidden: bool| player.set_hidden(hidden);
+            let menu = |_: &Self, player: Player| {
+                let run = |line: &'static str| {
+                    let icon = Icon::new("stone");
+                    button(icon, move |_: &Self, _: Press| After::Run(line.into()))
+                };
+                let menu = Menu::chest("点", 1);
+                menu.put(0, run("whoami"))
+                    .put(1, run("secret"))
+                    .open(player)
+            };
+            app.command(
+                cmd("desk")
+                    .sub(cmd("run").run(run))
+                    .sub(cmd("thread").run(thread))
+                    .sub(cmd("hide").arg(arg::flag("on")).run(hide))
+                    .sub(cmd("menu").run(menu)),
+            );
+            app.command(cmd("whoami").run(|_: &Self, call: Call| {
+                let name = call.player()?.name().to_owned();
+                call.reply(name)
+            }));
+            // 菜单里的命令按 0 级算，用不了缺省要 2 级的，哪怕点的人是管理员。
+            // A menu's command counts as level 0 and cannot use what needs level 2, even for operators.
+            let secret = |_: &Self, call: Call| call.reply("秘密");
+            app.command(cmd("secret").permission("desk.secret", 2).run(secret));
+            let help = |_: &Self, call: Call| call.reply("自己的帮助");
+            app.command(cmd("help").replace_vanilla().run(help));
+            Ok(Self)
+        }
+    }
+    plugin!(Desk, static_when = test);
+}
+
 const MODES: [Mode; 2] = [Mode::Lockstep, Mode::ParallelIslands(2)];
 fn open(mode: Mode) -> Test {
     let builder = Test::builder().mode(mode);
@@ -424,4 +504,94 @@ fn own_buttons_stay_on_every_page() {
     world.click_menu(ari, 22);
     world.tick(2);
     assert!(world.menu(ari).is_none());
+}
+
+#[test]
+fn commands_threads_hiding_and_words_reach_the_real_server() {
+    for mode in MODES {
+        let mut world = Test::builder().mode(mode);
+        world = world.plugin("desk", desk::bamboo_plugin_v1);
+        let mut world = world.build().unwrap();
+        let (ari, sam) = (world.join("Ari").unwrap(), world.join("Sam").unwrap());
+        world.tick(3);
+        let heard = world.lines(ari);
+        assert!(heard.contains(&"Sam 有动静".into()), "{mode:?} {heard:?}");
+
+        world.lines(sam);
+        world.run(ari, "/desk run");
+        world.tick(12);
+        let lines = world.lines(ari);
+        assert!(lines.contains(&"[2, 500, 0]".into()), "{mode:?} {lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("控制台")),
+            "{lines:?}"
+        );
+
+        world.run(ari, "/desk thread");
+        let mut lines = Vec::new();
+        world.wait_until("all three come back", 400, |world| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            lines.extend(world.lines(ari));
+            lines.len() >= 3
+        });
+        assert_eq!(lines, ["回到玩家", "回到区块", "回到全局"], "{mode:?}");
+        assert!(world.logs().iter().any(|log| log.text == "线程里"));
+
+        world.lines(sam);
+        world.chat(ari, "!你好");
+        world.chat(ari, "~悄悄话");
+        world.tick(3);
+        let lines = world.lines(sam);
+        assert!(
+            lines.iter().any(|line| line.contains("喊：你好")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("悄悄话")),
+            "{lines:?}"
+        );
+        assert!(world.lines(ari).iter().any(|line| line.contains("悄悄话")));
+
+        assert_eq!(world.run(ari, "/help"), ["自己的帮助"]);
+        assert_ne!(world.run(ari, "/minecraft:help"), ["自己的帮助"]);
+        world.op(ari, 4);
+        assert_eq!(world.run(ari, "/secret"), ["秘密"]);
+        world.run(ari, "/desk menu");
+        world.lines(ari);
+        world.click_menu(ari, 0);
+        world.tick(4);
+        assert_eq!(world.lines(ari), ["Ari"], "{mode:?}");
+        world.run(ari, "/desk menu");
+        world.click_menu(ari, 1);
+        world.tick(4);
+        let lines = world.lines(ari);
+        assert!(
+            !lines.is_empty() && !lines.contains(&"秘密".into()),
+            "{lines:?}"
+        );
+
+        assert_eq!(world.listed(sam), ["Ari", "Sam"]);
+        world.run(ari, "/desk hide true");
+        world.tick(3);
+        assert_eq!(world.listed(sam), ["Sam"], "{mode:?}");
+        assert!(!world.sees(sam, ari));
+        world.run(ari, "/desk hide false");
+        world.tick(3);
+        assert_eq!(world.listed(sam), ["Ari", "Sam"], "{mode:?}");
+    }
+}
+
+/// 排着命令的时候关服，等着结果的一步也有交代。 / A step waiting for a command hears when the server stops.
+#[test]
+fn stopping_answers_steps_that_wait_for_a_command() {
+    for mode in MODES {
+        let mut world = Test::builder().mode(mode);
+        world = world.plugin("desk", desk::bamboo_plugin_v1);
+        let mut world = world.build().unwrap();
+        let ari = world.join("Ari").unwrap();
+        world.tick(3);
+        world.run(ari, "/desk run");
+        world.restart();
+        world.tick(1);
+    }
 }
