@@ -1,0 +1,6 @@
+id = "c_ping"
+name = "C Ping"
+version = "1.0.0"
+abi = 1
+authors = ["Bamboo Contributors"]
+description = "The smallest native plugin in C"
