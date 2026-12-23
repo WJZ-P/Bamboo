@@ -525,11 +525,10 @@ pub(crate) struct Station {
     /// Stacks this click threw out of the menu, in throw order. A real world spawns
     /// one item entity per stack after the click.
     thrown: Vec<ItemStack>,
-    result_takes: Option<Vec<Take>>,
-    /// 插件换掉的成品，按取的次序；`None` 是照原样。 / Replaced results in take order, `None` as is.
-    result_edits: Vec<Option<Swap>>,
-    /// 结果格现在摆着的替换。 / The replacement now lying in the result slot.
-    swapped: Option<Swap>,
+    /// 有人听 `CraftResult` 时才有。装箱：菜单每次点击要搬好几趟，平时别变大。
+    /// Present only while `CraftResult` has listeners. Boxed because a click moves the menu around
+    /// several times and it should not grow for everyone.
+    taking: Option<Box<Taking>>,
     /// 切石机上次看到的输入物品。只比物品种类，不比数量。
     ///
     /// Last stonecutter input item. Compared by item id, not count.
@@ -672,6 +671,16 @@ enum WorldEffect {
     Loom,
 }
 
+/// 一次点击里取成品的经过。 / The results one click takes.
+#[derive(Clone, Default)]
+struct Taking {
+    takes: Vec<Take>,
+    /// 插件换掉的成品，按取的次序；`None` 是照原样。 / Replaced results in take order, `None` as is.
+    edits: Vec<Option<Swap>>,
+    /// 结果格现在摆着的替换。 / The replacement now lying in the result slot.
+    swapped: Option<Swap>,
+}
+
 /// 取走一份成品那一刻的样子。 / One result as it was taken.
 #[derive(Clone)]
 struct Take {
@@ -760,9 +769,7 @@ impl Station {
             selected: 0,
             bundle_sounds: Vec::new(),
             thrown: Vec::new(),
-            result_takes: None,
-            result_edits: Vec::new(),
-            swapped: None,
+            taking: None,
             stone_input: ItemStack::empty(),
             recipes: RecipeSource::default(),
             slot_recipes: RecipeSource::default(),
@@ -1673,7 +1680,7 @@ impl Station {
         // With a plugin listening the result may be its own and larger than what fits; the rest
         // drops instead of vanishing.
         let edited = self.result_index() == Some(index)
-            && (self.result_takes.is_some() || !matches!(self.preview, Preview::Off));
+            && (self.taking.is_some() || !matches!(self.preview, Preview::Off));
         if edited || self.drops_remainder(index) {
             self.discard(stack);
         }
@@ -2132,12 +2139,13 @@ impl Station {
     }
 
     fn record_result(&mut self, index: usize, stack: &ItemStack) {
-        if self.result_takes.is_none() || self.result_index() != Some(index) {
+        if self.taking.is_none() || self.result_index() != Some(index) {
             return;
         }
         let raw = self
-            .swapped
-            .take()
+            .taking
+            .as_mut()
+            .and_then(|taking| taking.swapped.take())
             .map_or_else(|| stack.clone(), |swap| swap.raw);
         let take = Take {
             event: mc_bamboo_plugin::abi::CraftResult {
@@ -2152,8 +2160,8 @@ impl Station {
             raw,
             given: stack.clone(),
         };
-        if let Some(takes) = &mut self.result_takes {
-            takes.push(take);
+        if let Some(taking) = &mut self.taking {
+            taking.takes.push(take);
         }
     }
 
@@ -2161,24 +2169,26 @@ impl Station {
     /// Lay out the plugin's version of the next result. Takes not asked about yet assume the last
     /// answer and are redone when it turns out different.
     fn lay_edit(&mut self) {
-        self.swapped = None;
-        let (Some(takes), Some(index)) = (&self.result_takes, self.result_index()) else {
+        let index = self.result_index();
+        let Some(taking) = &mut self.taking else {
             return;
         };
-        if let Some(Some(swap)) = self
-            .result_edits
-            .get(takes.len())
-            .or(self.result_edits.last())
+        taking.swapped = None;
+        let Some(index) = index else {
+            return;
+        };
+        if let Some(Some(swap)) = taking.edits.get(taking.takes.len()).or(taking.edits.last())
             && swap.raw.matches(&self.slots[index])
         {
             self.slots[index] = swap.result.clone();
-            self.swapped = Some(swap.clone());
+            taking.swapped = Some(swap.clone());
         }
     }
 
     /// 点完还没取走的换回原样。 / Put back a replacement nobody took.
     fn lift_edit(&mut self) {
-        if let Some(swap) = self.swapped.take()
+        if let Some(taking) = &mut self.taking
+            && let Some(swap) = taking.swapped.take()
             && let Some(index) = self.result_index()
             && self.slots[index].matches(&swap.result)
         {
@@ -2201,15 +2211,16 @@ impl Station {
     ) -> Option<Self> {
         let run = |edits: &[Option<Swap>]| {
             let mut proposed = self.clone();
-            proposed.result_takes = Some(Vec::new());
-            proposed.result_edits = edits.to_vec();
+            proposed.taking = Some(Box::new(Taking {
+                edits: edits.to_vec(),
+                ..Taking::default()
+            }));
             proposed.click(
                 i32::from(packet.slot),
                 i32::from(packet.button),
                 packet.input,
             );
-            let takes = proposed.result_takes.take().unwrap_or_default();
-            proposed.result_edits = Vec::new();
+            let takes = proposed.taking.take().map_or_else(Vec::new, |t| t.takes);
             (proposed, takes)
         };
         let mut edits = Vec::new();
@@ -3212,7 +3223,7 @@ impl Station {
         }
     }
 
-    fn grids_to_return(&mut self) -> Vec<ItemStack> {
+    pub(super) fn grids_to_return(&mut self) -> Vec<ItemStack> {
         let range = match self.kind {
             Kind::Crafting => 1..10,
             Kind::Stonecutter => 0..1,
