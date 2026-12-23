@@ -4,6 +4,15 @@
     python3 tools/new-plugin.py my_greeter --name "My Greeter" --author "Alex"
 """
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(
+        "需要 Python 3.11 以上，现在是 %d.%d；装一个新的，再用 python3.11 之类的名字运行。\n"
+        "Python 3.11 or newer is required, this is %d.%d; install one and run it as e.g. python3.11."
+        % (sys.version_info[:2] * 2)
+    )
+
 import argparse
 import json
 from pathlib import Path
