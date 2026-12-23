@@ -24,6 +24,9 @@ impl fmt::Display for Fault {
 }
 
 impl Fault {
+    pub(crate) fn refused(&self) -> bool {
+        self.status == Status::REFUSED
+    }
     /// 装载期间的一次失败；这时没有回调上下文，能用的只有登记。
     /// A failure while loading, when only registration works because there is no callback yet.
     pub(crate) fn loading(call: &'static str, status: Status, reason: Option<Box<str>>) -> Self {

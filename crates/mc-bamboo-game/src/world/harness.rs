@@ -12,7 +12,7 @@ use mc_bamboo_protocol::{
 use std::sync::{Mutex, atomic::AtomicUsize};
 use uuid::Uuid;
 
-const QUOTA: usize = 4096;
+pub(super) const QUOTA: usize = 4096;
 #[cfg(test)]
 pub(crate) const SPAWN_X: f64 = 8.5;
 pub(crate) const SPAWN_Y: f64 = -60.0;
@@ -55,6 +55,26 @@ pub(crate) struct Frame {
     pub(crate) body: Vec<u8>,
 }
 
+/// 一段出站字节里的帧。 / The frames in a stretch of outbound bytes.
+pub(crate) fn split_frames(bytes: &[u8]) -> Vec<Frame> {
+    let mut rest = bytes;
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let bounds = find_frame(rest, MAX_FRAME_LEN)
+            .expect("服务端只发合法的帧")
+            .expect("flush 的都是完整的帧");
+        let end = bounds.header_len + bounds.payload_len;
+        let mut reader = Reader::new(&rest[bounds.header_len..end]);
+        let id = reader.varint().unwrap();
+        frames.push(Frame {
+            id,
+            body: reader.rest().to_vec(),
+        });
+        rest = &rest[end..];
+    }
+    frames
+}
+
 /// 假客户端。收到的字节按帧拆开，不解释内容。克隆出来的是同一个连接的另一个把手。
 #[derive(Clone)]
 pub(crate) struct Client {
@@ -69,22 +89,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn take_frames(&self) -> Vec<Frame> {
         let bytes = std::mem::take(&mut self.sink.0.lock().unwrap().bytes);
-        let mut rest = bytes.as_slice();
-        let mut frames = Vec::new();
-        while !rest.is_empty() {
-            let bounds = find_frame(rest, MAX_FRAME_LEN)
-                .expect("服务端只发合法的帧")
-                .expect("flush 的都是完整的帧");
-            let end = bounds.header_len + bounds.payload_len;
-            let mut reader = Reader::new(&rest[bounds.header_len..end]);
-            let id = reader.varint().unwrap();
-            frames.push(Frame {
-                id,
-                body: reader.rest().to_vec(),
-            });
-            rest = &rest[end..];
-        }
-        frames
+        split_frames(&bytes)
     }
 
     #[cfg(test)]
@@ -252,39 +257,8 @@ impl Harness {
 
     /// 发出 `Join`，这一 tick 才处理。
     pub(crate) fn join_with(&mut self, name: &str, client: ClientInformation) -> Client {
-        let id = PlayerId(self.next_id);
-        self.next_id += 1;
-        let sink = FakeSink::default();
-        let uuid = Uuid::from_u128(id.0 as u128);
-        let (player_sender, player_inbox) = self.inbox.player_channel();
-        let request = JoinRequest {
-            configuration_tags: None,
-            id,
-            uuid,
-            name: name.to_owned(),
-            properties: Vec::new(),
-            client,
-            permission_level: 0,
-            is_op: false,
-            transferred: false,
-            origin: crate::ClientOrigin {
-                host: "play.example.com".to_owned(),
-                brand: "vanilla".to_owned(),
-            },
-            peer_ip: "127.0.0.1".to_owned(),
-            address: "/127.0.0.1:50000".to_owned(),
-            online_at_login: 0,
-            saves: Default::default(),
-            sink: Box::new(sink.clone()),
-            inbox: player_inbox,
-        };
-        self.inbox.send(Inbound::Join(Box::new(request))).unwrap();
-        Client {
-            id,
-            uuid,
-            sink,
-            inbox: player_sender,
-        }
+        let uuid = Uuid::from_u128(self.next_id as u128);
+        self.join_request(name, uuid, |request| request.client = client)
     }
 
     pub(crate) fn join(&mut self, name: &str) -> Client {
@@ -308,11 +282,21 @@ impl Harness {
     /// 用指定 UUID 和连接任务读好的存档进服。
     /// Join with a given UUID and the saves a connection task has read.
     pub(crate) fn join_with_saves(&mut self, name: &str, uuid: Uuid, saves: PlayerSaves) -> Client {
+        self.join_request(name, uuid, |request| request.saves = saves)
+    }
+
+    /// 进服，其余各项由 `adjust` 改。 / Join after `adjust` has changed the rest of the request.
+    pub(super) fn join_request(
+        &mut self,
+        name: &str,
+        uuid: Uuid,
+        adjust: impl FnOnce(&mut JoinRequest),
+    ) -> Client {
         let id = PlayerId(self.next_id);
         self.next_id += 1;
         let sink = FakeSink::default();
         let (player_sender, player_inbox) = self.inbox.player_channel();
-        let request = JoinRequest {
+        let mut request = JoinRequest {
             configuration_tags: None,
             id,
             uuid,
@@ -329,10 +313,12 @@ impl Harness {
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,
-            saves,
+            admitted: false,
+            saves: Default::default(),
             sink: Box::new(sink.clone()),
             inbox: player_inbox,
         };
+        adjust(&mut request);
         self.inbox.send(Inbound::Join(Box::new(request))).unwrap();
         Client {
             id,

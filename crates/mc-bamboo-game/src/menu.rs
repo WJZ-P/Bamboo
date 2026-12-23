@@ -1331,7 +1331,7 @@ fn open_block_with_resolver(
     }
     region.menus.insert(id, menu);
     // 官方每个容器的 `startOpen` 都先看 `isSpectator`：旁观者打开不计数，盖子不动也不响。
-    if !is_spectator(region, id) {
+    if !opens_quietly(region, id) {
         let positions = region.menus[&id].target.positions();
         for target_pos in positions {
             container::start_open(region, id, target_pos, kind);
@@ -1641,6 +1641,32 @@ fn is_spectator(region: &Region, id: PlayerId) -> bool {
         .players
         .get(&id)
         .is_some_and(|player| player.game_mode == GameMode::Spectator)
+}
+
+/// 盖子不动也不响：旁观者，或者身体隐掉了的人。
+/// The lid neither moves nor sounds: a spectator, or someone whose body is hidden.
+fn opens_quietly(region: &Region, id: PlayerId) -> bool {
+    let quiet = region.players.get(&id).is_some_and(|player| player.quiet());
+    quiet || is_spectator(region, id)
+}
+
+/// 开着箱子时身体隐掉或者回来：人数跟着减一或者加一，不然关上时就对不上了。
+/// His body hides or returns while a chest is open: the count follows, or closing would be off.
+pub(crate) fn recount_lids(region: &mut Region, id: PlayerId, opened: bool) {
+    let Some(menu) = region.menus.get(&id) else {
+        return;
+    };
+    if menu.merchant.is_some() || menu.station.is_some() || is_spectator(region, id) {
+        return;
+    }
+    let kind = menu.kind;
+    for pos in menu.target.positions() {
+        if opened {
+            container::start_open(region, id, pos, kind);
+        } else {
+            container::stop_open(region, id, pos, kind);
+        }
+    }
 }
 
 /// 菜单的标题，官方 `Nameable.getDisplayName`：方块实体有自定义名就用它。
@@ -2029,7 +2055,7 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack
     let carried = std::mem::take(&mut menu.carried);
     give_back(region, id, carried, how);
     // `stopOpen` 看的是关菜单这一刻的游戏模式，和官方一样不管打开时是什么模式。
-    if !is_spectator(region, id) {
+    if !opens_quietly(region, id) {
         for pos in menu.target.positions() {
             container::stop_open(region, id, pos, menu.kind);
         }

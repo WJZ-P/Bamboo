@@ -230,6 +230,7 @@ pub(super) mod players;
 #[cfg(test)]
 mod probe;
 pub(super) mod regions;
+mod remote;
 pub(super) mod server;
 pub(super) mod stacks;
 pub(super) use anywhere::Sources;
@@ -1185,6 +1186,11 @@ impl Drop for Restore {
     }
 }
 
+/// 给致命信号的处理函数用：只读指针，不分配。 / For fatal signal handlers: reads pointers only.
+pub(super) fn name_current(tell: &mut dyn FnMut(&str, &'static str)) -> bool {
+    frame(|s| s.map(|s| tell(&s.plugin.id, s.callback))).is_some()
+}
+
 pub(super) fn current() -> Option<(String, &'static str)> {
     frame(|s| s.map(|s| (s.plugin.id.clone(), s.callback)))
 }
@@ -1549,21 +1555,35 @@ impl HookTable {
         uuid: abi::Uuid,
         name: &str,
         level: u8,
+        dimension: Handle,
         key: &str,
     ) -> bool {
+        self.ask_provider(player, uuid, name, level, dimension, key)
+            .unwrap_or_else(|| {
+                self.permission_level(key)
+                    .is_some_and(|needed| level >= needed)
+            })
+    }
+
+    /// 只问权限提供者。没有提供者，或者它没有意见、出错、已停用，都是 `None`：调用方按缺省等级算。
+    /// Ask the provider alone. `None` without one, or when it abstains, fails or is disabled; the
+    /// caller then falls back to the default level.
+    pub fn ask_provider(
+        &self,
+        player: Handle,
+        uuid: abi::Uuid,
+        name: &str,
+        level: u8,
+        dimension: Handle,
+        key: &str,
+    ) -> Option<bool> {
+        let provider = self.frozen.provider.as_ref()?;
         let subject = abi::PermissionSubject {
             player,
             uuid,
             name: abi::Str::borrowed(name),
             level,
-            dimension: 0,
-        };
-        let by_level = || {
-            self.permission_level(key)
-                .is_some_and(|needed| level >= needed)
-        };
-        let Some(provider) = &self.frozen.provider else {
-            return by_level();
+            dimension,
         };
         let mut answer = 0;
         let status = self.labelled(
@@ -1583,10 +1603,13 @@ impl HookTable {
         );
         // 没有意见、出错、已经停用，都按登记的缺省等级算。
         // An abstaining, failing or disabled provider leaves it to the registered default level.
-        if status != Status::OK || answer == abi::PERMISSION_DEFAULT {
-            return by_level();
-        }
-        answer == 1
+        (status == Status::OK && answer != abi::PERMISSION_DEFAULT).then_some(answer == 1)
+    }
+
+    /// 有过提供者，已经停用了。 / There was a provider and it is disabled.
+    pub fn provider_gone(&self) -> bool {
+        let provider = self.frozen.provider.as_ref();
+        provider.is_some_and(|provider| self.frozen.plugins[provider.owner].disabled())
     }
 
     /// 缺省的最低 OP 等级。 / The registered default OP level.
@@ -2099,6 +2122,7 @@ impl HookTable {
                 || !plugin.timers.pending(task.timer)
                 || ctx.schedule(Scheduled {
                     delay: period,
+                    counted: false,
                     ..task
                 }) != Status::OK
             {
@@ -2495,11 +2519,14 @@ fn stopping() -> Status {
 /// 答应插件以后回头叫它一次，占一个名额；关服以后和名额用完时不答应。
 /// Promise the plugin one callback later, taking a place; refused on shutdown and at the limit.
 fn promise(f: &Active<'_>) -> Result<(), Status> {
-    if f.hooks.frozen.executor.closed() {
+    admit(f.hooks, f.plugin)
+}
+fn admit(hooks: &HookTable, plugin: &Plugin) -> Result<(), Status> {
+    if hooks.frozen.executor.closed() {
         return Err(stopping());
     }
-    if f.plugin.pending.fetch_add(1, Ordering::Relaxed) >= PENDING_TASKS {
-        f.plugin.settled();
+    if plugin.pending.fetch_add(1, Ordering::Relaxed) >= PENDING_TASKS {
+        plugin.settled();
         return Err(crate::fail!(
             REFUSED,
             "this plugin already has {PENDING_TASKS} tasks waiting; does a task schedule more than one successor?"

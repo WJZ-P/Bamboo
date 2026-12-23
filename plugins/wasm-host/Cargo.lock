@@ -83,10 +83,10 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "bamboo-plugin"
 version = "1.4.0"
 dependencies = [
- "mc-bamboo-nbt",
  "mc-bamboo-plugin-abi",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -100,11 +100,14 @@ dependencies = [
  "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "bamboo-wasm"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -113,28 +116,31 @@ dependencies = [
 
 [[package]]
 name = "bamboo-wasm-examples"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "bamboo-wasm",
  "toml",
+ "wit-bindgen",
 ]
 
 [[package]]
 name = "bamboo-wasm-host"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "libc",
  "mc-bamboo-plugin-abi",
  "parking_lot",
+ "rustc-demangle",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "wasmtime",
 ]
 
 [[package]]
 name = "bamboo-wasm-host-tests"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "bamboo-plugin",
  "bamboo-plugin-test",
@@ -142,6 +148,7 @@ dependencies = [
  "mc-bamboo-plugin",
  "serde_json",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

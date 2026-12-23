@@ -769,6 +769,7 @@ fn dispatch_with_stacks<E: Event>(
         now,
         chat: None,
         damage: None,
+        server: None,
         stacks: Some(stacks),
         effects: Vec::new(),
     };

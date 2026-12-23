@@ -282,6 +282,8 @@ mod tests {
             datapack: Some("plugin/demo".into()),
             callback_nanos: 1_500,
             callback_calls: 3,
+            errors: 0,
+            last_error: String::new(),
             async_nanos: 64_000,
             async_calls: 2,
             stats: String::new(),

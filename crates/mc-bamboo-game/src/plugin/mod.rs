@@ -25,7 +25,10 @@ pub(crate) struct Session {
     /// 有插件给过飞行或侧栏。 / Some plugin granted flight or a sidebar.
     pub extras_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
-    pub commands: Option<Commands>,
+    pub commands: Option<Arc<Commands>>,
+    /// 全部权限节点和缺省等级：插件登记的在前，原版的在后。
+    /// Every permission node with its default level, those of plugins first.
+    pub nodes: Vec<(String, u8)>,
     pub roster: Arc<Roster>,
     pub blocks: Arc<blocks::Shared>,
     pub regions: regions::Shared,
@@ -91,12 +94,17 @@ pub(crate) use stacks::{
 pub(crate) mod combat;
 pub(crate) mod entities;
 mod entity_events;
+pub(crate) mod hiding;
 mod persistent;
 pub(crate) mod player_files;
 pub(crate) mod players;
 pub(crate) use players::{PlayerExtras, Roster};
 pub(crate) mod regions;
 mod server;
+pub(crate) use server::{
+    Desk, Draft, Errand, Nodes, Notice, ServerChange, during_command, screens_notices, submit,
+    typist,
+};
 mod stacks;
 pub(crate) use entity_events::{
     EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
@@ -274,6 +282,7 @@ pub(crate) struct Call<'a, 'w> {
     chat: Option<&'a mut chat_format::Changes>,
     damage: Option<combat::Fight<'a>>,
     stacks: Option<stacks::EventStacks<'a>>,
+    server: Option<Box<server::Edits>>,
     pub effects: Vec<GlobalEffect>,
 }
 impl<'a> Call<'a, '_> {
@@ -291,6 +300,7 @@ impl Call<'_, '_> {
             access: Access::Global(snapshot),
             now,
             chat: None,
+            server: None,
             damage: None,
             stacks: None,
             effects: Vec::new(),
@@ -399,6 +409,7 @@ pub(crate) fn with_world(
         now: world.global.time.0,
         access: Access::World(world),
         chat: None,
+        server: None,
         damage: None,
         stacks: None,
         effects: Vec::new(),
@@ -463,6 +474,7 @@ fn scoped_with<R>(
         now: region.global.time.0,
         access: Access::Island(region),
         chat,
+        server: None,
         damage: None,
         stacks,
         effects: Vec::new(),
@@ -670,6 +682,7 @@ impl BlockUseDispatch<'_> {
             access: Access::Placing(world, self.dim, &roster, self.view),
             now: self.now,
             chat: None,
+            server: None,
             damage: None,
             stacks: None,
             effects: Vec::new(),
@@ -909,18 +922,13 @@ pub(crate) fn command(
     args: &str,
 ) -> Result<(), crate::command::feedback::CommandFail> {
     if let Some(index) = index {
-        let status = scoped(r, |s, c, _| s.hooks.command(index, handle(source), args, c));
+        let sender = typist(r, source);
+        let status = during_command(source, || {
+            scoped(r, |s, c, _| s.hooks.command(index, sender, args, c))
+        });
         command_result(status.unwrap_or(Status::OK))?;
-    } else if let Some(local) = &r.plugins {
-        let ids = local
-            .session
-            .hooks
-            .plugins()
-            .iter()
-            .map(|p| p.id())
-            .collect::<Vec<_>>()
-            .join(", ");
-        crate::command::feedback::success(r, source, Component::text(ids), false);
+    } else {
+        status::list(r, source);
     }
     Ok(())
 }
@@ -947,6 +955,8 @@ mod dispatch_bench;
 
 mod player_events;
 pub(crate) use player_events::*;
+
+pub(crate) mod status;
 
 mod inventory_events;
 pub(crate) use inventory_events::*;

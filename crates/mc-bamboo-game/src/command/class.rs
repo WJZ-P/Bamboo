@@ -409,25 +409,19 @@ mod tests {
     #[test]
     fn a_command_the_sender_may_not_use_borrows_only_players() {
         use mc_bamboo_command::permission;
+        let may_use_root = |line, level| {
+            crate::command::may_use_root(&crate::command::commands().graph, line, level)
+        };
         // 权限门：不够用这条命令的顶层字面量时不能因为一条命令让全服顿一下。
         // Permission gate: a level that may not use the root must not be able
         // to stall the whole server with one command.
-        assert!(crate::command::may_use_root(
+        assert!(may_use_root(
             "setblock 1 2 3 stone",
             permission::GAMEMASTERS
         ));
-        assert!(!crate::command::may_use_root(
-            "setblock 1 2 3 stone",
-            permission::ALL
-        ));
-        assert!(!crate::command::may_use_root(
-            "gamemode creative",
-            permission::ALL
-        ));
-        assert!(crate::command::may_use_root("msg a hi", permission::OWNERS));
-        assert!(crate::command::may_use_root(
-            "fill 0 0 0 1 1 1 stone",
-            permission::OWNERS
-        ));
+        assert!(!may_use_root("setblock 1 2 3 stone", permission::ALL));
+        assert!(!may_use_root("gamemode creative", permission::ALL));
+        assert!(may_use_root("msg a hi", permission::OWNERS));
+        assert!(may_use_root("fill 0 0 0 1 1 1 stone", permission::OWNERS));
     }
 }

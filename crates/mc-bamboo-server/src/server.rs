@@ -2,7 +2,7 @@
 
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     net::SocketAddr,
@@ -241,9 +241,12 @@ struct StatusCache {
 /// anonymous player, then shuffled.
 fn status_sample(
     players: &HashMap<Uuid, OnlinePlayer>,
+    unlisted: &HashSet<Uuid>,
     hide: bool,
 ) -> (usize, Vec<(String, Uuid)>) {
-    let playing = players.iter().filter(|(_, player)| player.joined.is_some());
+    let playing = players.iter().filter(|(uuid, player)| {
+        player.joined.is_some() && (unlisted.is_empty() || !unlisted.contains(*uuid))
+    });
     if hide {
         return (playing.count(), Vec::new());
     }
@@ -381,6 +384,7 @@ fn encode_status(
 pub(crate) struct Shared {
     pub(crate) management: Option<Arc<crate::management::Hub>>,
     pub(crate) network_plugins: OnceLock<crate::network_plugins::NetworkPlugins>,
+    unlisted: RwLock<HashSet<Uuid>>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     /// 世界没能打开的原因，见 [`ServerHandle::world_failure`]。
     /// Why the world did not open, see [`ServerHandle::world_failure`].
@@ -466,20 +470,22 @@ impl Shared {
     }
 
     pub(crate) fn query_count(&self) -> usize {
-        self.players
-            .lock()
-            .expect("玩家表锁不应中毒")
-            .values()
-            .filter(|p| p.joined.is_some())
-            .count()
+        let players = self.players.lock().expect("玩家表锁不应中毒");
+        let unlisted = self.unlisted.read().expect("隐身名单的锁不应该中毒");
+        let seen =
+            |(uuid, p): &(&Uuid, &OnlinePlayer)| p.joined.is_some() && !unlisted.contains(*uuid);
+        players.iter().filter(seen).count()
     }
 
     pub(crate) fn query_names(&self) -> Vec<String> {
         let players = self.players.lock().expect("玩家表锁不应中毒");
+        let unlisted = self.unlisted.read().expect("隐身名单的锁不应该中毒");
         let mut names: Vec<_> = players
-            .values()
-            .filter_map(|p| Some((p.joined?, p.info.name.clone())))
+            .iter()
+            .filter(|(uuid, _)| !unlisted.contains(*uuid))
+            .filter_map(|(_, p)| Some((p.joined?, p.info.name.clone())))
             .collect();
+        drop(unlisted);
         drop(players);
         names.sort_unstable_by_key(|p| p.0);
         names.into_iter().map(|p| p.1).collect()
@@ -489,7 +495,11 @@ impl Shared {
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        let (online, sample) = status_sample(players, self.current(|c| c.hide_online_players));
+        let (online, sample) = status_sample(
+            players,
+            &self.unlisted.read().expect("隐身名单的锁不应该中毒"),
+            self.current(|c| c.hide_online_players),
+        );
         match self.current(|config| {
             encode_status(
                 config.max_players,
@@ -508,6 +518,13 @@ impl Shared {
             }
             Err(error) => warn!(%error, "failed to refresh the server status"),
         }
+    }
+
+    /// 插件把这些人从名单里隐掉了：服务器列表和查询协议里也没有他们。
+    /// Plugins hide these players from lists: the server list and the query protocol omit them too.
+    pub(crate) fn set_unlisted(&self, unlisted: HashSet<Uuid>) {
+        *self.unlisted.write().expect("隐身名单的锁不应该中毒") = unlisted;
+        self.invalidate_status();
     }
 
     /// 配置结束后才出现在服务器列表里，后续客户端设置也从这里更新。
@@ -550,6 +567,18 @@ impl Shared {
     pub(crate) fn login_refusal(&self, uuid: Uuid, ip: &str) -> Option<LoginRefusal> {
         let snapshot = self.admin.read().expect("管理名单的锁不应该中毒");
         snapshot.login_refusal(uuid, ip, mc_bamboo_game::admin::now_millis())
+    }
+
+    /// 现在满员，他也不能绕过上限。同名的旧连接会让位，不算满。
+    /// The server is full and this player cannot pass the limit; an old connection of the same
+    /// player would make room and does not count.
+    pub(crate) fn full_for(&self, uuid: Uuid) -> Option<LoginRefusal> {
+        let players = self.players.lock().expect("玩家表的锁不应该中毒");
+        let full = players.len() >= self.current(|c| c.max_players) as usize
+            && !players.contains_key(&uuid);
+        drop(players);
+        let admin = self.admin.read().expect("管理名单的锁不应该中毒");
+        (full && !admin.bypasses_player_limit(uuid)).then_some(LoginRefusal::ServerFull)
     }
 
     /// 当前玩家表的人数，供世界线程按权威名单复查满员。
@@ -870,6 +899,7 @@ impl Server {
             management: management
                 .map(|bound| Arc::new(crate::management::Hub::new(&config, bound))),
             network_plugins: OnceLock::new(),
+            unlisted: RwLock::default(),
             configuration_ready: OnceLock::new(),
             world_failure: Arc::default(),
             rate_registrations,
@@ -1099,6 +1129,7 @@ impl Server {
         });
         let stopping = CancellationToken::new();
         let announce = stopping.clone();
+        let shared = self.shared.clone();
         let (kept, stop) = self
             .serve_world(
                 move |mut inbox| {
@@ -1115,6 +1146,9 @@ impl Server {
                         world.set_profile_lookup(lookup);
                     }
                     world.watch_lag(crate::lag::listen(lag));
+                    if network.is_some() {
+                        world.watch_unlisted(move |players| shared.set_unlisted(players));
+                    }
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
                     }
@@ -2323,6 +2357,39 @@ mod tests {
         status["players"]["online"].as_i64().unwrap()
     }
 
+    /// 插件从名单里隐掉的人，服务器列表和查询协议里都没有。
+    /// Players a plugin hides from lists are absent from the server list and the query protocol.
+    #[tokio::test]
+    async fn players_hidden_from_lists_are_not_counted_or_named() {
+        let (server, _) = test_server().await;
+        let shared = &server.shared;
+        let mut sessions = Vec::new();
+        for name in ["Alice", "Bob"] {
+            let profile = Profile {
+                uuid: Uuid::new_v4(),
+                name: name.to_owned(),
+                properties: Vec::new(),
+            };
+            let session = PlayerSession::join(shared, profile, false).await;
+            let session = session.expect("进得来");
+            shared.set_player_listing(session.uuid, true);
+            sessions.push(session);
+        }
+        assert_eq!(online_in_status(shared), 2);
+        shared.set_unlisted(HashSet::from([sessions[0].uuid]));
+        assert_eq!(online_in_status(shared), 1);
+        let frame = String::from_utf8_lossy(&shared.status_frame()).into_owned();
+        assert!(frame.contains("Bob") && !frame.contains("Alice"));
+        assert_eq!(
+            (shared.query_count(), shared.query_names()),
+            (1, vec!["Bob".to_owned()])
+        );
+        // 满员照真的人数算。 / The player limit still counts everyone.
+        assert_eq!(shared.online_count(), 2);
+        shared.set_unlisted(HashSet::new());
+        assert_eq!((online_in_status(shared), shared.query_count()), (2, 2));
+    }
+
     /// 修好之前这里大约每 20 轮就有一轮留下错的人数，所以 5000 轮足够抓到它。
     #[tokio::test]
     async fn status_is_not_left_stale_when_players_leave_together() {
@@ -2348,6 +2415,7 @@ mod tests {
                                 name: name.to_owned(),
                                 properties: Vec::new(),
                             },
+                            false,
                         ))
                         .unwrap();
                     barrier.wait();

@@ -593,7 +593,7 @@ fn return_owner(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<ReturnOwner> {
             ),
             width: 0.6,
             alive: player.alive,
-            spectator: player.spectator,
+            spectator: player.game_mode == 3,
             is_player: true,
         });
     }

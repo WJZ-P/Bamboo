@@ -227,6 +227,8 @@ enum StoreTarget {
         selected: bool,
         objective: String,
     },
+    /// 不写回世界，留给 [`run_for_result`]。 / Kept for [`run_for_result`] instead of the world.
+    Report,
     /// `bossbar <id> value|max`。
     Bossbar { id: String, value: bool },
     /// `block|entity|storage <target> <path> <type> <scale>`。
@@ -346,18 +348,7 @@ pub(crate) fn apply_queued_store(
     } else {
         return;
     };
-    let base = context_source(region, source_id);
-    let context = Context {
-        source: source_id,
-        position: base.position,
-        yaw: base.yaw,
-        pitch: base.pitch,
-        anchor: base.anchor,
-        entity: base.entity,
-        permission: source::level(region, source_id),
-        bound: base.island_bound || base.entity.is_some(),
-        dim: base.dim.unwrap_or(region.current()),
-    };
+    let context = starting_context(region, source_id);
     let port = GlobalPort::Direct(global);
     let binding = match region.with_dim(context.dim, |region| {
         bind_store(&port, region, parsed, store, context)
@@ -386,22 +377,79 @@ fn execute(
     // Official `CommandResultCallback` is attached to this execution's source; drop any
     // result left over from the previous command first.
     feedback::take_result();
-    let base = context_source(region, source_id);
     let branch = Branch {
-        context: Context {
-            source: source_id,
-            position: base.position,
-            yaw: base.yaw,
-            pitch: base.pitch,
-            anchor: base.anchor,
-            entity: base.entity,
-            permission: source::level(region, source_id),
-            bound: base.island_bound || base.entity.is_some(),
-            dim: base.dim.unwrap_or(region.current()),
-        },
+        context: starting_context(region, source_id),
         stores: Vec::new(),
     };
     run_chain(port, region, source_id, parsed, branch, false)
+}
+
+fn starting_context(region: &CommandWorld<'_>, source_id: PlayerId) -> Context {
+    let base = context_source(region, source_id);
+    Context {
+        source: source_id,
+        position: base.position,
+        yaw: base.yaw,
+        pitch: base.pitch,
+        anchor: base.anchor,
+        entity: base.entity,
+        permission: source::level(region, source_id),
+        bound: base.island_bound || base.entity.is_some(),
+        dim: base.dim.unwrap_or(region.current()),
+    }
+}
+
+thread_local! {
+    static REPORTED: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// 官方 `source.withCallback(…)`：跑完一条命令，把结果值交出来。有好几个分支时是最后一个的，
+/// 没做成、函数没有 `/return` 都是 0。
+///
+/// Official `source.withCallback(..)`: run a command and hand back its result value: that of the
+/// last branch when there are several, zero when it failed or its function did not `/return`.
+pub(crate) fn run_for_result(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+    action: Option<super::Action>,
+) -> Result<i32, CommandFail> {
+    exec::in_context(port, region, |port, region| {
+        exec::take_result();
+        feedback::take_result();
+        if is_execute(parsed) {
+            REPORTED.set(0);
+            let context = starting_context(region, id);
+            let report = StoreBinding {
+                result: true,
+                target: StoreTarget::Report,
+                step: 0,
+                context,
+            };
+            let branch = Branch {
+                context,
+                stores: vec![report],
+            };
+            run_chain(port, region, id, parsed, branch, false)?;
+            return Ok(REPORTED.get());
+        }
+        let mode = TailMode {
+            wants_result: true,
+            ..TailMode::default()
+        };
+        exec::with_tail_mode(mode, || {
+            crate::command::run_compiled(port, region, id, parsed, action)
+        })?;
+        if let Some(call) = exec::take_staged() {
+            exec::run_staged(port, region, call);
+        }
+        Ok(match exec::take_result() {
+            TailResult::Plain => feedback::take_result().unwrap_or(1),
+            TailResult::Void => 0,
+            TailResult::Returned(_, value) => value,
+        })
+    })
 }
 
 /// 从一个分支出发跑完一条链。`run execute ...` 在官方是重定向回命令树根、接着同一条链，
@@ -841,6 +889,7 @@ fn function_condition(
             silent: true,
             traced: feedback::is_traced(),
             permission: source::bound_permission(context.source),
+            function: false,
         };
         let (callback, slot) = exec::slot();
         exec::run_in_place(port, region, Some(callback), |_, _| {
@@ -1752,7 +1801,7 @@ fn bind_store(
                     region,
                     board,
                     base_source(region, context),
-                    context.permission,
+                    select::Reach::of(region, context.source, context.permission),
                     selector,
                 )?;
                 (super::command_world::holder_names(region, &found), true)
@@ -1917,6 +1966,7 @@ fn apply_binding(
             }
             global.refresh_shared(region);
         }
+        StoreTarget::Report => REPORTED.set(value),
         StoreTarget::Bossbar {
             id,
             value: is_value,
@@ -1972,10 +2022,15 @@ fn store_nbt_source(
     } else if let Some(selector) = Value::as_entity(target) {
         out.kind = Kind::Entity;
         out.entity = Some(
-            select::targets_with(region, base_source(region, context), 4, selector)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| fail("argument.entity.notfound.entity"))?,
+            select::targets_with(
+                region,
+                base_source(region, context),
+                select::Reach::granted(region, context.source),
+                selector,
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| fail("argument.entity.notfound.entity"))?,
         );
     } else if let Some(id) = Value::as_str(target) {
         out.kind = Kind::Storage;
@@ -2009,10 +2064,15 @@ fn nbt_source(
     } else if let Some(selector) = value("source").and_then(Value::as_entity) {
         out.kind = Kind::Entity;
         out.entity = Some(
-            select::targets_with(region, base_source(region, context), 4, selector)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| fail("argument.entity.notfound.entity"))?,
+            select::targets_with(
+                region,
+                base_source(region, context),
+                select::Reach::granted(region, context.source),
+                selector,
+            )?
+            .into_iter()
+            .next()
+            .ok_or_else(|| fail("argument.entity.notfound.entity"))?,
         );
     } else if let Some(id) = value("source").and_then(Value::as_str) {
         out.kind = Kind::Storage;
@@ -2078,7 +2138,8 @@ fn selection(
     // 选择器从当前上下文的位置和执行者出发；`select::targets` 目前按来源 ID 取上下文，
     // 所以这里用一个临时入口逐项过滤，避免把当前上下文写回玩家表。
     let temporary = base_source(region, context);
-    select::targets_with(region, temporary, context.permission, selector)
+    let reach = select::Reach::of(region, context.source, context.permission);
+    select::targets_with(region, temporary, reach, selector)
 }
 
 fn target_pose(region: &impl Dims, target: Target) -> Option<(Vec3, f32, f32)> {

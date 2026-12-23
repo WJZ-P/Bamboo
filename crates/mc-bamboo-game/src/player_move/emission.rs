@@ -124,14 +124,13 @@ impl Emission {
         if let Some((event, affected_state)) = self.event
             && region.has_game_event_observers()
         {
+            let player = region.players.get(&id);
             let context = EventContext {
                 source_entity: Some(id.0),
                 source_player: Some(id.0),
                 affected_state,
-                sneaking: region
-                    .players
-                    .get(&id)
-                    .is_some_and(|p| p.sync.shift_key_down),
+                sneaking: player.is_some_and(|p| p.sync.shift_key_down),
+                spectator: player.is_some_and(|p| p.absent()),
                 ..Default::default()
             };
             let (mut level, ticks) = region.block_level();

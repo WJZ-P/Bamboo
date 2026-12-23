@@ -518,9 +518,12 @@ impl Watch {
 impl Plugin for Watch {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for kind in 0..abi::EVENT_COUNT as u16 {
-            // 这两种在自己的线程上，由服务端的测试和实测核对。
-            // These two have their own threads and are checked against a real server.
-            if !matches!(kind, abi::PRE_LOGIN | abi::SERVER_LIST_PING) {
+            // 这几种在自己的线程上，由服务端的测试和实测核对。
+            // These have their own threads and are checked against a real server.
+            if !matches!(
+                kind,
+                abi::PRE_LOGIN | abi::LOGIN_VERDICT | abi::SERVER_LIST_PING
+            ) {
                 reg.event(kind, abi::NORMAL, false, 0)?;
             }
         }

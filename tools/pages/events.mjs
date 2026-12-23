@@ -77,8 +77,8 @@ function readEvents(src) {
   const veto = lib.match(/pub const fn cancellable\b[^}]+!matches!\(\s*kind,([^)]*)\)/)[1];
   const fixed = new Set(veto.trim().split(/\s*\|\s*/));
   const exports = new Map();
-  for (const [, id, key, name, method] of wasm.matchAll(/(\d+), (\w+), (\w+), (on_\w+),/g)) {
-    exports.set(key, { id: Number(id), name, method });
+  for (const [, id, key, name, method, type] of wasm.matchAll(/(\d+), (\w+), (\w+), (on_\w+), \w+, (\w+);/g)) {
+    exports.set(key, { id: Number(id), name, method, type });
   }
   const constants = new Map();
   for (const [, doc, key, id] of src.matchAll(/number!\(\/\/\/ (.+)\n\s*([A-Z0-9_]+): u16 = (\d+)\)/g)) {
@@ -98,7 +98,8 @@ function readEvents(src) {
       assert.ok(wit.includes(`export ${guest.method.replaceAll("_", "-")}: func(`), name);
     }
     assert.equal(Boolean(guest), !pendingEvents.has(key), "Check the WIT export or pending.py: " + name);
-    const recordName = guest?.method.slice(3).replaceAll("_", "-");
+    // A record that gained fields after its first release has a new name, such as use-entity-v2.
+    const recordName = guest && guest.method.slice(3).replaceAll("_", "-") + (guest.type.match(/V\d+$/)?.[0].replace("V", "-v") ?? "");
     const record = guest && wit.split("\n").find(line => line.trim().startsWith("record " + recordName + " {"))?.trim();
     assert.ok(record || !guest, "Missing WIT record for " + name);
     events.push({

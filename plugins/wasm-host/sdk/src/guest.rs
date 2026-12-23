@@ -12,19 +12,22 @@ pub struct Manifest {
     version: &'static str,
     name: &'static str,
     description: &'static str,
-    single: bool,
+    single: Option<bool>,
 }
 
 impl Manifest {
     /// `id` 只用小写字母、数字和下划线，并且等于 `.wasm` 的文件名。
     /// `id` uses lowercase letters, digits and underscores and equals the `.wasm` file name.
+    ///
+    /// 后面要接 [`Self::pooled`] 或 [`Self::single`]，不写编译不过。
+    /// Follow it with [`Self::pooled`] or [`Self::single`]; leaving both out fails to compile.
     pub const fn new(id: &'static str, version: &'static str) -> Self {
         Self {
             id,
             version,
             name: "",
             description: "",
-            single: false,
+            single: None,
         }
     }
     /// 显示名。 / Display name.
@@ -37,12 +40,29 @@ impl Manifest {
         self.description = description;
         self
     }
-    /// 只用一个实例：回调共享同一份内存，同一时间只有一个回调在跑，其余的等待或被跳过。
-    /// Use one instance: callbacks share one memory and run one at a time while the
-    /// others wait or are skipped.
-    pub const fn single(mut self) -> Self {
-        self.single = true;
+    /// 每条线程用自己的实例，各岛并行。实例的内存各是各的：`self` 里的字段、`static`、`Mutex` 都
+    /// 不互通，全服共用的数据放 [`Shared`](crate::Shared)、[`Counter`](crate::Counter)。
+    ///
+    /// Threads use their own instances and islands run in parallel. Each instance has its own
+    /// memory: fields of `self`, `static`s and a `Mutex` are not shared. Server-wide data belongs in
+    /// [`Shared`](crate::Shared) and [`Counter`](crate::Counter).
+    pub const fn pooled(mut self) -> Self {
+        self.single = Some(false);
         self
+    }
+    /// 只用一个实例：回调共享同一份内存，同一时间只有一个回调在跑，其余的等待或被跳过。出错换实例
+    /// 时内存从头来，要留住的照样放 [`Shared`](crate::Shared)。
+    ///
+    /// Use one instance: callbacks share one memory and run one at a time while the others wait or
+    /// are skipped. A fault replaces the instance and its memory starts over, so what must last
+    /// belongs in [`Shared`](crate::Shared) as well.
+    pub const fn single(mut self) -> Self {
+        self.single = Some(true);
+        self
+    }
+    #[doc(hidden)]
+    pub const fn decided(&self) -> bool {
+        self.single.is_some()
     }
 
     fn render(&self) -> String {
@@ -61,10 +81,14 @@ impl Manifest {
             out
         }
         format!(
-            "id = {}\nversion = {}\nabi = \"1.3\"\ninstances = \"{}\"\nname = {}\ndescription = {}\n",
+            "id = {}\nversion = {}\nabi = \"1.4\"\ninstances = \"{}\"\nname = {}\ndescription = {}\n",
             quoted(self.id),
             quoted(self.version),
-            if self.single { "single" } else { "pooled" },
+            if self.single == Some(true) {
+                "single"
+            } else {
+                "pooled"
+            },
             quoted(self.name),
             quoted(self.description),
         )
@@ -87,7 +111,7 @@ impl Registrar {
     pub fn permission_node(&self, node: &str, level: u8) -> Result<(), Status> {
         done(bindings::permission_node(node, level))
     }
-    /// Answer permission queries via Plugin::on_permission.
+    /// Answer permission queries via [`Plugin::on_permission`] or [`Plugin::on_permission_query`].
     pub fn permission_provider(&self, user: u64) -> Result<(), Status> {
         done(bindings::permission_provider(user))
     }
@@ -138,6 +162,31 @@ impl Registrar {
             user,
         ))
     }
+    /// 同 [`Self::event`]，但只有发生在自己 [`watch_region`](crate::api::watch_region) 圈过的地方才来，
+    /// 只能用在带坐标的事件上；圈外一点开销都没有。
+    ///
+    /// As [`Self::event`], but only for events with a position inside your
+    /// [`watch_region`](crate::api::watch_region) boxes; it costs nothing outside them.
+    pub fn listen_in(
+        &self,
+        kind: u16,
+        priority: u8,
+        ignore_cancelled: bool,
+        user: u64,
+    ) -> Result<(), Status> {
+        done(bindings::listen_in(
+            kind,
+            priority,
+            u8::from(ignore_cancelled),
+            user,
+        ))
+    }
+    /// 两座岛合并时，这个槽两边的值交给 [`Plugin::on_islands_merged`] 并成一个；没登记的槽留接收岛的。
+    /// When islands merge, hand both values of this slot to [`Plugin::on_islands_merged`]; other
+    /// slots keep the receiving island's value.
+    pub fn on_islands_merged(&self, slot: u64, user: u64) -> Result<(), Status> {
+        done(bindings::on_islands_merged(slot, user))
+    }
     /// 登记带一段原文参数的根命令。 / Register a root command taking one raw argument.
     pub fn command(&self, name: &str, level: u8, user: u64) -> Result<(), Status> {
         done(bindings::command(name, level, user))
@@ -174,6 +223,22 @@ pub trait Plugin: Sized + 'static {
         _user: u64,
     ) -> Result<bool, Status> {
         Ok(false)
+    }
+    /// 同 [`Self::on_permission`]，能答 `None` 表示没有意见，按登记的缺省等级算，没登记过的节点就是
+    /// 不允许。写了它就不用再写上面那个。返回错误、实例都忙的时候也按缺省等级算，要拒绝就答
+    /// `Some(false)`。
+    ///
+    /// As [`Self::on_permission`], but `None` abstains and leaves it to the registered default level,
+    /// which denies nodes nobody registered. Implement this one instead of the above, not both. An
+    /// error or a lack of free instances also falls back to the default level, so answer
+    /// `Some(false)` to deny.
+    fn on_permission_query(
+        &mut self,
+        player: &bindings::PermissionSubject,
+        node: &str,
+        user: u64,
+    ) -> Result<Option<bool>, Status> {
+        self.on_permission(player, node, user).map(Some)
     }
 
     /// 读配置并登记监听器和命令。`config` 是 `plugins/wasm_host/plugins/<id>.toml` 的原文，
@@ -229,6 +294,35 @@ pub trait Plugin: Sized + 'static {
     fn on_retired(&mut self, _user: u64) -> Result<(), Status> {
         Ok(())
     }
+    /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的，缺省留它。要先
+    /// [`Registrar::on_islands_merged`]。同样的两个值要得出同样的结果，宿主可能多问一次。
+    ///
+    /// Two islands merge: combine both values of a slot. `kept` is the receiving island's and the
+    /// default. Register with [`Registrar::on_islands_merged`]. Equal inputs must give equal
+    /// answers; the host may ask twice.
+    fn on_islands_merged(
+        &mut self,
+        _slot: u64,
+        kept: &str,
+        _dropped: &str,
+        _user: u64,
+    ) -> Result<String, Status> {
+        Ok(kept.to_owned())
+    }
+    /// 别的插件用 `call_service` 直接调过来，返回回信。参数是调用方的插件 ID、请求和
+    /// [`provide_call`](crate::api::provide_call) 时给的数。
+    ///
+    /// Another plugin called directly with `call_service`; return the answer. The arguments are the
+    /// caller's plugin ID, the request and the number given to
+    /// [`provide_call`](crate::api::provide_call).
+    fn on_service_call(
+        &mut self,
+        _caller: &str,
+        _request: &str,
+        _user: u64,
+    ) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
 }
 
 thread_local! {
@@ -243,7 +337,7 @@ fn code(result: Result<(), Status>) -> i32 {
     }
 }
 
-fn with<P: Plugin>(call: impl FnOnce(&mut P) -> Result<(), Status>) -> Result<(), Status> {
+fn with<P: Plugin, R>(call: impl FnOnce(&mut P) -> Result<R, Status>) -> Result<R, Status> {
     STATE.with(|state| {
         // 宿主不会重入同一个实例；借不到说明契约被破坏。
         // The host never re-enters one instance; a failed borrow is a contract breach.
@@ -263,29 +357,32 @@ pub struct Adapter<P>(PhantomData<P>);
 impl<P: Plugin> Adapter<P> {
     pub fn save_state() -> Vec<u8> {
         let mut state = Vec::new();
-        let _ = with::<P>(|p| {
+        let _ = with::<P, _>(|p| {
             state = p.save_dev_state();
             Ok(())
         });
         state
     }
     pub fn restore_state(data: &[u8]) -> i32 {
-        code(with::<P>(|p| {
+        code(with::<P, _>(|p| {
             p.restore_dev_state(data);
             Ok(())
         }))
     }
     pub fn permission(subject: &bindings::PermissionSubject, node: &str, user: u64) -> i32 {
-        let mut answer = false;
-        let result = with::<P>(|plugin| {
-            answer = plugin.on_permission(subject, node, user)?;
-            Ok(())
-        });
-        if result.is_ok() {
-            i32::from(answer)
-        } else {
-            -code(result).saturating_abs()
+        let answer = with::<P, _>(|plugin| plugin.on_permission_query(subject, node, user));
+        match answer {
+            Ok(answer) => answer.map_or(i32::from(crate::abi::PERMISSION_DEFAULT), i32::from),
+            Err(status) => -code(Err(status)).saturating_abs(),
         }
+    }
+    pub fn merged(slot: u64, kept: &str, dropped: &str, user: u64) -> Result<String, i32> {
+        with::<P, _>(|p| p.on_islands_merged(slot, kept, dropped, user))
+            .map_err(|status| code(Err(status)))
+    }
+    pub fn service(caller: &str, request: &str, user: u64) -> Result<String, i32> {
+        with::<P, _>(|p| p.on_service_call(caller, request, user))
+            .map_err(|status| code(Err(status)))
     }
 
     #[doc(hidden)]
@@ -294,9 +391,8 @@ impl<P: Plugin> Adapter<P> {
     }
     #[doc(hidden)]
     pub fn load(config: &str) -> i32 {
-        // 没有标准输出，panic 的内容经宿主日志报告，随后的 abort 让宿主停用这个插件。
-        // There is no stdout: report panics through the host log; the abort that follows
-        // disables this plugin.
+        // panic 的内容按错误写进日志，随后的 abort 让宿主换掉这个实例。
+        // Log panics as errors; the abort that follows makes the host replace this instance.
         std::panic::set_hook(Box::new(|info| {
             let _ = bindings::log(crate::log::ERROR, &format!("{info}"));
         }));
@@ -306,39 +402,39 @@ impl<P: Plugin> Adapter<P> {
     }
     #[doc(hidden)]
     pub fn enable() -> i32 {
-        code(with::<P>(P::enable))
+        code(with::<P, _>(P::enable))
     }
     #[doc(hidden)]
     pub fn disable() -> i32 {
-        code(with::<P>(P::disable))
+        code(with::<P, _>(P::disable))
     }
     #[doc(hidden)]
     pub fn command(sender: u64, arguments: &str, user: u64) -> i32 {
-        code(with::<P>(|p| p.on_command(sender, arguments, user)))
+        code(with::<P, _>(|p| p.on_command(sender, arguments, user)))
     }
     #[doc(hidden)]
     pub fn parsed_command(sender: u64, arguments: &[bindings::CommandArgument], user: u64) -> i32 {
-        code(with::<P>(|p| {
+        code(with::<P, _>(|p| {
             p.on_parsed_command(sender, Arguments::new(arguments), user)
         }))
     }
     #[doc(hidden)]
     pub fn suggestion(request: &SuggestionRequest, user: u64) -> i32 {
-        code(with::<P>(|p| {
+        code(with::<P, _>(|p| {
             p.on_suggestion(request, &mut Suggestions::new(), user)
         }))
     }
     #[doc(hidden)]
     pub fn task(player: u64, user: u64) -> i32 {
-        code(with::<P>(|p| p.on_task(player, user)))
+        code(with::<P, _>(|p| p.on_task(player, user)))
     }
     #[doc(hidden)]
     pub fn retired(user: u64) -> i32 {
-        code(with::<P>(|p| p.on_retired(user)))
+        code(with::<P, _>(|p| p.on_retired(user)))
     }
     #[doc(hidden)]
     pub fn event(mut event: Event, user: u64) -> i32 {
-        match with::<P>(|p| p.on_event(&mut event, user)) {
+        match with::<P, _>(|p| p.on_event(&mut event, user)) {
             Ok(()) => i32::from(event.flags()),
             // 出错之前设好的取消照算，和原生插件一样。 / A veto before the error stands, as for native plugins.
             Err(Status(status)) => {
@@ -364,8 +460,11 @@ mod tests {
             .single()
             .render();
         assert!(text.contains("id = \"demo\"\n"));
-        assert!(text.contains("abi = \"1.3\"\n"));
+        assert!(text.contains("abi = \"1.4\"\n"));
         assert!(text.contains("instances = \"single\"\n"));
+        let undecided = Manifest::new("demo", "1.0.0");
+        assert!(!undecided.decided() && undecided.pooled().decided());
+        assert!(undecided.pooled().render().contains("\"pooled\""));
         assert!(text.contains("name = \"A \\\"quoted\\\" name\"\n"));
     }
 

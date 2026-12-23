@@ -17,7 +17,9 @@ const REWARD: PersistentKey<i8> = PersistentKey::new("reward");
 struct Rules;
 
 impl Plugin for Rules {
-    const MANIFEST: Manifest = Manifest::new("entity_rules", "1.0.0").name("Entity Rules");
+    const MANIFEST: Manifest = Manifest::new("entity_rules", "1.0.0")
+        .name("Entity Rules")
+        .pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::ENTITY_SPAWN, priority::NORMAL, false, 0)?;

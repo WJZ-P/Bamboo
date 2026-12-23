@@ -196,13 +196,19 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
     };
     match secure_chat::accept_chat(region, id, &message, signature, time_millis, salt) {
         Ok(signed) => {
+            let mut shown = secure_chat::Shown::default();
             if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_CHAT) != 0 {
-                match chat_format::event(region, id, &message) {
+                let (outcome, draft) = chat_format::event(region, id, &message);
+                shown = secure_chat::Shown {
+                    unsigned: draft.content,
+                    only: draft.recipients.map(std::sync::Arc::new),
+                };
+                match outcome {
                     Outcome::Original => {}
                     Outcome::Cancelled => return false,
                     Outcome::Replace(content) => {
                         info!("{}", component_text(&content));
-                        broadcast_chat_replacement(region, &content);
+                        broadcast_chat_replacement(region, &content, shown.only);
                         return true;
                     }
                     Outcome::Decorate(decoration) => {
@@ -214,8 +220,8 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
                         match decoration.binding {
                             chat_format::Binding::Registry(id) => {
                                 log_decorated_broadcast(trusted, id, &display, target, &message);
-                                secure_chat::broadcast_signed(
-                                    region, &signed, id, &display, target, None,
+                                secure_chat::broadcast(
+                                    region, &signed, id, &display, target, shown,
                                 );
                             }
                             chat_format::Binding::Inline(binding) => {
@@ -231,8 +237,8 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
                                         &message,
                                     ),
                                 );
-                                secure_chat::broadcast_inline(
-                                    region, &signed, binding, &display, target,
+                                secure_chat::broadcast(
+                                    region, &signed, binding, &display, target, shown,
                                 );
                             }
                         }
@@ -243,13 +249,13 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
             let trusted = signed.is_trusted(region.now_millis());
             log_player_broadcast(trusted, chat_type_id(ChatKey::Chat), &name, &message);
             let display = region.global.scoreboard.format_player_name(&name);
-            secure_chat::broadcast_signed(
+            secure_chat::broadcast(
                 region,
                 &signed,
                 chat_type_id(ChatKey::Chat),
                 &display,
                 None,
-                None,
+                shown,
             );
             true
         }
@@ -362,23 +368,32 @@ fn log_trust(trusted: bool, line: &str) {
     }
 }
 
-fn broadcast_chat_replacement(region: &mut Region, content: &Component) {
+fn broadcast_chat_replacement(
+    region: &mut Region,
+    content: &Component,
+    only: Option<secure_chat::Recipients>,
+) {
     let frames = crate::links::encode_frames(&SystemChat {
         content,
         overlay: false,
     });
-    send_chat_replacement(region, &frames);
+    send_chat_replacement(region, &frames, only);
 }
 
-fn send_chat_replacement(region: &mut Region, frames: &[u8]) {
+fn send_chat_replacement(
+    region: &mut Region,
+    frames: &[u8],
+    only: Option<secure_chat::Recipients>,
+) {
     for (id, player) in &region.players {
-        if player.client.chat_visibility == ChatVisibility::Full {
+        let picked = only.as_ref().is_none_or(|only| only.contains(id));
+        if picked && player.client.chat_visibility == ChatVisibility::Full {
             region.links.send_frames(*id, frames);
         }
     }
     region.links.fan_out(|| {
         let frames: std::sync::Arc<[u8]> = frames.into();
-        std::sync::Arc::new(move |region| send_chat_replacement(region, &frames))
+        std::sync::Arc::new(move |region| send_chat_replacement(region, &frames, only.clone()))
     });
 }
 

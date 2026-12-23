@@ -32,7 +32,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3, mth};
 use mc_bamboo_data::{gamerules::RAIDS, registries::mob_effect, sounds};
 use mc_bamboo_protocol::{
-    packet::play::{BossAction, BossEvent, GameMode, Sound},
+    packet::play::{BossAction, BossEvent, Sound},
     text::Component,
 };
 use mc_bamboo_world::poi::{Occupancy, PoiRecord, is_village_type};
@@ -268,12 +268,11 @@ fn raid_horn(pos: BlockPos, listener: Vec3, watching: bool, seed: i64) -> Option
 /// at the max omen level) convert to a 600-tick RAID_OMEN, record the village
 /// position and report whether insertion interrupted the current iteration.
 pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) -> bool {
-    let Some((spectator, pos)) = region.players.get(&id).map(|player| {
-        (
-            player.game_mode == GameMode::Spectator,
-            BlockPos::containing(player.position()),
-        )
-    }) else {
+    let Some((spectator, pos)) = region
+        .players
+        .get(&id)
+        .map(|player| (player.absent(), BlockPos::containing(player.position())))
+    else {
         return false;
     };
     if spectator || region.global.difficulty as i32 == DIFFICULTY_PEACEFUL {
@@ -318,7 +317,7 @@ pub(crate) fn raid_omen_expire(region: &mut Region, id: PlayerId, amplifier: i32
     let Some(pos) = region
         .players
         .get(&id)
-        .filter(|player| player.game_mode != GameMode::Spectator)
+        .filter(|player| !player.absent())
         .and_then(|player| player.raid_omen_position)
     else {
         return;
@@ -342,7 +341,7 @@ pub(crate) fn create_or_extend_raid(
     pos: BlockPos,
     raid_omen_amplifier: i32,
 ) -> Option<i32> {
-    let spectator = region.players.get(&id)?.game_mode == GameMode::Spectator;
+    let spectator = region.players.get(&id)?.absent();
     if spectator || !region.global.rules.bool(RAIDS) {
         return None;
     }

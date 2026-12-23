@@ -47,7 +47,7 @@ pub(super) struct Chunk {
     pub at: (i32, i32),
     pub blocks: Vec<u64>,
     pub heights: Vec<i32>,
-    pub block_entities: Vec<(abi::BlockPos, i32, Vec<u8>)>,
+    pub block_entities: Vec<(abi::BlockPos, i32, bamboo_plugin::Tag)>,
     pub entities: u32,
 }
 
@@ -72,11 +72,7 @@ impl Chunk {
             heights: kinds.into_iter().flat_map(height).collect(),
             block_entities: chunk
                 .block_entities()
-                .map(|(pos, kind, data)| {
-                    let mut bytes = Vec::new();
-                    data.unwrap().write_network(&mut bytes);
-                    (pos, kind, bytes)
-                })
+                .map(|(pos, kind, data)| (pos, kind, data.unwrap()))
                 .collect(),
             entities: chunk.entity_count(),
         }

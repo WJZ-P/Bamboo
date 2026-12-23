@@ -873,6 +873,18 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         display.frame.announcement_key(),
         [name.into(), name_component(tree, index).into()],
     );
+    if crate::plugin::screens_notices(region.plugins.as_deref(), &region.players[&player_id]) {
+        let notice = crate::plugin::Notice {
+            kind: mc_bamboo_plugin::abi::ANNOUNCE_ADVANCEMENT,
+            player: player_id,
+            uuid: region.players[&player_id].uuid,
+            name: region.players[&player_id].name.clone(),
+            killer: 0,
+            text: content,
+        };
+        crate::plugin::submit(region.plugins.as_deref(), notice.into_effect());
+        return;
+    }
     let frames = chat::system_frames(&content);
     chat::broadcast_system_message(region, &frames, None);
     let _ = Frame::Task;

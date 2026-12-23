@@ -9,6 +9,8 @@ mod chunks;
 mod player_files;
 #[path = "plugin/regions.rs"]
 mod regions;
+#[path = "plugin/server.rs"]
+mod server;
 pub(crate) const SAVED_PLUGIN_TICKETS: &str = regions::SAVED_TICKETS;
 #[path = "plugin/placing.rs"]
 pub(super) mod placing;
@@ -25,6 +27,14 @@ impl World {
         }
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
+        // 开世界时函数已经按这棵树编译过。 / Functions were compiled with this tree at world open.
+        let packs = &mut self.master.global.packs;
+        if !public_commands {
+            packs.commands = None;
+        } else if packs.commands.is_none() {
+            packs.commands = Some(Arc::new(crate::command::plugin_commands(&hooks)));
+        }
+        let commands = packs.commands.clone();
         let roster = crate::plugin::Roster::new();
         let blocks = Arc::new(crate::plugin::blocks::Shared::new(
             self.master.global.maps().index.clone(),
@@ -48,12 +58,16 @@ impl World {
             controls_used: Default::default(),
             extras_used: Default::default(),
             blocks,
-            commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
+            commands,
+            nodes: crate::plugin::permissions::nodes(&hooks),
             roster,
             files: Default::default(),
             reads: crate::plugin::chunks::Reads::new(hooks.plugins().len()),
             hooks,
         });
+        session
+            .hooks
+            .serve_server(Arc::new(crate::plugin::Nodes(session.nodes.clone())));
         session
             .roster
             .learn(&self.master.global.admin.user_cache.saved_entries());
@@ -61,7 +75,7 @@ impl World {
         // Nobody is online at startup; tests install plugins later than that.
         for (id, uuid, name) in self.master.global.roster_players() {
             let profile = crate::plugin::players::Profile::named(name);
-            session.roster.join(id, uuid, profile);
+            session.roster.join(id, uuid, profile, 0);
         }
         session.hooks.serve_players(session.roster.clone());
         let install = |r: &mut Region| {
@@ -98,6 +112,7 @@ impl World {
         }
         self.publish_plugin_board(&session);
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
+        crate::plugin::status::log_summary(&session.hooks);
         self.plugin_suggestions = (public_commands
             && session
                 .hooks
@@ -189,12 +204,13 @@ impl World {
                         }
                     }));
                 }
+                GlobalEffect::PluginServer(change) => self.apply_plugin_server(*change),
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
                 GlobalEffect::GameMode { player, mode } => {
                     if let Some(frames) = self.master.global.set_game_mode(player, mode) {
-                        self.broadcast_all(&frames);
+                        self.broadcast_list(frames);
                     }
                 }
                 GlobalEffect::PluginMessage { target, content } => {
@@ -220,7 +236,27 @@ impl World {
         self.post_fan_out(&self.islands.away_ids(), deliveries);
     }
 
+    /// 刚停用的插件告诉在线的管理员。没有新的时只读一个原子数。
+    /// Tell administrators about plugins that just stopped; one atomic read when there are none.
+    fn tell_stopped_plugins(&mut self) {
+        let Some(session) = &self.plugins else { return };
+        let stopped = session.hooks.newly_stopped();
+        if stopped.is_empty() {
+            return;
+        }
+        for (plugin, trouble) in &stopped {
+            let words = crate::plugin::status::notice(plugin, trouble);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.zh);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.en);
+        }
+        self.route_plugin_delivery(Arc::new(move |region| {
+            crate::plugin::status::announce(region, &stopped)
+        }));
+    }
+
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
+        self.serve_plugin_desk();
+        self.tell_stopped_plugins();
         let now = self.master.global.time().0.saturating_add(i64::from(
             self.master.global.tick_rate.snapshot.runs_normally,
         ));
@@ -613,6 +649,9 @@ fn holds(ticket: &abi::ChunkTicket) -> impl Iterator<Item = Hold> + use<> {
 impl World {
     /// 停用时移除插件拥有的所有 Boss 栏。 / Remove all boss bars owned by disabled plugins.
     pub(super) fn purge_plugin_boss_bars(&mut self, shutdown: bool) {
+        if !shutdown {
+            self.purge_plugin_server();
+        }
         let Some(session) = &self.plugins else { return };
         let frames = self.master.global.boss_bars_mut().purge(|owner| {
             shutdown
@@ -735,6 +774,18 @@ mod tab_tests;
 #[cfg(test)]
 #[path = "plugin/boss_tests.rs"]
 mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/hiding_tests.rs"]
+mod hiding_tests;
+
+#[cfg(test)]
+#[path = "plugin/command_tests.rs"]
+mod command_tests;
+
+#[cfg(test)]
+#[path = "plugin/status_tests.rs"]
+mod status_tests;
 
 #[cfg(test)]
 #[path = "plugin/permission_tests.rs"]

@@ -84,16 +84,10 @@ impl Stage {
 /// 存过一趟，方块实体的键换了先后，内容一样。
 /// Saving reorders the keys of a block entity; the contents are the same.
 fn in_order(mut chunk: Chunk) -> Chunk {
-    use mc_bamboo_nbt::{Accounter, Reader, Tag};
     for (_, _, data) in &mut chunk.block_entities {
-        let mut tag = Reader::new(data, Accounter::with_depth(1 << 24, 512))
-            .tag()
-            .unwrap();
-        if let Tag::Compound(keys) = &mut tag {
+        if let bamboo_plugin::Tag::Compound(keys) = data {
             keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         }
-        data.clear();
-        tag.write_network(data);
     }
     chunk
 }
@@ -176,7 +170,11 @@ fn loaded_parked_and_stored_copies_agree() {
             };
             api.read_block_entity(0, pos).unwrap()
         });
-        assert_eq!(*chest, api);
+        // 两边各有各的 NBT 类型，写出来一样就是一样。
+        // Each side has its own NBT type; they are equal when they print alike.
+        let quota = mc_bamboo_nbt::Accounter::with_depth(1 << 24, 512);
+        let api = mc_bamboo_nbt::Reader::new(&api, quota).tag().unwrap();
+        assert_eq!(format!("{chest:?}"), format!("{api:?}"));
 
         // 按住写盘，盒子就一直停放着。 / Holding the writes keeps the box parked.
         s.h.world.master.host.hold_paced_writes(true);

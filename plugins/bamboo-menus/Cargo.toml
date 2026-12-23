@@ -16,8 +16,7 @@ crate-type = ["cdylib", "rlib"]
 bamboo-plugin = { path = "../../crates/bamboo-plugin" }
 serde.workspace = true
 serde_json.workspace = true
-tempfile = "3"
-toml.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 bamboo-plugin-test = { path = "../../crates/bamboo-plugin-test" }

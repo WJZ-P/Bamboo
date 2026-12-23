@@ -17,6 +17,7 @@ pub(super) fn call<T>(r: &mut Region, work: impl FnOnce(&mut Call<'_, '_>) -> T)
         now: 0,
         chat: None,
         damage: None,
+        server: None,
         stacks: None,
         effects: Vec::new(),
     };

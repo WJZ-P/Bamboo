@@ -281,13 +281,18 @@ impl Lands {
 impl Plugin for Lands {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         let log = reg.logger();
-        let limits = Limits::load(reg.plugin_dir()).unwrap_or_else(|e| {
+        let (limits, notes) = Limits::load(reg.plugin_dir()).unwrap_or_else(|e| {
             log.log(
                 abi::LOG_ERROR,
-                &format!("bamboo_lands/config.toml 读取失败：{e}。本次采用默认新建上限，旧领地继续受保护。"),
+                &format!(
+                    "bamboo_lands 的配置读取失败：{e}。本次采用默认新建上限，旧领地继续受保护。"
+                ),
             );
-            Limits::default()
+            (Limits::default(), Vec::new())
         });
+        for note in notes {
+            log.log(abi::LOG_WARN, &note);
+        }
         let store = Store::open(reg.plugin_dir(), limits).map_err(|e| {
             log.log(abi::LOG_ERROR, &format!("无法打开领地数据：{e}"));
             Status::INVALID

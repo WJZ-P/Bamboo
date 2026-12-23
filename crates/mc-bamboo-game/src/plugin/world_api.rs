@@ -284,7 +284,7 @@ impl Container {
                 .with_block_entity::<BrewingStandEntity, _>(pos, |e, _| e.set_item(slot, stack)),
         };
         let effects = world.into_effects();
-        crate::interaction::send_effects(region, None, &effects);
+        crate::plugin::hiding::send_openly(region, &effects);
         written.ok_or(Status::REFUSED)?;
         block_entity_cell::set_changed(region, pos);
         Ok(())
@@ -405,6 +405,7 @@ mod slot_tests {
                 access: Access::Island(r),
                 now: 0,
                 chat: None,
+                server: None,
                 damage: None,
                 stacks: None,
                 effects: Vec::new(),

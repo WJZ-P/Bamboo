@@ -2010,6 +2010,8 @@ pub(crate) struct PlayerMapTick {
     pub(crate) yaw: f64,
     pub(crate) maps: Vec<i32>,
     pub(crate) decorations: Vec<(i32, Tag)>,
+    /// 插件把他的身体隐掉了，图上不画他。 / A plugin hides his body, so maps leave him out.
+    pub(crate) quiet: bool,
 }
 
 /// 一张地图在本刻采样出的像素颜色增量。
@@ -2468,6 +2470,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
             yaw: f64::from(player.yaw),
             maps,
             decorations,
+            quiet: player.quiet(),
         });
     }
 
@@ -2614,6 +2617,13 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
     for p in &effect.player_ticks {
         for &map_id in &p.maps {
             if let Some(data) = global.maps_mut().get_mut(map_id) {
+                if p.quiet {
+                    data.ensure_holding_player(p.id);
+                    if data.take_decoration(&p.name) {
+                        data.set_decorations_dirty();
+                    }
+                    continue;
+                }
                 data.tick_carried_by_player(
                     p.id,
                     &p.name,

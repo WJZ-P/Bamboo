@@ -4469,7 +4469,11 @@ pub(crate) fn send_particle_frames_in_range(
     position: mc_bamboo_core::Vec3,
     radius: f64,
 ) {
+    let few = region.links.few(&region.players, None, None);
     for player in region.players.values() {
+        if few.as_ref().is_some_and(|few| !few.contains(&player.id)) {
+            continue;
+        }
         let block = mc_bamboo_core::BlockPos::containing(player.position());
         let center = mc_bamboo_core::Vec3::new(
             f64::from(block.x) + 0.5,
@@ -5315,10 +5319,7 @@ fn changed_viewers(region: &mut Region) -> Vec<ViewerChange> {
 /// is hidden from them, as only a hard change can then alter the result.
 fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) -> (bool, f64) {
     if !viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
-        || viewer
-            .player
-            .hidden
-            .has(mc_bamboo_plugin::abi::DATA_ENTITY, snapshot.uuid)
+        || viewer.player.hidden.has(snapshot.uuid)
     {
         return (false, f64::INFINITY);
     }
@@ -5380,9 +5381,7 @@ fn is_visible(player: &Player, snapshot: &Snapshot, view_distance: i32, entity_r
     // 区块还没发到时不配对：`add_entity` 到达时区块要已经加载了。
     dx * dx + dz * dz <= range * range
         && player.chunks.is_chunk_tracked(snapshot.chunk)
-        && !player
-            .hidden
-            .has(mc_bamboo_plugin::abi::DATA_ENTITY, snapshot.uuid)
+        && !player.hidden.has(snapshot.uuid)
 }
 
 /// 乘客也要随载具可见；骑乘链可能来自存档。
@@ -5547,8 +5546,12 @@ pub(crate) fn broadcast_take(region: &mut Region, item_id: i32, player: PlayerId
         player_id: player.0,
         amount,
     });
+    let few = region.links.few(&region.players, Some(player), None);
     for &viewer in tracked.seen_by.iter() {
-        region.links.send_frames(viewer, &frames);
+        // 客户端不认得捡的人时会当成自己捡的。 / A client that does not know the taker shows itself taking it.
+        if few.as_ref().is_none_or(|few| few.contains(&viewer)) {
+            region.links.send_frames(viewer, &frames);
+        }
     }
 }
 

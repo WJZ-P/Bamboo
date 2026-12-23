@@ -84,7 +84,7 @@ impl Call<'_, '_> {
     }
 
     /// 此刻在线，不管在哪座岛。 / Online right now, on any island.
-    fn present(&self, player: Handle) -> Result<PlayerId, Status> {
+    pub(super) fn present(&self, player: Handle) -> Result<PlayerId, Status> {
         let roster = self.roster().ok_or(Status::UNAVAILABLE)?;
         player_id(player)
             .filter(|&id| roster.is_online(id))

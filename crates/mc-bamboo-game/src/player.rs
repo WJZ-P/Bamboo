@@ -103,6 +103,12 @@ pub(crate) struct Player {
     pub(crate) chunks: ChunkTracker,
     pub(crate) sync: EntitySync,
     pub(crate) hidden: crate::plugin::Hidden,
+    /// 插件给他的命令权限，问过一次就存着。 / What plugins let him use, kept once asked.
+    pub(crate) rights: crate::command::rights::Kept,
+    /// 插件让他隐了哪几位、他看不看得见别人隐身，见 [`crate::plugin::hiding`]。
+    /// Which parts of him plugins hide and whether he sees hidden players; see
+    /// [`crate::plugin::hiding`].
+    pub(crate) vanish: u8,
     /// 插件给的飞行许可和侧栏。 / Flight permission and sidebars from plugins.
     pub(crate) extras: crate::plugin::PlayerExtras,
     /// 连续滑翔的刻数，对应 `LivingEntity.fallFlyTicks`。
@@ -524,6 +530,8 @@ impl Player {
             motion: Motion::new(position),
             sync: EntitySync::new(position, &client),
             hidden: Default::default(),
+            rights: Default::default(),
+            vanish: 0,
             extras: Default::default(),
             fall_fly_ticks: 0,
             client,
@@ -854,7 +862,7 @@ impl Player {
             // 隐身仍按默认假处理；`armor_cover` 按四格盔甲里非空的比例算。
             // Invisibility stays false; armor cover follows the worn slots.
             alive: !self.health.is_dead_or_dying(),
-            spectator: self.game_mode == GameMode::Spectator,
+            spectator: self.absent(),
             creative: self.game_mode == GameMode::Creative,
             flying: self.sync.flying,
             explosion_knockback_resistance: self

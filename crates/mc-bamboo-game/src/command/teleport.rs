@@ -311,6 +311,7 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
     if !spectator {
         return;
     }
+    let sight = super::select::Sight::of(world, player);
     let dims: Vec<mc_bamboo_core::DimId> = world.dims().collect();
     for dim in dims {
         let Some(region) = world.region_mut(dim) else {
@@ -319,7 +320,7 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
         let found = region
             .players
             .values()
-            .find(|candidate| candidate.uuid == uuid)
+            .find(|candidate| candidate.uuid == uuid && sight.sees(candidate))
             .map(|candidate| (candidate.position(), candidate.yaw, candidate.pitch))
             .or_else(|| {
                 let target = super::select::entity_by_uuid_in(region, uuid)?;

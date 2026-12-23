@@ -534,6 +534,8 @@ pub struct World {
     plugins: Option<Arc<crate::plugin::Session>>,
     plugin_suggestions: Option<crate::plugin::suggestions::Suggestions>,
     plugin_tickets: plugin::Tickets,
+    /// 名单里隐掉的人变了时告诉服务器列表。 / Tells the server list who is hidden from lists.
+    unlisted_listener: Option<Box<dyn Fn(std::collections::HashSet<uuid::Uuid>) + Send>>,
     placings: plugin::placing::Placings,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
@@ -921,6 +923,7 @@ impl World {
         admin: crate::admin::AdminInit,
         plugins: Option<mc_bamboo_plugin::HookTable>,
     ) -> Self {
+        crate::diagnostics::native::log_last_crash();
         Self::build(config, inbox, keys, Some(admin), false, plugins)
     }
 
@@ -1170,6 +1173,7 @@ impl World {
             plugins: None,
             plugin_suggestions: None,
             plugin_tickets: Default::default(),
+            unlisted_listener: None,
             placings: Default::default(),
             master: Master {
                 entity_ids,
@@ -3844,7 +3848,7 @@ impl World {
             // the island's sync phase; detached sends it after the hand-back, in
             // the same flush as the island's frames; to every island with several.
             if let Some(frames) = self.master.global.tick_latency_broadcast() {
-                self.broadcast_all(&frames);
+                self.broadcast_list(frames);
             }
         }
         // 跨维度的在途表在全部岛交回之后、刷出之前处理（多维度设计稿 3.2 / 3.4：官方玩家换维度
@@ -4137,7 +4141,7 @@ impl World {
         let view = self.master.global.view();
         // 连接层检查过一次，但封禁命令可能在两次检查之间改了名单。
         // 世界线程按自己的权威副本复查，理由和登录阶段完全一样。
-        let refusal = if self.master.authoritative_admin {
+        let refusal = if self.master.authoritative_admin && !request.admitted {
             self.master.global.admin.login_refusal(
                 request.uuid,
                 &request.peer_ip,
@@ -4502,21 +4506,30 @@ impl World {
         // hybrid drive players on islands that are away get the list entry and
         // the join message later (deferred delivery).
         self.on_master(target, Borrow::Nobody, |global, region| {
-            if let Some(frames) = global.tab_list() {
+            if let Some(frames) = global.tab_list(uuid) {
                 region.links.send_frames(id, &frames);
             }
             let frames = global.add_player(id, entry);
+            let hidden = global
+                .hiding
+                .as_ref()
+                .map_or(0, |hiding| hiding.what(&uuid));
             if let (Some(session), Some(profile)) = (&global.plugin_session, profile) {
-                session.roster.join(id, uuid, profile);
+                session.roster.join(id, uuid, profile, hidden);
             }
-            region.links.broadcast(&frames);
+            frames.broadcast(region);
+            if let Some(view) = global.permission_view() {
+                view.entered(id, region.dim);
+            }
 
             region.send_own_entity_data(id);
 
-            if let Some(frames) = global.joined_message(id) {
-                if let Some(name) = global.roster_name(id) {
-                    info!("{name} joined the game");
-                }
+            if let Some(name) = global.roster_name(id) {
+                info!("{name} joined the game");
+            }
+            if !global.screen_notice(id, mc_bamboo_plugin::abi::ANNOUNCE_JOIN)
+                && let Some(frames) = global.joined_message(id)
+            {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;
@@ -4606,6 +4619,11 @@ impl World {
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);
+        }
+        if let Some(session) = &self.plugins
+            && let Some(island) = self.islands.get_mut(target)
+        {
+            crate::plugin::status::remind(&mut island.region, id, &session.hooks);
         }
         self.restore_saved_pearls();
         Ok(())
@@ -5431,6 +5449,7 @@ impl World {
             }
             _ => {}
         }
+        self.region_of(island).links.act_for(player);
         if island_inbound::needs_master(self.region_of(island), player, &request) {
             self.on_master_request(island, player, request);
         } else {
@@ -5448,6 +5467,9 @@ impl World {
                     |region| island_inbound::on_region_request(region, player, request),
                 );
             }
+        }
+        if let Some(island) = self.islands.get_mut(island) {
+            island.region.links.act_openly();
         }
     }
 
@@ -5926,8 +5948,17 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        let mut asked = Vec::new();
         if let Some(local) = &mut island.region.plugins {
-            island.effects.extend(local.bridge.take());
+            let mut effects = local.bridge.take();
+            // 隐身、公告这些要动整个世界，落地的端口做不了，下面由主控自己办。
+            // Hiding, announcements and the like need the whole world, which the landing port does
+            // not have; the master does them itself below.
+            let server = |effect: &mut _| {
+                matches!(effect, crate::global_port::GlobalEffect::PluginServer(_))
+            };
+            asked.extend(effects.extract_if(.., server));
+            island.effects.extend(effects);
         }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
@@ -5945,6 +5976,9 @@ impl World {
         };
         if !effects.is_empty() {
             self.land_effects(id, effects);
+        }
+        if !asked.is_empty() {
+            self.apply_plugin_effects(asked);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -6452,6 +6486,7 @@ fn run_island_world(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
+    island.region.refresh_cloak();
     if island
         .region
         .plugins
@@ -6824,7 +6859,7 @@ fn run_island_players(
     if let Some(global) = global
         && let Some(frames) = global.tick_latency_broadcast()
     {
-        region.links.broadcast(&frames);
+        frames.broadcast(region);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);

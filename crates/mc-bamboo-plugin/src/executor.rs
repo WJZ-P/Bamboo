@@ -141,6 +141,17 @@ impl HookTable {
         self.frozen.executor.chunks.submit(plugin, job)
     }
 
+    /// 还没做完的后台任务和登录观察，加上做完了等着回到世界的。测试用它等后台做完。
+    /// Background tasks and login observers not finished, plus continuations waiting to return to
+    /// the world. Tests use it to wait for background work.
+    #[cfg(feature = "test-observer")]
+    pub fn background(&self) -> usize {
+        let executor = &self.frozen.executor;
+        let lanes = [&executor.work, &executor.observers];
+        let unfinished: usize = lanes.iter().map(|lane| lane.unfinished()).sum();
+        unfinished + executor.returning.lock().unwrap().len()
+    }
+
     /// 后台任务回到世界，等的件数已经在插件名下记过。
     /// Bring background work back to the world; its plugin already accounts for it.
     pub(super) fn return_to_world(&self, task: Scheduled) -> Status {
@@ -154,12 +165,8 @@ impl HookTable {
 
     /// 主控在冻结本刻的任务批次前接过异步续作。 / Deliver continuations before freezing the tick batch.
     pub fn drain_async_tasks(&self, accept: impl FnMut(Scheduled)) {
-        self.frozen
-            .executor
-            .returning
-            .lock()
-            .unwrap()
-            .drain(..)
+        std::mem::take(&mut *self.frozen.executor.returning.lock().unwrap())
+            .into_iter()
             .for_each(accept);
     }
 
@@ -176,13 +183,14 @@ impl HookTable {
 
     /// 这个插件的观察者积压太多，有登录没告诉它。
     /// This plugin's observers are too far behind and miss a login.
-    pub(super) fn observers_behind(&self, plugin: usize) {
+    pub(super) fn observers_behind(&self, plugin: usize, kind: u16) {
         let mut last = self.frozen.executor.behind.lock().unwrap();
         if last.is_none_or(|at| at.elapsed() >= QUIET) {
             *last = Some(Instant::now());
             tracing::warn!(
                 plugin = self.plugins()[plugin].id(),
-                "this plugin's PreLogin observer is too slow; it is not told about some logins"
+                event = super::runtime::NAMES[usize::from(kind)],
+                "this plugin's login observer is too slow; it is not told about some logins"
             );
         }
     }

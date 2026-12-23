@@ -150,6 +150,43 @@ mod c {
         assert_eq!(plugin.errors(), 0);
     }
 
+    /// 教程里的 C 例子照原样编出来，装得上，做的事也对。
+    /// The C example of the guide builds as it is, loads and does what it says.
+    #[test]
+    fn the_c_example_loads_and_refuses_spam() {
+        let example = PathBuf::from(format!("{ABI}/examples/c"));
+        let root = tempfile::tempdir().unwrap();
+        let library = package(root.path(), "c_ping");
+        std::fs::copy(
+            example.join("plugin.toml"),
+            root.path().join("c_ping/plugin.toml"),
+        )
+        .unwrap();
+        let header = PathBuf::from(format!("{ABI}/include/bamboo_plugin.h"));
+        if !compile(&example.join("ping.c"), &header, &library) {
+            return;
+        }
+        let hooks = mc_bamboo_plugin::discover(root.path()).unwrap();
+        assert_eq!(hooks.plugins()[0].abi_minor(), 0);
+        assert!(
+            hooks
+                .commands()
+                .iter()
+                .any(|command| command.name == "cping")
+        );
+        hooks.enable();
+        for (text, refused) in [("spam", true), ("spam?", false), ("", false)] {
+            let mut chat = abi::PlayerChat {
+                text: abi::Str::borrowed(text),
+                ..Default::default()
+            };
+            unsafe { hooks.dispatch(&mut chat, &mut (), None) };
+            assert_eq!(chat.header.flags & abi::CANCELLED != 0, refused, "{text}");
+        }
+        assert!(!hooks.plugins()[0].disabled());
+        hooks.disable();
+    }
+
     #[test]
     fn plugins_built_against_every_older_header_still_load() {
         let root = tempfile::tempdir().unwrap();

@@ -147,6 +147,9 @@ pub struct JoinRequest {
     pub origin: ClientOrigin,
     /// 连接层判断满员时那一刻的在线人数，供世界线程按权威名单复查。
     pub online_at_login: usize,
+    /// 插件看过原版的登录结论还是放行，世界线程不再按名单复查。
+    /// A plugin let the player in despite the vanilla verdict; the lists are not checked again.
+    pub admitted: bool,
     /// 连接层读出并解析好的存档。
     /// The save files, read and parsed by the connection layer.
     pub saves: PlayerSaves,

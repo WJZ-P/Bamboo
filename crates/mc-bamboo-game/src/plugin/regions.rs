@@ -99,6 +99,7 @@ impl<'a> Call<'a, '_> {
             now,
             chat: None,
             damage: None,
+            server: None,
             stacks: None,
             effects: Vec::new(),
         }

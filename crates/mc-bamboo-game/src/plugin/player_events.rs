@@ -94,21 +94,52 @@ pub(crate) fn sign_edit(
     pos: BlockPos,
     side: SignTextSlot,
     lines: &[String; 4],
-) -> bool {
-    dispatch(
-        r,
-        abi::SignEdit {
-            header: header::<abi::SignEdit>(),
-            player: handle(id),
-            dimension: r.dim.index() as u64,
-            pos: position(pos),
-            side: side as u8,
-            first: abi::Str::borrowed(&lines[0]),
-            second: abi::Str::borrowed(&lines[1]),
-            third: abi::Str::borrowed(&lines[2]),
-            fourth: abi::Str::borrowed(&lines[3]),
-        },
-    )
+) -> (bool, Option<[Component; 4]>) {
+    let mut event = abi::SignEdit {
+        header: header::<abi::SignEdit>(),
+        player: handle(id),
+        dimension: r.dim.index() as u64,
+        pos: position(pos),
+        side: side as u8,
+        first: abi::Str::borrowed(&lines[0]),
+        second: abi::Str::borrowed(&lines[1]),
+        third: abi::Str::borrowed(&lines[2]),
+        fourth: abi::Str::borrowed(&lines[3]),
+    };
+    let draft = scoped(r, |session, ctx, lease| {
+        ctx.editing(abi::SIGN_EDIT, |ctx| unsafe {
+            session.hooks.dispatch(&mut event, ctx, lease);
+        })
+    });
+    let cancelled = event.header.flags & abi::CANCELLED != 0;
+    (cancelled, draft.and_then(|draft| draft.lines))
+}
+
+/// 点了自定义动作，只告诉命名空间那个插件。 / A custom action was clicked; only the plugin it names hears.
+pub(crate) fn custom_click(
+    r: &mut Region,
+    id: PlayerId,
+    action: &mc_bamboo_protocol::packet::dialog::CustomClickAction,
+) {
+    let mut payload = Vec::new();
+    if let Some(tag) = &action.payload {
+        tag.write_network(&mut payload);
+    }
+    let space = action
+        .id
+        .split_once(':')
+        .map_or("minecraft", |(space, _)| space);
+    let mut event = abi::CustomClick {
+        header: header::<abi::CustomClick>(),
+        player: handle(id),
+        id: abi::Str::borrowed(&action.id),
+        payload: abi::Bytes::borrowed(&payload),
+    };
+    scoped(r, |session, ctx, lease| unsafe {
+        let plugins = session.hooks.plugins();
+        let to = |plugin: usize, _: &mut abi::CustomClick| plugins[plugin].id() == space;
+        session.hooks.dispatch_to(to, &mut event, ctx, lease);
+    });
 }
 
 pub(super) fn subject_event<E: Event>(
@@ -144,6 +175,7 @@ pub(super) fn dispatch_player<E: Event>(
         access: Access::Subject(player, amount),
         now,
         chat: None,
+        server: None,
         damage,
         stacks: None,
         effects: Vec::new(),

@@ -1545,6 +1545,7 @@ impl EntityBridge {
             }),
             now: owner.now(),
             chat: None,
+            server: None,
             damage: None,
             stacks: None,
             effects: Vec::new(),

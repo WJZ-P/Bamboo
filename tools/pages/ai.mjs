@@ -27,7 +27,7 @@ function eventText({ id, name, key, label, doc, cancel, fields, callback, record
 }
 
 export function pluginFiles(api, catalog, template, guest) {
-  const { abi, methods, suggestion, reply } = api;
+  const { abi, methods, suggestion, reply, data } = api;
   const { events } = catalog;
   if (abi !== catalog.abi || !guest) throw Error("Check plugin ABI and WASM guide example");
   const shared = methods.filter(m => m.wasm).length;
@@ -39,9 +39,9 @@ export function pluginFiles(api, catalog, template, guest) {
 ## 开始前
 
 - 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
-- 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 使用 bamboo_plugin，在 on_load 注册，保存 registrar.api()。
-- WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的暂时不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。
-- 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。更换契约后重新编译组件与宿主。
+- 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 从 bamboo_plugin::prelude 开始：在 load 里登记 fn(&self, e: On<事件名>)，用 plugin! 导出，其余接口用 server.api() 调。照编号登记的底层写法（registrar.event、on_event、export_plugin!）也可用，两种不混在一个插件里。
+- WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的暂时不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。清单必须写 .pooled() 或 .single()；实例池里各实例内存不互通，全服共用的数据用 Shared、Counter 或 kv（WIT 的 kv-*），不要用 static 或 Mutex。
+- 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。用较早的已发布 SDK 编的组件照样能装。
 - 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
 - 交付时说明依赖、文件位置、构建和测试步骤，区分实际运行的结果与尚未验证的步骤。
 
@@ -55,6 +55,7 @@ export function pluginFiles(api, catalog, template, guest) {
 ## 深入查阅 / Source references
 
 - [插件指南](${raw}docs/plugin-guide.md)
+- [高层写法：事件、任务、流程、命令、菜单、存储](${raw}docs/plugin-kit.md)
 - [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
 - [普通僵尸改换目标和独立插件否决](${raw}crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)
 - [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
@@ -63,6 +64,7 @@ export function pluginFiles(api, catalog, template, guest) {
 - [双插件属性、装备和受伤结算](${raw}crates/bamboo-plugin-test/tests/combat.rs)
 - [数值范围与调用条件](${raw}docs/plugin-api-1.3.md)
 - [WASM 导航与战斗](${raw}plugins/wasm-host/examples/fixtures/parity.rs)
+- [WASM 窗口、物品、方块、区域、同步服务与共用数据](${raw}plugins/wasm-host/examples/fixtures/modern.rs)
 - [WASM 网络与权限](${raw}plugins/wasm-host/examples/fixtures/gateway.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
@@ -86,7 +88,7 @@ export function pluginFiles(api, catalog, template, guest) {
 ${template.trim()}
 \`\`\`
 
-## Native Rust — 菜单与单个生物
+## Native Rust — 菜单与单个生物（底层写法）
 
 只读箱子：在 on_load 注册 registrar.event(abi::INVENTORY_CLICK, abi::HIGHEST, true, 0)?。
 在玩家命令中创建独立物品副本，不能把 ItemCopy 留到下次回调：
@@ -187,6 +189,8 @@ ${guest.trim()}
 以下两个导入只用于回调，不单独计入宿主接口。
 ${suggestion}
 ${reply}
+以下导入存组件自己的数据，Rust 里是 Shared、Counter 和 kv，原生接口没有。
+${data.join("\n")}
 
 ${methods.map(methodText).join("\n\n")}`;
   const eventList = `# Bamboo ${abi} — 事件 / Events

@@ -1,10 +1,13 @@
 //! 一个 guest：编译好的组件、它的实例池和取实例的规则。
 //! One guest: its compiled component, instance pool and the rules for borrowing an instance.
 use crate::{
-    clock, limits,
-    state::{Phase, Shared, State},
+    clock,
+    exports::{Exports, Forms, Index},
+    limits,
+    state::{Meter, Phase, Shared, State},
     wasi, wit,
 };
+use mc_bamboo_plugin_abi::Status;
 use parking_lot::{Mutex, MutexGuard};
 use serde::Deserialize;
 use std::{
@@ -17,14 +20,14 @@ use std::{
     time::{Duration, Instant},
 };
 use wasmtime::{
-    Engine, Store, Trap,
-    component::{Component, HasSelf, Linker},
+    Engine, Store, Trap, WasmBacktrace,
+    component::{Component, HasSelf, InstancePre, Linker},
 };
 
 /// 一个实例：自己的线性内存和宿主状态。 / One instance with its own memory and host state.
 pub(crate) struct Instance {
     pub store: Store<State>,
-    pub exports: wit::Plugin,
+    pub exports: Exports,
 }
 
 /// 池里的一个位置。按缓存行对齐，各线程主要只碰自己的那一个。
@@ -41,6 +44,37 @@ pub(crate) struct Slot {
     wait_max: AtomicU64,
     timeouts: AtomicU64,
     nested_skips: AtomicU64,
+    /// 有事件等满时限也没等到的是第几次借用。 / The borrow, by number, that an event waited out in vain.
+    given_up: AtomicU64,
+}
+
+/// 实例都忙时等多久。 / How long to wait while every instance is busy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// 事件：最多 [`limits::ACQUIRE_WAIT`]。同一次借用只白等一回：占着实例的那次卡在很久的宿主调用里
+    /// 时，一刻里的上百个事件不能各等一遍，把别的岛也拖住。
+    /// Events: up to [`limits::ACQUIRE_WAIT`], and only once in vain per borrow. While the occupant is
+    /// inside a long host call, a hundred events of one tick must not each wait and stall this island
+    /// too.
+    Event,
+    /// 命令、任务、服务：最多 [`limits::ACQUIRE_WAIT`]，每次都等。它们少，跳过了也不会再来。
+    /// Commands, tasks and services: up to [`limits::ACQUIRE_WAIT`] every time. There are few and a
+    /// skipped one does not come again.
+    Call,
+    /// 登录检查：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
+    /// 和一个这样的抢。
+    /// Login checks: up to [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
+    /// the rest queued behind it, so island callbacks compete with at most one of them.
+    Login,
+}
+
+impl Wait {
+    pub(crate) fn limit(self) -> Duration {
+        match self {
+            Self::Event | Self::Call => limits::ACQUIRE_WAIT,
+            Self::Login => limits::LOGIN_WAIT,
+        }
+    }
 }
 
 /// 取实例的累计数字。 / Totals of instance borrowing.
@@ -111,7 +145,7 @@ pub(crate) enum Instances {
 
 /// 组件契约的次版本；原生契约先走一步，见 `wit/pending.py`。
 /// Minor version of the component contract. The native one is ahead, see `wit/pending.py`.
-const WIT_MINOR: u16 = 3;
+const WIT_MINOR: u16 = 4;
 
 impl Manifest {
     /// 解析并核对清单。`stem` 是 `.wasm` 的文件名。
@@ -136,7 +170,7 @@ impl Manifest {
             .is_some_and(|(major, minor)| major == 1 && minor <= WIT_MINOR);
         if !supported {
             return Err(format!(
-                "manifest abi {:?} is not supported by contract 1.3",
+                "manifest abi {:?} is not supported by contract 1.{WIT_MINOR}",
                 manifest.abi
             ));
         }
@@ -160,7 +194,8 @@ pub(crate) struct Guest {
     pub version: String,
     pub instances: Instances,
     config: String,
-    pre: wit::PluginPre<State>,
+    pre: InstancePre<State>,
+    forms: Arc<Forms>,
     slots: Box<[Slot]>,
     /// 等得久的调用在这里排队。 / Where calls with a long wait queue.
     patient: Mutex<()>,
@@ -172,11 +207,93 @@ fn pool_size() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get() + 1)
 }
 
-fn describe(error: &wasmtime::Error, budget_ms: u64) -> String {
-    match error.downcast_ref::<Trap>() {
+/// 出错的原因和组件里的函数名，最里面的在前。
+/// What went wrong and in which functions of the component, innermost first.
+fn describe(error: &wasmtime::Error, budget_ms: u64, meter: &Meter) -> String {
+    let trap = error.downcast_ref::<Trap>();
+    let mut reason = match trap {
+        // 自己没花多少，时间都在宿主函数里或者在等 CPU，撞上的是总时长的上限。
+        // It used little itself; the time went to host functions or to waiting for a CPU until the
+        // limit on the whole call.
+        Some(Trap::Interrupt) if meter.stalled() => {
+            format!("interrupted after {} ms in all", limits::WALL_CAP_MS)
+        }
         Some(Trap::Interrupt) => format!("interrupted after exceeding its {budget_ms} ms budget"),
         Some(trap) => format!("trapped: {trap}"),
         None => format!("failed: {}", error.root_cause()),
+    };
+    if let Some(at) = meter.interrupted {
+        reason += &format!(" ({} ms of CPU in {} ms)", at.cpu_ms, at.wall_ms);
+    }
+    if let Some(trace) = error.downcast_ref::<WasmBacktrace>() {
+        let names = trace.frames().iter().map(|frame| match frame.func_name() {
+            Some(name) => format!("{:#}", rustc_demangle::demangle(name)),
+            None => format!("function {}", frame.func_index()),
+        });
+        reason += &stack(names, trap == Some(&Trap::StackOverflow));
+    }
+    reason
+}
+
+/// 最多写几层。 / Most frames written.
+const FRAMES: usize = 8;
+
+/// 标准库和语言运行时的函数，作者认不得，跳过。
+/// Functions of the standard library and the language runtime, which tell the author nothing.
+fn plumbing(name: &str) -> bool {
+    let name = name.trim_start_matches(['<', '&']);
+    [
+        "std::", "core::", "alloc::", "__rust", "rust_", "abort", "__rdl", "_start", "cabi_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn stack(names: impl Iterator<Item = String>, overflow: bool) -> String {
+    // 连着重复的合成一个，记住重复了几次。 / Repeats in a row become one, with their number.
+    let mut frames: Vec<(String, usize)> = Vec::new();
+    let mut skipped = None;
+    let mut count = std::collections::HashMap::<String, usize>::new();
+    for name in names {
+        if overflow {
+            *count.entry(name.clone()).or_default() += 1;
+        }
+        if plumbing(&name) {
+            skipped.get_or_insert(name);
+        } else if let Some((last, times)) = frames.last_mut()
+            && *last == name
+        {
+            *times += 1;
+        } else {
+            frames.push((name, 1));
+        }
+    }
+    if frames.is_empty() {
+        frames.extend(skipped.map(|name| (name, 1)));
+    }
+    let mut text = String::new();
+    for (at, (name, times)) in frames.iter().take(FRAMES).enumerate() {
+        text += if at == 0 { ", in " } else { " < " };
+        text += name;
+        if *times > 1 {
+            text += &format!(" ({times} times)");
+        }
+    }
+    if frames.len() > FRAMES {
+        text += " < ...";
+    }
+    if count.values().any(|times| *times > 16) {
+        text += "; this looks like endless recursion";
+    }
+    text
+}
+
+/// 状态码的名字和数字。 / A status by name and number.
+pub(crate) fn status_name(code: i32) -> String {
+    let status = Status(code.saturating_abs());
+    match status.name() {
+        Some(name) => format!("{name} ({})", status.0),
+        None => format!("{code}"),
     }
 }
 
@@ -205,8 +322,8 @@ impl Guest {
             .map_err(|e| format!("{e:#}"))?;
         let pre = linker
             .instantiate_pre(&component)
-            .and_then(wit::PluginPre::new)
             .map_err(|e| format!("{e:#}"))?;
+        let exports = Index::new(&component)?;
         let config_path = path.with_extension("toml");
         let config = match config_path.metadata() {
             Ok(meta) if meta.len() > limits::CONFIG_BYTES => {
@@ -230,11 +347,11 @@ impl Guest {
             .join(".dev-state")
             .join(format!("wasm.{stem}.bin"));
         let state = crate::restart::read(&state_path)?;
-        let shared = Arc::new(Shared::new(index, stem.to_owned()));
+        let shared = Arc::new(Shared::new(index, stem.to_owned(), exports));
         BUSY.fetch_add(1, Ordering::SeqCst);
         clock::entering();
         let first = (|| {
-            let mut instance = instantiate(engine, &pre, &shared, Phase::Manifest)?;
+            let mut instance = instantiate(engine, &pre, &shared, Phase::Manifest, None)?;
             let manifest = call(
                 &mut instance,
                 limits::LIFECYCLE_BUDGET_MS,
@@ -248,7 +365,7 @@ impl Guest {
                 |exports, store| exports.call_load(store, &config),
             )?;
             if status != 0 {
-                return Err(format!("load returned {status}"));
+                return Err(format!("load returned {}", status_name(status)));
             }
             if let Some(bytes) = &state {
                 instance.store.data_mut().phase = Phase::Manifest;
@@ -258,14 +375,23 @@ impl Guest {
                     |exports, store| exports.call_restore_dev_state(store, bytes),
                 )?;
                 if status != 0 {
-                    return Err(format!("restore-dev-state returned {status}"));
+                    return Err(format!(
+                        "restore-dev-state returned {}",
+                        status_name(status)
+                    ));
                 }
             }
+            // 存过的数据现在就读进来，免得第一个用到它的回调等磁盘。读不了的已经写进日志，用到时再报错。
+            // Read saved data now so the first callback using it does not wait for the disk. What
+            // cannot be read is in the log by now and fails when used.
+            instance.store.data_mut().phase = Phase::Load;
+            let _ = instance.store.data_mut().warm();
             instance.store.data_mut().phase = Phase::Run;
             Ok((manifest, instance))
         })();
         BUSY.fetch_sub(1, Ordering::SeqCst);
         let (manifest, instance) = first?;
+        let forms = instance.exports.forms();
 
         let count = match manifest.instances {
             Instances::Single => 1,
@@ -281,6 +407,7 @@ impl Guest {
             instances: manifest.instances,
             config,
             pre,
+            forms,
             slots,
             patient: Mutex::new(()),
         })
@@ -294,12 +421,7 @@ impl Guest {
     /// slot, then waits a bounded time for its own; `None` when that times out. A nested
     /// call (this thread is already inside a guest) only takes free slots and never waits.
     /// An empty slot gets its instance created and `load` replayed on the spot.
-    ///
-    /// `wait` 超过 [`limits::ACQUIRE_WAIT`] 的一次只放一个去等实例，其余的在后面排队，各岛的
-    /// 回调最多和一个这样的抢。
-    /// Calls with a `wait` beyond [`limits::ACQUIRE_WAIT`] send one at a time to wait for an
-    /// instance and queue behind it, so island callbacks compete with at most one of them.
-    pub(crate) fn acquire(&self, engine: &Engine, wait: Duration) -> Result<Lease<'_>, Skip> {
+    pub(crate) fn acquire(&self, engine: &Engine, wait: Wait) -> Result<Lease<'_>, Skip> {
         let count = self.slots.len();
         let home = home() % count;
         let depth = DEPTH.get();
@@ -326,16 +448,21 @@ impl Guest {
                     .fetch_add(1, Ordering::Relaxed);
                 return Err(Skip::Nested);
             }
+            let slot = &self.slots[home];
+            let borrow = slot.calls.load(Ordering::Relaxed);
+            if wait == Wait::Event && borrow != 0 && slot.given_up.load(Ordering::Relaxed) == borrow
+            {
+                slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                return Err(Skip::Busy);
+            }
             let started = Instant::now();
-            if wait <= limits::ACQUIRE_WAIT {
-                taken = self.slots[home]
-                    .instance
-                    .try_lock_for(wait)
-                    .map(|guard| (home, guard));
-            } else if let Some(_turn) = self.patient.try_lock_for(wait) {
+            let limit = wait.limit();
+            if wait != Wait::Login {
+                taken = slot.instance.try_lock_for(limit).map(|guard| (home, guard));
+            } else if let Some(_turn) = self.patient.try_lock_for(limit) {
                 // 本线程的位置可能正巧最慢，隔一会儿就看看别的。
                 // This thread's slot may be the slowest, so look at the others now and then.
-                while taken.is_none() && started.elapsed() < wait {
+                while taken.is_none() && started.elapsed() < limit {
                     taken = self.slots[home]
                         .instance
                         .try_lock_for(limits::ACQUIRE_WAIT)
@@ -344,11 +471,14 @@ impl Guest {
                 }
             }
             let nanos = started.elapsed().as_nanos() as u64;
-            let slot = &self.slots[home];
             slot.wait_nanos.fetch_add(nanos, Ordering::Relaxed);
             slot.wait_max.fetch_max(nanos, Ordering::Relaxed);
             if taken.is_none() {
                 slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                // 等的时候换过人就不算，只是人多。 / With another occupant by now it is merely crowded.
+                if wait == Wait::Event && slot.calls.load(Ordering::Relaxed) == borrow {
+                    slot.given_up.store(borrow, Ordering::Relaxed);
+                }
                 return Err(Skip::Busy);
             }
             slot.waited.fetch_add(1, Ordering::Relaxed);
@@ -381,14 +511,23 @@ impl Guest {
     }
 
     fn replay(&self, engine: &Engine) -> Result<Box<Instance>, String> {
-        let mut instance = instantiate(engine, &self.pre, &self.shared, Phase::Replay)?;
+        let mut instance = instantiate(
+            engine,
+            &self.pre,
+            &self.shared,
+            Phase::Replay,
+            Some(self.forms.clone()),
+        )?;
         let status = call(
             &mut instance,
             limits::LIFECYCLE_BUDGET_MS,
             |exports, store| exports.call_load(store, &self.config),
         )?;
         if status != 0 {
-            return Err(format!("load returned {status} on a later instance"));
+            return Err(format!(
+                "returned {} from load, unlike the first one",
+                status_name(status)
+            ));
         }
         instance.store.data_mut().phase = Phase::Run;
         Ok(instance)
@@ -455,18 +594,20 @@ pub(crate) enum Skip {
 
 fn instantiate(
     engine: &Engine,
-    pre: &wit::PluginPre<State>,
+    pre: &InstancePre<State>,
     shared: &Arc<Shared>,
     phase: Phase,
+    forms: Option<Arc<Forms>>,
 ) -> Result<Box<Instance>, String> {
     let mut store = Store::new(engine, State::new(shared.clone(), phase));
     store.limiter(|state| &mut state.limits);
     store.epoch_deadline_callback(|mut context| Ok(context.data_mut().meter.tick()));
     store.data_mut().meter.begin(limits::LIFECYCLE_BUDGET_MS);
     store.set_epoch_deadline(1);
-    let exports = pre
+    let instance = pre
         .instantiate(&mut store)
-        .map_err(|e| describe(&e, limits::LIFECYCLE_BUDGET_MS))?;
+        .map_err(|e| describe(&e, limits::LIFECYCLE_BUDGET_MS, &store.data().meter))?;
+    let exports = Exports::new(&shared.exports, &instance, &mut store, forms)?;
     Ok(Box::new(Instance { store, exports }))
 }
 
@@ -474,18 +615,15 @@ fn instantiate(
 pub(crate) fn call<R>(
     instance: &mut Instance,
     budget_ms: u64,
-    run: impl FnOnce(&wit::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
+    run: impl FnOnce(&Exports, &mut Store<State>) -> wasmtime::Result<R>,
 ) -> Result<R, String> {
-    instance.store.data_mut().queries_left = 64;
-    instance.store.data_mut().meter.begin(budget_ms);
+    let state = instance.store.data_mut();
+    state.queries_left = limits::QUERIES;
+    state.permissions_left = limits::PERMISSION_CHECKS;
+    state.meter.begin(budget_ms);
     instance.store.set_epoch_deadline(1);
-    run(&instance.exports, &mut instance.store).map_err(|error| {
-        let mut reason = describe(&error, budget_ms);
-        if let Some(at) = instance.store.data().meter.interrupted {
-            reason += &format!(" ({} ms of CPU in {} ms)", at.cpu_ms, at.wall_ms);
-        }
-        reason
-    })
+    run(&instance.exports, &mut instance.store)
+        .map_err(|error| describe(&error, budget_ms, &instance.store.data().meter))
 }
 
 /// 借出的实例；离开作用域时归还。 / A borrowed instance, returned when it leaves scope.
@@ -500,6 +638,13 @@ impl Lease<'_> {
         self.guard
             .as_mut()
             .expect("a lease always holds an instance")
+    }
+
+    /// 丢掉这个实例和它的全部内存，归还空位；下次借到时另建一个。
+    /// Drop this instance with all its memory and return the empty slot; the next borrow
+    /// creates another.
+    pub(crate) fn discard(mut self) {
+        self.guard.take();
     }
 }
 
@@ -522,7 +667,7 @@ mod tests {
         assert!(Manifest::parse(text, "other").is_err());
         let pooled = Manifest::parse("id = \"a\"\nversion = \"1\"\nabi = \"1.0\"", "a").unwrap();
         assert_eq!(pooled.instances, Instances::Pooled);
-        for abi in ["1.4", "2.0", "1", "x.y"] {
+        for abi in ["1.5", "2.0", "1", "x.y"] {
             let text = format!("id = \"a\"\nversion = \"1\"\nabi = \"{abi}\"");
             assert!(Manifest::parse(&text, "a").is_err(), "{abi}");
         }
@@ -533,6 +678,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_stack_names_the_authors_functions() {
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        let panicked = names(&[
+            "__rust_start_panic",
+            "core::panicking::panic",
+            "demo::sell",
+            "shop::on_command",
+        ]);
+        assert_eq!(
+            stack(panicked.into_iter(), false),
+            ", in demo::sell < shop::on_command"
+        );
+        let deep = std::iter::repeat_n("demo::fill".to_owned(), 900);
+        assert_eq!(
+            stack(deep.chain(names(&["demo::start"])), true),
+            ", in demo::fill (900 times) < demo::start; this looks like endless recursion"
+        );
+        assert_eq!(
+            stack(names(&["core::fmt::write"]).into_iter(), false),
+            ", in core::fmt::write"
+        );
+        let many = (0..20).map(|n| format!("f{n}"));
+        assert!(stack(many, false).ends_with("f7 < ..."));
+        assert_eq!(status_name(-5), "INVALID (5)");
+        assert_eq!(status_name(200), "200");
     }
 
     #[test]

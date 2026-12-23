@@ -15,8 +15,10 @@ mc-bamboo-nbt.workspace = true
 mc-bamboo-plugin.workspace = true
 mc-bamboo-protocol.workspace = true
 serde_json.workspace = true
+tempfile = "3"
+tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 bamboo-plugin = { path = "../bamboo-plugin" }
-tempfile = "3"
 tracing-subscriber.workspace = true

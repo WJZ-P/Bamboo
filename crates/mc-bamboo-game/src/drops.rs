@@ -450,7 +450,7 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
     // 但不能捡走地上的物品，也不应抽取经验球或触发拾取回调。
     // The connection survives the death screen; the player must not touch
     // nearby entities or roll an orb until alive again.
-    if player.game_mode == GameMode::Spectator || player.health.is_dead_or_dying() {
+    if player.absent() || player.health.is_dead_or_dying() {
         return;
     }
     let owner = *player.uuid.as_bytes();

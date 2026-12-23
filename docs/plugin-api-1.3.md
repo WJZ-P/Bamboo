@@ -11,7 +11,7 @@
 用 1.3 SDK 编译的插件需要 1.3 或更新的宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
 - [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [Rust API](../crates/bamboo-plugin/src/context.rs) · [物品操作](../crates/bamboo-plugin/src/persistent.rs)
-- [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) · [组件 SDK](../plugins/wasm-host/sdk/src/api.rs) · [可运行的组件示例](../plugins/wasm-host/examples/fixtures/inspect.rs)
+- [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit)（已发布，不再改；现在的是 [1.4.0](../plugins/wasm-host/wit/1.4.0/plugin.wit)） · [组件 SDK](../plugins/wasm-host/sdk/src/api.rs) · [可运行的组件示例](../plugins/wasm-host/examples/fixtures/inspect.rs)
 
 ### 回调与空间
 
@@ -399,7 +399,7 @@ fn move_to_empty_slot(api: Api, player: u64) -> Result<Option<i32>, Status> {
 
 `food`、`experience`、`entity_by_uuid`、`entity_subject_of`、`biome`、`heightmap`、`persistent_keys` 和
 `has_permission` 复用原生宿主的归属和权限检查。只列出当前 guest 自己的相对持久键。
-每个组件回调的空间批量查询和权限查询共用 64 次额度。组件任务只接受自己的令牌。
+每个组件回调最多 64 次空间批量查询，权限查询另算，最多 256 次。组件任务只接受自己的令牌。
 物品副本用 `item.encode()?` 导出存档 NBT，使用 `api::decode_item(&bytes)?` 在当前回调内重新创建副本。
 
 [完整提案](plugin-api-1.3-proposal.md)中的全服分页、岛拆合事件、带代际的快照仍在设计中。两套 SDK 现均可用 `open_chest` 打开只读虚拟菜单。

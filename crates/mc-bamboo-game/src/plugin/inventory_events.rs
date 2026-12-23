@@ -187,6 +187,7 @@ fn trade(
         now,
         chat: None,
         damage: None,
+        server: None,
         stacks: None,
         effects: Vec::new(),
     };

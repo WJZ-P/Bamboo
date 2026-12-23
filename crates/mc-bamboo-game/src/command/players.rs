@@ -249,9 +249,11 @@ pub(crate) fn list(
     //
     // `list` is one literal node. `list uuids` adds a second.
     let uuids = parsed.nodes.len() >= 2;
+    let sight = select::Sight::of(region, id);
     let entries: Vec<Component> = region
         .players
         .values()
+        .filter(|player| sight.sees(player))
         .map(|player| {
             if uuids {
                 Component::translate(
@@ -272,7 +274,7 @@ pub(crate) fn list(
         Component::translate(
             "commands.list.players",
             [
-                TranslateArg::from(region.players.len() as i32),
+                TranslateArg::from(entries.len() as i32),
                 region.max_players().into(),
                 format_list(&entries).into(),
             ],
@@ -281,7 +283,7 @@ pub(crate) fn list(
     );
     // 官方 `ListPlayersCommand.format` 返回在线玩家数。
     // Official `ListPlayersCommand.format` returns the online player count.
-    feedback::set_count(region.players.len());
+    feedback::set_count(entries.len());
     Ok(())
 }
 
@@ -327,7 +329,7 @@ pub(crate) fn help(
 ) -> Result<(), CommandFail> {
     let _ = global;
     let level = level_of(region, id);
-    let graph = &crate::command::commands().graph;
+    let graph = &*super::player_graph(region, id, level);
     let (node, prefix) = if let Some(command) = parsed.get("command").and_then(Value::as_str) {
         let Some(node) = graph.parse_last_node(command, level) else {
             return Err(fail("commands.help.failed"));
@@ -577,14 +579,11 @@ fn publish_command_chat(
         .filter(|message| message.content != rendered)
         .map(|_| Component::text(rendered));
     if let Some(message) = signed.as_ref().filter(|message| !message.sender.is_nil()) {
-        crate::secure_chat::broadcast_signed(
-            region,
-            message,
-            chat_type,
-            &name,
-            target,
-            unsigned.as_ref(),
-        );
+        let shown = crate::secure_chat::Shown {
+            unsigned,
+            only: None,
+        };
+        crate::secure_chat::broadcast(region, message, chat_type, &name, target, shown);
         return;
     }
     let message = Component::text(rendered);

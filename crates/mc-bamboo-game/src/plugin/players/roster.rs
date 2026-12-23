@@ -34,7 +34,7 @@ pub(crate) struct Profile {
 struct Seat {
     id: PlayerId,
     uuid: Uuid,
-    /// `HIDE_*`，隐身接上之前总是 0。 / `HIDE_*`, always 0 until hiding is wired up.
+    /// 插件隐掉的那几位，`HIDE_*`。 / The `HIDE_*` bits plugins hide.
     hidden: u32,
     profile: Arc<Profile>,
 }
@@ -159,8 +159,10 @@ impl Roster {
         self.version.store(version, Ordering::Release);
     }
 
-    /// 进服。同一个 UUID 只留最新的连接。 / A join; only the newest connection of a UUID stays.
-    pub(crate) fn join(&self, id: PlayerId, uuid: Uuid, profile: Profile) {
+    /// 进服。同一个 UUID 只留最新的连接。`hidden` 是上次在线时留下的隐身。
+    /// A join; only the newest connection of a UUID stays. `hidden` is what was still hidden from
+    /// an earlier visit.
+    pub(crate) fn join(&self, id: PlayerId, uuid: Uuid, profile: Profile, hidden: u32) {
         self.known.write().unwrap().learn(uuid, &profile.name);
         self.publish(|seats| {
             seats.retain(|seat| seat.uuid != uuid && seat.id != id);
@@ -168,7 +170,7 @@ impl Roster {
             let seat = Seat {
                 id,
                 uuid,
-                hidden: 0,
+                hidden,
                 profile: Arc::new(profile),
             };
             seats.insert(at, seat);
@@ -178,6 +180,19 @@ impl Roster {
     pub(crate) fn leave(&self, id: PlayerId) {
         if self.is_online(id) {
             self.publish(|seats| seats.retain(|seat| seat.id != id));
+        }
+    }
+
+    /// 隐身变了，照 `what` 重写每个人的那几位。
+    /// Hiding changed: rewrite everyone's bits from `what`.
+    pub(crate) fn set_hidden(&self, what: impl Fn(&Uuid) -> u32) {
+        let stale = |seat: &Seat| seat.hidden != what(&seat.uuid);
+        if self.read(|online| online.seats.iter().any(stale)) {
+            self.publish(|seats| {
+                for seat in seats {
+                    seat.hidden = what(&seat.uuid);
+                }
+            });
         }
     }
 
@@ -335,12 +350,12 @@ mod tests {
     fn everyone_is_listed_once_in_join_order() {
         let roster = Roster::new();
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        roster.join(PlayerId(7), a, profile("Alex"));
-        roster.join(PlayerId(3), b, profile("Steve"));
+        roster.join(PlayerId(7), a, profile("Alex"), 0);
+        roster.join(PlayerId(3), b, profile("Steve"), 0);
         assert_eq!(refs(&roster), [4, 8]);
         // 同一个人顶号：旧连接的离开来得更晚也不会把新的带走。
         // Taking over a session: the old connection leaving later does not remove the new one.
-        roster.join(PlayerId(9), a, profile("Alex"));
+        roster.join(PlayerId(9), a, profile("Alex"), 0);
         assert_eq!(refs(&roster), [4, 10]);
         roster.leave(PlayerId(7));
         assert_eq!(refs(&roster), [4, 10]);
@@ -360,12 +375,12 @@ mod tests {
     fn a_renamed_player_answers_to_the_new_name_only() {
         let roster = Roster::new();
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        roster.join(PlayerId(1), a, profile("Old"));
+        roster.join(PlayerId(1), a, profile("Old"), 0);
         roster.leave(PlayerId(1));
-        roster.join(PlayerId(2), a, profile("New"));
+        roster.join(PlayerId(2), a, profile("New"), 0);
         assert_eq!(roster.find_player("old"), Err(Status::NOT_FOUND));
         // 腾出来的名字被别人用了。 / Someone else takes the freed name.
-        roster.join(PlayerId(3), b, profile("Old"));
+        roster.join(PlayerId(3), b, profile("Old"), 0);
         assert_eq!(roster.find_player("OLD").unwrap().player, 4);
         let entry = |uuid, name: &str| UserCacheEntry {
             player: crate::admin::NameAndId {

@@ -102,7 +102,7 @@ pub(super) fn block_world<T>(r: &mut Region, work: impl FnOnce(&mut BlockWorld<'
     let mut world = BlockWorld::new(&mut level, ticks);
     let value = world.blamed(super::block_log::PLUGIN, work);
     let effects = world.into_effects();
-    crate::interaction::send_effects(r, None, &effects);
+    crate::plugin::hiding::send_openly(r, &effects);
     value
 }
 

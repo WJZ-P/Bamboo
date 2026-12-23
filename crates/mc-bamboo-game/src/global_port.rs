@@ -73,6 +73,8 @@ pub(crate) enum GlobalEffect {
         player: PlayerId,
         name: Option<mc_bamboo_protocol::text::Component>,
     },
+    /// 命令、隐身、名牌这些主控管的事。 / Commands, hiding and name tags, owned by the master.
+    PluginServer(Box<crate::plugin::ServerChange>),
     PluginTask {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
@@ -637,6 +639,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             region.links.fan_out(|| task);
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
+        GlobalEffect::PluginServer(_) => unreachable!("the master takes these before they land"),
         GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
@@ -670,7 +673,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::PluginTabName { player, name } => {
             if let Some(frames) = global.set_tab_name(player, name) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::PluginBoss {
@@ -790,17 +793,17 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::GameMode { player, mode } => {
             if let Some(frames) = global.set_game_mode(player, mode) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::Hat { player, show } => {
             if let Some(frames) = global.set_hat(player, show) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::ChatSession { player, update } => {
             if let Some(frames) = global.initialize_chat(player, &update) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
         GlobalEffect::Criteria { name, changes } => {
@@ -886,7 +889,9 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::LeaveMessage { player } => {
-            if let Some(frames) = global.left_message(player) {
+            if !global.screen_notice(player, mc_bamboo_plugin::abi::ANNOUNCE_QUIT)
+                && let Some(frames) = global.left_message(player)
+            {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player.
@@ -933,7 +938,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // everyone's locator bar.
             global.remove_waypoint(player);
             if let Some(frames) = global.remove_player(player) {
-                region.links.broadcast(&frames);
+                frames.broadcast(region);
             }
         }
     }

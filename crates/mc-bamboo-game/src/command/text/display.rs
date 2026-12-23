@@ -7,7 +7,7 @@ use mc_bamboo_blocks::{
     entity::{EntityRow, KindPublic, KindState, decor::DecorKind},
 };
 use mc_bamboo_command::{
-    EntityAnchor, EntitySelector, StringReader, Value, argument::entity::parse_entity, permission,
+    EntityAnchor, EntitySelector, StringReader, Value, argument::entity::parse_entity,
 };
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::Tag;
@@ -127,9 +127,14 @@ impl<D: Dims> Context<'_, D> {
             let found = select::matches_self(self.world.here(), self.row, selector);
             return Some(found.then_some(Selected::Source).into_iter().collect());
         }
-        select::targets_with(self.world, self.source, permission::GAMEMASTERS, selector)
-            .ok()
-            .map(|targets| targets.into_iter().map(Selected::Live).collect())
+        select::targets_with(
+            self.world,
+            self.source,
+            select::Reach::public(self.world),
+            selector,
+        )
+        .ok()
+        .map(|targets| targets.into_iter().map(Selected::Live).collect())
     }
 
     fn holder(&self, target: Selected) -> Option<String> {

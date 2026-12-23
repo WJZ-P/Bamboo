@@ -219,6 +219,7 @@ impl EntityBridge {
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
             chat: None,
+            server: None,
             damage,
             stacks: None,
             effects: Vec::new(),
@@ -1096,6 +1097,7 @@ mod label_tests {
             regions: super::super::regions::Shared::new(&hooks, None),
             hooks,
             commands: None,
+            nodes: Vec::new(),
             blocks: Arc::new(super::super::blocks::Shared::new(
                 Default::default(),
                 super::super::Roster::new(),

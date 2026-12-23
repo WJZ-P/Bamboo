@@ -6,8 +6,13 @@ pub use crate::{
     GoalInfo, Item, Location, MobEffect, NavigationInfo, PermissionSubject, Uuid, Velocity,
     WeatherInfo, XpView as Experience,
 };
+pub use crate::{
+    AccountRow, BlockHit, BlockInfo, BlockWrite, ChunkTicket, DamageSpec, DimensionInfo, Offer,
+    ParticlePoint, PlaceSpec, PlayerRef, PlayerView, ServerMetrics, SpawnPoint, StructureInfo,
+    WindowEdit, WindowSlot, WindowSpec,
+};
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 3;
+pub const ABI_MINOR: u16 = 4;
 pub const CANCELLED: u16 = 1;
 pub const IGNORE_CANCELLED: u8 = 1;
 pub const LOWEST: u8 = 0;

@@ -29,6 +29,7 @@ pub(crate) struct NetworkPlugins {
     pub(crate) hooks: HookTable,
     pub(crate) ready: CancellationToken,
     logins: Desk,
+    verdicts: Desk,
     listings: Desk,
 }
 
@@ -74,10 +75,17 @@ impl Drop for Ticket {
 
 impl NetworkPlugins {
     pub(crate) fn new(hooks: HookTable) -> Self {
+        // 两种登录检查用同一批线程，名额也是同一份。 / Both login checks share threads and turns.
+        let logins = Desk::new(abi::PRE_LOGIN, "PreLogin", LOGIN_CHECKS);
+        let verdicts = Desk {
+            turns: logins.turns.clone(),
+            ..Desk::new(abi::LOGIN_VERDICT, "LoginVerdict", LOGIN_CHECKS)
+        };
         Self {
             hooks,
             ready: CancellationToken::new(),
-            logins: Desk::new(abi::PRE_LOGIN, "PreLogin", LOGIN_CHECKS),
+            logins,
+            verdicts,
             listings: Desk::new(abi::SERVER_LIST_PING, "ServerListPing", LISTING_CHECKS),
         }
     }
@@ -93,28 +101,57 @@ impl NetworkPlugins {
     /// check never lets anyone in: otherwise a banned player could crowd the check out with
     /// connections. Observers are told afterwards and no login waits for them.
     pub(crate) async fn check_login(&self, profile: &Profile, address: &str) -> LoginCheck {
-        if !self.listens(abi::PRE_LOGIN) {
-            return LoginCheck::Allow;
-        }
         let name = profile.name.clone();
         let (high, low) = profile.uuid.as_u64_pair();
         let address = address.to_owned();
-        let check = move |hooks: &HookTable, lease: &Lease| {
+        self.check(abi::PRE_LOGIN, profile, move |hooks, lease| {
             hooks.pre_login(abi::Uuid { high, low }, &name, &address, lease)
-        };
-        if !self.hooks.guards_logins() {
+        })
+        .await
+    }
+
+    /// 原版的检查有了结论以后再问一遍（213 `LoginVerdict`），同一条规矩：没查成就不放行。
+    /// Ask once more when the vanilla checks have decided (213 `LoginVerdict`), by the same rule:
+    /// an unfinished check lets nobody in.
+    pub(crate) async fn check_verdict(
+        &self,
+        profile: &Profile,
+        address: &str,
+        verdict: u32,
+        refusal: Option<String>,
+    ) -> LoginCheck {
+        let name = profile.name.clone();
+        let (high, low) = profile.uuid.as_u64_pair();
+        let address = address.to_owned();
+        self.check(abi::LOGIN_VERDICT, profile, move |hooks, lease| {
+            let uuid = abi::Uuid { high, low };
+            hooks.login_verdict(uuid, &name, &address, verdict, refusal, lease)
+        })
+        .await
+    }
+
+    async fn check(
+        &self,
+        kind: u16,
+        profile: &Profile,
+        check: impl FnOnce(&HookTable, &Lease) -> LoginCheck + Send + 'static,
+    ) -> LoginCheck {
+        if !self.hooks.guards_logins(kind) {
             // 只有观察者，这里只是替它们排上队。 / Observers only: this just queues them.
             return check(&self.hooks, &Lease::default());
         }
-        let checked = self
-            .ask(&self.logins, LOGIN_QUEUE, LOGIN_CHECK, check)
-            .await;
-        match checked {
+        let desk = if kind == abi::PRE_LOGIN {
+            &self.logins
+        } else {
+            &self.verdicts
+        };
+        match self.ask(desk, LOGIN_QUEUE, LOGIN_CHECK, check).await {
             Some(LoginCheck::Unfinished { plugin, status }) => {
-                if let Some(suppressed) = self.logins.log_now() {
+                if let Some(suppressed) = desk.log_now() {
                     warn!(
                         plugin,
                         %status,
+                        event = desk.name,
                         player = profile.name,
                         suppressed,
                         "refusing a login because this plugin could not check it; if the plugin is disabled, fix or remove it and restart"

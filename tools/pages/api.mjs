@@ -38,9 +38,16 @@ function interfaces() {
   const reply = imports.get("network-reply");
   if (!reply) throw Error("Missing guest network reply helper");
   imports.delete("network-reply");
+  // A component's own data. The native interface has no such functions.
+  const data = [...imports.keys()].filter(name => name.startsWith("kv-")).map(name => {
+    const declaration = imports.get(name);
+    imports.delete(name);
+    return declaration;
+  });
+  if (!data.length) throw Error("Missing guest data imports");
   if (imports.size + pendingFunctions.size !== fields.size || [...pendingFunctions].some(name => !fields.has(name)))
     throw Error("Native and WASM host functions have drifted");
-  return { abi, fields, imports, wit, suggestion, reply };
+  return { abi, fields, imports, wit, suggestion, reply, data };
 }
 
 // Resolve the documented call against the public Rust wrapper, including
@@ -57,7 +64,7 @@ function signature(file, method) {
 function binding(receiver, name, wasm) {
   let files;
   if (wasm) {
-    files = receiver === "registrar" ? ["guest"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", "api/display"];
+    files = receiver === "registrar" ? ["guest"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", ...["display", "players", "entities", "stacks", "blocks", "regions"].map(name => "api/" + name)];
     if (name === "entity_subject") name = "entity_subject_of";
   } else {
     const added = ["players", "entities", "stacks", "blocks", "regions", "server", "ledger"];
@@ -140,7 +147,7 @@ export function apiReference(tokens, md) {
   const missing = [...entries.fields.keys()].filter(key => !entries.methods.has(key));
   if (missing.length || entries.imports.size)
     throw Error("Undocumented API: " + [...missing, ...entries.imports.keys()].join(", "));
-  console.log(`API ${entries.abi}: ${total} native, ${shared} shared, 2 guest helpers`);
+  console.log(`API ${entries.abi}: ${total} native, ${shared} shared, ${2 + entries.data.length} guest helpers`);
   const heading = render(tokens.slice(0, 3));
   const body = heading + `<p class="api-meta">C ABI ${entries.abi} · 原生 ${total} 个接口，其中 ${shared} 个和 WASM 共享</p>
     <div class="api-tools">
@@ -155,5 +162,5 @@ export function apiReference(tokens, md) {
     </div>
     <p id="api-empty" hidden>没有匹配的接口。清空筛选条件，或试试“方块”“消息”“任务”。</p>` +
     '<div class="api-explain">' + render(tokens.slice(3, sections[0])) + '</div>' + groups.join("\n");
-  return { body, abi: entries.abi, methods: [...entries.methods.values()], suggestion: entries.suggestion, reply: entries.reply };
+  return { body, abi: entries.abi, methods: [...entries.methods.values()], suggestion: entries.suggestion, reply: entries.reply, data: entries.data };
 }

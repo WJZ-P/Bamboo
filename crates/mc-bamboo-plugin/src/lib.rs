@@ -13,6 +13,7 @@ mod report;
 mod runtime;
 mod slow;
 mod states;
+pub mod words;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
 pub use network::LoginCheck;
@@ -22,6 +23,7 @@ pub use noop::{
 };
 pub use report::{PluginDependency, PluginInfo, PluginSource, PluginState, Report, SkipReason};
 pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
+pub use states::format as format_state;
 pub use states::parse as parse_state;
 mod dev;
 mod permissions;
@@ -113,6 +115,8 @@ pub struct Plugin {
     /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
     started: AtomicBool,
     timers: runtime::timers::Timers,
+    /// `remote` 给它的句柄。 / The handle `remote` issued to it.
+    remote: OnceLock<abi::Handle>,
     /// 还在等的 `run_global` 一类任务和回执。岛被判死时丢掉的那几件不减，那时服务器已经在收场。
     /// Waiting tasks from `run_global` and its kin, and receipts. Those lost with an island declared dead stay
     /// counted; the server is already winding down by then.
@@ -390,9 +394,12 @@ impl Plugin {
 
     /// 停用插件，只记第一个原因。 / Disable the plugin, keeping the first reason.
     fn stop(&self, callback: &str, reason: String) {
-        self.disabled.store(true, Ordering::Release);
         error!(plugin = %self.id, callback, reason, "plugin disabled");
+        // 先写原因再标停用，看到停用的人就读得到原因。
+        // The reason goes first, so whoever sees it disabled can read why.
         self.failure.get_or_init(|| reason);
+        self.disabled.store(true, Ordering::Release);
+        words::note_stop();
     }
 
     /// 记下一次回调的结果：panic、没能启用、组件自己停了才停用，别的错误只算这一次没做成。
@@ -419,6 +426,11 @@ impl Plugin {
         match status {
             abi::Status::OK => {}
             abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
+            // 关窗时自己回 REFUSED 是「不收，还给玩家」，不是出错。
+            // REFUSED of its own on a close means "give the items back", not a failure.
+            abi::Status::REFUSED
+                if kind == usize::from(abi::WINDOW_CLOSE)
+                    && fault.as_ref().is_none_or(|fault| !fault.refused()) => {}
             _ if kind == runtime::ENABLE => {
                 let cause = runtime::fault::cause(fault);
                 self.stop(
@@ -453,6 +465,10 @@ struct Frame {
     world: Option<Arc<Path>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 要占住原版短名的命令。 / Commands taking over a vanilla short name.
+    overrides: Vec<String>,
+    /// 别的插件已经占了的短名。 / Short names other plugins already took over.
+    taken: Vec<String>,
     permissions: std::collections::BTreeMap<String, u8>,
     providing: Option<permissions::Provider>,
     provider_taken: bool,
@@ -490,6 +506,46 @@ pub fn current_callback() -> Option<(String, &'static str)> {
     runtime::current().or_else(|| {
         CURRENT.with_borrow(|frame| frame.as_ref().map(|f| (f.plugin.id.clone(), f.callback)))
     })
+}
+
+/// 正在装载的插件，和它走到了哪一步。`CURRENT` 有析构，信号处理函数里不能碰，所以另记一份。
+/// The plugin being loaded and how far it got. `CURRENT` has a destructor and is off limits in a
+/// signal handler, hence this second record.
+#[derive(Clone, Copy)]
+struct Loading {
+    id: *const str,
+    step: &'static str,
+}
+thread_local! { static LOADING: std::cell::Cell<Option<Loading>> = const { std::cell::Cell::new(None) }; }
+
+impl Loading {
+    fn during<R>(id: &str, step: &'static str, work: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Loading>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LOADING.set(self.0);
+            }
+        }
+        let _restore = Restore(LOADING.replace(Some(Self { id, step })));
+        work()
+    }
+}
+
+/// 把本线程正在跑的插件和回调告诉 `tell`，没有就返回假。只读已有的记录，不分配、不加锁，致命
+/// 信号的处理函数里可以调。
+/// Hands `tell` the plugin and callback running on this thread, or returns false without one. It
+/// only reads existing records without allocating or locking, so fatal signal handlers may call it.
+pub fn name_running_callback(tell: &mut dyn FnMut(&str, &'static str)) -> bool {
+    if runtime::name_current(tell) {
+        return true;
+    }
+    // 记录只在装载这一步之内有，借来的名字那时都还在。
+    // A record only exists within its step, while the borrowed name is alive.
+    let loading = LOADING.get();
+    if let Some(Loading { id, step }) = loading {
+        tell(unsafe { &*id }, step);
+    }
+    loading.is_some()
 }
 
 /// 各世界的插件表，只给卡死和崩溃报告看。 / Every world's plugin table, read by hang and crash reports.
@@ -531,8 +587,9 @@ pub fn describe(running: impl IntoIterator<Item = (String, &'static str, usize)>
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
     runtime::assert_callback_thread();
+    let (plugin, callback) = (frame.plugin.clone(), frame.callback);
     let previous = CURRENT.replace(Some(frame));
-    let status = call();
+    let status = Loading::during(&plugin.id, callback, call);
     let mut completed = CURRENT
         .replace(previous)
         .expect("回调上下文 / active callback");
@@ -566,6 +623,7 @@ fn load_frame(
         errors: OnceLock::new(),
         started: AtomicBool::new(false),
         timers: Default::default(),
+        remote: OnceLock::new(),
         pending: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
         meters: Meters::default(),
@@ -589,6 +647,8 @@ fn load_frame(
         world,
         commands: Vec::new(),
         trees: Vec::new(),
+        overrides: Vec::new(),
+        taken: Vec::new(),
         permissions: Default::default(),
         providing: None,
         provider_taken,
@@ -636,10 +696,11 @@ unsafe extern "C" fn register_component(
             parent.world.clone(),
         );
         child.offered.clone_from(&parent.offered);
-        let family = std::iter::once(parent).chain(&parent.children);
-        child
-            .offered
-            .extend(family.flat_map(|frame| frame.offers.keys().cloned()));
+        child.taken.clone_from(&parent.taken);
+        for frame in std::iter::once(parent).chain(&parent.children) {
+            child.offered.extend(frame.offers.keys().cloned());
+            child.taken.extend(frame.overrides.iter().cloned());
+        }
         Some(child)
     });
     let Some(child) = child else {
@@ -1109,11 +1170,15 @@ pub struct Loader {
     causes: Vec<u32>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 短名归哪个插件，先装的得到。 / Who took over a short name; the first loaded wins.
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     offers: std::collections::BTreeMap<String, Provided>,
     directory: Option<PathBuf>,
     world: Option<Arc<Path>>,
+    /// 有包没装上也算，`/plugins` 才说得出原因。 / Set even when nothing loaded, for `/plugins`.
+    report: Option<Report>,
 }
 
 /// 装载被拒的原因。 / Why loading was refused.
@@ -1235,6 +1300,7 @@ impl Loader {
             self.world.clone(),
         );
         frame.offered = self.offers.keys().cloned().collect();
+        frame.taken = self.overrides.keys().cloned().collect();
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
@@ -1292,6 +1358,19 @@ impl Loader {
         self.offers.extend(frame.offers);
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
+        for root in frame.overrides {
+            match self.overrides.entry(root) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(frame.index);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => tracing::warn!(
+                    plugin = id,
+                    command = entry.key(),
+                    owner = self.plugins[*entry.get()].id(),
+                    "another plugin already took over this command"
+                ),
+            }
+        }
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
         self.merges.extend(frame.merges);
@@ -1305,9 +1384,11 @@ impl Loader {
     ) -> Result<Registered, Refusal> {
         // 即使入口被拒绝，库的初始化器也可能已登记线程局部析构。
         // Even a rejected entry's library initializer may have registered thread-local destructors.
-        let lib = ManuallyDrop::new(
-            unsafe { libloading::Library::new(library) }.map_err(|e| e.to_string())?,
-        );
+        // 打开时就会跑库自己的初始化代码。 / Opening already runs the library's own initializers.
+        let opened = Loading::during(&candidate.manifest.id, "library start-up", || unsafe {
+            libloading::Library::new(library)
+        });
+        let lib = ManuallyDrop::new(opened.map_err(|e| e.to_string())?);
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
         let registered = unsafe {
@@ -1329,9 +1410,10 @@ impl Loader {
         Ok(registered)
     }
 
-    /// 结束登记；没有成功装载的插件时不分配表。 / Finish registration, allocating no empty table.
+    /// 结束登记。没有成功装载的插件、也没有要说明的包时不分配表。
+    /// Finish registration, allocating no table without loaded plugins or packages to report.
     pub fn freeze(mut self) -> Option<HookTable> {
-        if self.plugins.is_empty() {
+        if self.plugins.is_empty() && self.report.is_none() {
             return None;
         }
         self.listeners
@@ -1366,6 +1448,7 @@ impl Loader {
             }
         }
         scoped.sort_by_key(|scope| scope.plugin);
+        let plugins = self.plugins.len();
         let frozen = Arc::new(Frozen {
             platform: runtime::platform::Platform::new(self.offers),
             anywhere: Default::default(),
@@ -1381,12 +1464,15 @@ impl Loader {
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
             trees: self.trees.into_boxed_slice(),
+            overrides: self.overrides,
             permissions: self.permissions,
             provider: self.provider,
             enabled: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             directory: self.directory,
+            news: words::News::new(plugins),
+            report: self.report,
         });
         LIVE.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1408,9 +1494,12 @@ pub fn discover(directory: &Path) -> Option<HookTable> {
 
 /// 一次发现的结果。 / The result of one discovery.
 pub struct Discovery {
-    /// 至少装上一个插件时的冻结表。 / The frozen table when any plugin loaded.
+    /// 冻结表。一个都没装上、但 `plugins/` 里有东西时是空表：命令还在，说得出为什么。
+    /// The frozen table. It is empty when `plugins/` holds things but none loaded, so that the
+    /// command to ask why still exists.
     pub hooks: Option<HookTable>,
-    /// `plugins/` 里有包（装上或跳过）时的报告。 / The report when `plugins/` held any package.
+    /// `plugins/` 里有包（装上或跳过）或放错的东西时的报告。
+    /// The report when `plugins/` held any package or something misplaced.
     pub report: Option<Report>,
 }
 
@@ -1454,7 +1543,8 @@ fn discover_with(directory: &Path, world: Option<&Path>, fresh: bool) -> Discove
         candidates,
         skipped,
     } = manifest::find(directory, false);
-    if candidates.is_empty() && skipped.is_empty() {
+    let strays = words::strays(directory);
+    if candidates.is_empty() && skipped.is_empty() && strays.is_empty() {
         return Discovery {
             hooks: None,
             report: None,
@@ -1553,11 +1643,11 @@ fn discover_with(directory: &Path, world: Option<&Path>, fresh: bool) -> Discove
         live: None,
         components: Box::default(),
     }));
+    let report = Report::new(entries, strays);
+    loader.report = Some(report.clone());
     Discovery {
         hooks: loader.freeze(),
-        report: Some(Report {
-            entries: entries.into_boxed_slice(),
-        }),
+        report: Some(report),
     }
 }
 
@@ -1622,6 +1712,7 @@ struct Frozen {
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
     trees: Box<[CommandTree]>,
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     enabled: AtomicBool,
@@ -1629,6 +1720,8 @@ struct Frozen {
     ready: AtomicBool,
     /// 动态发现时的 `plugins/` 目录；静态登记没有。 / `plugins/` of a dynamic discovery.
     directory: Option<PathBuf>,
+    news: words::News,
+    report: Option<Report>,
 }
 
 #[cfg(feature = "test-observer")]
@@ -1644,6 +1737,26 @@ impl HookTable {
     /// Callbacks of this table entered and not yet returned: plugin, callback and count.
     pub fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
         self.frozen.running()
+    }
+
+    /// 动态发现的插件和没装上的包；静态登记的没有。
+    /// Discovered plugins and packages that did not load; none for static registration.
+    pub fn report(&self) -> Option<&Report> {
+        self.frozen.report.as_ref()
+    }
+
+    /// 每个插件现在怎样，没装上的包也在内。不碰盘，不进插件。
+    /// How each plugin is doing, packages that did not load included. Touches neither the disk nor
+    /// any plugin.
+    pub fn rows(&self) -> Vec<words::Row> {
+        self.report()
+            .map_or_else(|| words::live_rows(self.plugins()), Report::rows)
+    }
+
+    /// 上次问过以后新停用的插件。没有新的时只读一个原子数。
+    /// Plugins stopped since the last call. Reads one atomic number when there are none.
+    pub fn newly_stopped(&self) -> Vec<(String, words::Trouble)> {
+        self.frozen.news.take(&self.frozen.plugins)
     }
 
     /// 对拍表不发布命令。 / Parity tables do not publish commands.
@@ -1734,6 +1847,37 @@ impl HookTable {
         }
         self.frozen.ready.store(true, Ordering::Release);
     }
+    /// 登记过的权限节点和缺省等级，按名字排。 / Registered nodes with their default levels, by name.
+    pub fn permission_nodes(&self) -> impl Iterator<Item = (&str, u8)> {
+        self.frozen
+            .permissions
+            .iter()
+            .map(|(node, level)| (node.as_str(), *level))
+    }
+    /// 有答得出「没有意见」的权限提供者。1.4 以前的和组件写的只会答是或否，不拿原版命令去问，免得
+    /// 它们没见过的节点一律答否、把原版命令全关掉。
+    ///
+    /// Whether a provider that can abstain is registered. Providers older than 1.4 and components
+    /// only answer yes or no and are not asked about vanilla commands, or their "no" to nodes they
+    /// never heard of would switch every one off.
+    pub fn provider_abstains(&self) -> bool {
+        self.frozen.provider.as_ref().is_some_and(|provider| {
+            let plugin = &self.frozen.plugins[provider.owner];
+            plugin.abi_minor() >= 4 && plugin.component.is_none()
+        })
+    }
+    /// 用 `override_command` 占住这个短名的插件。 / The plugin that took over this short name.
+    pub fn overrides(&self, root: &str) -> Option<usize> {
+        self.frozen.overrides.get(root).copied()
+    }
+    /// 全部占住的短名和占它的插件。 / Every name taken over, with the plugin behind it.
+    pub fn overridden(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.frozen
+            .overrides
+            .iter()
+            .map(|(root, plugin)| (root.as_str(), *plugin))
+    }
+
     /// 停用已启用的插件。 / Disable enabled plugins.
     pub fn disable(&self) {
         self.disable_with(&mut ());

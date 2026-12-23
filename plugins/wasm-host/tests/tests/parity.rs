@@ -21,7 +21,7 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     );
     assert_eq!(
         hooks.pre_login(uuid, "Blocked", "localhost", &lease),
-        LoginCheck::Deny("Denied by gateway".to_owned())
+        LoginCheck::Deny(r#"{"text":"Denied by gateway"}"#.to_owned())
     );
     let ping = || {
         hooks.server_list(
@@ -39,8 +39,8 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     hooks.plugin_message(10, "bamboo:gate", &[0, 255, 1], &mut (), None);
     assert_eq!(ping().as_deref(), Some(r#"{"motd":"message"}"#));
     assert_eq!(hooks.permission_level("gate.enter"), Some(3));
-    assert!(hooks.allows(10, uuid, "Alice", 0, "gate.enter"));
-    assert!(!hooks.allows(10, uuid, "Bob", 4, "gate.enter"));
+    assert!(hooks.allows(10, uuid, "Alice", 0, 0, "gate.enter"));
+    assert!(!hooks.allows(10, uuid, "Bob", 4, 0, "gate.enter"));
     assert!(hooks.prepare_dev_restart().unwrap());
     hooks.disable();
     drop(hooks);
@@ -60,10 +60,10 @@ fn network_replies_channels_and_permissions_are_component_specific() {
 }
 
 /// 只有一个实例的封禁组件，很多人同时登录：排不上队也不能当成查过了，正常的人也不误拒。
-/// 组件停用以后谁也不放行。
+/// 查出错的只拒绝那一次，组件停用以后谁也不放行。
 /// A ban list with a single instance and many logins at once: waiting for the instance never
 /// counts as having been checked, and nobody else is refused by mistake. Once the component is
-/// disabled nobody gets in.
+/// disabled nobody gets in. One that goes wrong refuses that login only.
 #[test]
 fn a_single_instance_checks_every_login_of_a_crowd() {
     let _turn = one_world();
@@ -85,7 +85,7 @@ fn a_single_instance_checks_every_login_of_a_crowd() {
                     let banned = (thread + round) % 2 == 0;
                     let answer = check(if banned { "Blocked" } else { "Alice" });
                     let expected = if banned {
-                        LoginCheck::Deny("Denied by gateway".to_owned())
+                        LoginCheck::Deny(r#"{"text":"Denied by gateway"}"#.to_owned())
                     } else {
                         LoginCheck::Allow
                     };
@@ -95,13 +95,20 @@ fn a_single_instance_checks_every_login_of_a_crowd() {
         }
     });
     println!("640 checks took {:?}", started.elapsed());
-    for name in ["Crash", "Alice"] {
+    // 出一次错换个实例接着查。 / After one fault a new instance goes on checking.
+    let refused = |name: &str| {
         let answer = check(name);
         assert!(
             matches!(&answer, LoginCheck::Unfinished { plugin, .. } if plugin == "wasm.gateway"),
             "{name}: {answer:?}"
         );
+    };
+    refused("Crash");
+    assert_eq!(check("Alice"), LoginCheck::Allow);
+    for _ in 0..5 {
+        refused("Crash");
     }
+    refused("Alice");
     hooks.disable();
 }
 

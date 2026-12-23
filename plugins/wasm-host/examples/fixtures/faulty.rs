@@ -5,7 +5,7 @@ use bamboo_wasm::{Event, EventData, Manifest, Plugin, Registrar, Status, api, ki
 struct Faulty;
 
 impl Plugin for Faulty {
-    const MANIFEST: Manifest = Manifest::new(ID, "1.0.0");
+    const MANIFEST: Manifest = Manifest::new(ID, "1.0.0").pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::PLAYER_CHAT, priority::NORMAL, false, 0)?;

@@ -12,7 +12,13 @@ import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-BUNDLED = ("bamboo-lands", "bamboo-essentials", "bamboo-welcome", "bamboo-menus")
+# Folders below plugins/. wasm-host is a workspace of its own; the plugin is its host/ member.
+BUNDLED = ("bamboo-lands", "bamboo-essentials", "bamboo-welcome", "bamboo-menus", "wasm-host")
+
+
+def source_dir(folder, root=ROOT):
+    source = root / "plugins" / folder
+    return source if (source / "plugin.toml").exists() else source / "host"
 
 
 def manifest(path):
@@ -29,12 +35,16 @@ def sources():
     if sorted(local) != sorted(f"plugins/{folder}" for folder in BUNDLED):
         raise ValueError("local plugin directories in catalog.json must match BUNDLED")
     for folder in BUNDLED:
-        source = ROOT / "plugins" / folder
+        source = source_dir(folder)
         cargo = manifest(source / "Cargo.toml")
         info = manifest(source / "plugin.toml")
+        package_version = cargo["package"]["version"]
+        if package_version == {"workspace": True}:
+            workspace = manifest(source.parent / "Cargo.toml")["workspace"]
+            package_version = workspace["package"]["version"]
         key = cargo["lib"]["name"]
         entries = [item for item in catalog if item["id"] == key]
-        if (info["id"] != key or info["version"] != cargo["package"]["version"]
+        if (info["id"] != key or info["version"] != package_version
                 or info["abi"] != int(version.split(".")[0]) or len(entries) != 1):
             raise ValueError(f"{folder}: mismatched id, version, ABI or catalog entry")
         entry = entries[0]

@@ -105,6 +105,8 @@ test("the component catalog has one real import per shared function and one WIT 
     assert.ok(catalog.body.includes("registrar.event(kind::" + key));
   }
   assert.match(api.reply, /network-reply/);
+  assert.equal(api.data.length, 6);
+  assert.ok(api.data.every(text => files["ai/api.txt"].includes(text)));
   assert.match(catalog.body, /event\.deny_login/);
   assert.match(catalog.body, /event\.set_server_list/);
   // 还没接到组件的，两张页面和给 AI 的文本都要说清楚。

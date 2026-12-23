@@ -606,7 +606,7 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
     for player in region.players.values() {
         if player.id == attacker
             || player.id.0 == main_target
-            || player.game_mode == GameMode::Spectator
+            || player.absent()
             || (player.game_mode == GameMode::Creative && player.sync.flying)
         {
             continue;
@@ -3311,7 +3311,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     // (PVP off, or teammates without friendly fire) the ray passes through.
     for player in region.players.values() {
         if player.id.0 == 0
-            || player.game_mode == GameMode::Spectator
+            || player.absent()
             || player.health.health <= 0.0
             || !can_harm_player(region, id, player.id.0)
             || root_of(player.id.0, player.riding.vehicle) == attacker_root

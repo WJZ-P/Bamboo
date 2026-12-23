@@ -643,6 +643,7 @@ pub(crate) fn tick_mining(region: &mut Region) {
         let Some(mut snapshot) = snapshot(region, id) else {
             continue;
         };
+        region.links.act_for(id);
         snapshot.mining.ticks += 1;
         region.blamed(Cause::Player, Some(id), |region| {
             // 延迟破坏优先：官方在 `hasDelayedDestroy` 为真时不再跑普通的挖掘。
@@ -653,6 +654,7 @@ pub(crate) fn tick_mining(region: &mut Region) {
             }
         });
         store(region, snapshot);
+        region.links.act_openly();
     }
 }
 
@@ -755,8 +757,11 @@ pub(crate) fn send_destroy_progress(
         progress: progress as i8,
     };
     let frames = encode_frames(&packet);
+    let few = region
+        .links
+        .few(&region.players, Some(PlayerId(breaker)), None);
     for player in region.players.values() {
-        if player.id.0 == breaker {
+        if player.id.0 == breaker || few.as_ref().is_some_and(|few| !few.contains(&player.id)) {
             continue;
         }
         let Vec3 { x, y, z } = player.position();

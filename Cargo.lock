@@ -189,18 +189,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
 name = "bamboo-plugin"
 version = "1.4.0"
 dependencies = [
+ "bamboo-plugin-test",
  "mc-bamboo-nbt",
  "mc-bamboo-plugin-abi",
  "serde",
  "serde_json",
  "tempfile",
+ "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
@@ -209,6 +210,7 @@ version = "0.1.0"
 dependencies = [
  "bamboo-plugin",
  "bamboo-plugin-test",
+ "serde",
  "toml 1.2.1+spec-1.1.0",
 ]
 
@@ -225,7 +227,9 @@ dependencies = [
  "mc-bamboo-protocol",
  "serde_json",
  "tempfile",
+ "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -236,7 +240,6 @@ dependencies = [
  "bamboo-plugin-test",
  "serde",
  "tempfile",
- "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]
