@@ -1304,17 +1304,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
     // `applyEffectsFromBlocks` 里逐格分发。
     if in_wall {
-        // `ServerPlayer.onInsideBlock`：每刻在方块里都触发 ENTER_BLOCK。
-        let block = mc_bamboo_data::blocks::BLOCKS
-            .get(eye_state.0 as usize)
-            .map(|block| block.name)
-            .unwrap_or("minecraft:air");
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:enter_block",
-            serde_json::json!({"block": block, "blocks": block}),
-        );
         hurt(region, id, DamageKind::InWall, 1.0);
     }
     if in_cactus {

@@ -1510,6 +1510,7 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
                 }
                 Cell::Done => {}
             }
+            crate::advancement_triggers::record_entered_block(region, id, state);
         }
         if visit.fluid {
             if !region

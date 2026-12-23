@@ -131,7 +131,7 @@
 | `thrown_item_picked_up_by_entity` | 已接 | `LivingEntity.onItemPickup`：生物或玩家捡起玩家亲手扔出的物品，给扔出者检查掉落物和拾取实体 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
 | `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物 |
-| `enter_block` | 已接 | `player_environment::tick_player`：卡在方块里时传方块状态 |
+| `enter_block` | 已接 | `player_move::apply_inside_cells`：`checkInsideBlocks` 走进的每个方块都报一次，没有判据要的方块不拼事件 |
 | `filled_bucket` | 已接 | `Effect::FilledBucket` / `MobInteraction::filled_bucket`：装流体与装生物桶 |
 | `crafter_recipe_crafted` | 已接 | `Effect::CrafterCrafted`：合成器吐出产物时给 17³ 内玩家 |
 | `construct_beacon` | 已接 | `Effect::ConstructBeacon`：信标激活时给范围内玩家带当前塔层数 |

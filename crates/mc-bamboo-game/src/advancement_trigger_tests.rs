@@ -840,3 +840,35 @@ fn using_items_on_blocks_judges_the_location_on_the_world() {
     );
     assert!(fixture.awarded("minecraft:husbandry/plant_seed"));
 }
+
+/// `ServerPlayer.onInsideBlock`：走进水里就解锁船的配方（`recipes/transportation/oak_boat` 的
+/// `in_water`），站在草里、站在方块旁边都不算；进末地折跃门得到「远程折跃」。做完以后继续泡在
+/// 水里不再拼事件。
+///
+/// `ServerPlayer.onInsideBlock`: walking into water unlocks the boat recipes (`in_water` of
+/// `recipes/transportation/oak_boat`), standing in grass or next to a block does not, and
+/// entering an end gateway grants "Remote Getaway". Once done, soaking in water builds no more
+/// events.
+#[test]
+fn entering_water_or_an_end_gateway_awards_their_advancements() {
+    const BOAT: &str = "minecraft:recipes/transportation/oak_boat";
+    const GATEWAY: &str = "minecraft:end/enter_end_gateway";
+    let mut fixture = Fixture::new();
+    let feet = BlockPos::new(0, Fixture::ground(), 0);
+    fixture.player().motion.mark_loaded();
+    fixture.place(feet, blocks::SHORT_GRASS);
+    crate::player_move::finish_tick(&mut fixture.region);
+    assert!(fixture.region.pending_triggers.is_empty());
+    assert!(!fixture.awarded(BOAT));
+
+    fixture.place(feet, blocks::WATER);
+    crate::player_move::finish_tick(&mut fixture.region);
+    assert!(fixture.awarded(BOAT));
+    crate::player_move::finish_tick(&mut fixture.region);
+    assert!(fixture.region.pending_triggers.is_empty());
+    assert!(!fixture.awarded(GATEWAY));
+
+    fixture.place(feet, blocks::END_GATEWAY);
+    crate::player_move::finish_tick(&mut fixture.region);
+    assert!(fixture.awarded(GATEWAY));
+}

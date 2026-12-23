@@ -152,9 +152,7 @@ pub(crate) fn record_block_use(
     {
         return;
     }
-    let block = mc_bamboo_data::blocks::BLOCKS
-        .get(state as usize)
-        .map_or("minecraft:air", |block| block.name);
+    let block = mc_bamboo_data::block_of_state(state).map_or("minecraft:air", |block| block.name);
     let mut payload = serde_json::json!({
         "block": block,
         "state": state,
@@ -164,6 +162,51 @@ pub(crate) fn record_block_use(
         payload["item"] = item_stack_json(tool);
     }
     record(region, player, trigger, payload);
+}
+
+/// `ServerPlayer.onInsideBlock`：`checkInsideBlocks` 走进的每个方块都触发一次 `enter_block`。
+/// 站在水里、草里每刻都来，所以先查有没有判据要这种方块（内置的只有水和末地折跃门），再看
+/// 这名玩家还有没有这样的判据没完成，都是才拼事件。
+///
+/// `ServerPlayer.onInsideBlock`: `enter_block` for every block `checkInsideBlocks` walks into.
+/// Standing in water or grass brings one every tick, so the event is built only when some
+/// criterion wants this block (just water and the end gateway in the built-in ones) and the
+/// player still has such a criterion open.
+pub(crate) fn record_entered_block(
+    region: &mut Region,
+    id: PlayerId,
+    state: mc_bamboo_blocks::BlockState,
+) {
+    let Some(block) = mc_bamboo_data::block_id_of_state(state.0).filter(|&block| {
+        let source = &region.global.data.advancements;
+        source.conditions().entered.wants(block)
+    }) else {
+        return;
+    };
+    let name = mc_bamboo_data::blocks::BLOCKS[block].name;
+    crate::advancements::catch_up(region, id);
+    let tree = region.global.data.advancements.tree();
+    let open = region
+        .players
+        .get(&id)
+        .and_then(|player| player.advancements.listeners.by_trigger.get(ENTER_BLOCK))
+        .is_some_and(|listeners| {
+            listeners.iter().any(|listener| {
+                match listener.criterion(tree).1.conditions.get("blocks") {
+                    Some(Value::String(only)) if !only.starts_with('#') => qualified(only) == name,
+                    // 标签和列表留给派发时判。 / Tags and lists are judged on dispatch.
+                    _ => true,
+                }
+            })
+        });
+    if open {
+        record(
+            region,
+            id,
+            ENTER_BLOCK,
+            serde_json::json!({ "block": name }),
+        );
+    }
 }
 
 /// 事件里那一格的方块状态：游戏里记的是状态 ID（`state`）；对拍的事件写方块名和可选的
@@ -795,6 +838,36 @@ fn award_each(
 }
 
 const RECIPE_UNLOCKED: &str = "minecraft:recipe_unlocked";
+const ENTER_BLOCK: &str = "minecraft:enter_block";
+
+/// `enter_block` 判据想要的方块，见 [`record_entered_block`]。
+///
+/// The blocks `enter_block` criteria want, see [`record_entered_block`].
+#[derive(Debug, Default)]
+struct EnteredBlocks {
+    /// 有判据没写 `blocks`，哪种方块都要。 / Some criterion leaves `blocks` out and takes any.
+    any: bool,
+    blocks: std::collections::HashSet<usize>,
+}
+
+impl EnteredBlocks {
+    fn add(&mut self, conditions: &Value) {
+        match conditions.get("blocks") {
+            None => self.any = true,
+            // 解析不了的判据本来就不会匹配。 / A set that does not parse never matches anyway.
+            Some(set) => self.blocks.extend(
+                mc_bamboo_loot::holder_set(set, mc_bamboo_loot::Registry::Block, "advancement")
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| usize::try_from(block).ok()),
+            ),
+        }
+    }
+
+    fn wants(&self, block: usize) -> bool {
+        self.any || self.blocks.contains(&block)
+    }
+}
 
 /// 一条判据的 `player` 谓词，按 `mc-bamboo-loot` 的 `LootItemCondition` 解析好，整棵进度树
 /// 第一次用到时一起解析。`looking_at` 记下它要不要打视线。
@@ -825,6 +898,7 @@ pub(crate) struct PlayerConditions {
     /// one in the very tick of joining.
     unlocked: std::collections::HashMap<String, Vec<crate::advancements::Listener>>,
     inventory: crate::inventory_triggers::InventoryCriteria,
+    entered: EnteredBlocks,
 }
 
 impl PlayerConditions {
@@ -847,6 +921,9 @@ impl PlayerConditions {
                             .or_default()
                             .push(crate::advancements::Listener::new(index, position));
                     }
+                }
+                if value.trigger == ENTER_BLOCK {
+                    map.entered.add(&value.conditions);
                 }
                 let player = value.conditions.get("player");
                 let location = value
@@ -1167,10 +1244,14 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
         "minecraft:filled_bucket" => {
             known_conditions(&["item"]) && matches_item_field(conditions, payload)
         }
-        "minecraft:enter_block" => {
-            known_conditions(&["block", "blocks", "state"])
-                && !fields.contains_key("state")
-                && matches_id(conditions, payload)
+        // `EnterBlockTrigger`：方块 HolderSet；`state` 官方判据没用到，出现就不匹配。
+        // `EnterBlockTrigger`: the block holder set; `state` is unused by the official criteria
+        // and fails when present.
+        ENTER_BLOCK => {
+            known_conditions(&["blocks"])
+                && fields
+                    .get("blocks")
+                    .is_none_or(|set| block_set_matches(set, payload.get("block")))
         }
         "minecraft:tame_animal" | "minecraft:summoned_entity" => {
             known_conditions(&["entity"]) && entity_field_matches(conditions, payload, "entity")
