@@ -2,6 +2,7 @@
 //!
 //! Dimension facts, metrics and the world directory for any thread. The master replaces them every
 //! second; readers take a lock just long enough to copy.
+use crate::world_options::WorldGenConfig;
 use mc_bamboo_core::DimId;
 use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_plugin::{
@@ -11,7 +12,7 @@ use mc_bamboo_plugin::{
 };
 use std::{
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -24,12 +25,15 @@ pub(crate) struct Notice {
     pub(crate) metrics: abi::ServerMetrics,
     pub(crate) difficulty: i32,
     pub(crate) seed: i64,
-    pub(crate) sea_levels: [i32; DimId::COUNT],
 }
 
 pub(crate) struct Board {
     directory: Option<PathBuf>,
     notice: Mutex<Option<(Instant, Notice)>>,
+    /// 海平面有人问才算：头一次要读完世界生成数据，开服时算会拖住第一个登录。
+    /// Sea levels are worked out when asked for: the first one reads all worldgen data, which at
+    /// startup would hold up the first login.
+    generation: OnceLock<WorldGenConfig>,
 }
 
 fn dimension(dim: Handle) -> Result<DimId, Status> {
@@ -44,7 +48,13 @@ impl Board {
         Self {
             directory,
             notice: Mutex::default(),
+            generation: OnceLock::new(),
         }
+    }
+
+    /// 世界怎么生成，开服以后不变。 / How the world is generated; fixed once it runs.
+    pub(crate) fn generated_by(&self, config: &WorldGenConfig) {
+        self.generation.get_or_init(|| config.clone());
     }
 
     pub(crate) fn publish(&self, at: Instant, notice: Notice) {
@@ -77,10 +87,11 @@ impl RegionsAnywhere for Board {
         let dim = dimension(dim)?;
         let (_, notice) = self.read()?;
         let facts = DimensionFacts::of(dim);
+        let generation = self.generation.get().cloned().unwrap_or_default();
         Ok(abi::DimensionInfo {
             min_y: facts.min_y,
             height: facts.height,
-            sea_level: notice.sea_levels[dim.index()],
+            sea_level: generation.for_dimension(dim).sea_level(),
             has_ceiling: facts.has_ceiling.into(),
             has_skylight: facts.has_skylight.into(),
             coordinate_scale: facts.coordinate_scale,

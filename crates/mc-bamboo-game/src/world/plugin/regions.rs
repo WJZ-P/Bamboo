@@ -184,13 +184,13 @@ impl World {
             }
         };
         let state = global.state();
+        session.regions.board.generated_by(&global.world_gen);
         session.regions.board.publish(
             now,
             Notice {
                 metrics,
                 difficulty: state.difficulty as i32,
                 seed: state.seed,
-                sea_levels: DimId::ALL.map(|dim| global.world_gen.for_dimension(dim).sea_level()),
             },
         );
     }
