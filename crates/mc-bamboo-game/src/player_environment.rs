@@ -1110,13 +1110,10 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let air = player.environment.air_supply;
     let eye_y = position.y + player.eye_height();
     let eye = BlockPos::containing(Vec3::new(position.x, eye_y, position.z));
-    let feet = BlockPos::containing(position);
-    let below = feet.offset(0, -1, 0);
     let view = EnvironmentView {
         chunks: &region.chunks,
     };
     let eye_state = view.state(eye);
-    let below_state = view.state(below);
     let body = view.body_states(position, eye_y);
     // `LivingEntity.isInWall`：眼睛那一小片（宽 = 体型宽 * 0.8，上下各 5e-7）
     // 和会让人窒息的方块碰撞形状相交才算。整盒扫会把站在方块旁边的玩家误伤。
@@ -1165,7 +1162,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let in_cactus = body.iter().any(|(state, _)| state.is(blocks::CACTUS));
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
     let victim_died = player.combat_memory.victim_died(region);
-    let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
     // `Entity.applyEffectsFromBlocks`：`isAffectedByBlocks`（旁观者没有物理）且 `onGround` 时，
     // 对 `getOnPosLegacy` 那一格调 `Block.stepOn`。
     // `Entity.applyEffectsFromBlocks`: with `isAffectedByBlocks` (spectators have no physics)
@@ -1177,6 +1173,10 @@ fn tick_player(region: &mut Region, id: PlayerId) {
             });
         (pos, view.state(pos))
     });
+    // `MagmaBlock.stepOn`：`isSteppingCarefully()`（按着潜行键）不受伤。
+    // `MagmaBlock.stepOn`: `isSteppingCarefully()` (holding sneak) takes no damage.
+    let on_magma =
+        !player.sync.shift_key_down && stepped_on.is_some_and(|(_, st)| st.is(blocks::MAGMA_BLOCK));
     let sculk_sensor_step = stepped_on.and_then(|(pos, st)| {
         ((st.is(blocks::SCULK_SENSOR) || st.is(blocks::CALIBRATED_SCULK_SENSOR))
             && st.get(mc_bamboo_blocks::state::SCULK_SENSOR_PHASE)
@@ -1220,8 +1220,10 @@ fn tick_player(region: &mut Region, id: PlayerId) {
             set_player_fire_ticks(player, remaining - 1);
         }
     }
-    // 虚空：`minY - 64`，Bamboo 的超平坦下界是 -64。
-    if position.y < -128.0 {
+    // `Entity.checkBelowWorld`：`getY() < getMinY() - 64`，主世界 -128，下界和末地 -64。
+    // `Entity.checkBelowWorld`: `getY() < getMinY() - 64`, -128 in the overworld and -64 in the
+    // nether and the end.
+    if position.y < f64::from(region.chunks.height().min_y() - 64) {
         hurt(region, id, DamageKind::OutOfWorld, 4.0);
     }
     // 边界伤害在 `Entity.baseTick` 之后、氧气之前。
@@ -1246,9 +1248,12 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         let has_conduit = player.effects.has(mob_effect::CONDUIT_POWER);
         let has_nautilus = player.effects.has(mob_effect::BREATH_OF_THE_NAUTILUS);
         let water_breathing = has_wb || has_conduit || has_nautilus;
+        // 眼睛不在水里（或在气泡柱里）总是回氧；在水里看
         // `MobEffectUtil.shouldEffectsRefillAirsupply`：只有鹦鹉螺之息时停氧但不补氧。
-        // `MobEffectUtil.shouldEffectsRefillAirsupply`: Breath of the Nautilus alone pauses without refilling.
-        let refill_air = !has_nautilus || has_wb || has_conduit;
+        // Air always refills with the eyes out of water (or in a bubble column); under water
+        // `MobEffectUtil.shouldEffectsRefillAirsupply` decides: Breath of the Nautilus alone
+        // pauses without refilling.
+        let refill_air = !in_water_eye || bubble || !has_nautilus || has_wb || has_conduit;
         let roll = if in_water_eye && !bubble && !water_breathing && !creative && bonus > 0.0 {
             player.random.next_double()
         } else {
@@ -1705,5 +1710,90 @@ mod tests {
         crate::player_attributes::rebuild_player(&mut boosted, false);
         assert_eq!(fall_damage(&boosted, 4.0), 0);
         assert_ne!(fall_damage(&boosted, 4.0), fall_damage(&player, 4.0));
+    }
+
+    /// 站在 (0.5, 64, 0.5) 的玩家，客户端已加载，周围是无限的空气。
+    ///
+    /// A player at (0.5, 64, 0.5) whose client has loaded, in endless air.
+    fn loaded_player() -> (Region, PlayerId) {
+        let (mut region, id) = region_with_player();
+        region.use_infinite_flat_chunks();
+        region.players.get_mut(&id).unwrap().motion.mark_loaded();
+        (region, id)
+    }
+
+    /// `MagmaBlock.stepOn`：没按潜行键踩在岩浆块上扣 1 点 `hotFloor`，`isSteppingCarefully()`
+    /// （按着潜行键）不扣。
+    ///
+    /// `MagmaBlock.stepOn`: standing on magma without sneak costs 1 `hotFloor`;
+    /// `isSteppingCarefully()` (sneak held) costs nothing.
+    #[test]
+    fn sneaking_on_magma_does_not_hurt() {
+        for (sneaking, health) in [(false, 19.0), (true, 20.0)] {
+            let (mut region, id) = loaded_player();
+            region
+                .chunks
+                .set_block(BlockPos::new(0, 63, 0), blocks::MAGMA_BLOCK);
+            let player = region.players.get_mut(&id).unwrap();
+            player.on_ground = true;
+            player.sync.shift_key_down = sneaking;
+            tick_player(&mut region, id);
+            assert_eq!(region.players[&id].health.health, health);
+        }
+    }
+
+    /// `Entity.checkBelowWorld`：`getY() < getMinY() - 64` 才扣 4 点 `fellOutOfWorld`。下界的
+    /// 最低 y 是 0，掉到 -64 以下就开始扣；主世界是 -64，要到 -128。
+    ///
+    /// `Entity.checkBelowWorld`: 4 `fellOutOfWorld` only at `getY() < getMinY() - 64`. The
+    /// nether's lowest y is 0, so it starts below -64; the overworld's is -64, so below -128.
+    #[test]
+    fn the_void_starts_64_blocks_below_each_dimension() {
+        use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+        for (dimension, y, health) in [
+            (DimId::Overworld, -100.0, 20.0),
+            (DimId::Overworld, -128.5, 16.0),
+            (DimId::Nether, -63.5, 20.0),
+            (DimId::Nether, -64.5, 16.0),
+            (DimId::End, -64.5, 16.0),
+        ] {
+            let (mut region, id) = loaded_player();
+            region.chunks =
+                mc_bamboo_world::store::ChunkStore::loaded_for(DimensionFacts::of(dimension));
+            crate::player_move::place_player(&mut region, id, Vec3::new(0.5, y, 0.5));
+            tick_player(&mut region, id);
+            assert_eq!(
+                region.players[&id].health.health, health,
+                "{dimension:?} {y}"
+            );
+        }
+    }
+
+    /// `LivingEntity.baseTick`：眼睛在水里时鹦鹉螺之息只停住氧气
+    /// （`MobEffectUtil.shouldEffectsRefillAirsupply` 为假），出水后照常每刻回 4。
+    ///
+    /// `LivingEntity.baseTick`: with the eyes under water Breath of the Nautilus only holds the
+    /// air (`MobEffectUtil.shouldEffectsRefillAirsupply` is false); out of it the air refills by
+    /// 4 a tick as usual.
+    #[test]
+    fn breath_of_the_nautilus_refills_air_out_of_water() {
+        for (block, air) in [(blocks::AIR, 104), (blocks::WATER, 100)] {
+            let (mut region, id) = loaded_player();
+            for y in 64..=66 {
+                region.chunks.set_block(BlockPos::new(0, y, 0), block);
+            }
+            crate::player_effects::give(
+                &mut region,
+                id,
+                mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                    mob_effect::BREATH_OF_THE_NAUTILUS,
+                    600,
+                ),
+            );
+            let player = region.players.get_mut(&id).unwrap();
+            player.environment.air_supply = 100;
+            tick_player(&mut region, id);
+            assert_eq!(region.players[&id].environment.air_supply, air);
+        }
     }
 }
