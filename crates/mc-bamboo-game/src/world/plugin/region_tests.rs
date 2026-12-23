@@ -7,17 +7,17 @@ use super::{
     },
     *,
 };
-use bamboo_plugin::{Api, Event, EventData, Plugin, Registrar, Status, abi};
+use bamboo_plugin::{Api, ChunkCopy, Event, EventData, Plugin, Registrar, Status, abi};
 use mc_bamboo_blocks::entity::Entity;
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::registries::entity_type;
 use mc_bamboo_protocol::packet::play::{ClientCommandKind, GameMode};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 
-type Job = Box<dyn FnOnce(Api, u64) + Send>;
+pub(super) type Job = Box<dyn FnOnce(Api, u64) + Send>;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Seen {
+pub(super) enum Seen {
     /// 谁、区域的值、进（真）出、原因、问不问、从和到的 x。
     /// Who, the region's cookie, in or out, cause, whether asked, and x before and after.
     Cross(u64, u64, bool, u32, bool, i32, i32),
@@ -29,7 +29,9 @@ enum Seen {
 }
 
 static TURN: Mutex<()> = Mutex::new(());
-static JOBS: Mutex<BTreeMap<u64, Job>> = Mutex::new(BTreeMap::new());
+/// 读到的区块。 / Chunks read, `None` for a missing one.
+pub(super) static COPIES: Mutex<BTreeMap<u64, Option<Chunk>>> = Mutex::new(BTreeMap::new());
+pub(super) static JOBS: Mutex<BTreeMap<u64, Job>> = Mutex::new(BTreeMap::new());
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 /// 不许进出的区域。 / Regions that refuse crossings.
 static SHUT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -37,6 +39,52 @@ const SLOT: u64 = 7;
 
 fn seen(what: Seen) {
     SEEN.lock().unwrap().push(what);
+}
+
+/// 插件看到的一块，全抄下来。 / Everything a plugin sees of a chunk.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Chunk {
+    pub at: (i32, i32),
+    pub blocks: Vec<u64>,
+    pub heights: Vec<i32>,
+    pub block_entities: Vec<(abi::BlockPos, i32, Vec<u8>)>,
+    pub entities: u32,
+}
+
+impl Chunk {
+    fn of(chunk: ChunkCopy<'_>) -> Self {
+        let cells = |y| (0..256).map(move |i| (i & 15, y, i >> 4));
+        let kinds = [
+            abi::HEIGHT_WORLD_SURFACE,
+            abi::HEIGHT_OCEAN_FLOOR,
+            abi::HEIGHT_MOTION_BLOCKING,
+            abi::HEIGHT_MOTION_BLOCKING_NO_LEAVES,
+        ];
+        let height = |kind| cells(0).map(move |(x, _, z)| chunk.height(kind, x, z).unwrap());
+        assert_eq!(chunk.block(0, chunk.heights().end, 0), None);
+        Self {
+            at: chunk.position(),
+            blocks: chunk
+                .heights()
+                .flat_map(cells)
+                .map(|(x, y, z)| chunk.block(x, y, z).unwrap())
+                .collect(),
+            heights: kinds.into_iter().flat_map(height).collect(),
+            block_entities: chunk
+                .block_entities()
+                .map(|(pos, kind, data)| {
+                    let mut bytes = Vec::new();
+                    data.unwrap().write_network(&mut bytes);
+                    (pos, kind, bytes)
+                })
+                .collect(),
+            entities: chunk.entity_count(),
+        }
+    }
+
+    pub fn block(&self, x: i32, y: i32, z: i32) -> u64 {
+        self.blocks[((y + 64) * 256 + (z & 15) * 16 + (x & 15)) as usize]
+    }
 }
 
 struct Script(Api);
@@ -114,6 +162,14 @@ impl Plugin for Script {
         seen(Seen::Retired(id, self.0.retire_reason()?));
         Ok(())
     }
+    fn on_chunk(&self, chunk: Option<ChunkCopy<'_>>, id: u64) -> Result<(), Status> {
+        let thread = std::thread::current();
+        assert!(thread.name().unwrap().starts_with("bamboo-plugin-chunk"));
+        assert_eq!(self.0.game_tick(), Err(Status::NO_CONTEXT));
+        let chunk = chunk.map(Chunk::of);
+        assert!(COPIES.lock().unwrap().insert(id, chunk).is_none());
+        Ok(())
+    }
     fn on_islands_merged(
         &self,
         _: u64,
@@ -129,25 +185,29 @@ bamboo_plugin::export_plugin!(Script, static_when = test);
 
 /// 这段代码在哪儿跑。 / Where a piece of code runs.
 #[derive(Clone, Copy)]
-enum At {
+pub(super) enum At {
     Here,
     Global,
     Chunk(i32, i32),
     Everywhere,
 }
 
-struct Stage {
-    h: Harness,
-    alice: Client,
+pub(super) struct Stage {
+    pub h: Harness,
+    pub alice: Client,
     next: u64,
     _turn: MutexGuard<'static, ()>,
 }
 
-fn turn() -> MutexGuard<'static, ()> {
+pub(super) fn turn() -> MutexGuard<'static, ()> {
     let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     JOBS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
     SHUT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    COPIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
     turn
 }
 
@@ -183,11 +243,11 @@ fn area(x: i32, z: i32, wide: i32) -> abi::Area {
 }
 
 impl Stage {
-    fn new(threads: usize) -> Self {
+    pub fn new(threads: usize) -> Self {
         Self::on(Harness::new_islands(2, threads), turn())
     }
 
-    fn on(mut h: Harness, turn: MutexGuard<'static, ()>) -> Self {
+    pub fn on(mut h: Harness, turn: MutexGuard<'static, ()>) -> Self {
         with_script(&mut h);
         let alice = h.join_and_settle("Alice");
         let player = h.player_region(&alice).players.get_mut(&alice.id);
@@ -203,14 +263,14 @@ impl Stage {
         }
     }
 
-    fn ticks(&mut self, count: usize) {
+    pub fn ticks(&mut self, count: usize) {
         for _ in 0..count {
             self.h.tick();
         }
     }
 
     /// 在那儿跑一段，拿回结果。 / Run something there and bring the answer back.
-    fn ask<T: Send + 'static>(
+    pub fn ask<T: Send + 'static>(
         &mut self,
         at: At,
         job: impl FnOnce(Api, u64) -> T + Send + 'static,
@@ -237,7 +297,7 @@ impl Stage {
         panic!("插件那段没跑")
     }
 
-    fn until(&mut self, what: &str, mut ready: impl FnMut(&mut Harness) -> bool) {
+    pub fn until(&mut self, what: &str, mut ready: impl FnMut(&mut Harness) -> bool) {
         for _ in 0..3000 {
             if ready(&mut self.h) {
                 return;
@@ -248,13 +308,13 @@ impl Stage {
         panic!("等不到：{what}")
     }
 
-    fn until_seen(&mut self, what: Seen) {
+    pub fn until_seen(&mut self, what: Seen) {
         self.until(&format!("{what:?}"), |_| {
             SEEN.lock().unwrap().contains(&what)
         });
     }
 
-    fn take(&self) -> Vec<Seen> {
+    pub fn take(&self) -> Vec<Seen> {
         std::mem::take(&mut SEEN.lock().unwrap())
     }
 
@@ -317,7 +377,7 @@ impl Stage {
     }
 
     /// 让人站到远处的一座岛上。 / Put a player on an island far away.
-    fn far(&mut self, name: &str, x: f64) -> Client {
+    pub fn far(&mut self, name: &str, x: f64) -> Client {
         let bob = self.h.join_and_settle(name);
         self.h.move_to(&bob, x, 8.5);
         self.h.receive_all_chunks(&bob);

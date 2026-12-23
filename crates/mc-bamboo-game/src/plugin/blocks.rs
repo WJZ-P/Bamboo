@@ -245,6 +245,25 @@ impl BlocksContext for Call<'_, '_> {
     fn set_biome(&mut self, area: abi::Area, biome: u32) -> Result<u32, Status> {
         self.change_biome(area, biome)
     }
+    fn read_chunk(
+        &mut self,
+        dim: Handle,
+        x: i32,
+        z: i32,
+        flags: u32,
+        reader: mc_bamboo_plugin::ChunkReader,
+    ) -> Result<(), Status> {
+        self.begin_read(dim, mc_bamboo_core::ChunkPos::new(x, z), flags, reader)
+    }
+    fn regenerate_chunk(
+        &mut self,
+        dim: Handle,
+        x: i32,
+        z: i32,
+        receipt: Receipt,
+    ) -> Result<(), Status> {
+        self.begin_regenerate(dim, mc_bamboo_core::ChunkPos::new(x, z), receipt)
+    }
     fn create_map(&mut self) -> Result<i32, Status> {
         self.new_map()
     }

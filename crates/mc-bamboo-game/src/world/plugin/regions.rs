@@ -81,6 +81,7 @@ impl World {
         let Some(session) = self.plugins.clone() else {
             return;
         };
+        let now = self.master.global.server_ticks();
         let ground = &mut self.plugin_tickets.ground;
         let before = ground.index.version;
         for request in std::mem::take(&mut self.master.global.plugin_requests) {
@@ -102,6 +103,11 @@ impl World {
                     ready: 0,
                     done: false,
                 }),
+                Request::Read(read) => self.plugin_tickets.chunks.reads.push(read),
+                Request::Discard(work) => {
+                    let until = now.wrapping_add(chunks::SETTLING);
+                    self.plugin_tickets.chunks.waiting.push_back((work, until));
+                }
                 Request::Together(work) => ground.gatherings.push(Gathering {
                     left: work.delay.max(1).saturating_add(GATHERING),
                     work,
@@ -198,6 +204,7 @@ impl World {
     /// 票挂好以后：到齐的交给岛，等太久的退回。
     /// Once tickets are placed: hand over what has arrived and give up on what took too long.
     pub(in crate::world) fn advance_plugin_waits(&mut self) {
+        self.advance_plugin_chunks();
         if self.plugin_tickets.ground.waits.is_empty()
             && self.plugin_tickets.ground.gatherings.is_empty()
         {
@@ -286,7 +293,7 @@ impl World {
         false
     }
 
-    fn retire_plugin_task(&mut self, session: &Session, task: Scheduled) {
+    pub(super) fn retire_plugin_task(&mut self, session: &Session, task: Scheduled) {
         self.with_global_plugin(|ctx| session.hooks.task(task, 0, true, ctx, None));
     }
 
@@ -354,6 +361,7 @@ impl World {
             self.collect_convoys();
             let convoys = std::mem::take(&mut self.master.dim_transits.convoys);
             tasks.extend(convoys.into_iter().map(|convoy| convoy.receipt));
+            tasks.extend(self.stop_plugin_chunks(&session));
             for island in self.islands.parked_mut() {
                 if let Some(local) = &mut island.region.plugins {
                     let due = local.due.drain(..).map(|(task, _)| task);

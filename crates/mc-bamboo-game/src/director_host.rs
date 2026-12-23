@@ -50,6 +50,8 @@ use crate::{
     worldgen_features::{FeatureWrites, GenerateOutput},
 };
 
+pub(crate) mod plugin;
+
 /// 编解码累计耗时（纳秒）。解析/序列化内联在世界线程上做，这里量出总耗时，
 /// 关服时记进日志，写进汇报；以后挪进计算池时可以直接对比。
 /// Accumulated codec time (ns), used in the shutdown log / report.
@@ -4691,13 +4693,7 @@ impl DirectorHost {
                     self.loaded_save_tick.remove(&pos);
                     // 生成期的半成品快照、累计增量和光照也在这里清掉。
                     // Clear the generation-time snapshot, deltas and light.
-                    self.partials.remove(&pos);
-                    self.feature_deltas.remove(&pos);
-                    self.generated_light.remove(&pos);
-                    self.generated_structures.remove(&pos);
-                    self.disk_upper_bytes.remove(&pos);
-                    self.disk_saved_after_features.remove(&pos);
-                    self.resumed_after_spawn.remove(&pos);
+                    self.forget_generated(pos);
                 }
                 return;
             }

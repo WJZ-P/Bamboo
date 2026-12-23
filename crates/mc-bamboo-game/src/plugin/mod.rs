@@ -29,6 +29,7 @@ pub(crate) struct Session {
     pub roster: Arc<Roster>,
     pub blocks: Arc<blocks::Shared>,
     pub regions: regions::Shared,
+    pub reads: chunks::Reads,
 }
 
 impl Session {
@@ -81,6 +82,7 @@ pub(crate) mod blocks;
 pub(crate) use blocks::ghosts;
 mod changes;
 pub(crate) use changes::observe;
+pub(crate) mod chunks;
 pub(crate) use stacks::{
     container_change, craft_result, prepare_result, window_click, window_close,
 };

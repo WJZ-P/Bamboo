@@ -22,10 +22,11 @@ const MAP: u16 = 128;
 /// 地图调色板最后一个编号。 / Last map palette index.
 const MAP_COLOR: u8 = 247;
 
-/// `read_chunk` 的回调。拿着它读完以后交给 [`HookTable::chunk_view`]，恰好一次。
-/// 等着的时候占插件的一个名额，和回执一样。
+/// `read_chunk` 的回调。拿着它读完以后交给 [`HookTable::chunk_view`]，停用或关服时交给
+/// [`HookTable::forget_reader`]，恰好一次。等着的时候占插件的一个名额，和回执一样。
 ///
-/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] exactly once when done. It
+/// The callback of `read_chunk`; hand it to [`HookTable::chunk_view`] when done, or to
+/// [`HookTable::forget_reader`] when its plugin is disabled or the server stops, exactly once. It
 /// takes one of the plugin's places while waiting, like a receipt.
 #[derive(Clone, Copy, Debug)]
 pub struct ChunkReader {
@@ -130,6 +131,13 @@ impl HookTable {
                 reader.user,
             )
         });
+    }
+}
+
+impl HookTable {
+    /// 不回调了，只还名额。 / Give the place back without a callback.
+    pub fn forget_reader(&self, reader: ChunkReader) {
+        self.frozen.plugins[reader.plugin].settled();
     }
 }
 

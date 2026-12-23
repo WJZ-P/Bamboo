@@ -64,6 +64,14 @@ impl CompressedCell {
     }
 }
 
+/// 从表头里去掉的那一项，偏移为零是本来就没有。
+/// An entry taken out of the header; a zero offset means there was none.
+#[derive(Clone, Copy)]
+pub(crate) struct Unlisted {
+    offset: i32,
+    timestamp: i32,
+}
+
 impl RegionCompression {
     pub const ALL: [Self; 3] = [Self::Gzip, Self::Zlib, Self::None];
 
@@ -544,6 +552,53 @@ impl RegionFile {
         }
     }
 
+    /// 把一个区块从表头里去掉，数据还留在原处：[`Self::relist`] 能原样放回去，
+    /// [`Self::release`] 才真的放掉。写不成表头时内存里的也还原。
+    ///
+    /// Take a chunk out of the header and leave its data where it is: [`Self::relist`] restores
+    /// it exactly and only [`Self::release`] lets the data go. When the header cannot be written
+    /// the one in memory is put back too.
+    pub(crate) fn unlist(&mut self, pos: ChunkPos, timestamp: i32) -> Result<Unlisted, AnvilError> {
+        let index = offset_index(pos)?;
+        let unlisted = Unlisted {
+            offset: self.offsets[index],
+            timestamp: self.timestamps[index],
+        };
+        if unlisted.offset != 0 {
+            self.dirty = true;
+            self.offsets[index] = 0;
+            self.timestamps[index] = timestamp;
+            self.write_header().inspect_err(|_| {
+                self.offsets[index] = unlisted.offset;
+                self.timestamps[index] = unlisted.timestamp;
+            })?;
+        }
+        Ok(unlisted)
+    }
+
+    /// 见 [`Self::unlist`]。 / See [`Self::unlist`].
+    pub(crate) fn relist(&mut self, pos: ChunkPos, unlisted: Unlisted) -> Result<(), AnvilError> {
+        if unlisted.offset == 0 {
+            return Ok(());
+        }
+        let index = offset_index(pos)?;
+        self.offsets[index] = unlisted.offset;
+        self.timestamps[index] = unlisted.timestamp;
+        self.write_header()
+    }
+
+    /// 见 [`Self::unlist`]。 / See [`Self::unlist`].
+    pub(crate) fn release(&mut self, pos: ChunkPos, unlisted: Unlisted) {
+        if unlisted.offset != 0 {
+            let _ = fs::remove_file(self.external_path(pos));
+            let (sector, count) = (
+                sector_number(unlisted.offset),
+                sector_count(unlisted.offset),
+            );
+            self.sectors.set(sector, count, false);
+        }
+    }
+
     /// 写一段已经按这个文件的压缩方式（[`Self::compression`]）压好的区块数据；
     /// `None` 等于删除。压缩可以在别的线程上先做好，这里只落盘。
     ///
@@ -558,16 +613,8 @@ impl RegionFile {
     ) -> Result<(), AnvilError> {
         let index = offset_index(pos)?;
         let Some(compressed) = compressed else {
-            if self.offsets[index] != 0 {
-                self.dirty = true;
-                let old = self.offsets[index];
-                self.offsets[index] = 0;
-                self.timestamps[index] = timestamp;
-                self.write_header()?;
-                let _ = fs::remove_file(self.external_path(pos));
-                self.sectors
-                    .set(sector_number(old), sector_count(old), false);
-            }
+            let unlisted = self.unlist(pos, timestamp)?;
+            self.release(pos, unlisted);
             return Ok(());
         };
         let payload_len = compressed

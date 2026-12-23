@@ -22,6 +22,12 @@ const WORKERS: usize = 16;
 pub const LOGIN_CHECKS: usize = 32;
 /// 同时最多有几次服务器列表请求在问插件。 / Server list requests asking plugins at once.
 pub const LISTING_CHECKS: usize = 8;
+/// 替插件打包、生成区块最多用几条线程。这是真在算，要给各岛留着处理器。
+/// Threads packing and generating chunks for plugins. This is real computing, so most processors
+/// stay with the islands.
+fn chunk_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).clamp(1, 4))
+}
 const IDLE: Duration = Duration::from_secs(30);
 /// 关服时等正在跑的后台任务和登录检查这么久。没有在跑的就不等；等不到的插件收不到
 /// `on_disable`，正在写数据库的多半一两秒就写完。
@@ -38,6 +44,7 @@ pub(super) struct Executor {
     logins: Lane,
     observers: Lane,
     listings: Lane,
+    chunks: Lane,
     returning: Mutex<VecDeque<Scheduled>>,
     /// 上一次说观察者跟不上是什么时候。 / When observers were last reported as falling behind.
     behind: Mutex<Option<Instant>>,
@@ -70,6 +77,13 @@ impl Default for Executor {
                 LISTING_CHECKS,
                 LISTING_CHECKS,
                 LISTING_CHECKS,
+            ),
+            // 一个插件在读几块由宿主自己数着。 / The host counts how many chunks a plugin reads.
+            chunks: lane(
+                "bamboo-plugin-chunk",
+                chunk_threads(),
+                chunk_threads(),
+                usize::MAX / 2,
             ),
             returning: Mutex::default(),
             behind: Mutex::default(),
@@ -114,6 +128,17 @@ impl HookTable {
         job: impl FnOnce() + Send + 'static,
     ) -> Result<(), Status> {
         self.frozen.executor.network(kind).submit(0, job)
+    }
+
+    /// 替插件读区块的活，在它们自己的线程上做。关服时没开始的连 `job` 一起丢掉。
+    /// Work of reading a chunk for a plugin, on threads of its own. On shutdown whatever has not
+    /// started is dropped, `job` included.
+    pub fn submit_chunk_work(
+        &self,
+        plugin: usize,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Result<(), Status> {
+        self.frozen.executor.chunks.submit(plugin, job)
     }
 
     /// 后台任务回到世界，等的件数已经在插件名下记过。
@@ -175,6 +200,7 @@ impl HookTable {
             &executor.logins,
             &executor.observers,
             &executor.listings,
+            &executor.chunks,
         ];
         lanes.iter().for_each(|lane| lane.close());
         executor.returning.lock().unwrap().clear();

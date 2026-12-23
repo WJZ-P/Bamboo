@@ -23,9 +23,11 @@
 
 mod codec;
 mod file_bytes;
+mod plugin;
 
 use codec::{Codecs, Job, Pending};
 pub use file_bytes::FileBytes;
+pub use plugin::StoredChunk;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs, io,
@@ -156,6 +158,17 @@ enum Request {
         kind: mc_bamboo_world::poi::PoiType,
         height: mc_bamboo_world::LevelHeight,
         done: Sender<Result<bool, String>>,
+    },
+    /// 见 [`ChunkIo::copy_chunk`]。 / See [`ChunkIo::copy_chunk`].
+    CopyChunk {
+        pos: ChunkPos,
+        done: plugin::OnCopy,
+    },
+    /// 见 [`ChunkIo::discard_chunk`]。 / See [`ChunkIo::discard_chunk`].
+    Discard {
+        pos: ChunkPos,
+        known: Arc<Mutex<HashSet<ChunkPos>>>,
+        done: Sender<Result<(), String>>,
     },
     /// 三份文件按 `region/`、`entities/`、`poi/` 的顺序各自处理。
     /// The three files in `region/`, `entities/`, `poi/` order.
@@ -1674,6 +1687,7 @@ impl Worker {
             let same_chunk = match &self.ops[index] {
                 Request::Write { pos: at, .. }
                 | Request::ClaimStructure { pos: at, .. }
+                | Request::Discard { pos: at, .. }
                 | Request::KeepAside { pos: at, .. } => *at == pos,
                 _ => false,
             };
@@ -1933,6 +1947,25 @@ impl Worker {
                         .insert(pos);
                 }
                 drop(pending);
+                let _ = done.send(result);
+            }
+            Request::CopyChunk { pos, done } => {
+                done(plugin::read_stored(&mut self.cache, &self.dir, pos));
+            }
+            Request::Discard { pos, known, done } => {
+                let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
+                let result = if protected.contains(&pos) {
+                    Err("the chunk is protected".to_owned())
+                } else {
+                    plugin::discard(&mut self.cache, &self.dir, pos)
+                };
+                drop(protected);
+                if result.is_ok() {
+                    known
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(&pos);
+                }
                 let _ = done.send(result);
             }
             Request::CheckPoi {
@@ -2358,13 +2391,13 @@ fn write_one(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct TempDir(std::path::PathBuf);
+    pub(in crate::chunk_io) struct TempDir(pub(in crate::chunk_io) std::path::PathBuf);
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(in crate::chunk_io) fn new(tag: &str) -> Self {
             let path =
                 std::env::temp_dir().join(format!("bamboo-chunk-io-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);

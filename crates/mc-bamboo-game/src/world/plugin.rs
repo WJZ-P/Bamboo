@@ -3,6 +3,8 @@ use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
 use mc_bamboo_plugin::{Scheduled, Target, abi};
 use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
 use std::collections::{BTreeMap, btree_map};
+#[path = "plugin/chunks.rs"]
+mod chunks;
 #[path = "plugin/regions.rs"]
 mod regions;
 pub(crate) const SAVED_PLUGIN_TICKETS: &str = regions::SAVED_TICKETS;
@@ -46,6 +48,7 @@ impl World {
             blocks,
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
             roster,
+            reads: crate::plugin::chunks::Reads::new(hooks.plugins().len()),
             hooks,
         });
         session
@@ -566,6 +569,7 @@ pub(super) struct Tickets {
     owned: BTreeMap<u64, abi::ChunkTicket>,
     columns: BTreeMap<Hold, usize>,
     ground: regions::Ground,
+    chunks: chunks::Chunks,
 }
 
 /// 票表里的一格：维度、区块、种类、等级。同样的只挂一张，数着有几个人要。
@@ -695,6 +699,9 @@ impl World {
     }
 }
 
+#[cfg(test)]
+#[path = "plugin/chunk_tests.rs"]
+mod chunk_tests;
 #[cfg(test)]
 #[path = "plugin/network_tests.rs"]
 mod network_tests;

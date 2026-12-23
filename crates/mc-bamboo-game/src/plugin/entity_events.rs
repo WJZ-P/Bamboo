@@ -71,7 +71,7 @@ impl EntityBridge {
             state: Mutex::default(),
         }
     }
-    pub(super) fn session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Arc<Session> {
         &self.session
     }
     pub(super) fn index(&self) -> Arc<super::regions::Index> {
@@ -1089,6 +1089,7 @@ mod label_tests {
         let bridge = EntityBridge::new(Arc::new(Session {
             controls_used: Default::default(),
             extras_used: Default::default(),
+            reads: Default::default(),
             roster: super::super::Roster::new(),
             regions: super::super::regions::Shared::new(&hooks, None),
             hooks,
