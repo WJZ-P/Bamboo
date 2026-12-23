@@ -9,7 +9,10 @@
 //! every island and one borrowing on demand; per-island fingerprints, random
 //! sources and every byte each player receives are compared.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use mc_bamboo_blocks::entity::Entity;
 use mc_bamboo_core::{ChunkPos, Vec3};
@@ -19,7 +22,7 @@ use mc_bamboo_world::director::RegionId;
 use super::{
     island_crossing_tests::{first_of, make_op, name_of},
     island_runtime_tests::random_states,
-    island_split_tests::{Scene, Y, at, fingerprint, region_at, set_up, with_stack},
+    island_split_tests::{Scene, Y, at, fingerprint, region_at, set_up, with_stack, with_stacks},
     tests::{Frame, Harness},
 };
 use crate::island::BorrowBreak;
@@ -556,6 +559,11 @@ fn pool_for(seed: u64) -> Vec<Vec<Step>> {
 }
 
 /// 固定种子的随机模糊测试：随机岛布局 × 随机命令 × 随机参数，每条都做双跑对照。
+/// 每一轮各搭两份世界，互不相干：先用同一个随机序列把全部轮次排好，再分给几条线程。
+///
+/// Seeded fuzzing: random layouts, commands and arguments, each run twice and compared. Every
+/// round builds its own two worlds, so the rounds are drawn from one random sequence first and
+/// then shared out over a few threads.
 #[test]
 fn fuzzed_commands_match_a_full_join() {
     with_stack(|| {
@@ -565,16 +573,24 @@ fn fuzzed_commands_match_a_full_join() {
         // island layout.
         let pools: BTreeMap<u64, Vec<Vec<Step>>> =
             (51..60).map(|seed| (seed, pool_for(seed))).collect();
-        for round in 0..500 {
-            let seed = 51 + next() % 9;
-            let pool = &pools[&seed];
-            let mut steps = Vec::new();
-            for _ in 0..8 {
-                let pick = (next() as usize) % pool.len();
-                steps.extend(pool[pick].iter().cloned());
+        let rounds: Vec<(u64, Vec<Step>)> = (0..500)
+            .map(|_| {
+                let seed = 51 + next() % 9;
+                let pool = &pools[&seed];
+                let steps = (0..8).flat_map(|_| pool[next() as usize % pool.len()].iter().cloned());
+                (seed, steps.collect())
+            })
+            .collect();
+        let taken = AtomicUsize::new(0);
+        with_stacks(8, move || {
+            loop {
+                let round = taken.fetch_add(1, Ordering::Relaxed);
+                let Some((seed, steps)) = rounds.get(round) else {
+                    return;
+                };
+                compare(*seed, steps, BorrowBreak::None, round % 2 == 0);
             }
-            compare(seed, &steps, BorrowBreak::None, round % 2 == 0);
-        }
+        });
     });
 }
 
