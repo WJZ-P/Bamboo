@@ -447,6 +447,40 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
         }
     }
 
+    /// 丢掉 `inside` 里排着的刻，在途的也算，每丢一条报一次位置。
+    /// Drop the ticks inside `inside`, those already due this tick included, reporting each.
+    fn clear(&mut self, inside: &dyn Fn(BlockPos) -> bool, dropped: &mut dyn FnMut(BlockPos)) {
+        let scheduled = &mut self.scheduled;
+        self.queue.retain(|_, &mut (pos, kind)| {
+            let gone = inside(pos);
+            if gone {
+                scheduled.remove(&(pos, kind));
+                dropped(pos);
+            }
+            !gone
+        });
+        self.deferred.retain(|_, entries| {
+            entries.retain(|&(_, pos, kind)| {
+                let gone = inside(pos);
+                if gone {
+                    scheduled.remove(&(pos, kind));
+                    dropped(pos);
+                }
+                !gone
+            });
+            !entries.is_empty()
+        });
+        let due = &mut self.running_set;
+        self.running.retain(|&(pos, kind)| {
+            let gone = inside(pos);
+            if gone {
+                due.remove(&(pos, kind));
+                dropped(pos);
+            }
+            !gone
+        });
+    }
+
     fn has_scheduled(&self, pos: BlockPos, kind: T) -> bool {
         self.scheduled.contains(&(pos, kind))
     }
@@ -475,6 +509,18 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
             .collect();
         deferred.sort_unstable_by_key(|(order, _, _)| **order);
         Either::Merged(merge_pending(main, deferred.into_iter()))
+    }
+
+    /// 到 `now` 为止到期的条数。搁置的都已经到期，按区块加起来，不排序：视距比模拟距离大时
+    /// 会有几万条刻搁在不能 tick 的区块里。
+    ///
+    /// How many ticks are due by `now`. Deferred ones are all due and are summed per chunk
+    /// without sorting: a view distance beyond the simulation distance leaves tens of
+    /// thousands waiting in chunks that do not tick.
+    fn due_count(&self, now: i64) -> usize {
+        let main = self.queue.keys();
+        self.deferred.values().map(Vec::len).sum::<usize>()
+            + main.take_while(|order| order.trigger_tick <= now).count()
     }
 
     /// `LevelTicks.sortContainersToTick` 加 `collectTicks`：把到期的计划刻取出来等着执行，
@@ -738,6 +784,25 @@ impl BlockTicks {
         self.mark_scheduled(pos.chunk());
     }
 
+    /// 丢掉 `inside` 里排着的方块刻和流体刻，返回丢了几条。要从头到尾看一遍队列。
+    /// Drop scheduled block and fluid ticks inside `inside` and return how many; scans the queues.
+    pub fn clear(&mut self, inside: impl Fn(BlockPos) -> bool) -> usize {
+        let marks = &mut self.activity.marks;
+        let mut count = 0;
+        let mut dropped = |pos: BlockPos| {
+            count += 1;
+            marks.entry(pos.chunk()).or_default().dirty = true;
+        };
+        self.blocks.clear(&inside, &mut dropped);
+        self.fluids.clear(&inside, &mut dropped);
+        count
+    }
+
+    /// 排着的刻有几条。 / How many ticks are scheduled.
+    pub fn scheduled_len(&self) -> usize {
+        self.blocks.scheduled.len() + self.fluids.scheduled.len()
+    }
+
     /// 这一格这种流体是不是已经排着一条流体刻。
     pub fn has_scheduled_fluid(&self, pos: BlockPos, fluid: i32) -> bool {
         self.fluids.has_scheduled(pos, fluid)
@@ -775,6 +840,13 @@ impl BlockTicks {
                 trigger_tick: order.trigger_tick,
                 priority: order.priority,
             })
+    }
+
+    /// 到 `now` 为止到期的方块和流体计划刻条数，搁置的也算。
+    ///
+    /// How many block and fluid ticks are due by `now`, deferred ones included.
+    pub fn due_count(&self, now: i64) -> usize {
+        self.blocks.due_count(now) + self.fluids.due_count(now)
     }
 
     /// 把这一刻到期的方块计划刻取出来，同时把时钟拨到 `now`。
@@ -1084,6 +1156,25 @@ impl ChunkTicks {
         }
     }
 
+    /// 把 `later` 接在后面，同一格同一种已经有的不再加，官方 `ProtoChunkTicks.schedule`
+    /// 就是这样去重的。
+    ///
+    /// Append `later`, skipping positions that already hold a tick of the same kind, the way
+    /// vanilla's `ProtoChunkTicks.schedule` deduplicates.
+    pub fn append(&mut self, later: Self) {
+        fn join<T: Copy + Eq + Hash>(into: &mut Vec<SavedTick<T>>, later: Vec<SavedTick<T>>) {
+            let seen: std::collections::HashSet<_> =
+                into.iter().map(|tick| (tick.pos, tick.kind)).collect();
+            into.extend(
+                later
+                    .into_iter()
+                    .filter(|tick| !seen.contains(&(tick.pos, tick.kind))),
+            );
+        }
+        join(&mut self.blocks, later.blocks);
+        join(&mut self.fluids, later.fluids);
+    }
+
     /// 盒子里的方块刻，按执行顺序。存档编码和读回后用。
     pub fn block_ticks(&self) -> impl Iterator<Item = (BlockPos, usize, TickPriority, i64)> + '_ {
         self.blocks
@@ -1281,6 +1372,29 @@ mod tests {
         fn check(&self) -> impl Fn(ChunkPos) -> bool + '_ {
             |chunk| (self.0.get() & (1_u32 << chunk.x.rem_euclid(32) as u32)) == 0
         }
+    }
+
+    /// 清掉一片里的刻，在途的、冻结攒着的都算，外面的不动，清完还能再排。
+    /// Clearing a box drops waiting, due and frozen ticks in it, leaves the rest, and the cells can
+    /// be scheduled again.
+    #[test]
+    fn clearing_a_box_forgets_its_ticks_only() {
+        let far = BlockPos::new(40, 5, 6);
+        let mut ticks = BlockTicks::default();
+        for pos in [POS, OTHER, far] {
+            ticks.schedule(pos, 7, 1, TickPriority::Normal);
+            ticks.schedule(pos, 8, 5, TickPriority::Normal);
+        }
+        // 远处那块冻着，它的刻到期了也攒着。 / The far chunk is frozen, so its due tick is held.
+        ticks.collect_due(1, &|chunk: ChunkPos| chunk.x == 0);
+        assert_eq!(ticks.clear(|pos| pos == POS || pos == far), 4);
+        assert_eq!(
+            std::iter::from_fn(|| ticks.next_due()).collect::<Vec<_>>(),
+            [(OTHER, 7)]
+        );
+        ticks.schedule(POS, 8, 3, TickPriority::Normal);
+        assert_eq!(drain(&mut ticks, 6), [(POS, 8), (OTHER, 8)]);
+        assert_eq!(ticks.scheduled_len(), 0);
     }
 
     fn drain(ticks: &mut BlockTicks, now: i64) -> Vec<(BlockPos, usize)> {
@@ -1828,6 +1942,10 @@ mod tests {
         assert_eq!(drain_blocks(&mut ticks, 1, &frozen), []);
         assert_eq!(drain_all_fluids(&mut ticks, &frozen), []);
         assert!(!ticks.will_tick_this_tick(POS, 1));
+        // 搁置的两条已经到期，OTHER 下一刻才到期。
+        // The two deferred ones are due, OTHER only at the next tick.
+        assert_eq!(ticks.due_count(1), 2);
+        assert_eq!(ticks.due_count(2), 3);
 
         let boxed = ticks.take_chunk(CHUNK_A).unwrap();
         assert!(!ticks.has_scheduled_tick(POS, 1));

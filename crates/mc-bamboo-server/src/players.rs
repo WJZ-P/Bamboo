@@ -79,6 +79,8 @@ pub(crate) struct PlayerSession {
     /// 插件放行的，世界线程不再按名单复查。
     /// Let in by a plugin; the world thread does not check the lists again.
     pub(crate) admitted: bool,
+    /// 域名和品牌，进服时交给世界线程。 / Host name and brand, handed over on join.
+    pub(crate) origin: mc_bamboo_game::ClientOrigin,
     /// 登录时玩家表里的人数，世界线程按权威名单复查满员用。
     pub(crate) online_at_login: usize,
     /// 交给世界线程了。没走到这一步的不算进过游戏，离开时不记。
@@ -142,6 +144,7 @@ impl PlayerSession {
             properties,
             transferred: false,
             admitted,
+            origin: Default::default(),
             entity_id: NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed),
             online_at_login: shared.online_count().saturating_sub(1),
             entered: false,

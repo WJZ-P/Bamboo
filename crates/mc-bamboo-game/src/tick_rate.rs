@@ -63,6 +63,14 @@ impl ServerTickRateManager {
             .min(self.autosave_interval(server_ticks));
     }
 
+    /// 最近一百刻的平均和最长。 / Mean and longest of the last hundred ticks.
+    pub(crate) fn recent(&self) -> (Duration, Duration) {
+        let times = &self.times[..self.samples.min(self.times.len())];
+        let mean = times.iter().sum::<u64>() / times.len().max(1) as u64;
+        let peak = times.iter().copied().max().unwrap_or(0);
+        (Duration::from_nanos(mean), Duration::from_nanos(peak))
+    }
+
     fn average_nanos(&self, server_ticks: i32) -> u64 {
         self.times.iter().sum::<u64>() / server_ticks.clamp(1, 100) as u64
     }

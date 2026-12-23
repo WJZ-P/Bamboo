@@ -496,12 +496,9 @@ mod tests {
             assert_ne!(new_state, state);
             state = new_state;
         }
-        assert!(world.click_slot(a, first, state - 1, 14, 0, ContainerInput::Pickup));
-        world.tick(2);
-        let (window, state, _) = content(&mut world, a);
-        assert_eq!(window, first);
         assert!(world.click_slot(a, other, other_state, 14, 0, ContainerInput::Pickup));
-        assert!(world.click_slot(a, first, state, 14, 0, ContainerInput::Pickup));
+        // 连点时第二下带的是旧版本号，照样算。 / The second of two quick clicks carries an old state.
+        assert!(world.click_slot(a, first, state - 1, 14, 0, ContainerInput::Pickup));
         world.tick(3);
         let (next, state, icons) = content(&mut world, a);
         assert_ne!(next, first);

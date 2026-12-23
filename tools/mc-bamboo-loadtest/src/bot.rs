@@ -189,6 +189,53 @@ fn dig_target((x, y, z): (f64, f64, f64), n: u32) -> BlockPos {
     )
 }
 
+/// `live` 的活计每隔这么多刻来一轮：挖一格，过一会儿填回去。
+const CHORE_PERIOD: u64 = 40;
+/// 隔这么多轮开一次箱子。
+const CHEST_EVERY: u64 = 8;
+
+/// `live` 在第 `tick` 刻要干的活。快捷栏第 0 格是泥土，第 1 格是铲子；箱子嵌在站的
+/// 地方正中的地里。
+///
+/// What a `live` bot does on `tick`. Hotbar slot 0 holds dirt, slot 1 a shovel; the chest is
+/// set into the ground in the middle of the bot's place.
+fn chore_frames(
+    tick: u64,
+    digging: &mut Option<BlockPos>,
+    open_menu: &mut Option<i32>,
+    feet: (f64, f64, f64),
+    chest: BlockPos,
+) -> Vec<u8> {
+    let round = tick / CHORE_PERIOD;
+    let sequence = tick as i32;
+    match tick % CHORE_PERIOD {
+        2 if let Some(id) = open_menu.take() => wire::container_close_frame(id),
+        3 if round.is_multiple_of(CHEST_EVERY) => wire::use_item_on_frame(chest, sequence),
+        5 if !round.is_multiple_of(CHEST_EVERY) => {
+            let target = dig_target(feet, (round % 12) as u32);
+            *digging = Some(target);
+            [
+                wire::set_carried_item_frame(1),
+                wire::punch_frame(),
+                wire::start_destroy_block_frame(target, sequence),
+            ]
+            .concat()
+        }
+        9 => digging.map_or_else(Vec::new, |target| {
+            wire::stop_destroy_block_frame(target, sequence)
+        }),
+        25 => digging.take().map_or_else(Vec::new, |target| {
+            [
+                wire::set_carried_item_frame(0),
+                wire::use_item_on_frame(target.below(), sequence),
+                wire::punch_frame(),
+            ]
+            .concat()
+        }),
+        _ => Vec::new(),
+    }
+}
+
 /// 一串命令和发送速率。
 ///
 /// A list of commands and the rate to send them at.
@@ -401,6 +448,10 @@ struct Connection {
     /// The watched blocks and a buffer for reading block-change packets.
     watch: HashMap<BlockPos, usize>,
     changes: Vec<BlockPos>,
+    /// 服务端给开着的菜单编的号（`live` 开的箱子）。
+    ///
+    /// The container id of the open menu (a `live` bot's chest).
+    open_menu: Option<i32>,
 }
 
 impl Connection {
@@ -429,6 +480,7 @@ impl Connection {
             loaded: None,
             watch: HashMap::new(),
             changes: Vec::new(),
+            open_menu: None,
         }
     }
 
@@ -588,6 +640,7 @@ async fn play(
     let mut dig_clock: Option<ProbeClock> = None;
     let mut digs = 0_u32;
     let mut script_sent = 0_usize;
+    let mut digging = None;
 
     // 真实客户端画出世界之后才发 player_loaded；这里进服就发，服务端才会接受移动。
     connection.write(&wire::player_loaded_frame()).await?;
@@ -753,6 +806,14 @@ async fn play(
                     continue;
                 }
             }
+            if motion.resting() && !ticks_sent.is_multiple_of(20) {
+                motion.step(CLIENT_TICK.as_secs_f64());
+                let mut batch = chores(connection, motion, &mut digging, ticks_sent, *index);
+                batch.extend(wire::client_tick_end_frame());
+                second.bytes_out += connection.write(&batch).await?;
+                second.packets_out += 1;
+                continue;
+            }
             second.moves += 1;
             // 被服务端拉回之后从服务端给的位置继续走。
             let position = motion.step(CLIENT_TICK.as_secs_f64());
@@ -760,11 +821,11 @@ async fn play(
                 trace.tick(*index, now, position, motion.direction(), *view_distance);
             }
             let on_ground = !motion.flying();
-            let batch = [
-                wire::move_player_pos_frame(position, on_ground),
-                wire::client_tick_end_frame(),
-            ]
-            .concat();
+            let mut batch = wire::move_player_pos_frame(position, on_ground);
+            if *pattern == Pattern::Live {
+                batch.extend(chores(connection, motion, &mut digging, ticks_sent, *index));
+            }
+            batch.extend(wire::client_tick_end_frame());
             let bytes = connection.write(&batch).await?;
             second.bytes_out += bytes;
             second.packets_out += 2;
@@ -837,6 +898,26 @@ async fn play(
     // 结束前把最后一秒的零头记进去。
     stats.second(second_index, second);
     Ok(())
+}
+
+/// `live` 这一刻的活计，各人错开。
+fn chores(
+    connection: &mut Connection,
+    motion: &Motion,
+    digging: &mut Option<BlockPos>,
+    tick: u64,
+    index: usize,
+) -> Vec<u8> {
+    let (x, z) = motion.center();
+    let feet = motion.position();
+    let chest = BlockPos::containing(mc_bamboo_core::Vec3::new(x, feet.1 - 1.0, z));
+    chore_frames(
+        tick + index as u64 * 7,
+        digging,
+        &mut connection.open_menu,
+        feet,
+        chest,
+    )
 }
 
 /// 把 socket 里已经能读到的字节都消化掉，回应需要回应的包。
@@ -1088,7 +1169,11 @@ async fn handle(
         _ => {
             // pong_response 带客户端发起 ping 时的 id，用它量一次往返。
             let mut reader = Reader::new(payload);
-            if reader.varint() == Ok(mc_bamboo_data::packets::play::clientbound::PONG_RESPONSE)
+            let id = reader.varint();
+            if id == Ok(mc_bamboo_data::packets::play::clientbound::OPEN_SCREEN) {
+                connection.open_menu = reader.varint().ok();
+                second.menus += 1;
+            } else if id == Ok(mc_bamboo_data::packets::play::clientbound::PONG_RESPONSE)
                 && let Ok(time) = reader.i64()
                 && let Some(sent) = pending.remove(&time)
             {

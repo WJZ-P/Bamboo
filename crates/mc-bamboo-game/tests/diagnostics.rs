@@ -8,9 +8,11 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use mc_bamboo_game::diagnostics;
+use mc_bamboo_plugin::{Loader, abi};
 
 fn temp_dir() -> PathBuf {
     let path = std::env::temp_dir().join(format!("bamboo-diagnostics-{}", uuid::Uuid::new_v4()));
@@ -133,6 +135,32 @@ fn the_startup_archive_is_dated_by_the_old_file() {
     assert_eq!(gunzip(&logs.join(expected)), "three days ago\n");
 }
 
+type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+static GATE: Mutex<Option<Gate>> = Mutex::new(None);
+/// 进了回调就卡住，直到测试放行。 / A plugin whose callback hangs until the test lets go.
+static SLEEPY: abi::PluginDescriptor = {
+    unsafe extern "C" fn stuck(_: *mut abi::EventHeader, _: u64) -> abi::Status {
+        let (entered, gate) = GATE.lock().unwrap().take().unwrap();
+        entered.send(()).unwrap();
+        let _ = gate.recv();
+        abi::Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> abi::Status {
+        unsafe { (*host).listen.unwrap()(abi::BLOCK_PLACE, abi::NORMAL, 0, Some(stuck), 0) }
+    }
+    extern "C" fn nothing() -> abi::Status {
+        abi::Status::OK
+    }
+    abi::PluginDescriptor {
+        size: size_of::<abi::PluginDescriptor>() as u32,
+        abi_major: abi::ABI_MAJOR,
+        abi_minor: abi::ABI_MINOR,
+        on_load: Some(load),
+        on_enable: Some(nothing),
+        on_disable: Some(nothing),
+    }
+};
+
 /// panic 和岛判死各写一份报告，含消息、位置、线程、版本、信标。
 ///
 /// A panic and an island death each write a report with message, location,
@@ -162,9 +190,26 @@ fn a_panic_and_an_island_death_each_write_a_report() {
         "{text}"
     );
 
-    diagnostics::write_island_dead_report("island 3 declared dead: phase entities");
+    // 岛卡在插件的回调里时，报告点名是哪个插件的哪个回调。
+    // With the island stuck in a plugin callback, the report names both.
+    let mut loader = Loader::default();
+    unsafe { loader.register("sleepy", temp.path(), &SLEEPY) }.unwrap();
+    let hooks = loader.freeze().unwrap();
+    let (entered, wait) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    *GATE.lock().unwrap() = Some((entered, gate));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut event = abi::BlockPlace::default();
+            unsafe { hooks.dispatch(&mut event, &mut (), None) }
+        });
+        wait.recv().unwrap();
+        diagnostics::write_island_dead_report("island 3 declared dead: phase entities");
+        release.send(()).unwrap();
+    });
     let dead = find(&crash, "island-dead-");
     let text = fs::read_to_string(&dead).unwrap();
+    assert!(text.contains("sleepy: BlockPlace x1"), "{text}");
     assert!(text.contains("island 3 declared dead"), "{text}");
     assert!(text.contains("All island progress beacons"), "{text}");
     assert!(text.contains("Bamboo test (commit test)"), "{text}");

@@ -47,8 +47,8 @@ use crate::{
     player::shows_hat,
     player_files::PlayerFile,
     player_save::{
-        fill_unread_for_join, game_mode_from_id, restore_all_but_recipes, restore_experience_seed,
-        snapshot_without_recipes,
+        fill_unread_for_join, game_mode_from_id, keep_outside_items, restore_all_but_recipes,
+        restore_experience_seed, snapshot_without_recipes,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
@@ -535,6 +535,7 @@ pub struct World {
     plugin_tickets: plugin::Tickets,
     /// 名单里隐掉的人变了时告诉服务器列表。 / Tells the server list who is hidden from lists.
     unlisted_listener: Option<Box<dyn Fn(std::collections::HashSet<uuid::Uuid>) + Send>>,
+    placings: plugin::placing::Placings,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -1171,6 +1172,7 @@ impl World {
             plugin_suggestions: None,
             plugin_tickets: Default::default(),
             unlisted_listener: None,
+            placings: Default::default(),
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -2553,17 +2555,7 @@ impl World {
         let (mut players, mut entities, mut due, mut loaded) = (0, 0, 0, 0);
         for island in self.islands.parked() {
             let region = &island.region;
-            let next_time = region.tick.game_time() + 1;
-            due += region
-                .block_ticks
-                .pending()
-                .take_while(move |tick| tick.trigger_tick <= next_time)
-                .count()
-                + region
-                    .block_ticks
-                    .pending_fluids()
-                    .take_while(move |tick| tick.trigger_tick <= next_time)
-                    .count();
+            due += region.block_ticks.due_count(region.tick.game_time() + 1);
             players += region.players.len();
             entities += region.entities.len();
             loaded += region.chunks.loaded_count().unwrap_or(0);
@@ -2716,6 +2708,12 @@ impl World {
         // them here as before, command for command like the official server.
         let on_islands = self.islands.several();
         self.master.global.functions_on_islands = on_islands;
+        if self.plugins.is_some() {
+            let planned = self.master.hybrid.deadline;
+            let interval = self.master.global.tick_rate.interval;
+            self.master.global.tick_deadline =
+                Some(planned.unwrap_or_else(|| Instant::now() + interval));
+        }
         let global = &self.master.global;
         if crate::datapack::has_work(global)
             || (!on_islands && global.packs.schedule.has_due(global.time().0))
@@ -2726,7 +2724,9 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
-        let due = self.plugins.is_some().then(|| self.start_plugin_tasks());
+        if self.plugins.is_some() {
+            self.master.global.plugin_timers.due = self.start_plugin_tasks();
+        }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             let _scope = scope("tick.start_islands");
@@ -2747,9 +2747,13 @@ impl World {
         if self.plugin_suggestions.is_some() {
             self.poll_plugin_suggestions();
         }
-        if let Some(due) = due
-            && !due.is_empty()
-        {
+        // 它会放票、建岛，要赶在有事排到岛上以前。 / It issues tickets and may create islands, so it comes
+        // before anything is queued on islands.
+        if self.plugins.is_some() {
+            self.run_plugin_blocks();
+        }
+        let due = std::mem::take(&mut self.master.global.plugin_timers.due);
+        if !due.is_empty() {
             self.route_plugin_tasks(due);
         }
         if hybrid {
@@ -2898,6 +2902,9 @@ impl World {
                 }
             }));
         }
+        if self.plugins.is_some() {
+            self.take_plugin_requests();
+        }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -2912,6 +2919,7 @@ impl World {
         self.consume_ticket_requests();
         if self.plugins.is_some() {
             self.consume_plugin_tickets(false);
+            self.advance_plugin_waits();
             self.purge_plugin_boss_bars(false);
         }
         self.sync_player_tickets();
@@ -3983,10 +3991,16 @@ impl World {
         if !global.admin.user_cache.take_dirty() {
             return;
         }
+        if global.plugin_session.is_none() && global.admin_messages.is_none() {
+            return;
+        }
+        let entries = global.admin.user_cache.saved_entries();
+        if let Some(session) = &global.plugin_session {
+            session.roster.learn(&entries);
+        }
         let Some(sender) = &global.admin_messages else {
             return;
         };
-        let entries = global.admin.user_cache.saved_entries();
         if sender
             .send(crate::admin::AdminMessage::SaveUserCache(entries))
             .is_err()
@@ -4381,6 +4395,14 @@ impl World {
         let request_stats = request.saves.stats.take();
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
+        let profile = self.plugins.is_some().then(|| {
+            let mut profile = crate::plugin::players::Profile::named(&request.name);
+            profile.language.clone_from(&request.client.language);
+            profile.address.clone_from(&request.peer_ip);
+            profile.host = std::mem::take(&mut request.origin.host);
+            profile.brand = std::mem::take(&mut request.origin.brand);
+            profile
+        });
         let entry = RosterEntry {
             uuid,
             name: request.name.clone(),
@@ -4484,7 +4506,15 @@ impl World {
             if let Some(frames) = global.tab_list(uuid) {
                 region.links.send_frames(id, &frames);
             }
-            global.add_player(id, entry).broadcast(region);
+            let frames = global.add_player(id, entry);
+            let hidden = global
+                .hiding
+                .as_ref()
+                .map_or(0, |hiding| hiding.what(&uuid));
+            if let (Some(session), Some(profile)) = (&global.plugin_session, profile) {
+                session.roster.join(id, uuid, profile, hidden);
+            }
+            frames.broadcast(region);
             if let Some(view) = global.permission_view() {
                 view.entered(id, region.dim);
             }
@@ -5032,7 +5062,9 @@ impl World {
         let Some(player) = player else {
             return;
         };
-        let files = player_files_of(player, root_vehicle);
+        // 走之前窗口已经关了，菜单里没有要记的。
+        // The windows closed on the way out, so no menu holds anything to record.
+        let files = player_files_of(player, root_vehicle, Vec::new());
         self.submit_player_files(*player.uuid.as_bytes(), files, true);
     }
 
@@ -5095,7 +5127,7 @@ impl World {
         // Every island's players by id, the same order as with one island.
         // 骑乘的整棵树要在玩家所在的岛上取：和玩家一趟遍历取完。
         // The ridden tree is read on the player's own island, in the same pass.
-        let mut players: Vec<(&crate::player::Player, Option<mc_bamboo_nbt::Tag>)> = self
+        let mut players: Vec<(&crate::player::Player, _, _)> = self
             .islands
             .parked()
             .flat_map(|island| {
@@ -5107,18 +5139,19 @@ impl World {
                         (
                             player.as_ref(),
                             crate::riding::root_vehicle_save(&island.region, player.id),
+                            menu::window::outside_items(&island.region, player.id),
                         )
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        players.sort_unstable_by_key(|(player, _)| player.id);
+        players.sort_unstable_by_key(|(player, ..)| player.id);
         let files: Vec<_> = players
             .into_iter()
-            .map(|(player, root_vehicle)| {
+            .map(|(player, root_vehicle, outside)| {
                 (
                     *player.uuid.as_bytes(),
-                    player_files_of(player, root_vehicle),
+                    player_files_of(player, root_vehicle, outside),
                 )
             })
             .collect();
@@ -5137,12 +5170,21 @@ impl World {
     /// reachable and what is written reaches the final save. Plugins that load on join and
     /// store on quit would otherwise lose whoever was online.
     fn report_everyone_leaving(&mut self) {
+        let islands: Vec<_> = self
+            .islands
+            .parked_mut()
+            .map(|island| {
+                menu::window::leave_all(&mut island.region);
+                island.id
+            })
+            .collect();
+        for island in islands {
+            self.finish_plugin_borrow(island);
+        }
         let mut online: Vec<_> = self
             .islands
             .parked_mut()
-            .filter(|island| {
-                island.region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            })
+            .filter(|island| crate::plugin::hears_quits(&island.region))
             .flat_map(|island| {
                 let id = island.id;
                 island
@@ -5171,7 +5213,8 @@ impl World {
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
         self.master.transit.remove(&id);
-        self.master.cancel_player_transit(id);
+        self.master
+            .cancel_player_transit(id, mc_bamboo_plugin::RetireReason::Offline);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
@@ -5181,11 +5224,11 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            || region
-                .extended_hooks
-                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
-        {
+        // 插件的窗口先关，`WindowClose` 比 `PlayerQuit` 早到，东西还回得了背包。
+        // Plugin windows close first: `WindowClose` arrives before `PlayerQuit` and the items
+        // still fit back into the inventory.
+        let closed = menu::window::leave(region, id);
+        if closed || crate::plugin::hears_quits(region) {
             crate::plugin::quit(region, id);
             self.finish_plugin_borrow(island);
         }
@@ -5692,6 +5735,10 @@ impl World {
             );
         }
         player.client = information;
+        if let Some(local) = &region.plugins {
+            let roster = &local.session.roster;
+            roster.set_language(id, &player.client.language);
+        }
 
         let show = player.shows_hat();
         self.with_players(island, Borrow::Nobody, |port, region| {
@@ -6074,9 +6121,13 @@ impl World {
                 true,
             );
             self.drain_plugin_world_events();
+            self.stop_placings();
+            self.retire_promised_tasks();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            self.stop_placings();
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);
+                crate::plugin::players::sweep(&mut island.region, true);
             }
             self.consume_plugin_tickets(true);
             self.purge_plugin_boss_bars(true);
@@ -6412,7 +6463,12 @@ fn run_island_world(
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
     island.region.refresh_cloak();
-    if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+    if island
+        .region
+        .plugins
+        .as_ref()
+        .is_some_and(|local| !local.chunk_events.is_empty())
+    {
         crate::plugin::world_events::run_chunk_events(&mut island.region);
     }
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
@@ -6651,7 +6707,14 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
     crate::plugin::combat::cleanup(region, false);
+    crate::plugin::players::sweep(region, false);
     crate::plugin::observe(region);
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+    {
+        crate::plugin::regions::settle_regions(region);
+    }
     deferred_food
 }
 
@@ -6902,9 +6965,17 @@ fn island_access(drive: IslandDrive, islands: &mut Islands) -> IslandAccess<'_> 
 fn player_files_of(
     player: &crate::player::Player,
     root_vehicle: Option<mc_bamboo_nbt::Tag>,
+    outside: Vec<mc_bamboo_protocol::item::ItemStack>,
 ) -> [(PlayerFile, FileBytes); 3] {
     let mut data = snapshot_without_recipes(player);
     data.root_vehicle = root_vehicle;
+    let falling = player.pending_given_drops.iter().filter(|drop| !drop.fake);
+    keep_outside_items(
+        &mut data,
+        outside
+            .into_iter()
+            .chain(falling.map(|drop| drop.stack.clone())),
+    );
     encode_files_later(player, data)
 }
 
@@ -7085,6 +7156,12 @@ mod game_event_listener_tests;
 #[cfg(test)]
 #[path = "world/gametest_tests.rs"]
 mod gametest_tests;
+#[cfg(test)]
+#[path = "world/generated_tick_tests.rs"]
+mod generated_tick_tests;
+#[cfg(test)]
+#[path = "world/growth_save_tests.rs"]
+mod growth_save_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]
@@ -7152,6 +7229,7 @@ mod map_wall_bench;
 mod other_version_tests;
 #[path = "world/plugin.rs"]
 mod plugin;
+pub(crate) use plugin::SAVED_PLUGIN_TICKETS;
 #[cfg(test)]
 mod registry_save_tests;
 #[cfg(test)]
@@ -7159,7 +7237,12 @@ mod reward_tests;
 #[cfg(test)]
 mod survival_bench;
 #[cfg(test)]
+#[path = "world/typical_day_bench.rs"]
+mod typical_day_bench;
+#[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
+#[path = "world/convoy.rs"]
+pub(crate) mod convoy;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;
 #[cfg(test)]

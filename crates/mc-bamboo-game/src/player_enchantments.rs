@@ -74,8 +74,7 @@ impl PlayerFacts {
             on_fire: player.environment.remaining_fire_ticks > 0,
             sneaking: player.sync.is_crouching(),
             sprinting: player.sync.is_sprinting(),
-            flying: crate::region::abilities_for_player(player.game_mode, player.sync.flying)
-                .flying,
+            flying: player.abilities().flying,
             fall_flying: player.sync.is_fall_flying(),
             movement: [known.x, known.y, known.z],
             fall_distance: player.motion.fall_distance,

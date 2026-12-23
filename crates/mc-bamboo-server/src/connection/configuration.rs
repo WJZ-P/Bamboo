@@ -55,17 +55,21 @@ enum Event {
     Frame(Option<bytes::Bytes>),
 }
 
-/// 走完 Configuration，返回客户端的设置。客户端没发时是默认值，和官方相同。
+/// 品牌最多留多少个字符，只给插件看。 / How much of the brand is kept, for plugins only.
+const BRAND_CHARS: usize = 256;
+
+/// 走完 Configuration，返回客户端的设置和品牌。客户端没发时是默认值，和官方相同。
 pub(super) async fn serve(
     connection: &mut Connection,
     shared: &Shared,
     clock: &PrePlayClock,
-) -> Result<ClientInformation, ConnectionError> {
+) -> Result<(ClientInformation, String), ConnectionError> {
     connection
         .write(&shared.responses.configuration_start)
         .await?;
 
     let mut client = ClientInformation::default();
+    let mut brand = String::new();
     let mut stage = Stage::KnownPacks;
     let mut keep_alive = KeepAliveState::default();
     let mut waiting_on_heartbeat = false;
@@ -192,12 +196,15 @@ pub(super) async fn serve(
                 }
             }
             ConfigurationRequest::FinishConfiguration if stage == Stage::Finishing => {
-                return Ok(client);
+                return Ok((client, brand));
             }
             ConfigurationRequest::FinishConfiguration => {
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::CookieResponse => return Err(ConnectionError::UnexpectedQuery),
+            ConfigurationRequest::Brand(name) => {
+                brand = name.chars().take(BRAND_CHARS).collect();
+            }
             ConfigurationRequest::Other(_) => {}
             ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }

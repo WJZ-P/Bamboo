@@ -619,7 +619,14 @@ impl World {
             // teleport; a landing on another island moves through
             // `relocate_players` as before.
             let region = &mut self.islands.get_mut(from).expect("在表里").region;
-            return if crate::command::snap_player(region, id, position, yaw, pitch) {
+            return if crate::command::snap_player(
+                region,
+                id,
+                position,
+                yaw,
+                pitch,
+                mc_bamboo_plugin::abi::TELEPORT_BY_PORTAL,
+            ) {
                 Landing::Done
             } else {
                 Landing::Refused
@@ -629,7 +636,8 @@ impl World {
             from,
             id,
             dim,
-            crate::dimension_change::DimensionTransition::absolute(position, yaw, pitch),
+            crate::dimension_change::DimensionTransition::absolute(position, yaw, pitch)
+                .caused_by(mc_bamboo_plugin::abi::TELEPORT_BY_PORTAL),
         )
     }
 
@@ -892,11 +900,7 @@ impl World {
             return;
         };
         let region = &mut entry.carrier.region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            || region
-                .extended_hooks
-                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
-        {
+        if crate::plugin::hears_quits(region) {
             crate::plugin::quit(region, id);
             if let Some(local) = &mut region.plugins {
                 self.apply_plugin_effects(local.bridge.take());
@@ -931,9 +935,7 @@ impl World {
     pub(super) fn report_credits_leaving(&mut self) {
         let mut players: Vec<_> = (self.master.dim_transits.credits.players)
             .iter()
-            .filter(|(_, entry)| {
-                entry.carrier.region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            })
+            .filter(|(_, entry)| crate::plugin::hears_quits(&entry.carrier.region))
             .map(|(&id, _)| id)
             .collect();
         players.sort_unstable();

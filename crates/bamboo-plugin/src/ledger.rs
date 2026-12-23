@@ -6,8 +6,12 @@ use crate::{
 };
 
 impl Api {
-    /// 准许别的插件记这种货币的账，`*` 是全部；只有开货币的插件能给。
-    /// Let another plugin post to this currency, `*` for all; only its provider may.
+    /// 准许别的插件记这种货币的账，`*` 是全部；只有开货币的插件能给，只管这一次运行。它的请求号
+    /// 和你的互不相干。更顺手的写法见 [`Currency`](crate::Currency)。
+    ///
+    /// Let another plugin post to this currency, `*` for all; only its provider may, and it lasts for
+    /// this run. Its references are separate from yours. See [`Currency`](crate::Currency) for a
+    /// friendlier way.
     pub fn share_currency(self, currency: &str, plugin: &str) -> Result<(), Status> {
         let f = self.0.share_currency.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(abi::Str::borrowed(currency), abi::Str::borrowed(plugin)) })
@@ -43,8 +47,11 @@ impl Api {
         let f = self.0.sync_currency.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(abi::Str::borrowed(currency)) })
     }
-    /// 发布一个别的插件能直接调的服务，每次调用来一次 `on_service_call`。
-    /// Publish a service other plugins call directly; each call runs `on_service_call`.
+    /// 发布一个别的插件能直接调的服务，每次调用来一次 `on_service_call`。`on_load` 里和以后都行。
+    /// 自己再发布一次就换成新的，`unregister_service` 撤掉。
+    ///
+    /// Publish a service other plugins call directly; each call runs `on_service_call`. Works during
+    /// `on_load` and later. Publishing again replaces your own offer, `unregister_service` withdraws it.
     pub fn provide_call(self, service: &str, version: u32, user: u64) -> Result<(), Status> {
         let f = self.0.provide_call.ok_or(Status::TOO_OLD)?;
         let call = Some(self.1.service);

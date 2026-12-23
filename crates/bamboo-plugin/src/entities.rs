@@ -19,7 +19,7 @@ impl Api {
         data: &Tag,
     ) -> Result<Handle, Status> {
         let f = self.0.spawn_entity_data.ok_or(Status::TOO_OLD)?;
-        let data = pack_entity(data)?;
+        let data = pack_entity(self, data)?;
         read(|out| unsafe { f(kind, at, yaw, pitch, abi::Bytes::borrowed(&data), out) })
     }
     /// 实体的完整 NBT，和 `/data get entity` 一样；玩家是 `INVALID`。
@@ -32,7 +32,7 @@ impl Api {
     /// Merge fields as `/data merge entity` does; UUID, position and passengers stay.
     pub fn merge_entity_data(self, entity: Handle, data: &Tag) -> Result<(), Status> {
         let f = self.0.merge_entity_data.ok_or(Status::TOO_OLD)?;
-        let data = pack_entity(data)?;
+        let data = pack_entity(self, data)?;
         result(unsafe { f(entity, abi::Bytes::borrowed(&data)) })
     }
     /// 非玩家实体的朝向，`None` 不改。 / Rotation of a non-player entity; `None` keeps a value.

@@ -81,7 +81,12 @@ impl<'a> Key<'a> {
     pub(crate) fn new(id: &'a str, name: &'a str) -> Result<Self, Status> {
         let path = match name.split_once(':') {
             Some((namespace, path)) if namespace == id => path,
-            Some(_) => return Err(Status::INVALID),
+            Some((namespace, _)) => {
+                return Err(crate::fail!(
+                    INVALID,
+                    "the key belongs to {namespace:.64}, not to this plugin"
+                ));
+            }
             None => name,
         };
         if path.is_empty()
@@ -90,7 +95,10 @@ impl<'a> Key<'a> {
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"/._-".contains(&c))
         {
-            return Err(Status::INVALID);
+            return Err(crate::fail!(
+                INVALID,
+                "{path:.64} is not a key: lowercase letters, digits, '/', '.', '_' and '-'"
+            ));
         }
         Ok(Self { id, path })
     }
@@ -125,7 +133,11 @@ impl<'a> Key<'a> {
                 .map(|(key, value)| Tag::entry_quota(key) + value.quota_used())
                 .sum();
             if total - before + after > room {
-                return Err(Status::REFUSED);
+                return Err(crate::fail!(
+                    REFUSED,
+                    "with {} more bytes this plugin would keep over {room} on this object",
+                    after - before
+                ));
             }
         }
         match at {

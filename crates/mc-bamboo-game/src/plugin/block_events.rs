@@ -22,9 +22,27 @@ pub(super) struct Items<'a> {
     pending: Option<Vec<mc_bamboo_protocol::item::ItemStack>>,
 }
 
-impl Items<'_> {
-    fn current(&self) -> &[mc_bamboo_protocol::item::ItemStack] {
+impl<'a> Items<'a> {
+    pub(super) fn new(stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>) -> Self {
+        Self {
+            limit: stacks.len(),
+            stacks,
+            pending: None,
+        }
+    }
+    pub(super) fn current(&self) -> &[mc_bamboo_protocol::item::ItemStack] {
         self.pending.as_deref().unwrap_or(self.stacks)
+    }
+    /// 整串换掉，可以比原来长。 / Replace the whole list, which may grow.
+    pub(super) fn replace(&mut self, next: Vec<mc_bamboo_protocol::item::ItemStack>) {
+        self.pending = Some(next);
+    }
+    pub(super) fn finish(&mut self, accept: bool) {
+        if let Some(next) = self.pending.take()
+            && accept
+        {
+            *self.stacks = next;
+        }
     }
 }
 
@@ -49,7 +67,12 @@ impl<'a> Amount<'a> {
     }
     pub(super) fn set(&mut self, value: i32) -> Status {
         if !self.range.contains(&value) {
-            return Status::INVALID;
+            return fail!(
+                INVALID,
+                "{value} is not {} to {}",
+                self.range.start(),
+                self.range.end()
+            );
         }
         self.pending = Some(value);
         Status::OK
@@ -118,10 +141,10 @@ impl BlockAccess<'_, '_> {
         for cell in kept {
             let pos = BlockPos::new(cell.x, cell.y, cell.z);
             let Some(index) = current.iter().position(|&p| p == pos) else {
-                return Status::INVALID;
+                return fail!(INVALID, "cell {pos:?} was not in the event");
             };
             if std::mem::replace(&mut taken[index], true) {
-                return Status::INVALID;
+                return fail!(INVALID, "cell {pos:?} is listed twice");
             }
             next.push(pos);
         }
@@ -142,6 +165,21 @@ impl BlockAccess<'_, '_> {
                 id: stack.item,
                 count: stack.count,
             })
+    }
+    pub(super) fn event_stack(
+        &self,
+        index: usize,
+    ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        let items = self.items.as_ref().ok_or(Status::UNAVAILABLE)?;
+        items.current().get(index).cloned().ok_or(Status::NOT_FOUND)
+    }
+    pub(super) fn replace_items(
+        &mut self,
+        next: Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> Result<(), Status> {
+        let items = self.items.as_mut().ok_or(Status::UNAVAILABLE)?;
+        items.replace(next);
+        Ok(())
     }
     /// 不超过原长度；编号有效、数量 1–99。和已提交列表同位同编号的项保留组件。
     /// No longer than the original; valid ids and counts 1–99. Entries matching the committed
@@ -194,11 +232,8 @@ impl BlockAccess<'_, '_> {
         if let Some(amount) = &mut self.amount {
             amount.finish(accept);
         }
-        if let Some(items) = &mut self.items
-            && let Some(next) = items.pending.take()
-            && accept
-        {
-            *items.stacks = next;
+        if let Some(items) = &mut self.items {
+            items.finish(accept);
         }
     }
     pub(super) fn read_block(&self, dim: Handle, pos: BlockPos) -> Option<Handle> {
@@ -1234,6 +1269,28 @@ impl EntityBridge {
                     item,
                 },
             ),
+            BlockChange::DeathDrops {
+                subject,
+                source,
+                stacks,
+                experience,
+            } => {
+                let mut e = abi::EntityDrops {
+                    header: header::<abi::EntityDrops>(),
+                    subject: entity_events::subject(dim, subject),
+                    attacker: source.attacker.map_or(0, entity_handle),
+                    attacker_uuid: self.session().attacker_uuid(source),
+                };
+                let extras = Extras {
+                    amount: Some(Amount::new(experience, 0..=entities::DROP_EXPERIENCE)),
+                    items: Some(Items::new(stacks)),
+                    ..Extras::default()
+                };
+                self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
+                    hooks.dispatch_listed(&mut e, ctx, lease);
+                    0
+                })
+            }
             BlockChange::Loot {
                 player,
                 pos,
@@ -1458,14 +1515,8 @@ impl EntityBridge {
         stacks: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
         mut e: E,
     ) -> bool {
-        let limit = stacks.len();
-        let items = Items {
-            stacks,
-            limit,
-            pending: None,
-        };
         let extras = Extras {
-            items: Some(items),
+            items: Some(Items::new(stacks)),
             ..Extras::default()
         };
         self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
@@ -1496,6 +1547,7 @@ impl EntityBridge {
             chat: None,
             server: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         };
         let flags = dispatch(&self.session().hooks, &mut ctx, lease.as_deref());

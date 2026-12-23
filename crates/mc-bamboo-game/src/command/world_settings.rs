@@ -301,6 +301,7 @@ pub(crate) fn spawnpoint(
                     p,
                     spawn,
                     mc_bamboo_plugin::abi::SET_SPAWN_COMMAND,
+                    true,
                 )
             })
         });

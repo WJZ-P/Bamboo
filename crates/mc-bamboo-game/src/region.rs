@@ -140,14 +140,6 @@ pub(crate) fn abilities_for_player(game_mode: GameMode, flying: bool) -> PlayerA
     }
 }
 
-/// 官方 `ServerPlayer.onUpdateAbilities`：能力按当前游戏模式推（非旁观不飞）。
-///
-/// Official `ServerPlayer.onUpdateAbilities`: derive abilities from the game mode
-/// (not flying unless spectator).
-pub(crate) fn abilities_for(game_mode: GameMode) -> PlayerAbilities {
-    abilities_for_player(game_mode, false)
-}
-
 pub(crate) const ABILITIES: PlayerAbilities = PlayerAbilities {
     invulnerable: true,
     flying: false,
@@ -918,6 +910,7 @@ impl Region {
         if let Some(local) = &mut self.plugins {
             local.bridge.set_tick(&self.global);
             local.count_tick(&mut self.profiler, self.dim);
+            crate::plugin::regions::refresh_regions(self);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
@@ -1016,8 +1009,10 @@ impl Region {
             == Some(crate::container::ContainerKind::Chest)
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
-            self.block_entities.notify_cell(chest.first);
-            self.block_entities.notify_cell(chest.second);
+            for half in [chest.first, chest.second] {
+                self.dirty.mark(half.chunk());
+                self.block_entities.notify_cell(half);
+            }
         }
     }
 
@@ -1233,6 +1228,7 @@ impl Region {
             peer_ip,
             address,
             transferred: _,
+            origin: _,
             online_at_login: _,
             admitted: _,
             saves: _,

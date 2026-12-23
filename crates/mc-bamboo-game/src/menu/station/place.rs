@@ -23,6 +23,9 @@ use mc_bamboo_recipes::{
 use super::{Kind, Outgoing, Station, flush_machine, pull_machine, send_outgoing, split};
 use crate::{inbound::PlayerId, recipe_book::RecipeSet, region::Region};
 
+/// 先发的包、之后要做的、后发的包。 / Packets now, what to do next, and packets after it.
+type Placed = (Vec<Outgoing>, PostPlace, Vec<Outgoing>);
+
 /// 官方 `RecipeBookMenu.PostPlaceAction`。
 ///
 /// Official `RecipeBookMenu.PostPlaceAction`.
@@ -566,7 +569,7 @@ fn send_placed(
     region: &mut Region,
     id: PlayerId,
     container_id: i32,
-    placed: (Vec<Outgoing>, PostPlace, Vec<Outgoing>),
+    placed: Placed,
     display: &[u8],
 ) {
     let (immediate, action, later) = placed;
@@ -602,7 +605,7 @@ pub(crate) fn place_in_inventory(
         station.set_limited(limited.as_ref());
         let action = station.place_recipe(recipe, use_max_items);
         if matches!(station.preview, super::Preview::Pending(_)) {
-            station.finish_preview(&mut region.plugins, region.global.time.0, player);
+            station.finish_preview(&region.plugins, region.global.time.0, player);
         }
         let immediate = std::mem::take(&mut station.packets);
         station.broadcast();
@@ -645,10 +648,13 @@ pub(crate) fn place_in_menu(
         });
     let container_id = menu.container_id;
     region.menus.insert(id, menu);
-    if let Some((placed, thrown)) = placed {
+    if let Some((placed, thrown, changes)) = placed {
         send_placed(region, id, container_id, placed, display);
         for stack in thrown {
             crate::drops::spawn_throw(region, id, stack);
+        }
+        if let Some(changes) = changes {
+            changes.report(region, id);
         }
     }
 }
@@ -664,13 +670,14 @@ fn place_on_station(
     limited: Option<&RecipeSet>,
     recipe: &Recipe,
     use_max_items: bool,
-) -> ((Vec<Outgoing>, PostPlace, Vec<Outgoing>), Vec<ItemStack>) {
+) -> (Placed, Vec<ItemStack>, Option<super::super::Changes>) {
     if let Some(player) = region.players.get(&id) {
         station.creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
         let (slots, selected) = (player.inventory.slots.clone(), player.inventory.selected);
         station.load_player(&slots, selected);
     }
     pull_machine(region, station);
+    let stored = super::watched_storage(region, station);
     station.set_limited(limited);
     // 不借地图存档：摆好之后带着配方提示查结果，提示的配方是配方书里的（不读地图比例）；
     // 只读地图的特殊配方（地图放大）不会因为摆料出现在格子里。这样摆料只碰这个岛。
@@ -681,7 +688,7 @@ fn place_on_station(
     if matches!(station.preview, super::Preview::Pending(_))
         && let Some(player) = region.players.get(&id)
     {
-        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        station.finish_preview(&region.plugins, region.global.time.0, player);
     }
     let immediate = std::mem::take(&mut station.packets);
     if let Some(player) = region.players.get_mut(&id) {
@@ -694,6 +701,7 @@ fn place_on_station(
     (
         (immediate, action, later),
         std::mem::take(&mut station.thrown),
+        stored.map(|stored| super::storage_changes(station, &stored)),
     )
 }
 

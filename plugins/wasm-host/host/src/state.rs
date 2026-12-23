@@ -216,6 +216,16 @@ pub(crate) struct Meter {
     cpu_mark: Option<u64>,
     /// 在宿主函数里度过的时钟周期，不算 guest 的。 / Ticks spent inside host functions.
     pub import_ticks: u64,
+    /// 打断那一刻的用时，写进停用原因。 / Times at the interruption, for the reason text.
+    pub interrupted: Option<Interrupted>,
+}
+
+/// 打断时用掉的 CPU 时间和经过的墙上时间，毫秒。
+/// CPU time used and wall time passed at an interruption, in milliseconds.
+#[derive(Clone, Copy)]
+pub(crate) struct Interrupted {
+    pub cpu_ms: u64,
+    pub wall_ms: u64,
 }
 
 impl Meter {
@@ -225,6 +235,7 @@ impl Meter {
         self.start_tick = clock::ticks();
         self.cpu_mark = None;
         self.import_ticks = 0;
+        self.interrupted = None;
     }
 
     /// 时钟每走一个周期、guest 还在跑时调用一次。第一次只记下线程 CPU 时间；之后本线程
@@ -247,14 +258,22 @@ impl Meter {
             .saturating_sub(mark)
             .saturating_sub(self.import_ticks.saturating_mul(tick));
         let wall = clock::ticks().saturating_sub(self.start_tick);
-        if used >= self.budget_ms.saturating_sub(1).saturating_mul(tick)
-            || wall >= self.budget_ms.saturating_mul(limits::WALL_FACTOR)
-        {
+        if over_limit(self.budget_ms, used, wall) {
+            self.interrupted = Some(Interrupted {
+                cpu_ms: used / 1_000_000,
+                wall_ms: wall,
+            });
             UpdateDeadline::Interrupt
         } else {
             UpdateDeadline::Continue(1)
         }
     }
+}
+
+/// 用掉 `used` 纳秒 CPU、过了 `wall` 毫秒的调用该不该打断。
+/// Whether a call that used `used` CPU nanoseconds in `wall` milliseconds is interrupted.
+fn over_limit(budget_ms: u64, used: u64, wall: u64) -> bool {
+    used >= budget_ms.saturating_sub(1).saturating_mul(1_000_000) || wall >= limits::WALL_CAP_MS
 }
 
 /// 存在每个实例的 store 里的数据。 / Data kept in every instance's store.
@@ -331,5 +350,19 @@ mod tests {
         }
         assert_eq!(shared.log_allowed(), None);
         assert_eq!(shared.log_allowed(), None);
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::over_limit;
+
+    #[test]
+    fn waiting_for_a_cpu_is_not_the_guests_fault() {
+        // 5 ms 预算，只算了 0.1 ms，却有半秒分不到 CPU。
+        // A 5 ms budget, 0.1 ms of work, and half a second without a CPU.
+        assert!(!over_limit(5, 100_000, 500));
+        assert!(over_limit(5, 4_000_000, 4));
+        assert!(over_limit(5, 100_000, 2000));
     }
 }

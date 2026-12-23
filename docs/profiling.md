@@ -165,7 +165,9 @@ cargo build --release -p mc-bamboo-loadtest
 - `--bots`：假玩家数，默认 1。`--ramp` 秒内均匀放人。
 - `--pattern`：`stand`（原地）、`walk`（固定方向匀速，默认 4.3 格/秒）、
   `fly`（固定方向 33 格/秒，创造模式飞行）、`wander`（出生点附近半径 8 格内随机游走，
-  默认 4.3 格/秒）。`--speed` 可以覆盖速度，超过 200 格/秒会被拒绝。
+  默认 4.3 格/秒）、`live`（平常地玩：在站的地方半径 4 格里走 8 秒停 4 秒，每 2 秒挖一格再
+  填回去，每 16 秒开一次箱子；快捷栏和箱子要事先摆好，见下面的 `typical-day.py`）。
+  `--speed` 可以覆盖速度，超过 200 格/秒会被拒绝。
 - `--layout`：`cluster`（都在出生点附近）、`spread`（每人一个不同方向，越走越远）。
 - `--duration`：跑多少秒；`--ramp`：多少秒内把假玩家陆续连上。
 - `--json <文件>`：额外写一份机器可读的报告，基线脚本用。
@@ -227,6 +229,34 @@ Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `
 `ops.json` 的 `bypassesPlayerLimit` 现在参与登录准入：满员时只有这个位为真的 OP
 能进来（官方 `DedicatedPlayerList.canBypassPlayerLimit`）。基线里的假玩家都不是 OP，
 所以这一项不影响上面任何一组数据。
+
+### 平常生存服：`typical-day.py`
+
+`tools/mc-bamboo-loadtest/typical-day.py` 搭一个平常的生存服：真实生成的地形，60 名玩家两人一处，分在
+30 处基地，另有 3 名侦察兵飞着跑图。基地六种轮着来：交易大厅、刷铁机和牧场、耕地和蜜蜂、暗室刷怪塔、
+漏斗和熔炉、自由走动的小村庄。服务端是正式的可执行文件，配置全是缺省值，只改端口、离线登录、种子、
+白名单和允许飞行。
+
+```bash
+cargo build --release -p mc-bamboo -p mc-bamboo-loadtest
+T="tools/mc-bamboo-loadtest/typical-day.py"; A="--dir /tmp/day --bamboo target/release/bamboo --loadtest target/release/bamboo-loadtest"
+python3 $T build $A                                  # 建一次地图，存成 /tmp/day/template
+python3 $T run $A --out /tmp/day/a --time day        # 每次从模板的副本起服；--time night 看刷怪
+python3 $T run $A --out /tmp/day/b --sample          # 另用 macOS 的 sample 采一份调用栈
+python3 $T run $A --out /tmp/day/c --autosave        # 让自动保存那一刻落在窗口里（第 15 秒）
+```
+
+`result.json` 里有最慢的岛的 TPS、主控和各岛的每刻耗时（均值、p99）、`cpu_cores`、`minstr_per_tick`，以及
+`threads`：各类线程（岛、实体池、区块工作线程、IO、压缩）各占几个核。线程占比看这一项，`sample` 会夸大
+压缩线程。`--sample` 的结果在 `sample.txt`。
+
+同一张地图还有一个进程内的固定负载：12 名玩家、一个岛，没有网络和多岛的时序，同一份模板每次跑的指令数差
+不到 1%。`BENCH_DIGEST=1` 把收到的全部字节、实体、容器和随机源折成一个指纹，用来确认改动没有改行为。
+
+```bash
+BENCH_TYPICAL_DAY=/tmp/day/template cargo test -p mc-bamboo-game --release --lib typical_day \
+  -- --ignored --nocapture --test-threads 1
+```
 
 ### 量进服和传送：`join-bench`
 

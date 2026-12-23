@@ -4,7 +4,8 @@
 use super::{
     COMMAND, Lease, NAMES, Scheduled,
     anywhere::anywhere,
-    args::{self, Receipt, Result, act, check, one, sized},
+    args::{self, Receipt, Result, act, check, counted, one, sized},
+    fault::{early, no_context, traced},
     frame, remote,
 };
 use crate::abi::{self, Handle, Status};
@@ -105,14 +106,22 @@ unsafe fn name_tag(tag: *const abi::NameTag) -> Result<Option<NameTagLayer>> {
     let tag = unsafe { args::sized_input(tag, NAME_TAG_1_4) }?;
     let rule = |value: u8, last: u8| match value {
         abi::NAME_TAG_KEEP => Ok(None),
-        value => check(value <= last, Some(value)),
+        value => check(
+            value <= last,
+            Some(value),
+            "a name tag rule is neither a NAME_TAG_* nor 0 or 1",
+        ),
     };
     Ok(Some(NameTagLayer {
         prefix: unsafe { args::optional_component(tag.prefix) }?,
         suffix: unsafe { args::optional_component(tag.suffix) }?,
         color: match tag.color {
             -1 => None,
-            color => check((0..16).contains(&color), Some(color as u8))?,
+            color => check(
+                (0..16).contains(&color),
+                Some(color as u8),
+                "the color is not between 0 and 15, nor -1 for none",
+            )?,
         },
         visibility: rule(tag.visibility, abi::NAME_TAG_OWN_TEAM)?,
         collision: rule(tag.collision, abi::NAME_TAG_OWN_TEAM)?,
@@ -138,36 +147,40 @@ pub(crate) unsafe extern "C" fn set_event_text(json: abi::Str) -> Status {
 }
 pub(crate) unsafe extern "C" fn set_event_sign_lines(lines: *const abi::Str, count: u32) -> Status {
     act(|ctx, _| {
-        check(count == SIGN, ())?;
+        check(count == SIGN, (), "a sign has exactly four lines")?;
         let lines = unsafe { args::components(args::list(lines, count, SIGN)?) }?;
         let lines = lines.try_into().map_err(|_| Status::INVALID)?;
         ctx.set_event_sign_lines(lines)
     })
 }
 pub(crate) unsafe extern "C" fn deny_login_json(json: abi::Str) -> Status {
-    // 登录检查的帧没有世界，`context` 不认。 / Login checks run without a world, which `context` refuses.
-    let result = frame(|f| {
-        let f = f
-            .filter(|f| {
-                [abi::PRE_LOGIN, abi::LOGIN_VERDICT]
-                    .iter()
-                    .any(|kind| f.callback == NAMES[usize::from(*kind)])
-                    && !f.lease.is_some_and(Lease::revoked)
-            })
-            .ok_or(Status::NO_CONTEXT)?;
+    // 登录检查的帧没有世界，`borrow` 不认。补全和后台任务也没有世界，它们不是登录。
+    // Login checks run without a world, which `borrow` refuses. Suggestions and background tasks
+    // have none either and are no logins.
+    traced!(args::status(frame(|f| {
+        let f = f.ok_or(Status::NO_CONTEXT)?;
+        let login = [abi::PRE_LOGIN, abi::LOGIN_VERDICT];
+        if !login.iter().any(|&k| f.callback == NAMES[usize::from(k)]) {
+            return Err(crate::fail!(
+                NO_CONTEXT,
+                "only a login that is still being decided can be denied"
+            ));
+        }
+        if f.lease.is_some_and(Lease::revoked) {
+            return Err(no_context(f));
+        }
         let reason = unsafe { args::component(json) }?;
         f.context
             .try_borrow_mut()
-            .map_err(|_| Status::NO_CONTEXT)?
+            .map_err(|_| no_context(f))?
             .deny_login_json(reason)
-    });
-    args::status(result)
+    })))
 }
 
 pub(crate) unsafe extern "C" fn reply(text: abi::Str) -> Status {
-    args::status(args::inside(COMMAND, |ctx, _| {
+    traced!(args::status(args::inside(COMMAND, |ctx, _| {
         ctx.reply(unsafe { args::component(text) }?)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn sender_info(out: *mut abi::SenderInfo, size: u32) -> Status {
     unsafe {
@@ -185,9 +198,18 @@ pub(crate) unsafe extern "C" fn run_command(
 ) -> Status {
     act(|ctx, plugin| {
         let line = unsafe { args::text(line, LINE) }?;
-        check(level <= 4 && !line.trim().is_empty(), ())?;
-        let done = done.map(|done| Receipt::answer(plugin, user, done));
-        ctx.run_command(plugin, as_player, level, line, done)
+        check(
+            level <= 4 && !line.trim().is_empty(),
+            (),
+            "the command is empty, or the level is over 4",
+        )?;
+        let Some(done) = done else {
+            return ctx.run_command(plugin, as_player, level, line, None);
+        };
+        counted(|| {
+            let done = Receipt::answer(plugin, user, done);
+            ctx.run_command(plugin, as_player, level, line, Some(done))
+        })
     })
 }
 pub(crate) unsafe extern "C" fn permission_node_at(
@@ -196,7 +218,7 @@ pub(crate) unsafe extern "C" fn permission_node_at(
     level: *mut u8,
 ) -> Status {
     if level.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the level pointer is null");
     }
     let mut default = 0;
     let status = unsafe {
@@ -215,25 +237,27 @@ pub(crate) extern "C" fn refresh_commands(player: Handle) -> Status {
     act(|ctx, _| ctx.refresh_commands((player != 0).then_some(player)))
 }
 pub(crate) unsafe extern "C" fn override_command(root: abi::Str) -> Status {
-    args::status(args::loading(|frame| {
+    traced!(args::status(args::loading(|frame| {
         let root = unsafe { args::name(root) }?;
         // 要先登记这条命令，才说得上短名归谁。 / The command must be registered before it can take over.
         let own = frame.commands.iter().any(|command| command.name == root)
             || frame.trees.iter().any(|tree| tree.nodes[0].name == root);
-        check(own, ())?;
+        check(
+            own,
+            (),
+            "register the command before taking over its short name",
+        )?;
         if frame.taken.iter().any(|known| known == root) {
-            tracing::warn!(
-                plugin = frame.plugin.id(),
-                command = root,
-                "another plugin already took over this command"
-            );
-            return Err(Status::REFUSED);
+            return Err(crate::fail!(
+                REFUSED,
+                "another plugin already took over /{root}"
+            ));
         }
         if !frame.overrides.iter().any(|known| known == root) {
             frame.overrides.push(root.to_owned());
         }
         Ok(())
-    }))
+    })))
 }
 
 pub(crate) unsafe extern "C" fn remote(out: *mut Handle) -> Status {
@@ -248,15 +272,28 @@ pub(crate) extern "C" fn remote_schedule(
     plan: abi::TaskPlan,
     task: abi::Task,
 ) -> Status {
-    args::status(check(task.call.is_some(), ()).and_then(|()| remote::schedule(remote, plan, task)))
+    traced!(args::status(remote::schedule(remote, plan, task)))
 }
 pub(crate) unsafe extern "C" fn remote_log(remote: Handle, level: u8, text: abi::Str) -> Status {
-    let text = check(level <= abi::LOG_TRACE, ())
-        .and_then(|()| unsafe { text.as_str() }.ok_or(Status::INVALID));
-    args::status(text.and_then(|text| remote::log(remote, level, text)))
+    traced!(args::status(
+        check(level <= abi::LOG_TRACE, (), "there is no such level")
+            .and_then(|()| {
+                unsafe { text.as_str() }
+                    .ok_or_else(|| crate::fail!(INVALID, "the text is not valid UTF-8"))
+            })
+            .and_then(|text| remote::log(remote, level, text))
+    ))
 }
 pub(crate) unsafe extern "C" fn last_error(out: *mut abi::TextBuffer) -> Status {
-    unsafe { args::blob(out, || -> Result<&str> { Err(Status::UNAVAILABLE) }) }
+    // 只看不取：回调返回错误时，日志还要写它。 / Peek only: the log wants it when the callback fails.
+    let said = frame(|f| {
+        let f = f?;
+        let fault = f.fault.take();
+        let said = fault.as_ref().map(ToString::to_string);
+        f.fault.set(fault);
+        said
+    });
+    unsafe { args::blob(out, || said.as_deref().ok_or(Status::NOT_FOUND)) }
 }
 
 #[cfg(test)]
@@ -363,13 +400,26 @@ mod tests {
     }
 
     #[test]
+    fn work_outside_the_world_that_is_no_login_cannot_deny_one() {
+        let deny = || {
+            let status = unsafe { deny_login_json(str("\"no\"")) };
+            assert_eq!(status, Status::NO_CONTEXT);
+        };
+        inside(super::super::ASYNC, &mut (), deny);
+        super::super::probe::table().suggesting(0, || {
+            deny();
+            Status::OK
+        });
+    }
+
+    #[test]
     fn only_registered_commands_may_take_over_a_name() {
         unsafe extern "C" fn run(_: Handle, _: abi::Str, _: u64) -> Status {
             Status::OK
         }
         super::super::probe::loading(|| unsafe {
             assert_eq!(override_command(str("home")), Status::INVALID);
-            let registered = crate::register_command(str("home"), 0, Some(run), 0);
+            let registered = crate::command(str("home"), 0, Some(run), 0);
             assert_eq!(registered, Status::OK);
             assert_eq!(override_command(str("home")), Status::OK);
             assert_eq!(override_command(str("home")), Status::OK);
@@ -450,7 +500,7 @@ mod tests {
         // 到了世界里才归还名额。 / A slot is returned once the world had the task.
         let waiting = || {
             hooks.plugins()[0]
-                .waiting
+                .pending
                 .load(std::sync::atomic::Ordering::SeqCst)
         };
         assert_eq!(waiting(), 1);
@@ -461,7 +511,7 @@ mod tests {
         assert_eq!(waiting(), 0);
         // 一个插件最多排这么多，满了只拒绝它自己的。
         // One plugin queues this much; beyond it only its own calls are refused.
-        for _ in 0..super::remote::WAITING {
+        for _ in 0..super::super::PENDING_TASKS {
             assert_eq!(remote_schedule(handle, global, task(0)), Status::OK);
         }
         assert_eq!(remote_schedule(handle, global, task(0)), Status::REFUSED);
@@ -516,7 +566,7 @@ mod tests {
                 remote_log(NOBODY, abi::LOG_INFO, str("a")),
                 Status::NO_CONTEXT
             );
-            assert_eq!(last_error(&mut buffer), Status::UNAVAILABLE);
+            assert_eq!(last_error(&mut buffer), Status::NOT_FOUND);
             assert_eq!(last_error(null_mut()), Status::INVALID);
         }
     }

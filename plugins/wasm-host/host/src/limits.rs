@@ -40,9 +40,18 @@ pub(crate) const GUEST_DEPTH: u32 = 4;
 pub(crate) const CALL_BUDGET_MS: u64 = 5;
 /// 装载、启用、停用和实例化的预算，毫秒。 / Budget of load, enable, disable and instantiation.
 pub(crate) const LIFECYCLE_BUDGET_MS: u64 = 50;
-/// 墙上时间的硬上限是预算的多少倍。 / Hard wall-clock cap as a multiple of the budget.
-pub(crate) const WALL_FACTOR: u64 = 20;
+/// 一次调用的墙上时间硬上限，毫秒，和预算无关。只兜底：机器被别的程序占满时，线程可能上百毫秒
+/// 分不到 CPU，那不是 guest 的错。
+/// Hard wall-clock cap of one call in milliseconds, whatever its budget. Only a backstop: on a
+/// machine kept busy by other programs a thread can go a hundred milliseconds without CPU,
+/// which is not the guest's fault.
+pub(crate) const WALL_CAP_MS: u64 = 2000;
 /// 顶层调用等一个空闲实例最多等多久。 / Longest wait of a top-level call for a free instance.
 pub(crate) const ACQUIRE_WAIT: Duration = Duration::from_millis(5);
+/// 登录检查等一个空闲实例最多等多久。跳过它等于放行，而它不占世界的线程，等得起；比宿主给一次
+/// 检查的 10 秒短，来得及说清是谁没查成。
+/// Longest wait of a login check. Skipping one would let the player in, and it holds no world
+/// thread, so it can wait; shorter than the host's 10 seconds so the reason still gets through.
+pub(crate) const LOGIN_WAIT: Duration = Duration::from_secs(5);
 /// 每个 guest 的跳过警告最少隔多久一条。 / Minimum spacing of skip warnings per guest.
 pub(crate) const SKIP_WARNING_EVERY: Duration = Duration::from_secs(60);

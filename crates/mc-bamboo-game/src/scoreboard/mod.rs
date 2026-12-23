@@ -384,6 +384,11 @@ impl Scoreboard {
             .and_then(|slot| slot.as_deref())
     }
 
+    /// 全部显示位置，一改就换一份。 / Every display slot; a change replaces the shared copy.
+    pub(crate) fn displays(&self) -> &Arc<[Option<String>; 19]> {
+        &self.display
+    }
+
     pub(crate) fn score_value(&self, player: &str, objective: &str) -> Option<i32> {
         self.scores
             .get(player)

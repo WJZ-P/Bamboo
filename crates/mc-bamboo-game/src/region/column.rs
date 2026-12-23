@@ -424,11 +424,13 @@ impl RegionColumn {
     ) -> Self {
         debug_assert_ne!(dim, mc_bamboo_core::DimId::Overworld, "主世界用超平坦模板");
         let column = cache[dim.index().saturating_sub(1).min(1)].get_or_init(|| {
+            use mc_bamboo_data::state_cell;
             let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
             let height = mc_bamboo_world::LevelHeight::of(facts);
-            let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height.height() as usize];
+            let mut blocks =
+                vec![vec![state_cell(mc_bamboo_data::blocks::AIR); 256]; height.height() as usize];
             for (layer, &state) in blocks.iter_mut().zip(layers) {
-                layer.fill(state);
+                layer.fill(state_cell(state));
             }
             let chunk = crate::worldgen::GeneratedChunk {
                 dimension: dim,
@@ -442,6 +444,7 @@ impl RegionColumn {
                 block_entities: Vec::new(),
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             let column = crate::worldgen::build_region_column(&chunk).expect("模板总能组装");
             (*column.column).clone()
@@ -529,8 +532,19 @@ impl RegionColumn {
     /// A disk chunk saved before `features` has no block entities, so the ones
     /// the resumed `features` just placed stay; when the disk has any, the disk's
     /// whole group is used.
+    ///
+    /// 计划刻两边都要：盘上的在前，续跑的 `features` 刚排下的接在后面，每格每种留先到的
+    /// 一条（官方续跑时往同一个 `ProtoChunkTicks` 里追加）。
+    /// Ticks are kept from both: the disk's first, then those the resumed `features` just
+    /// scheduled, one per position and kind (vanilla appends to the same `ProtoChunkTicks`).
     pub fn adopt_upper_content(&mut self, source: RegionColumn) {
-        self.ticks = source.ticks;
+        self.ticks = match (source.ticks, self.ticks.take()) {
+            (Some(mut disk), Some(generated)) => {
+                disk.append(generated);
+                Some(disk)
+            }
+            (disk, generated) => disk.or(generated),
+        };
         let source_has_block_entities = !source.block_entities.entities().is_empty()
             || !source.containers.is_empty()
             || !source.block_items.is_empty()
@@ -1040,7 +1054,7 @@ impl Region {
             .into_iter()
             .map(|(pos, part)| {
                 let mut column = part.finish();
-                column.entities_changed = self.dirty.forget_entities(pos);
+                column.entities_changed = self.dirty.forget_unloaded(pos);
                 (pos, column)
             })
             .collect())
@@ -1157,8 +1171,12 @@ impl Region {
         // `Raider.readAdditionalSaveData`）。
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
+        let with_data = entities.arrives_with_data();
         for raider in self.entities.insert_chunk(entities) {
             crate::raid::rejoin_loaded_raider(self, raider);
+        }
+        if with_data {
+            crate::plugin::entities::note_loaded(self, pos);
         }
         drop(entities_scope);
 
@@ -1178,6 +1196,7 @@ impl Region {
             let _ = self.chunk_cache.insert_body(pos, revision, body);
         }
         self.profiler.end_sub();
+        crate::plugin::regions::chunk_arrived(self, pos);
     }
 
     /// Director 交付一个完整的区块束到 `pos`（已加载模式）。

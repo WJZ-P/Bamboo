@@ -231,19 +231,6 @@ impl Call<'_, '_> {
             .ok_or(Status::UNAVAILABLE)
     }
 
-    /// 这一刻的在线名单上有他。 / He is on this tick's roster.
-    fn online(&self, player: Handle) -> Result<PlayerId, Status> {
-        let id = player_id(player).ok_or(Status::GONE)?;
-        let view = match &self.access {
-            Access::Island(region) if region.players.contains_key(&id) => return Ok(id),
-            Access::Island(region) => region.global.plugin_permissions.as_ref(),
-            Access::Global(snapshot) => snapshot.permissions.as_ref(),
-            _ => None,
-        };
-        let gone = view.is_some_and(|view| !view.players.contains_key(&id));
-        if gone { Err(Status::GONE) } else { Ok(id) }
-    }
-
     fn ask_master(&mut self, change: ServerChange) {
         self.effects
             .push(GlobalEffect::PluginServer(Box::new(change)));
@@ -252,13 +239,13 @@ impl Call<'_, '_> {
 
 impl ServerContext for Call<'_, '_> {
     fn refresh_commands(&mut self, player: Option<Handle>) -> Result<(), Status> {
-        let player = player.map(|player| self.online(player)).transpose()?;
+        let player = player.map(|player| self.present(player)).transpose()?;
         self.ask_master(ServerChange::Refresh(player));
         Ok(())
     }
 
     fn set_hidden(&mut self, plugin: usize, player: Handle, what: u32) -> Result<(), Status> {
-        let player = self.online(player)?;
+        let player = self.present(player)?;
         self.ask_master(ServerChange::Hidden {
             plugin,
             player,
@@ -268,7 +255,7 @@ impl ServerContext for Call<'_, '_> {
     }
 
     fn set_sees_hidden(&mut self, plugin: usize, viewer: Handle, sees: bool) -> Result<(), Status> {
-        let viewer = self.online(viewer)?;
+        let viewer = self.present(viewer)?;
         self.ask_master(ServerChange::SeesHidden {
             plugin,
             viewer,
@@ -283,7 +270,7 @@ impl ServerContext for Call<'_, '_> {
         player: Handle,
         tag: Option<mc_bamboo_plugin::NameTagLayer>,
     ) -> Result<(), Status> {
-        let player = self.online(player)?;
+        let player = self.present(player)?;
         self.ask_master(ServerChange::NameTag {
             plugin,
             player,
@@ -293,7 +280,7 @@ impl ServerContext for Call<'_, '_> {
     }
 
     fn set_tab_order(&mut self, plugin: usize, player: Handle, order: i32) -> Result<(), Status> {
-        let player = self.online(player)?;
+        let player = self.present(player)?;
         self.ask_master(ServerChange::TabOrder {
             plugin,
             player,
@@ -365,7 +352,7 @@ impl ServerContext for Call<'_, '_> {
         done: Option<Scheduled>,
     ) -> Result<(), Status> {
         let player = (as_player != 0)
-            .then(|| self.online(as_player))
+            .then(|| self.present(as_player))
             .transpose()?;
         self.ask_master(ServerChange::Run(Errand {
             plugin,

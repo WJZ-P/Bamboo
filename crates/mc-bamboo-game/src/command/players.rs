@@ -458,7 +458,9 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
     let flying = match protocol {
         GameMode::Spectator => true,
         GameMode::Creative => was_flying && !near,
-        GameMode::Survival | GameMode::Adventure => false,
+        GameMode::Survival | GameMode::Adventure => {
+            was_flying && region.players[&target].extras.may_fly()
+        }
     };
     let Some(player) = region.players.get_mut(&target) else {
         return false;

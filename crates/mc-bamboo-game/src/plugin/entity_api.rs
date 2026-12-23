@@ -13,7 +13,7 @@ pub(super) fn valid_position(
         || !(-30_000_000.0..30_000_000.0).contains(&p.z)
         || !(-20_000_000.0..20_000_000.0).contains(&p.y)
     {
-        return Err(Status::INVALID);
+        return Err(fail!(INVALID, "position {p:?} is outside the world"));
     }
     let pos = BlockPos::containing(p);
     if location.dimension != r.dim.index() as u64

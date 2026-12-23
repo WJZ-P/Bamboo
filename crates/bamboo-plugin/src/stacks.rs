@@ -40,7 +40,11 @@ pub struct Window<'a> {
     /// `WINDOW_CHEST` 这一组；格数要对得上：箱子 9–54、漏斗 5、发射器 9、铁砧 3。
     /// One of the `WINDOW_CHEST` kinds with its slot count: chest 9-54, hopper 5, dispenser 9, anvil 3.
     pub kind: u8,
-    /// `WINDOW_LOCK_INVENTORY`、`WINDOW_REPORT_INVENTORY`。 / `WINDOW_*` flag bits.
+    /// `WINDOW_LOCK_INVENTORY`、`WINDOW_REPORT_INVENTORY`、`WINDOW_SETTLE_ON_CLOSE` 相加。带最后一个时，
+    /// 关窗前 `window_item` 只是看，崩服后读过的照样还给玩家，收和记账都放在 `WindowClose` 里。
+    /// Sum of the `WINDOW_*` flag bits. With `WINDOW_SETTLE_ON_CLOSE`, `window_item` before the
+    /// close is only a look and a crash still returns what was read; collect and record inside
+    /// `WindowClose`.
     pub flags: u8,
     /// 各格。 / The slots.
     pub slots: &'a [Slot],

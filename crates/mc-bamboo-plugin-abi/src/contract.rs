@@ -2201,6 +2201,8 @@ macro_rules! records {
             WINDOW_LOCK_INVENTORY: u8 = 1);
         number!(/// 点自己背包也上报 / Report clicks in the own inventory.
             WINDOW_REPORT_INVENTORY: u8 = 2);
+        number!(/// 关窗前读格子只是看，崩服后仍还给玩家 / Reading a slot before the close records nothing, so a crash still returns it.
+            WINDOW_SETTLE_ON_CLOSE: u8 = 4);
         record!(/// 要打开的窗口 / A window to open.
             WindowSpec {
                 /// 结构字节数 / Structure size.
@@ -2211,7 +2213,7 @@ macro_rules! records {
                 title: Str,
                 /// WINDOW_* 种类 / WINDOW_* kind.
                 kind: u8,
-                /// WINDOW_LOCK_INVENTORY、WINDOW_REPORT_INVENTORY / WINDOW_LOCK_INVENTORY and WINDOW_REPORT_INVENTORY.
+                /// WINDOW_LOCK_INVENTORY、WINDOW_REPORT_INVENTORY、WINDOW_SETTLE_ON_CLOSE 相加 / Sum of WINDOW_LOCK_INVENTORY, WINDOW_REPORT_INVENTORY and WINDOW_SETTLE_ON_CLOSE.
                 flags: u8,
                 /// 保留，零 / Reserved, zero.
                 reserved2: u16,
@@ -3572,7 +3574,7 @@ macro_rules! records {
             ServerListPing {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
-                /// 含 motd、online、sample 的 JSON / JSON with motd, online and sample.
+                /// 列表各项的 JSON，见 docs/plugin-api.md / JSON of every listing field, see docs/plugin-api.md.
                 listing: Str,
                 /// 写回列表字段 / Replace listing fields.
                 reply: Option<NetworkReplyFn>,

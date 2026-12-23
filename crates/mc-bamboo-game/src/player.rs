@@ -54,6 +54,10 @@ pub(crate) struct Player {
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     pub(crate) plugin_channels: std::collections::BTreeSet<String>,
+    /// 插件只给他看的方块，没有时是空指针。 / Blocks plugins show only to this player.
+    pub(crate) ghosts: Option<Box<crate::plugin::ghosts::Ghosts>>,
+    /// 插件听说他在哪、在哪些区域里。 / Where plugins were told they are, and in which regions.
+    pub(crate) presence: crate::plugin::regions::Presence,
     /// 玩家和普通实体共用最近一次入段的顺序。
     /// Order of the last section entry, shared with non-player entities.
     pub(crate) push_order: u64,
@@ -105,6 +109,8 @@ pub(crate) struct Player {
     /// Which parts of him plugins hide and whether he sees hidden players; see
     /// [`crate::plugin::hiding`].
     pub(crate) vanish: u8,
+    /// 插件给的飞行许可和侧栏。 / Flight permission and sidebars from plugins.
+    pub(crate) extras: crate::plugin::PlayerExtras,
     /// 连续滑翔的刻数，对应 `LivingEntity.fallFlyTicks`。
     /// Consecutive gliding ticks, corresponding to `LivingEntity.fallFlyTicks`.
     pub(crate) fall_fly_ticks: i32,
@@ -458,10 +464,14 @@ impl Player {
     /// 切换模式只改能力标志，速度沿用存档值。
     /// Mode switches update the flags but retain both saved speeds.
     pub(crate) fn abilities(&self) -> mc_bamboo_protocol::packet::play::PlayerAbilities {
+        let own = crate::region::abilities_for_player(self.game_mode, self.sync.flying);
+        let granted = self.extras.may_fly();
         mc_bamboo_protocol::packet::play::PlayerAbilities {
-            flying_speed: self.fly_speed,
+            flying: own.flying || (granted && self.sync.flying),
+            can_fly: own.can_fly || granted,
+            flying_speed: self.extras.fly_speed().unwrap_or(self.fly_speed),
             walking_speed: self.walk_speed,
-            ..crate::region::abilities_for_player(self.game_mode, self.sync.flying)
+            ..own
         }
     }
 
@@ -494,7 +504,9 @@ impl Player {
         let enchantment_seed = 0;
         let mut player = Self {
             plugin_channels: Default::default(),
+            ghosts: None,
             in_block_state: Default::default(),
+            presence: Default::default(),
             id,
             push_order: 0,
             join_order: 0,
@@ -520,6 +532,7 @@ impl Player {
             hidden: Default::default(),
             rights: Default::default(),
             vanish: 0,
+            extras: Default::default(),
             fall_fly_ticks: 0,
             client,
             teleport: Teleport::default(),

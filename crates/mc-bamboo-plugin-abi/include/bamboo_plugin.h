@@ -1167,6 +1167,7 @@ typedef struct BambooWindowEdit {
 #define BAMBOO_WINDOW_ANVIL ((uint8_t)3)
 #define BAMBOO_WINDOW_LOCK_INVENTORY ((uint8_t)1)
 #define BAMBOO_WINDOW_REPORT_INVENTORY ((uint8_t)2)
+#define BAMBOO_WINDOW_SETTLE_ON_CLOSE ((uint8_t)4)
 typedef struct BambooWindowSpec {
     uint32_t size;
     uint32_t reserved;

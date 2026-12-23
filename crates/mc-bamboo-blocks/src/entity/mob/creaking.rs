@@ -13,10 +13,7 @@ use mc_bamboo_data::{entity_types, registries::attribute};
 use super::{
     DamageKind, DamageSource, Mob, attributes::Attributes, brain::memory::MemoryType, goals, living,
 };
-use crate::{
-    entity::{Entity, EntityUid, ctx::EntityCtx},
-    shape::CollisionContext,
-};
+use crate::entity::{Entity, EntityUid, ctx::EntityCtx};
 
 /// `Creaking.createAttributes()`：怪物属性上覆盖五个基础值。
 pub(super) fn attributes() -> Attributes {
@@ -261,21 +258,23 @@ fn looking_at_me(
     for target_y in [eye, me.position.y + 0.5, (eye + me.position.y) / 2.0] {
         let to = Vec3::new(me.position.x, target_y, me.position.z);
         let offset = to.subtract(from);
-        let length = offset.length();
-        if length <= 0.0 {
-            continue;
-        }
-        let direction = offset.normalize();
-        let look = player.look_direction.normalize();
-        if look.x * direction.x + look.y * direction.y + look.z * direction.z > 1.0 - 0.5 / length
-            && view
-                .clip_collider(from, to, CollisionContext::Empty)
-                .is_none()
-        {
+        // 射线放最后：人在几百万格高的地方时，逐格走过去要停几秒。
+        // The clip comes last: from millions of blocks up, walking it would take seconds.
+        if faces(player.look_direction, offset) && view.clip_visual(from, to).is_none() {
             return true;
         }
     }
     false
+}
+
+/// 视线朝着 `offset` 那一点，而且没超出 `hasLineOfSight` 的 128 格。`isLookingAtMe` 的第三个
+/// 参数是假：左右各 60 度，不随距离收窄。
+/// The gaze points at `offset` and the point is within the 128 blocks of `hasLineOfSight`.
+/// The third argument of `isLookingAtMe` is false: 60 degrees to each side at any distance.
+fn faces(look: Vec3, offset: Vec3) -> bool {
+    let (look, direction) = (look.normalize(), offset.normalize());
+    look.x * direction.x + look.y * direction.y + look.z * direction.z > 0.5
+        && offset.length() <= 128.0
 }
 
 /// `Creaking.checkCanMove`：读大脑的 `NEAREST_PLAYERS` 记忆，任一可攻击玩家盯着
@@ -462,3 +461,25 @@ pub(crate) fn death_effects(
 
 /// 逐刻对拍用的状态行。
 impl Mob {}
+
+#[cfg(test)]
+mod gaze_tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_gaze_counts_at_any_distance_up_to_128_blocks() {
+        let look = Vec3::new(0.0, 0.0, 1.0);
+        let at = |degrees: f64, distance: f64| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Vec3::new(sin * distance, 0.0, cos * distance)
+        };
+        // 以前 10 格外要对准 18 度以内。 / Ten blocks away used to need 18 degrees.
+        for distance in [1.0, 10.0, 100.0] {
+            assert!(faces(look, at(59.0, distance)));
+            assert!(!faces(look, at(61.0, distance)));
+        }
+        assert!(faces(look, at(0.0, 128.0)));
+        assert!(!faces(look, at(0.0, 128.5)));
+        assert!(!faces(look, Vec3::default()));
+    }
+}

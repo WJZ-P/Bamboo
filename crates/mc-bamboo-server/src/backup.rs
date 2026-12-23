@@ -58,6 +58,22 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// 这一个文件收不了，别的不受影响。 / This one file cannot be stored; others can.
+#[derive(Debug)]
+struct Unfit(&'static str);
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unfit {}
+
+fn unfit(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Unfit(message))
+}
+
 // A single portable component, including on Unix where a backslash or colon
 // could otherwise turn into a different path on extraction under Windows.
 fn safe_name(name: &str) -> bool {
@@ -85,6 +101,20 @@ fn safe_name(name: &str) -> bool {
     })
 }
 
+/// 各插件跟着世界走的数据，下一层是插件 ID。里面全是存档，叫什么名字都得带上；下面的
+/// [`excluded`] 防的是服务器目录里的配置、日志和证书混进来，这里没有那些。
+///
+/// Plugins' data in the world, one directory per plugin ID. All of it is save data, whatever the
+/// names: [`excluded`] keeps the server directory's settings, logs and certificates out, and none
+/// of those live here.
+const PLUGIN_DATA: &str = "data/bamboo_plugins";
+
+/// `path`（相对世界目录）在不在插件的数据里。 / Whether `path`, relative to the world, is plugin data.
+fn plugin_data(path: &str) -> bool {
+    path.strip_prefix(PLUGIN_DATA)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 fn excluded(name: &str) -> bool {
     let key = name.to_ascii_lowercase();
     matches!(
@@ -109,11 +139,11 @@ fn check_link(meta: &Metadata) -> io::Result<()> {
         use cap_fs_ext::OsMetadataExt;
         // Junctions and other reparse points need not look like symbolic links.
         if meta.file_attributes() & 0x400 != 0 {
-            return Err(invalid("备份路径中不允许 Windows 重解析点"));
+            return Err(unfit("备份路径中不允许 Windows 重解析点"));
         }
     }
     if meta.file_type().is_symlink() {
-        return Err(invalid("备份路径中不允许符号链接"));
+        return Err(unfit("备份路径中不允许符号链接"));
     }
     Ok(())
 }
@@ -147,7 +177,7 @@ fn regular(dir: &Dir, name: &str) -> io::Result<File> {
     let meta = dir.symlink_metadata(name)?;
     check_link(&meta)?;
     if !meta.is_file() {
-        return Err(invalid("备份仅支持普通文件"));
+        return Err(unfit("备份仅支持普通文件"));
     }
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
@@ -160,7 +190,7 @@ fn regular(dir: &Dir, name: &str) -> io::Result<File> {
     let opened = file.metadata()?;
     check_link(&opened)?;
     if !opened.is_file() || opened.nlink() != 1 {
-        return Err(invalid("备份仅支持无硬链接的普通文件"));
+        return Err(unfit("备份仅支持无硬链接的普通文件"));
     }
     Ok(file)
 }
@@ -177,8 +207,20 @@ type Archive = ZipWriter<BufWriter<File>>;
 /// During an online backup small files outside the save barrier (a leaving player's data)
 /// may be replaced. Read them whole before writing the entry and retry when replaced;
 /// region files hold still behind the barrier and are streamed as usual.
-fn append_live(zip: &mut Archive, path: &str, dir: &Dir, name: &str) -> io::Result<()> {
-    for _ in 0..5 {
+///
+/// 插件的文件（`plugin`）没有栅栏，写得勤的会一直在变：试过几次以后读到多少收多少，不让一个
+/// 插件弄得整个世界没有备份。
+///
+/// Plugins' files (`plugin`) are not behind the barrier and busy ones never hold still: after a few
+/// tries whatever was read is kept, so that one plugin cannot leave the world without backups.
+fn append_live(
+    zip: &mut Archive,
+    path: &str,
+    dir: &Dir,
+    name: &str,
+    plugin: bool,
+) -> io::Result<()> {
+    for attempt in 1..=5 {
         let mut file = match regular(dir, name) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -193,12 +235,23 @@ fn append_live(zip: &mut Archive, path: &str, dir: &Dir, name: &str) -> io::Resu
         file.read_to_end(&mut bytes)?;
         let after = file.metadata()?;
         if bytes.len() as u64 != after.len() || before.modified()? != after.modified()? {
-            continue;
+            if !plugin || attempt < 5 {
+                continue;
+            }
+            tracing::warn!(
+                path,
+                "a plugin kept writing this file during the backup; it may be cut short in there"
+            );
         }
-        zip.start_file(path, entry_options(after.len()))?;
+        zip.start_file(path, entry_options(bytes.len() as u64))?;
         return zip.write_all(&bytes);
     }
-    Err(invalid("备份期间世界文件一直在变化"))
+    let message = "备份期间世界文件一直在变化";
+    Err(if plugin {
+        unfit(message)
+    } else {
+        invalid(message)
+    })
 }
 
 fn entry_options(length: u64) -> SimpleFileOptions {
@@ -213,6 +266,7 @@ fn append(
     zip: &mut Archive,
     path: &str,
     mut file: File,
+    moving: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     let before = file.metadata()?;
@@ -229,6 +283,10 @@ fn append(
         if read != chunk {
             break;
         }
+    }
+    // 插件正写着的大文件，收开头时那么长。 / A large file a plugin is writing: its length at the start.
+    if moving {
+        return Ok(());
     }
     let after = file.metadata()?;
     if copied != length
@@ -272,50 +330,83 @@ impl Walk<'_> {
             return Err(invalid("世界目录层级过深或路径过长"));
         }
         self.enter(dir)?;
+        let inside = prefix.split_once('/').map_or("", |(_, inside)| inside);
+        let plugin = inside == PLUGIN_DATA || plugin_data(inside);
         for entry in dir.entries()? {
-            let name = entry?
-                .file_name()
-                .into_string()
-                .map_err(|_| invalid("世界文件名不是 UTF-8"))?;
-            if depth == 0 && matches!(name.as_str(), "session.lock" | "level.dat") {
-                continue;
-            }
             if (self.cancelled)() {
                 return Err(interrupted());
             }
-            if !safe_name(&name) {
-                return Err(invalid("世界中有不适合写入 ZIP 的文件名"));
-            }
-            let meta = match dir.symlink_metadata(&name) {
-                Ok(meta) => meta,
-                // 写到一半的临时文件，换名后就没了。 / A temporary file already renamed.
-                Err(e) if self.live && e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
+            let entry = entry?.file_name();
+            let Err(error) = self.add(dir, prefix, depth, &entry, plugin, zip) else {
+                continue;
             };
-            check_link(&meta)?;
-            if excluded(&name)
-                || depth == 0
-                    && !(meta.is_dir() && SAVE_DIRS.contains(&name.as_str())
-                        || meta.is_file() && save_file(&name))
-            {
+            // 插件目录里一个收不了的文件（链接、管道、名字写不进 ZIP）只丢它自己，说清楚是哪个。
+            // One entry that cannot be stored inside a plugin's directory, such as a link, a pipe or
+            // a name ZIP cannot hold, costs only itself, by name.
+            if plugin && error.get_ref().is_some_and(|inner| inner.is::<Unfit>()) {
                 self.skipped += 1;
+                let path = format!("{prefix}/{}", entry.to_string_lossy());
+                tracing::warn!(path, %error, "a plugin's file is NOT in this backup");
                 continue;
             }
-            let path = format!("{prefix}/{name}");
-            if path.len() >= u16::MAX as usize {
-                return Err(invalid("世界文件的 ZIP 路径过长"));
-            }
-            if meta.is_dir() {
-                let next = child(dir, &name)?;
-                zip.add_directory(format!("{path}/"), SimpleFileOptions::default())?;
-                self.visit(&next, &path, depth + 1, zip)?;
-            } else if self.live && !name.ends_with(".mca") && meta.len() < 64 << 20 {
-                append_live(zip, &path, dir, &name)?;
-            } else {
-                append(zip, &path, regular(dir, &name)?, self.cancelled)?;
-            }
+            return Err(error);
         }
         Ok(())
+    }
+
+    fn add(
+        &mut self,
+        dir: &Dir,
+        prefix: &str,
+        depth: usize,
+        name: &std::ffi::OsStr,
+        plugin: bool,
+        zip: &mut Archive,
+    ) -> io::Result<()> {
+        let name = name.to_str().ok_or_else(|| unfit("世界文件名不是 UTF-8"))?;
+        if depth == 0 && matches!(name, "session.lock" | "level.dat") {
+            return Ok(());
+        }
+        if !safe_name(name) {
+            return Err(unfit("世界中有不适合写入 ZIP 的文件名"));
+        }
+        let meta = match dir.symlink_metadata(name) {
+            Ok(meta) => meta,
+            // 写到一半的临时文件，换名后就没了。 / A temporary file already renamed.
+            Err(e) if self.live && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        check_link(&meta)?;
+        if excluded(name) && !plugin
+            || depth == 0
+                && !(meta.is_dir() && SAVE_DIRS.contains(&name)
+                    || meta.is_file() && save_file(name))
+        {
+            self.skipped += 1;
+            return Ok(());
+        }
+        let path = format!("{prefix}/{name}");
+        if path.len() >= u16::MAX as usize {
+            return Err(invalid("世界文件的 ZIP 路径过长"));
+        }
+        // 插件随时会删自己的东西。 / Plugins delete things of their own at any time.
+        let gone = |e: &io::Error| self.live && plugin && e.kind() == io::ErrorKind::NotFound;
+        if meta.is_dir() {
+            let next = match child(dir, name) {
+                Err(e) if gone(&e) => return Ok(()),
+                next => next?,
+            };
+            zip.add_directory(format!("{path}/"), SimpleFileOptions::default())?;
+            self.visit(&next, &path, depth + 1, zip)
+        } else if self.live && (plugin || !name.ends_with(".mca")) && meta.len() < 64 << 20 {
+            append_live(zip, &path, dir, name, plugin)
+        } else {
+            let file = match regular(dir, name) {
+                Err(e) if gone(&e) => return Ok(()),
+                file => file?,
+            };
+            append(zip, &path, file, self.live && plugin, self.cancelled)
+        }
     }
 }
 
@@ -474,7 +565,7 @@ fn archive(
     let created_at_ms = timestamp(&name).ok_or_else(|| invalid("无效的备份文件名"))?;
     let size = publish(backups, &name, |zip| {
         zip.set_comment(format!("{COMMENT}{world}"));
-        append(zip, &format!("{world}/level.dat"), level, cancelled)?;
+        append(zip, &format!("{world}/level.dat"), level, false, cancelled)?;
         walk.visit(source, world, 0, zip)?;
         if cancelled() {
             return Err(interrupted());

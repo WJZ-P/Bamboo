@@ -80,6 +80,7 @@ impl Harness {
             permission_level: level,
             is_op: level > 0,
             transferred: false,
+            origin: Default::default(),
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,

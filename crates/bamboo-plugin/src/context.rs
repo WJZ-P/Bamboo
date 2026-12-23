@@ -117,6 +117,15 @@ pub(crate) fn optional<T>(value: &Option<T>) -> *const T {
     value.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)
 }
 impl Api {
+    /// 宿主有没有 1.`minor` 为止的全部函数和事件。插件用 `export_plugin!(P, min_abi = …)`
+    /// 声明了更低的版本时，先问这个再用新函数；直接调也行，没有的返回 [`Status::TOO_OLD`]。
+    ///
+    /// Whether the host has every function and event up to 1.`minor`. A plugin that declares a
+    /// lower version with `export_plugin!(P, min_abi = …)` asks this before using newer ones.
+    /// Calling anyway is safe: a missing function returns [`Status::TOO_OLD`].
+    pub fn supports(self, minor: u16) -> bool {
+        abi::supports_minor(self.0.abi_minor, minor)
+    }
     /// 查询在线玩家的命名权限。 / Check an online player's named permission.
     pub fn has_permission(self, player: Handle, node: &str) -> Result<bool, Status> {
         let f = self.0.has_permission.ok_or(Status::TOO_OLD)?;
@@ -479,7 +488,7 @@ impl Api {
         let f = self.0.add_effect.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, value) })
     }
-    /// 移除效果 / Remove a status effect.
+    /// 移除效果，1.4 的宿主上 -1 是全部 / Remove a status effect; -1 removes all on a 1.4 host.
     pub fn remove_effect(self, player: abi::Handle, effect: i32) -> Result<(), Status> {
         let f = self.0.remove_effect.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, effect) })
@@ -489,7 +498,9 @@ impl Api {
         let f = self.0.kick.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(player, abi::Str::borrowed(reason)) })
     }
-    /// 发送标题与副标题 / Send title and subtitle.
+    /// 发送标题与副标题。这个和下面三个一样，在线的玩家在哪座岛都送得到，不在线返回
+    /// `NOT_OWNED`。 / Send title and subtitle. Like the next three it reaches an online player on
+    /// any island and returns `NOT_OWNED` for anyone offline.
     pub fn title(self, player: abi::Handle, title: &str, subtitle: &str) -> Result<(), Status> {
         let f = self.0.title.ok_or(Status::TOO_OLD)?;
         result(unsafe {
@@ -576,7 +587,13 @@ impl Api {
         let f = self.0.write_block.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(dim, pos, state) })
     }
-    /// 按注册名查默认状态 / Resolve a default block state.
+    /// 按注册名查默认状态，`stone` 就是 `minecraft:stone`。`find_block`、`block_name`、
+    /// `parse_state`、`format_state`、`registry_id`、`registry_key` 查的是编在程序里的表，
+    /// `on_load` 里、任何线程上都能用。
+    ///
+    /// Resolve a default block state; `stone` means `minecraft:stone`. `find_block`,
+    /// `block_name`, `parse_state`, `format_state`, `registry_id` and `registry_key` look into
+    /// compiled-in tables, so they also work in `on_load` and on any thread.
     pub fn find_block(self, s: &str) -> Result<Handle, Status> {
         let f = self.0.find_block.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(abi::Str::borrowed(s), out) })
@@ -641,15 +658,121 @@ pub struct StatusPlayer {
     /// 标准 UUID 字符串 / UUID string.
     pub id: String,
 }
-/// 插件可修改的列表字段。 / Editable server listing.
+/// 服务器列表里的一行。写回时，值是 `None` 的字段保持原样。
+///
+/// The server's entry in the multiplayer list. A field that is `None` when written back stays
+/// as it was.
+///
+/// ```no_run
+/// # use bamboo_plugin::{Event, Status};
+/// # fn listed(event: &mut Event<'_>) -> Result<(), Status> {
+/// let mut listing = event.server_list()?;
+/// listing.description = Some(r#"{"text":"维护中","color":"gold"}"#.into());
+/// listing.version = Some("晚上八点再来".into());
+/// listing.protocol = Some(-1); // 和客户端不同时，人数那一栏换成红色的 version
+/// event.set_server_list(&listing)
+/// # }
+/// ```
+///
+/// 以前写 `ServerList { motd, online, sample }` 的插件，换成 [`ServerList::new`]，意思不变。
+/// 没有 `Default`：空介绍和 0 人也算改了，只想改一项时从 `server_list()` 读出来的改起。
+///
+/// Plugins that wrote `ServerList { motd, online, sample }` call [`ServerList::new`] instead,
+/// with the same meaning. There is no `Default`: an empty description and zero players count as
+/// changes. To change one field, start from what `server_list()` returned.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ServerList {
-    /// 描述文本 / Description.
+    /// 介绍文字，可以用 `§` 颜色。当前的介绍是组件时，这里是它压平以后的文字。
+    /// The description as text; `§` colours work. For a component, its plain text.
     pub motd: String,
     /// 显示人数 / Displayed online count.
     pub online: i32,
-    /// 显示的玩家 / Player sample.
+    /// 鼠标停在人数上时显示的玩家 / Players shown when hovering over the count.
     pub sample: Vec<StatusPlayer>,
+    /// 写成 JSON 文本组件的介绍。它和 `motd` 是同一行字，改了哪个就用哪个，都改了用它。
+    /// The description as a JSON text component. It is the same line as `motd`: the one you
+    /// change is used, or this one when you change both.
+    #[serde(default, with = "component", skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 显示的人数上限，不影响真正能进几个人。 / Displayed player limit; joining is unaffected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<i32>,
+    /// 版本名。`protocol` 和客户端的不同时，用红字显示在人数的位置。
+    /// Version name, shown in red in place of the count when `protocol` differs from the client's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 协议号 / Protocol number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<i32>,
+    /// 图标：`data:image/png;base64,` 开头的 64×64 PNG，空串是不显示图标。
+    /// The icon as a 64x64 PNG behind `data:image/png;base64,`. An empty string removes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
+    /// 只读：客户端的协议号。 / Read-only: the client's protocol number.
+    #[serde(skip_serializing)]
+    pub client_protocol: Option<i32>,
+    /// 只读：玩家填的域名或地址，不带端口。 / Read-only: the host the player typed, without port.
+    #[serde(skip_serializing)]
+    pub host: Option<String>,
+    /// 只读：客户端的 IP。 / Read-only: the client's IP.
+    #[serde(skip_serializing)]
+    pub address: Option<String>,
+}
+
+impl ServerList {
+    /// 换掉介绍、人数和名单，别的保持原样。
+    /// Replaces the description, the count and the sample, and leaves the rest as it was.
+    ///
+    /// ```no_run
+    /// # use bamboo_plugin::{Event, ServerList, Status};
+    /// # fn listed(event: &mut Event<'_>) -> Result<(), Status> {
+    /// event.set_server_list(&ServerList::new("§6维护中", 0, Vec::new()))
+    /// # }
+    /// ```
+    pub fn new(motd: impl Into<String>, online: i32, sample: Vec<StatusPlayer>) -> Self {
+        Self {
+            motd: motd.into(),
+            online,
+            sample,
+            description: None,
+            max: None,
+            version: None,
+            protocol: None,
+            favicon: None,
+            client_protocol: None,
+            host: None,
+            address: None,
+        }
+    }
+}
+
+/// 介绍在列表里是一段组件，给插件的是它的 JSON 文字。
+/// The description is a component inside the listing and JSON text for plugins.
+mod component {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    use serde_json::Value;
+
+    pub(super) fn serialize<S: Serializer>(
+        text: &Option<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let value: Option<Value> = text
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(ser::Error::custom)?;
+        value.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        let value = Option::<Value>::deserialize(deserializer)?;
+        value
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .map_err(de::Error::custom)
+    }
 }
 
 /// 仅在本次回调内有效的书页。 / Book pages borrowed for the current callback.
@@ -675,8 +798,10 @@ impl<'a> BookPages<'a> {
     }
 }
 
-/// 事件的只读载荷。 / Read-only event payload.
+/// 事件的只读载荷。以后的版本会加新的事件，`match` 时留一条 `_ =>`。
+/// Read-only event payload. Later versions add events, so keep a `_ =>` arm when matching.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum EventData<'a> {
     /// 通道名和原始字节 / Channel and raw payload.
     PluginMessage(&'a str, &'a [u8]),
@@ -1190,14 +1315,20 @@ impl Event<'_> {
         self.cancelled = true;
         Ok(())
     }
-    /// 读取列表的展示字段。 / Read the displayed fields.
+    /// 读取列表的展示字段。只看这次请求，改了要用 [`set_server_list`](Self::set_server_list) 写回。
+    /// Read the listing of this request. Write changes back with
+    /// [`set_server_list`](Self::set_server_list).
     pub fn server_list(&self) -> Result<ServerList, Status> {
         let EventData::ServerListPing(json) = self.data else {
             return Err(Status::INVALID);
         };
         serde_json::from_str(json).map_err(|_| Status::INVALID)
     }
-    /// 设置本次查询的展示内容。 / Set the listing for this request.
+    /// 设置本次查询的展示内容。有一项不合格就返回 `INVALID`，整份都不改：人数是负的、组件官方不认、
+    /// 图标不是 64×64 的 PNG，或者整份超过客户端收得下的 32767 个字符。
+    /// Set the listing for this request. `INVALID` changes nothing: a negative count, a component
+    /// vanilla rejects, an icon that is not a 64x64 PNG, or more than the 32767 characters a
+    /// client accepts.
     pub fn set_server_list(&mut self, value: &ServerList) -> Result<(), Status> {
         if !matches!(self.data, EventData::ServerListPing(_)) {
             return Err(Status::INVALID);
@@ -2096,27 +2227,40 @@ impl Api {
         let f = self.0.owns_chunk.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(dim, x, z, out) }).map(|v| v != 0)
     }
-    /// Resolve a qualified key in a REGISTRY_* table.
+    /// 名字在 `REGISTRY_*` 表里的编号，`diamond` 就是 `minecraft:diamond`。群系和伤害类型
+    /// 随数据包，`on_load` 里还没有（`UNAVAILABLE`），留到 `on_enable` 查。
+    ///
+    /// The id of a key in a `REGISTRY_*` table; `diamond` means `minecraft:diamond`. Biomes and
+    /// damage types come from data packs, which `on_load` does not have yet (`UNAVAILABLE`):
+    /// look those up in `on_enable`.
     pub fn registry_id(self, kind: u8, key: &str) -> Result<i32, Status> {
         let f = self.0.registry_id.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(kind, abi::Str::borrowed(key), out) })
     }
-    /// Reverse registry lookup, returning the namespace as well.
+    /// 反过来由编号查名字，带命名空间。能用的地方同 [`Api::registry_id`]。
+    ///
+    /// The reverse: the key of an id, with its namespace. Works where [`Api::registry_id`] does.
     pub fn registry_key(self, kind: u8, id: i32) -> Result<String, Status> {
         let f = self.0.registry_key.ok_or(Status::TOO_OLD)?;
         name(|out| unsafe { f(kind, id, out) })
     }
-    /// Test a registry ID against a qualified tag in the active world.
+    /// 编号在不在标签里，标签名不带 `#`，`planks` 就是 `minecraft:planks`。标签随数据包，
+    /// `on_load`、后台任务这些没有世界的地方返回 `UNAVAILABLE`。
+    ///
+    /// Whether an id is in a tag, named without `#`; `planks` means `minecraft:planks`. Tags come
+    /// from data packs: `UNAVAILABLE` where there is no world, as in `on_load` or a background task.
     pub fn in_tag(self, kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
         let f = self.0.in_tag.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(kind, id, abi::Str::borrowed(tag), out) }).map(|v| v != 0)
     }
-    /// Parse a full block state. Missing properties retain their defaults.
+    /// 读方块状态，如 `oak_log[axis=x]`，没写的属性是默认值。
+    /// Parse a block state such as `oak_log[axis=x]`; properties left out keep their default.
     pub fn parse_state(self, input: &str) -> Result<Handle, Status> {
         let f = self.0.parse_state.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(abi::Str::borrowed(input), out) })
     }
-    /// Canonical state name with all properties.
+    /// 方块名和全部属性，[`Api::parse_state`] 读得回来。
+    /// The block with all of its properties, readable by [`Api::parse_state`].
     pub fn format_state(self, state: Handle) -> Result<String, Status> {
         let f = self.0.format_state.ok_or(Status::TOO_OLD)?;
         name(|out| unsafe { f(state, out) })
@@ -2160,15 +2304,107 @@ impl Api {
         let hit: abi::EntityHit = read(|out| unsafe { f(from, to, exclude, out) })?;
         Ok((hit.subject.entity != 0).then_some(hit))
     }
-    /// Owned copy in y,z,x order (x fastest). None means unavailable, never air.
+    /// 读一整块方块，排法是 y、z、x，x 变化最快；读不到的格子是 `None`，空气照样是有效状态。
+    /// 一次最多 32768 格、16 个区块。经常读就用 [`Self::read_blocks`]，不用每次分配。
+    ///
+    /// The blocks of a box in y, z, x order with x fastest. `None` could not be read; air is a
+    /// state like any other. At most 32768 cells and 16 chunks. Use [`Self::read_blocks`] for
+    /// frequent reads to avoid allocating every time.
     pub fn snapshot_blocks(self, area: abi::Area) -> Result<Vec<Option<Handle>>, Status> {
+        let mut blocks = Blocks::default();
+        self.read_blocks(area, &mut blocks)?;
+        Ok(blocks.iter().map(|(_, state)| state).collect())
+    }
+    /// 读一整块方块放进 `blocks`，原来的内容被换掉，内存接着用。读不成时 `blocks` 变成空的。
+    ///
+    /// Reads the blocks of a box into `blocks`, replacing its contents and reusing its memory.
+    /// `blocks` ends up empty when the read fails.
+    ///
+    /// ```
+    /// # use bamboo_plugin::{Api, Blocks, Status, abi};
+    /// fn count_ore(api: Api, area: abi::Area, ore: u64, blocks: &mut Blocks) -> Result<usize, Status> {
+    ///     api.read_blocks(area, blocks)?;
+    ///     Ok(blocks.iter().filter(|(_, state)| *state == Some(ore)).count())
+    /// }
+    /// ```
+    pub fn read_blocks(self, area: abi::Area, blocks: &mut Blocks) -> Result<(), Status> {
         let f = self.0.snapshot_blocks.ok_or(Status::TOO_OLD)?;
-        Ok(
-            query_rows(4096, |out, n, count| unsafe { f(area, out, n, count) })?
-                .into_iter()
-                .map(|v| (v != Handle::MAX).then_some(v))
-                .collect(),
-        )
+        blocks.cells.clear();
+        // 选区不像样时不分配，交给宿主说哪里不对。
+        // Allocates nothing for an odd box and lets the host say what is wrong with it.
+        let cells = Blocks::volume(area).filter(|cells| *cells <= 1 << 20);
+        let cells = cells.unwrap_or_default();
+        blocks.cells.reserve(cells);
+        let mut count = 0;
+        result(unsafe { f(area, blocks.cells.as_mut_ptr(), cells as u32, &mut count) })?;
+        if count as usize != cells {
+            return Err(Status::INVALID);
+        }
+        // 宿主返回成功时把每一格都写过了。 / On success the host has written every cell.
+        unsafe { blocks.cells.set_len(cells) };
+        blocks.area = area;
+        Ok(())
+    }
+}
+/// [`Api::read_blocks`] 读出来的一块方块，可以反复用。
+/// A box of blocks from [`Api::read_blocks`], reusable for the next read.
+#[derive(Clone, Debug, Default)]
+pub struct Blocks {
+    area: abi::Area,
+    cells: Vec<Handle>,
+}
+impl Blocks {
+    fn volume(area: abi::Area) -> Option<usize> {
+        let side = |lo: i32, hi: i32| usize::try_from(i64::from(hi) - i64::from(lo)).ok();
+        side(area.min.x, area.max.x)?
+            .checked_mul(side(area.min.y, area.max.y)?)?
+            .checked_mul(side(area.min.z, area.max.z)?)
+    }
+    /// 这一格的方块状态；读不到或不在选区里是 `None`。
+    /// The state of a cell; `None` when it could not be read or lies outside the box.
+    pub fn get(&self, pos: abi::BlockPos) -> Option<Handle> {
+        let (lo, hi) = (self.area.min, self.area.max);
+        let inside = (lo.x..hi.x).contains(&pos.x)
+            && (lo.y..hi.y).contains(&pos.y)
+            && (lo.z..hi.z).contains(&pos.z);
+        if !inside {
+            return None;
+        }
+        let step = |at: i32, lo: i32| (at - lo) as usize;
+        let row = step(hi.x, lo.x);
+        let layer = row * step(hi.z, lo.z);
+        let at = step(pos.y, lo.y) * layer + step(pos.z, lo.z) * row + step(pos.x, lo.x);
+        self.cells
+            .get(at)
+            .copied()
+            .filter(|state| *state != Handle::MAX)
+    }
+    /// 每一格的坐标和状态，x 变化最快，再 z，再 y。
+    /// Every cell with its position, x fastest, then z, then y.
+    pub fn iter(&self) -> impl Iterator<Item = (abi::BlockPos, Option<Handle>)> + '_ {
+        let (lo, hi) = (self.area.min, self.area.max);
+        let mut pos = lo;
+        self.cells.iter().map(move |state| {
+            let here = pos;
+            pos.x += 1;
+            if pos.x == hi.x {
+                pos.x = lo.x;
+                pos.z += 1;
+                if pos.z == hi.z {
+                    pos.z = lo.z;
+                    pos.y += 1;
+                }
+            }
+            (here, (*state != Handle::MAX).then_some(*state))
+        })
+    }
+    /// 格子数，还没读过是 0。 / Number of cells, 0 before the first read.
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+    /// 还没读过。 / Nothing has been read yet.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
     }
 }
 fn query_rows<T: Default + Copy>(
@@ -2197,5 +2433,95 @@ impl Api {
     pub fn cancel_task(self, id: Handle) -> Result<bool, Status> {
         let f = self.0.cancel_task.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(id, out) }).map(|v| v != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! { static WRITTEN: RefCell<String> = const { RefCell::new(String::new()) }; }
+
+    unsafe extern "C" fn write(text: abi::Str) -> Status {
+        WRITTEN.set(unsafe { text.as_str() }.unwrap().to_owned());
+        Status::OK
+    }
+
+    /// 读一份列表，改过再写回去，返回写给宿主的 JSON。
+    /// Read a listing, change it and return the JSON written back to the host.
+    fn edited(
+        listing: &str,
+        change: impl FnOnce(&mut ServerList),
+    ) -> Result<serde_json::Value, Status> {
+        let mut record = abi::ServerListPing {
+            header: abi::EventHeader {
+                kind: abi::SERVER_LIST_PING,
+                flags: 0,
+                size: size_of::<abi::ServerListPing>() as u32,
+            },
+            listing: abi::Str::borrowed(listing),
+            reply: Some(write),
+        };
+        let mut event = unsafe { event(&raw mut record.header) }?;
+        let mut list = event.server_list()?;
+        change(&mut list);
+        event.set_server_list(&list)?;
+        Ok(serde_json::from_str(&WRITTEN.take()).unwrap())
+    }
+
+    #[test]
+    fn a_listing_from_an_older_host_still_reads_and_writes() {
+        let three = r#"{"motd":"Hi","online":3,"sample":[]}"#;
+        let written = edited(three, |list| {
+            assert_eq!((list.motd.as_str(), list.online), ("Hi", 3));
+            assert_eq!(
+                (&list.description, list.max, &list.host),
+                (&None, None, &None)
+            );
+            list.online = 4;
+        });
+        let expected = serde_json::json!({ "motd": "Hi", "online": 4, "sample": [] });
+        assert_eq!(written, Ok(expected));
+    }
+
+    /// `new` 只换旧的那三项。 / `new` replaces the three original fields only.
+    #[test]
+    fn a_new_listing_replaces_three_fields_and_keeps_the_rest() {
+        let full = r#"{"motd":"Hi","online":3,"max":20,"sample":[],"version":"26.3"}"#;
+        let written = edited(full, |list| *list = ServerList::new("Bye", 1, Vec::new()));
+        let expected = serde_json::json!({ "motd": "Bye", "online": 1, "sample": [] });
+        assert_eq!(written, Ok(expected));
+    }
+
+    #[test]
+    fn a_full_listing_goes_back_with_the_component_and_without_the_read_only_fields() {
+        let full = serde_json::json!({
+            "motd": "Hi", "description": { "text": "Hi", "bold": true }, "online": 3,
+            "max": 20, "sample": [], "version": "26.3", "protocol": 777, "favicon": "data:",
+            "client_protocol": 770, "host": "play.example.net", "address": "192.0.2.7",
+        });
+        let written = edited(&full.to_string(), |list| {
+            assert_eq!(list.client_protocol, Some(770));
+            assert_eq!(list.host.as_deref(), Some("play.example.net"));
+            assert_eq!(list.address.as_deref(), Some("192.0.2.7"));
+        })
+        .unwrap();
+        for (key, value) in full.as_object().unwrap() {
+            let read_only = matches!(key.as_str(), "client_protocol" | "host" | "address");
+            assert_eq!(written.get(key), (!read_only).then_some(value), "{key}");
+        }
+        let gold = serde_json::json!({ "text": "Gold", "color": "gold" });
+        let written = edited(&full.to_string(), |list| {
+            list.description = Some(gold.to_string());
+            list.favicon = None;
+        })
+        .unwrap();
+        assert_eq!(written["description"], gold);
+        assert_eq!(written.get("favicon"), None);
+        let broken = edited(&full.to_string(), |list| {
+            list.description = Some("{text:".into());
+        });
+        assert_eq!(broken, Err(Status::INVALID));
     }
 }

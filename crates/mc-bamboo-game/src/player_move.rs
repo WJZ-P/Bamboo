@@ -680,7 +680,13 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     // 官方的服务端 tick 收尾在 `Entity.move` 之后做这件事，所以放在这里。
     // `LivingEntity.aiStep` resets fall distance while slow falling or
     // levitating; vanilla does this at the end of the server tick.
-    if player.effects.has(mob_effect::SLOW_FALLING) || player.effects.has(mob_effect::LEVITATION) {
+    // `Player.aiStep`：飞着的也清，不然收回飞行时会按飞过的整段高度摔死。
+    // `Player.aiStep` does the same while flying; otherwise losing flight would count the whole
+    // height descended on the wing as a fall.
+    if player.effects.has(mob_effect::SLOW_FALLING)
+        || player.effects.has(mob_effect::LEVITATION)
+        || (player.sync.flying && player.riding.vehicle.is_none())
+    {
         player.motion.fall_distance = 0.0;
     }
     let here = player.position();
@@ -1961,7 +1967,7 @@ fn apply_change<const CONFIRM: bool>(
         && player.motion.tick_count >= player.motion.last_supported_blocks_send.wrapping_add(200)
     {
         player.motion.last_supported_blocks_send = player.motion.tick_count;
-        send_support_blocks(player, &mut region.links, blocks);
+        send_support_blocks(player, &mut region.links, region.dim, blocks);
     }
     let simulated = simulate_move(player, from_last, blocks, &region.global.world_border);
     let end = start.add(simulated.movement);
@@ -2067,23 +2073,38 @@ fn apply_change<const CONFIRM: bool>(
             change.on_ground,
         )
     {
+        player.motion.reset_flying_ticks();
         movement::teleport(player, links, grid, now, start);
         return check_fall(player, blocks, Vec3::default(), change.on_ground);
     }
-    if !accept
-        || (crossed
-            && region.hook_mask
-                & ((1 << mc_bamboo_plugin::abi::MOVE_BLOCK)
-                    | (1 << mc_bamboo_plugin::abi::MOVE_CHUNK))
-                != 0
+    let refused = accept
+        && crossed
+        && (region.hook_mask & crate::plugin::STEPS != 0
             && crate::plugin::crossing(
                 &mut region.plugins,
                 region.global.time.0,
                 player,
+                player.position(),
                 change.target,
                 region.hook_mask,
-            ))
-    {
+            )
+            || region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+                && crate::plugin::regions::refuses_region(
+                    &region.plugins,
+                    region.global.time.0,
+                    player,
+                    change.target,
+                    mc_bamboo_plugin::abi::CROSS_WALK,
+                ));
+    if !accept || refused {
+        if refused {
+            // 贴着不让进的地方往下掉，会一次次被拉回半空；那是服务端放的，不算他在飞。
+            // Falling along a closed place means being put back in mid-air again and again. The
+            // server does that, so it is not flying.
+            player.motion.reset_flying_ticks();
+        }
         set_rotation(player, change.yaw, change.pitch);
         movement::teleport(player, links, grid, now, start);
         return check_fall(player, blocks, Vec3::default(), change.on_ground);
@@ -2176,8 +2197,9 @@ fn apply_change<const CONFIRM: bool>(
 }
 
 fn send_support_blocks(
-    player: &Player,
+    player: &mut Player,
     links: &mut crate::links::Links,
+    dim: mc_bamboo_core::DimId,
     blocks: &PlayerBlocks<'_>,
 ) {
     let feet = player.position();
@@ -2202,6 +2224,7 @@ fn send_support_blocks(
             ) {
                 links.send_frames(player.id, &data);
             }
+            crate::plugin::ghosts::reveal(player, dim, pos);
         }
     }
 }
@@ -2272,6 +2295,15 @@ fn reject_speed(
         300.0
     } else {
         METRES_PER_TICK
+    };
+    // 官方只防原来的飞行速度。插件调快了的，照客户端加速度算出的极限（疾跑水平约每刻 22 格乘
+    // 速度，再加上升）放宽。
+    // Vanilla only expects the stock flying speed. For a plugin's faster one, allow what the
+    // client's acceleration tops out at: about 22 blocks per tick times the speed when sprinting,
+    // plus climbing.
+    let limit = match player.extras.fly_speed() {
+        Some(speed) if player.sync.flying => limit.max((24.0 * speed).powi(2)),
+        _ => limit,
     };
     let limit = f64::from(limit * packets as f32);
     if moved - expected > limit {
@@ -2446,7 +2478,7 @@ fn floating_now(
         && !stands_on_something
         && player.game_mode != GameMode::Spectator
         && !allow_flight
-        && !may_fly(player.game_mode)
+        && !player.may_fly()
         // `ServerGamePacketListenerImpl.handleMovePlayer`：漂浮效果期间
         // 不把悬空记成飞行，80 刻的飞行踢出因此不会误伤。
         // `handleMovePlayer`: levitation exempts the player from the
@@ -2858,10 +2890,6 @@ fn box_at(player: &Player, feet: Vec3) -> Aabb {
 
 pub(crate) fn step_height(player: &Player) -> f32 {
     player.attributes.value(attribute::STEP_HEIGHT) as f32
-}
-
-fn may_fly(mode: GameMode) -> bool {
-    matches!(mode, GameMode::Creative | GameMode::Spectator)
 }
 
 fn clamp_position(position: Vec3) -> Vec3 {

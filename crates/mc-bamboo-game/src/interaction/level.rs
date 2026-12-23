@@ -33,7 +33,7 @@ use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_le
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
 /// Bump the block-change stamp (`wrapping_add` can never panic on overflow).
-fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
+pub(crate) fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
     stamp.set(stamp.get().wrapping_add(1));
 }
 
@@ -566,6 +566,9 @@ impl Level for RegionLevel<'_> {
         let id = PlayerId(target);
         let side = self.player_side.as_mut()?;
         if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || self
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
             || !self
                 .chunks
                 .is_loaded(ChunkPos::containing(position.x, position.z))
@@ -2404,6 +2407,9 @@ impl Level for RegionLevel<'_> {
         if kind == ContainerKind::Chest
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
+            // 另一半可能在隔壁区块。 / The other half may be in the next chunk.
+            self.dirty.mark(chest.first.chunk());
+            self.dirty.mark(chest.second.chunk());
             crate::container::entry_in(self.containers, chest.first, ContainerKind::Chest);
             crate::container::entry_in(self.containers, chest.second, ContainerKind::Chest);
             // 两半要同时可变借用，标准库没有稳定的一次借两格，先拿出来再放回去。
@@ -2446,6 +2452,7 @@ impl Level for RegionLevel<'_> {
         if kind.slots() != len {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         let entry = crate::container::entry_in(self.containers, pos, kind);
         f(&mut entry.slots);
         true
@@ -2586,10 +2593,10 @@ impl Level for RegionLevel<'_> {
     }
 
     fn unpack_loot_table(&mut self, pos: BlockPos) -> bool {
-        self.dirty.mark(pos.chunk());
         if !self.loot_table_pending(pos) {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
@@ -3037,6 +3044,15 @@ impl Level for RegionLevel<'_> {
                 .combat_memory
                 .set_last_hurt_mob(target, player.entity_ticks);
         }
+    }
+
+    fn player_weapon(&self, uid: i32) -> Option<ItemStack> {
+        let held = self
+            .players
+            .get(&PlayerId(uid))?
+            .inventory
+            .held(mc_bamboo_core::Hand::Main);
+        (!held.is_empty()).then(|| held.clone())
     }
 
     fn player_mob_attack(

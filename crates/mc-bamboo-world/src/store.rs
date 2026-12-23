@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod borrowed;
+mod bulk;
 
 pub use borrowed::{ChunkStoreMut, ChunkStoreRef};
 

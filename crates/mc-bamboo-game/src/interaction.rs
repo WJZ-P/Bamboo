@@ -18,7 +18,7 @@ use mc_bamboo_blocks::{
     Observation, Trigger,
 };
 use mc_bamboo_command::permission;
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{SOUND_EVENTS, items, registries::attribute, sounds};
 use mc_bamboo_protocol::{
     item::ItemStack,
@@ -92,6 +92,8 @@ pub(crate) struct BlockChanges {
     pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
+    /// 群系改过、刻末要重发的区块。 / Chunks whose biomes changed and go out again this tick.
+    pub(crate) biomes: std::collections::BTreeSet<ChunkPos>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -852,6 +854,12 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
+    // 从这里到末尾写的方块、排的刻都算自然生长，等自动保存那一刻再存；在此之前排的刻先记成
+    // 平常的改动。官方的计划刻增删本来不标脏。
+    // Blocks written and ticks scheduled from here to the end are growth, saved at the autosave
+    // tick; ticks scheduled earlier are first recorded as ordinary changes.
+    note_tick_changes(region);
+    region.dirty.set_growing(true);
     // 整个阶段只建一个方块世界，效果攒到阶段末尾一起发（计划刻阶段同样如此）：
     // 每个区块各建一次 `RegionLevel` / `World` 是这一段的大头固定开销。取数顺序不变。
     // One block world for the whole phase, effects sent once at its end (like
@@ -872,6 +880,15 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::tick_chunks(&mut level, ticks, &chunks, speed);
     send_effects(region, None, &outcome.effects);
+    note_tick_changes(region);
+    region.dirty.set_growing(false);
+}
+
+/// 把计划刻增删过的区块记进改动标记。 / Record chunks whose scheduled ticks changed.
+fn note_tick_changes(region: &mut Region) {
+    for pos in region.block_ticks.take_dirty() {
+        region.dirty.mark(pos);
+    }
 }
 
 /// 已加载模式跑逐区块 tick 的区块：能跑方块逻辑、且模拟等级 ≤31（`random` 集合）。
@@ -2689,6 +2706,9 @@ fn cursor_is_valid((x, y, z): (f32, f32, f32)) -> bool {
 fn send_current_block(region: &mut Region, id: PlayerId, pos: BlockPos) {
     if let Some(state) = region.chunks.block(pos) {
         region.links.send(id, &block_update(pos, state));
+        if let Some(player) = region.players.get_mut(&id) {
+            crate::plugin::ghosts::reveal(player, region.dim, pos);
+        }
     }
 }
 
@@ -3535,23 +3555,32 @@ pub(crate) fn on_interact_entity_at(
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
-    let Some(target) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if target.removed
-        || !region
-            .global
-            .world_border
-            .is_within_bounds_pos(target.block_position())
-    {
-        return;
-    }
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
     let range = entity_reach + 3.0;
     // 大实体的碰撞箱会伸出所在方块，按眼睛到碰撞箱的最短距离判断。
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
-    let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
-    if !within_reach {
+    let within_reach = |block: BlockPos, bounds: Aabb| {
+        region.global.world_border.is_within_bounds_pos(block)
+            && bounds.distance_to_sqr(eye) < range * range
+    };
+    let Some(target) = region.entities.public_at(entity_id) else {
+        // 点的是别的玩家：右键玩家还没有自己的动作，只告诉插件。
+        // Another player was clicked: a right click on a player does nothing of its own yet, so
+        // only plugins hear about it.
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0
+            && !spectator
+            && entity_id != id.0
+            && let Some(other) = region.players.get(&PlayerId(entity_id))
+        {
+            let pos = other.position();
+            let bounds = crate::player_attack::player_bounds(other).1;
+            if within_reach(BlockPos::containing(pos), bounds) {
+                crate::plugin::use_entity(region, id, entity_id, pos, hand);
+            }
+        }
+        return;
+    };
+    if target.removed || !within_reach(target.block_position(), target.bounding_box()) {
         return;
     }
     // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）

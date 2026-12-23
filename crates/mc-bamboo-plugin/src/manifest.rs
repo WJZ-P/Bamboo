@@ -10,7 +10,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use tracing::error;
+use tracing::{error, warn};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -29,7 +29,64 @@ pub(crate) struct Manifest {
     optional_dependencies: BTreeMap<String, VersionReq>,
 }
 
+/// 清单里认得的键。 / The keys a manifest may have.
+const KEYS: [&str; 8] = [
+    "id",
+    "name",
+    "version",
+    "abi",
+    "authors",
+    "description",
+    "dependencies",
+    "optional-dependencies",
+];
+
+/// 把 `a` 改成 `b` 要动几个字。 / Single-character edits that turn `a` into `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, a) in a.bytes().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, b) in b.bytes().enumerate() {
+            let replace = corner + usize::from(a != b);
+            corner = row[j + 1];
+            row[j + 1] = replace.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// 写错的键多半是想写哪一个；差得太远就不猜。
+/// The key a misspelt one was most likely meant to be, or none when nothing is close.
+fn meant(key: &str) -> Option<&'static str> {
+    let key = key.to_lowercase().replace(['_', ' '], "-");
+    KEYS.into_iter()
+        .map(|known| (distance(&key, known), known))
+        .min()
+        .filter(|(edits, known)| *edits <= known.len() / 4 + 1)
+        .map(|(_, known)| known)
+}
+
 impl Manifest {
+    /// 读清单。不认识的键照旧不影响装载，只提醒一行：写错的 `[dependencies]` 会让插件在依赖
+    /// 没装时也装上去。
+    ///
+    /// Reads a manifest. Unknown keys still do not stop the plugin but are reported once each:
+    /// a misspelt `[dependencies]` lets the plugin load without what it needs.
+    fn parse(text: &str, path: &Path) -> io::Result<Self> {
+        let table: toml::Table = text.parse().map_err(io::Error::other)?;
+        for key in table.keys().filter(|key| !KEYS.contains(&key.as_str())) {
+            let hint =
+                meant(key).map_or_else(String::new, |known| format!(", did you mean \"{known}\""));
+            warn!(
+                path = %path.display(),
+                "plugin.toml has an unknown key \"{key}\"{hint}; the known keys are {}",
+                KEYS.join(", ")
+            );
+        }
+        // 从原文再读一遍，出错时带行号。 / Read from the text again so errors carry a line number.
+        toml::from_str(text).map_err(io::Error::other)
+    }
+
     pub(crate) fn declared_dependencies(&self) -> Vec<crate::PluginDependency> {
         let mut entries =
             Vec::with_capacity(self.dependencies.len() + self.optional_dependencies.len());
@@ -112,7 +169,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 fn read(dir: &Path) -> io::Result<Option<Manifest>> {
     match fs::read_to_string(dir.join("plugin.toml")) {
-        Ok(text) => toml::from_str(&text).map(Some).map_err(io::Error::other),
+        Ok(text) => Manifest::parse(&text, dir).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

@@ -919,6 +919,15 @@ impl SaveSession {
                 });
             }
         }
+        if let Some(session) = &global.plugin_session
+            && let Some(tag) = session.regions.save(&session.hooks)
+        {
+            files.push(EncodedFile {
+                path: self.dir.saved_data(crate::world::SAVED_PLUGIN_TICKETS),
+                backup: None,
+                bytes: encode_saved_data(&tag)?,
+            });
+        }
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在
         // `SavedDataStorage.saveAndJoin` 写脏的命名空间。Bamboo 的 `save-all`
@@ -2510,8 +2519,14 @@ mod missing_enabled_pack {
         assert_eq!(runtime.level_type, LevelType::Flat);
         assert_eq!(runtime.flat.layers, [(mc_bamboo_data::blocks::STONE, 7)]);
         let chunk = crate::worldgen::generate_biomes(runtime, 0, 0).unwrap();
-        assert_eq!(chunk.blocks[6][0], mc_bamboo_data::blocks::STONE);
-        assert_eq!(chunk.blocks[7][0], mc_bamboo_data::blocks::AIR);
+        assert_eq!(
+            chunk.blocks[6][0],
+            mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE)
+        );
+        assert_eq!(
+            chunk.blocks[7][0],
+            mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR)
+        );
         world.run();
         let saved = || read_saved_data_at(&dir.saved_data("minecraft:world_gen_settings")).unwrap();
         let original = saved();

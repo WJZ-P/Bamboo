@@ -92,6 +92,10 @@ pub struct FeatureWorld<'a> {
     /// `markPosForPostProcessing` call order. Kept as world positions here and
     /// packed per chunk/section when encoding the save.
     pub post_processing: Vec<(i32, i32, i32)>,
+    /// 生成期排下的计划刻，按先后，见 [`super::ticks`]。
+    ///
+    /// Ticks scheduled during generation, in call order, see [`super::ticks`].
+    pub(super) ticks: Vec<super::ticks::GeneratedTick>,
     /// 结构件生成期放进世界的实体，按调用顺序。
     ///
     /// Entities added by structure pieces during generation, in call order.
@@ -164,6 +168,7 @@ impl<'a> FeatureWorld<'a> {
                 .iter()
                 .flat_map(|chunk| chunk.iter().copied())
                 .collect(),
+            ticks: Vec::new(),
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
@@ -239,6 +244,7 @@ impl<'a> FeatureWorld<'a> {
             write_count: 0,
             block_entities: Vec::new(),
             post_processing: Vec::new(),
+            ticks: Vec::new(),
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
@@ -300,12 +306,17 @@ impl<'a> FeatureWorld<'a> {
 
     /// [`Self::finish`]，但方块视图原样交出、不复制，结果里的 `blocks` 留空。
     /// [`Self::finish`] handing the block views over uncopied and leaving `blocks` empty.
-    pub(super) fn finish_layers(self, unsupported: bool) -> (FeatureResult, [ChunkLayers<'a>; 9]) {
+    pub(super) fn finish_layers(
+        mut self,
+        unsupported: bool,
+    ) -> (FeatureResult, [ChunkLayers<'a>; 9]) {
+        let ticks = self.take_ticks();
         let result = FeatureResult {
             blocks: Default::default(),
             deltas: self.deltas.map(last_writes),
             block_entities: self.block_entities,
             post_processing: self.post_processing,
+            ticks,
             entities: self.entities,
             template_entities: self.template_entities,
             object_entities: self.object_entities,
@@ -554,15 +565,17 @@ impl<'a> FeatureWorld<'a> {
         self.set_block_flags(x, y, z, fluid, LIVE_DEFAULT_FLAGS)
     }
 
-    /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻记在 `ProtoChunk` 里，这里不保存；
+    /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻不存延迟，见 [`super::ticks`]；
     /// 实时世界真的排上。
     ///
-    /// `level.scheduleTick(pos, block, delay)`. Generation-time ticks live in the
-    /// `ProtoChunk` and are not kept here; a live level really schedules it.
+    /// `level.scheduleTick(pos, block, delay)`. Generation ticks store no delay, see
+    /// [`super::ticks`]; a live level really schedules it.
     pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: u32, delay: i32) {
         if let Some(live) = &mut self.live {
             live.schedule_tick(x, y, z, state, delay);
+            return;
         }
+        self.record_tick(super::ticks::GeneratedTick::block((x, y, z), state));
     }
 
     /// `BlockState.canSurvive(level, pos)` 的实时版本；生成期返回 `None`，由调用方用
@@ -829,7 +842,7 @@ pub fn prime_heightmaps(blocks: &ChunkBlocks, min_y: i32, height: i32) -> Height
             if pending == 0 {
                 break;
             }
-            let state = blocks[(y - min_y) as usize][column];
+            let state = u32::from(blocks[(y - min_y) as usize][column]);
             let found = opaque_mask(state) & pending;
             if found & SURFACE != 0 {
                 world_surface = y;
@@ -996,7 +1009,7 @@ mod prime_heightmap_tests {
     #[test]
     fn early_exit_matches_the_full_scan() {
         // 三层：全空气 / 混有石头、水、树叶 / 全石头；每列用不同状态交错。
-        let mut blocks: ChunkBlocks = vec![vec![blocks::AIR; 256]; 40];
+        let mut blocks: ChunkBlocks = vec![vec![mc_bamboo_data::state_cell(blocks::AIR); 256]; 40];
         for column in 0..256 {
             let state = [
                 blocks::AIR,
@@ -1004,19 +1017,19 @@ mod prime_heightmap_tests {
                 blocks::WATER,
                 blocks::OAK_LEAVES,
             ][column % 4];
-            blocks[7][column] = state;
-            blocks[19][column] = blocks::STONE;
-            blocks[31][column] = if column % 3 == 0 {
+            blocks[7][column] = mc_bamboo_data::state_cell(state);
+            blocks[19][column] = mc_bamboo_data::state_cell(blocks::STONE);
+            blocks[31][column] = mc_bamboo_data::state_cell(if column % 3 == 0 {
                 blocks::WATER
             } else {
                 blocks::AIR
-            };
+            });
         }
         let expected = {
             let mut result = Heightmaps::new(-64);
             for column in 0..256 {
                 for y in (-64..-64 + blocks.len() as i32).rev() {
-                    let state = blocks[(y + 64) as usize][column];
+                    let state = u32::from(blocks[(y + 64) as usize][column]);
                     if is_opaque(state, HeightmapKind::WorldSurfaceWg) {
                         result.world_surface[column] = result.world_surface[column].max(y);
                     }
@@ -1101,7 +1114,11 @@ mod block_writer_tests {
         use crate::feature::{CENTER, ChunkBlocks, FeatureChunks, Heightmaps};
         let min_y = -64;
         let height = 384;
-        let blocks: ChunkBlocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height as usize];
+        let blocks: ChunkBlocks =
+            vec![
+                vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256];
+                height as usize
+            ];
         let biomes = std::array::from_fn(|_| vec![vec![0u32; 64]; 4]);
         let mut blocks_all: [ChunkBlocks; 9] = std::array::from_fn(|_| blocks.clone());
         blocks_all[CENTER] = blocks;
@@ -1110,7 +1127,7 @@ mod block_writer_tests {
         let water = mc_bamboo_data::block_by_name("minecraft:water")
             .expect("water block")
             .default_state;
-        blocks_all[CENTER][(64 - min_y) as usize][0] = water;
+        blocks_all[CENTER][(64 - min_y) as usize][0] = mc_bamboo_data::state_cell(water);
         FeatureChunks {
             center_x: 0,
             center_z: 0,
@@ -1170,7 +1187,7 @@ mod block_writer_tests {
         );
         let (_, layers) = world.finish_layers(false);
         let mut expected = input.blocks[CENTER].clone();
-        expected[128][0] = mc_bamboo_data::blocks::STONE;
+        expected[128][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
         assert_eq!(layers[CENTER].to_blocks(), expected);
         for (chunk, layers) in layers.iter().enumerate() {
             let written: Vec<usize> = layers.written().map(|(y, _)| y).collect();

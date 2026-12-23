@@ -1,5 +1,6 @@
 use super::*;
 use bamboo_plugin::{Api, Event, EventData, Plugin, Registrar, Status, abi, export_plugin};
+use mc_bamboo_core::sign::MAX_LINE_CHARS;
 
 const REMOTE: abi::BlockPos = abi::BlockPos {
     x: 408,

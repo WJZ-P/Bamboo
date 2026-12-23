@@ -43,7 +43,20 @@ pub(crate) enum GlobalEffect {
         target: PlayerId,
         reason: mc_bamboo_protocol::text::Component,
     },
+    /// 交给 `target` 所在的岛去做，他在哪儿由各岛自己认。
+    /// Work for the island holding `target`; each island checks whether that is itself.
+    PluginDeliver {
+        target: PlayerId,
+        task: crate::links::IslandTask,
+    },
     PluginTicket(mc_bamboo_plugin::TicketChange),
+    /// 圈区域、等区块、合着借岛。 / Regions, chunk waits and joint borrows.
+    PluginRegion(crate::plugin::regions::Request),
+    PluginRule {
+        index: usize,
+        value: String,
+    },
+    PluginSpawn(crate::world_state::RespawnData),
     PluginScoreboard(crate::scoreboard::plugin_api::Change),
     PluginBoss {
         owner: usize,
@@ -245,6 +258,7 @@ impl GlobalEffect {
         match self {
             Self::PluginTask { .. }
             | Self::PluginTicket(_)
+            | Self::PluginRegion(_)
             | Self::WanderingTraderData(_)
             | Self::WanderingTraderSpawned
             | Self::InsertMaps(_)
@@ -262,6 +276,7 @@ impl GlobalEffect {
             | Self::GameMode { .. }
             | Self::Hat { .. }
             | Self::ChatSession { .. }
+            | Self::PluginDeliver { .. }
             | Self::PluginTabName { .. } => Reach::Links,
             Self::Deferred {
                 bound,
@@ -288,6 +303,7 @@ impl GlobalEffect {
             self,
             Self::PluginTask { .. }
                 | Self::PluginTicket(_)
+                | Self::PluginRegion(_)
                 | Self::WanderingTraderData(_)
                 | Self::WanderingTraderSpawned
                 | Self::InsertMaps(_)
@@ -299,6 +315,7 @@ impl GlobalEffect {
                 | Self::GameMode { .. }
                 | Self::Hat { .. }
                 | Self::ChatSession { .. }
+                | Self::PluginDeliver { .. }
         )
     }
 }
@@ -617,11 +634,30 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::PluginMessage { target, content } => {
             crate::plugin::deliver(region, target, &content)
         }
+        GlobalEffect::PluginDeliver { task, .. } => {
+            task(region);
+            region.links.fan_out(|| task);
+        }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
         GlobalEffect::PluginServer(_) => unreachable!("the master takes these before they land"),
         GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
+        GlobalEffect::PluginRegion(request) => global.plugin_requests.push(request),
+        GlobalEffect::PluginRule { index, value } => {
+            use crate::gamerules::{Assignment, on_rule_changed};
+            if let Assignment::Updated(_) = global.rules_mut().assign(index, &value) {
+                global.publish(region);
+                on_rule_changed(global, region, index);
+            }
+        }
+        GlobalEffect::PluginSpawn(spawn) => {
+            let frames = global.set_spawn(spawn);
+            if !frames.is_empty() {
+                region.links.broadcast(&frames);
+            }
+            global.publish(region);
+        }
         GlobalEffect::PluginTabHeader {
             player,
             header,

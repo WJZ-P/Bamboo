@@ -2891,6 +2891,13 @@ pub enum DamageKind {
 }
 
 impl DamageKind {
+    /// 依附实体被推掉（`BlockAttachedEntity.push` / `move`）不是伤害，注册表里没有对应的类型：
+    /// 只用在报给插件的来源上，编号是 -1。
+    ///
+    /// An attached entity being pushed off (`BlockAttachedEntity.push` / `move`) is no damage
+    /// and has no registry entry: used only in the source told to plugins, with the id -1.
+    pub const PUSH: Self = Self::Pack(-1);
+
     /// `damage_type` 注册表里的全部 51 种，按注册名排序（下标就是核心 ID）。
     ///
     /// All 51 kinds of the `damage_type` registry, sorted by registry name (the index is the core
@@ -3430,6 +3437,11 @@ pub struct DamageSource<Program = crate::enchantment::killer::ValueProgram> {
     /// 攻击者是驯服的狼时它主人的 UUID：`resolvePlayerResponsibleForDamage` 记到主人头上。
     ///
     /// The owner of a tamed wolf attacker, credited as the responsible player.
+    ///
+    /// 攻击者本来就是玩家时它不参与结算，只告诉插件他是谁：点了 TNT 的人可能已经下线，
+    /// 按编号查不到了。
+    /// When the attacker is a player it settles nothing and only tells plugins who that is:
+    /// whoever lit the TNT may have left, and the id no longer finds them.
     pub owner_credit: Option<[u8; 16]>,
     /// 攻击者装备上的 `equipment_drops` 效果（原版抢夺），命中时求好条件。
     /// The attacker's `equipment_drops` effects (vanilla Looting), conditions fixed at the hit.
@@ -3535,6 +3547,11 @@ pub enum PostAttack {
     /// Never (environment damage, commands, Thorns' own retaliation).
     #[default]
     No,
+    /// 不跑，也不击退：插件要的。和「不跑」并在一处，伤害源就不变大（大脑记忆内联它）。
+    ///
+    /// Never, and no knockback either: a plugin asked for it. Kept here so the damage source
+    /// does not grow (brain memories inline it).
+    Still,
     /// `hurtServer` 返回真才跑：绝大多数攻击。
     ///
     /// Only when `hurtServer` returns true: almost every attack.
@@ -3552,7 +3569,7 @@ impl PostAttack {
     /// Whether it runs given the hurt result `hurt`.
     pub const fn runs(self, hurt: bool) -> bool {
         match self {
-            Self::No => false,
+            Self::No | Self::Still => false,
             Self::OnHurt => hurt,
             Self::Always => true,
         }

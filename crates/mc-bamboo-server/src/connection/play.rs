@@ -437,6 +437,7 @@ impl RequestReader<'_> {
             transferred: session.transferred,
             peer_ip: self.peer_ip.clone(),
             address: self.address.clone(),
+            origin: session.origin.clone(),
             online_at_login: session.online_at_login,
             admitted: session.admitted,
             // 三份存档在这条连接的任务上读和解析，世界线程只管用。

@@ -17,7 +17,7 @@ fn supported(m: &Mob) -> Result<(), Status> {
 }
 pub(super) fn speed(value: f64) -> Result<(), Status> {
     if !(0.05..=4.).contains(&value) {
-        return Err(Status::INVALID);
+        return Err(fail!(INVALID, "speed {value} is not 0.05 to 4"));
     }
     Ok(())
 }
@@ -145,7 +145,7 @@ impl Call<'_, '_> {
     ) -> Result<Option<Journey>, Status> {
         speed(multiplier)?;
         if !(0..=8).contains(&reach) || !(1..=12000).contains(&timeout) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "reach is 0 to 8 and the timeout 1 to 12000"));
         }
         let dest = self.point_for(h, point)?;
         let pos = BlockPos::containing(dest);

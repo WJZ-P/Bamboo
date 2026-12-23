@@ -99,6 +99,9 @@ impl World {
         if let Some(publish) = &self.unlisted_listener {
             publish(change.new.unlisted().copied().collect());
         }
+        if let Some(session) = &self.master.global.plugin_session {
+            session.roster.set_hidden(|who| change.new.what(who));
+        }
         self.route_plugin_delivery(Arc::new(move |region| region.take_hiding(&change)));
     }
 

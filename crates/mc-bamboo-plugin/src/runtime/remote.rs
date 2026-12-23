@@ -4,7 +4,11 @@
 //! The way back into the world from a plugin's own threads. A handle is a number and the table
 //! behind it holds weak references only: once the plugin is disabled, the server stops or the
 //! whole hook table is gone, an old number answers `NO_CONTEXT` and touches nothing freed.
-use super::{Scheduled, args::Result, timers};
+use super::{
+    Scheduled, admit,
+    args::{Result, check},
+    timers,
+};
 use crate::{
     Frozen, HookTable, Plugin,
     abi::{self, Handle, Status},
@@ -16,9 +20,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-
-/// 一个插件最多这么多件在等。 / Tasks one plugin may have waiting.
-pub(crate) const WAITING: usize = 65_536;
 
 type Table = HashMap<Handle, (Weak<Frozen>, usize)>;
 static REMOTES: LazyLock<RwLock<Table>> = LazyLock::new(RwLock::default);
@@ -45,10 +46,11 @@ fn with<T>(
         .unwrap_or_else(PoisonError::into_inner)
         .get(&remote)
         .and_then(|(frozen, index)| Some((frozen.upgrade()?, *index)));
-    let (frozen, index) = found.ok_or(Status::NO_CONTEXT)?;
+    let dead = || crate::fail!(NO_CONTEXT, "the remote is no longer valid");
+    let (frozen, index) = found.ok_or_else(dead)?;
     let plugin = frozen.plugins[index].clone();
     if plugin.disabled() || frozen.stopped.load(Ordering::SeqCst) {
-        return Err(Status::NO_CONTEXT);
+        return Err(dead());
     }
     let hooks = HookTable {
         frozen,
@@ -60,27 +62,30 @@ fn with<T>(
 }
 
 pub(super) fn schedule(remote: Handle, plan: abi::TaskPlan, task: abi::Task) -> Result<()> {
-    let target = timers::target(&plan).ok_or(Status::INVALID)?;
+    check(task.call.is_some(), (), "the task has no function")?;
+    let target = timers::target(&plan).ok_or_else(|| {
+        crate::fail!(
+            INVALID,
+            "target kind {} does not exist, or its chunk is outside the world",
+            plan.kind
+        )
+    })?;
     with(remote, |hooks, index, plugin| {
-        let reserved = plugin
-            .waiting
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < WAITING).then_some(count + 1)
-            });
-        reserved.map_err(|_| Status::REFUSED)?;
+        admit(hooks, plugin)?;
         let timer = match plan.period {
             0 => Ok(0),
             period => plugin.timers.reserve(period),
         };
         let sent = timer.and_then(|timer| {
-            let status = hooks.queue_return(Scheduled {
+            let status = hooks.return_to_world(Scheduled {
                 timer,
                 goal: false,
+                counted: true,
                 plugin: index,
                 target,
                 delay: plan.delay.max(1),
                 task,
-                counted: true,
+                promised: false,
             });
             if status != Status::OK {
                 plugin.timers.remove(timer);
@@ -88,10 +93,7 @@ pub(super) fn schedule(remote: Handle, plan: abi::TaskPlan, task: abi::Task) -> 
             }
             Ok(())
         });
-        if sent.is_err() {
-            plugin.settled();
-        }
-        sent
+        sent.inspect_err(|_| plugin.settled())
     })
 }
 

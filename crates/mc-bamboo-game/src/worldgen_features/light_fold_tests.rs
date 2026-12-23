@@ -21,21 +21,22 @@ fn empty_run() -> FeatureRun {
         entities: Default::default(),
         templates: Vec::new(),
         entity_tags: Default::default(),
+        ticks: Default::default(),
     }
 }
 
-fn set(layers: &mut [Vec<u32>], x: i32, y: i32, z: i32, block: u32) {
+fn set(layers: &mut [Vec<u16>], x: i32, y: i32, z: i32, block: u32) {
     apply_block_deltas(layers, MIN_Y, &[(x, y, z, block)]);
 }
 
-fn light_columns(layers: &[Vec<Vec<u32>>; 9]) -> Vec<(ChunkPos, &[Vec<u32>])> {
+fn light_columns(layers: &[Vec<Vec<u16>>; 9]) -> Vec<(ChunkPos, &[Vec<u16>])> {
     (-1..=1)
         .flat_map(|z| (-1..=1).map(move |x| ChunkPos::new(x, z)))
         .zip(layers.iter().map(Vec::as_slice))
         .collect()
 }
 
-fn light(layers: &[Vec<Vec<u32>>; 9]) -> GeneratedLight {
+fn light(layers: &[Vec<Vec<u16>>; 9]) -> GeneratedLight {
     generate_light_from_layers(ChunkPos::new(0, 0), &light_columns(layers)).unwrap()
 }
 
@@ -44,9 +45,11 @@ fn probe(layers: &[Option<mc_bamboo_world::light::DataLayer>]) -> u8 {
     layers[index].as_ref().expect("probe layer").get(15, 15, 8)
 }
 
-fn spill_tunnel() -> [Vec<Vec<u32>>; 9] {
+fn spill_tunnel() -> [Vec<Vec<u16>>; 9] {
     let ground: Vec<_> = (MIN_Y..MIN_Y + WORLD_HEIGHT)
-        .map(|y| vec![if y <= 64 { blocks::STONE } else { blocks::AIR }; 256])
+        .map(|y| {
+            vec![mc_bamboo_data::state_cell(if y <= 64 { blocks::STONE } else { blocks::AIR }); 256]
+        })
         .collect();
     let mut terrain = std::array::from_fn(|_| ground.clone());
     // 目标边缘的通道直达邻居的竖井（x=20）；(2,0) 来源不在光照目标的 3×3 内。
@@ -118,7 +121,7 @@ fn outer_feature_spill_changes_light_at_target_edge() {
     println!("spill_fixtures={compared}, exact_raw_layer_diffs=0, omissions_detected={compared}");
 }
 
-fn store_with_local_center(full: &[Vec<Vec<u32>>; 9], local: &GeneratedLight) -> ChunkStore {
+fn store_with_local_center(full: &[Vec<Vec<u16>>; 9], local: &GeneratedLight) -> ChunkStore {
     let columns = light_columns(full);
     let mut store = ChunkStore::new(Chunk::empty(0));
     let mut generated = crate::worldgen::generate_chunk(&WorldGenConfig::flat_template(), 0, 0)

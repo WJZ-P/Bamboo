@@ -14,6 +14,7 @@ const NO_CONTEXT: i32 = Status::NO_CONTEXT.0;
 const INVALID: i32 = Status::INVALID.0;
 const REFUSED: i32 = Status::REFUSED.0;
 const TOO_OLD: i32 = Status::TOO_OLD.0;
+const UNAVAILABLE: i32 = Status::UNAVAILABLE.0;
 
 fn done(status: Status) -> Done {
     match status {
@@ -32,6 +33,11 @@ fn short(len: usize) -> Done {
 fn text(value: &str) -> Done<abi::Str> {
     short(value.len())?;
     Ok(abi::Str::borrowed(value))
+}
+
+/// 这张注册表来自数据包。 / This registry comes from data packs.
+fn from_packs(kind: u8) -> bool {
+    matches!(kind, abi::REGISTRY_DAMAGE_TYPE | abi::REGISTRY_BIOME)
 }
 
 fn pos(p: wit::BlockPos) -> abi::BlockPos {
@@ -137,10 +143,16 @@ impl State {
             min: pos(bounds.min),
             max: pos(bounds.max),
         };
-        let mut out = vec![0; limit as usize];
+        // 结果不会比格子多，小选区就少占些。 / Never more results than cells, so small boxes take less.
+        let side = |lo: i32, hi: i32| u64::try_from(i64::from(hi) - i64::from(lo)).unwrap_or(0);
+        let cells = side(bounds.min.x, bounds.max.x)
+            .saturating_mul(side(bounds.min.y, bounds.max.y))
+            .saturating_mul(side(bounds.min.z, bounds.max.z));
+        let room = cells.clamp(1, limit.into()) as u32;
+        let mut out = vec![0; room as usize];
         let mut count = 0;
-        done(self.native(|| unsafe { read(bounds, out.as_mut_ptr(), limit, &mut count) }))?;
-        if count > limit {
+        done(self.native(|| unsafe { read(bounds, out.as_mut_ptr(), room, &mut count) }))?;
+        if count > room {
             return Err(INVALID);
         }
         out.truncate(count as usize);
@@ -154,6 +166,18 @@ impl State {
             return Err(NO_CONTEXT);
         }
         host::table().ok_or(NO_CONTEXT)
+    }
+
+    /// 查表的接口在 `load` 里也能用。随数据包的表（`packs`）那时还没有；重放 `load` 时世界已经
+    /// 有了，照样不给，每个实例才看到一样的结果。
+    /// Table lookups also work in `load`. Tables from data packs (`packs`) do not exist yet; a
+    /// replayed `load` runs in a world but is refused them too, so every instance sees the same.
+    fn tables(&self, packs: bool) -> Done<&'static abi::HostTable> {
+        match self.phase {
+            Phase::Load | Phase::Replay if packs => Err(UNAVAILABLE),
+            Phase::Load | Phase::Replay => host::table().ok_or(NO_CONTEXT),
+            Phase::Manifest | Phase::Run => self.run(),
+        }
     }
 
     /// 调一次原生宿主，把花在里面的时钟周期从 guest 的预算里扣掉。
@@ -465,7 +489,7 @@ impl wit::PluginImports for State {
     }
 
     fn find_block(&mut self, name: String) -> Done<u64> {
-        let find = entry!(self.run()?, find_block);
+        let find = entry!(self.tables(false)?, find_block);
         let name = text(&name)?;
         let mut out = 0;
         done(self.native(|| unsafe { find(name, &mut out) }))?;
@@ -473,7 +497,7 @@ impl wit::PluginImports for State {
     }
 
     fn block_name(&mut self, state: u64) -> Done<String> {
-        let read = entry!(self.run()?, block_name);
+        let read = entry!(self.tables(false)?, block_name);
         let bytes = self.native(|| buffer(|out| unsafe { read(state, out) }))?;
         String::from_utf8(bytes).map_err(|_| INVALID)
     }
@@ -496,40 +520,40 @@ impl wit::PluginImports for State {
     }
     fn snapshot_blocks(&mut self, bounds: wit::Area) -> Done<Vec<Option<u64>>> {
         let read = entry!(self.run()?, snapshot_blocks);
-        let values = self.area_query(bounds, 4096, read)?;
+        let values = self.area_query(bounds, 32_768, read)?;
         Ok(values
             .into_iter()
             .map(|v| (v != u64::MAX).then_some(v))
             .collect())
     }
     fn registry_id(&mut self, kind: u8, key: String) -> Done<i32> {
-        let read = entry!(self.run()?, registry_id);
+        let read = entry!(self.tables(from_packs(kind))?, registry_id);
         let key = text(&key)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(kind, key, &mut out) }))?;
         Ok(out)
     }
     fn registry_key(&mut self, kind: u8, id: i32) -> Done<String> {
-        let read = entry!(self.run()?, registry_key);
+        let read = entry!(self.tables(from_packs(kind))?, registry_key);
         let bytes = self.native(|| buffer(|out| unsafe { read(kind, id, out) }))?;
         String::from_utf8(bytes).map_err(|_| INVALID)
     }
     fn in_tag(&mut self, kind: u8, id: i32, tag: String) -> Done<bool> {
-        let read = entry!(self.run()?, in_tag);
+        let read = entry!(self.tables(true)?, in_tag);
         let tag = text(&tag)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(kind, id, tag, &mut out) }))?;
         Ok(out != 0)
     }
     fn parse_state(&mut self, input: String) -> Done<u64> {
-        let read = entry!(self.run()?, parse_state);
+        let read = entry!(self.tables(false)?, parse_state);
         let input = text(&input)?;
         let mut out = 0;
         done(self.native(|| unsafe { read(input, &mut out) }))?;
         Ok(out)
     }
     fn format_state(&mut self, state: u64) -> Done<String> {
-        let read = entry!(self.run()?, format_state);
+        let read = entry!(self.tables(false)?, format_state);
         let bytes = self.native(|| buffer(|out| unsafe { read(state, out) }))?;
         String::from_utf8(bytes).map_err(|_| INVALID)
     }

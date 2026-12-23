@@ -4,6 +4,7 @@ mod command;
 mod errors;
 mod executor;
 pub mod fields;
+mod lanes;
 mod logging;
 mod manifest;
 mod network;
@@ -11,26 +12,37 @@ mod noop;
 mod report;
 mod runtime;
 mod slow;
+mod states;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
+pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
+pub use network::LoginCheck;
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
 };
 pub use report::{PluginDependency, PluginInfo, PluginSource, PluginState, Report, SkipReason};
 pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
+pub use states::format as format_state;
+pub use states::parse as parse_state;
 mod dev;
 mod permissions;
 pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
 pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
+#[doc(hidden)]
+pub use runtime::fault::explain;
 pub use runtime::{
     BlocksAnywhere, BlocksContext, ChunkReader, EntitiesContext, MapRect, NameTagLayer,
     PlayersAnywhere, PlayersContext, Receipt, RegionsAnywhere, RegionsContext, ResourcePack,
     ServerAnywhere, ServerContext, StacksContext, Trade, Window, WindowCell,
 };
-pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target, addressed};
+pub use runtime::{
+    Command, Context, Event, Lease, PENDING_TASKS, RetireReason, Scheduled, SlotChange, Target,
+    addressed, retire_reason,
+};
 
 pub use mc_bamboo_plugin_abi as abi;
+use runtime::fault::traced;
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
@@ -60,6 +72,32 @@ pub struct Registration {
     pub call: abi::ListenerFn,
     /// 插件自己的值 / Opaque plugin cookie.
     pub user: u64,
+    /// 只听自己圈的区域里的。 / Only what happens inside the plugin's own regions.
+    pub within: bool,
+}
+
+/// 一个插件用 `listen_in` 听的事件，岛上有它的区域时才算进岛的监听位。
+/// Events one plugin takes through `listen_in`; they join an island's bits only while the
+/// island holds one of its regions.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedHooks {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 事件 0–127 / Events 0–127.
+    pub low: HookMask,
+    /// 事件 128–255 / Events 128–255.
+    pub high: ExtendedHooks,
+}
+
+/// 合岛时怎么并一个槽。 / How one slot is combined when islands merge.
+#[derive(Clone, Copy, Debug)]
+pub struct Merge {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 槽号 / Slot number.
+    pub slot: u64,
+    call: abi::MergeFn,
+    user: u64,
 }
 
 /// 成功完成装载的插件。 / A plugin that completed load.
@@ -78,8 +116,10 @@ pub struct Plugin {
     timers: runtime::timers::Timers,
     /// `remote` 给它的句柄。 / The handle `remote` issued to it.
     remote: OnceLock<abi::Handle>,
-    /// 从自己的线程排进来、还没轮到的任务。 / Tasks from its own threads still waiting.
-    waiting: AtomicUsize,
+    /// 还在等的 `run_global` 一类任务和回执。岛被判死时丢掉的那几件不减，那时服务器已经在收场。
+    /// Waiting tasks from `run_global` and its kin, and receipts. Those lost with an island declared dead stay
+    /// counted; the server is already winding down by then.
+    pending: AtomicUsize,
     next_ticket: std::sync::atomic::AtomicU64,
     meters: Meters,
     abi_minor: u16,
@@ -126,6 +166,21 @@ impl ExtendedHooks {
     pub fn requires_precise(&self) -> bool {
         let mask = abi::PRECISE_EXTENDED_EVENTS;
         self.0[0] & mask as u64 != 0 || self.0[1] & (mask >> 64) as u64 != 0
+    }
+
+    /// 两边的位都要。 / Bits of both.
+    #[inline]
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self([self.0[0] | other.0[0], self.0[1] | other.0[1]])
+    }
+
+    /// 去掉一个事件的位。 / Without one event's bit.
+    #[must_use]
+    pub fn without(mut self, kind: u16) -> Self {
+        let index = usize::from(kind) - 128;
+        self.0[index / 64] &= !(1 << (index % 64));
+        self
     }
 
     fn insert(&mut self, kind: u16) {
@@ -251,9 +306,14 @@ impl Plugin {
         self.disabled.load(Ordering::Acquire)
     }
 
-    /// 从别的线程排进来的一件轮到了。 / A task from another thread had its turn.
+    /// 等着的少了一件。 / One fewer is waiting.
     fn settled(&self) {
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// 启用成功，也还没轮到它的 `on_disable`。 / Enabled, and `on_disable` has not come yet.
+    fn running(&self) -> bool {
+        self.started.load(Ordering::Acquire)
     }
 
     /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
@@ -341,7 +401,13 @@ impl Plugin {
     /// 记下一次回调的结果：panic、没能启用、组件自己停了才停用，别的错误只算这一次没做成。
     /// Settle one callback: a panic, a failed `on_enable` or a stopped component disables the
     /// plugin; any other error only fails that call.
-    fn settle(&self, kind: usize, label: Option<&str>, status: abi::Status) -> abi::Status {
+    fn settle(
+        &self,
+        kind: usize,
+        label: Option<&str>,
+        status: abi::Status,
+        fault: Option<runtime::fault::Fault>,
+    ) -> abi::Status {
         let callback = runtime::NAMES[kind];
         if self.component.is_some_and(|c| (c.failed)(c.index) != 0) {
             if !self.disabled() {
@@ -357,12 +423,16 @@ impl Plugin {
             abi::Status::OK => {}
             abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
             _ if kind == runtime::ENABLE => {
-                self.stop(callback, format!("{callback} returned {status}"));
+                let cause = runtime::fault::cause(fault);
+                self.stop(
+                    callback,
+                    format!("{callback} returned {status} (last failed host call: {cause})"),
+                );
             }
             _ => self
                 .errors
                 .get_or_init(Default::default)
-                .note(&self.id, kind, label, status),
+                .note(&self.id, kind, label, status, fault),
         }
         status
     }
@@ -370,11 +440,18 @@ impl Plugin {
 
 struct Frame {
     children: Vec<Frame>,
+    /// 用 `provide_call` 发布的，和装载在前的插件已经占了的名字。
+    /// Offers from `provide_call`, and names taken by plugins loaded earlier.
+    offers: std::collections::BTreeMap<String, Provided>,
+    offered: Vec<String>,
     channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
+    merges: Vec<Merge>,
+    /// 世界目录，不存盘的世界没有。 / The world directory, absent for unsaved worlds.
+    world: Option<Arc<Path>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
     /// 要占住原版短名的命令。 / Commands taking over a vanilla short name.
@@ -384,9 +461,34 @@ struct Frame {
     permissions: std::collections::BTreeMap<String, u8>,
     providing: Option<permissions::Provider>,
     provider_taken: bool,
+    /// 装载时最后一次没做成的宿主调用。 / The last host call that failed while loading.
+    fault: Option<runtime::fault::Fault>,
+}
+
+/// 一个能直接调的服务。 / One directly callable service.
+#[derive(Clone, Copy)]
+pub(crate) struct Provided {
+    plugin: usize,
+    version: u32,
+    call: abi::ServiceCallFn,
+    user: u64,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
+
+/// 本线程正在装载插件。 / Whether this thread is loading a plugin.
+fn loading() -> bool {
+    CURRENT.with(|current| current.try_borrow().map_or(true, |frame| frame.is_some()))
+}
+
+#[cold]
+fn note_loading(call: &'static str, status: abi::Status, reason: Option<Box<str>>) {
+    CURRENT.with_borrow_mut(|frame| {
+        if let Some(frame) = frame {
+            frame.fault = Some(runtime::fault::Fault::loading(call, status, reason));
+        }
+    });
+}
 
 /// 崩溃报告可读取本线程的插件和回调。 / Current plugin and callback for thread diagnostics.
 pub fn current_callback() -> Option<(String, &'static str)> {
@@ -408,25 +510,39 @@ pub fn running_callbacks() -> Vec<(String, &'static str, usize)> {
         live.retain(|table| table.strong_count() != 0);
         live.iter().filter_map(std::sync::Weak::upgrade).collect()
     };
-    tables
-        .iter()
-        .flat_map(|table| table.plugins.iter())
-        .flat_map(|plugin| {
+    tables.iter().flat_map(|table| table.running()).collect()
+}
+
+impl Frozen {
+    fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.plugins.iter().flat_map(|plugin| {
             runtime::active_callbacks(plugin)
                 .map(|(callback, count)| (plugin.id.clone(), callback, count))
         })
-        .collect()
+    }
+}
+
+/// 写成日志里的一行：`插件 回调 ×个数`。 / One log line: `plugin callback xN`.
+pub fn describe(running: impl IntoIterator<Item = (String, &'static str, usize)>) -> String {
+    let list: Vec<_> = running
+        .into_iter()
+        .map(|(plugin, callback, count)| match count {
+            1 => format!("{plugin} {callback}"),
+            count => format!("{plugin} {callback} x{count}"),
+        })
+        .collect();
+    list.join(", ")
 }
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
     runtime::assert_callback_thread();
     let previous = CURRENT.replace(Some(frame));
     let status = call();
-    let completed = CURRENT
+    let mut completed = CURRENT
         .replace(previous)
         .expect("回调上下文 / active callback");
     if status != abi::Status::OK {
-        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, "plugin failed to load");
+        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, last_failed_call = runtime::fault::cause(completed.fault.take()), "plugin failed to load");
     }
     (status, completed)
 }
@@ -442,6 +558,7 @@ fn load_frame(
     index: usize,
     provider_taken: bool,
     component: Option<abi::component::Instance>,
+    world: Option<Arc<Path>>,
 ) -> Frame {
     let plugin = Arc::new(Plugin {
         component,
@@ -455,7 +572,7 @@ fn load_frame(
         started: AtomicBool::new(false),
         timers: Default::default(),
         remote: OnceLock::new(),
-        waiting: AtomicUsize::new(0),
+        pending: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
         meters: Meters::default(),
         abi_minor: minor,
@@ -466,11 +583,15 @@ fn load_frame(
     });
     Frame {
         children: Vec::new(),
+        offers: Default::default(),
+        offered: Vec::new(),
         channels: Vec::new(),
         plugin,
         index,
         callback: "on_load",
         registrations: Some(Vec::new()),
+        merges: Vec::new(),
+        world,
         commands: Vec::new(),
         trees: Vec::new(),
         overrides: Vec::new(),
@@ -478,6 +599,7 @@ fn load_frame(
         permissions: Default::default(),
         providing: None,
         provider_taken,
+        fault: None,
     }
 }
 
@@ -518,15 +640,14 @@ unsafe extern "C" fn register_component(
             parent.index + 1 + parent.children.len(),
             provider_taken,
             Some(instance),
+            parent.world.clone(),
         );
-        child.taken = parent
-            .children
-            .iter()
-            .flat_map(|child| &child.overrides)
-            .chain(&parent.overrides)
-            .chain(&parent.taken)
-            .cloned()
-            .collect();
+        child.offered.clone_from(&parent.offered);
+        child.taken.clone_from(&parent.taken);
+        for frame in std::iter::once(parent).chain(&parent.children) {
+            child.offered.extend(frame.offers.keys().cloned());
+            child.taken.extend(frame.overrides.iter().cloned());
+        }
         Some(child)
     });
     let Some(child) = child else {
@@ -542,37 +663,43 @@ unsafe extern "C" fn register_component(
 unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
     let write = |plugin: &Plugin| {
         let Some(message) = (unsafe { text.as_str() }) else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "the message is not valid UTF-8");
         };
         plugin.logs.write(level, message);
         abi::Status::OK
     };
-    runtime::with_logger(write).unwrap_or_else(|| {
+    traced!(runtime::with_logger(write).unwrap_or_else(|| {
         CURRENT.with_borrow(|frame| {
             frame
                 .as_ref()
                 .map_or(abi::Status::NO_CONTEXT, |f| write(&f.plugin))
         })
-    })
+    }))
 }
-unsafe extern "C" fn register_command(
+unsafe extern "C" fn command(
     name: abi::Str,
     level: u8,
     call: Option<abi::CommandFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
+        let refused = |name, problem| command::refused(&frame.plugin.id, 0, name, problem);
         let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
-            return abi::Status::INVALID;
+            return refused("", "the name is not UTF-8 or there is no function to call");
         };
-        let taken = frame.commands.iter().any(|cmd| cmd.name == name)
-            || frame.trees.iter().any(|tree| tree.nodes[0].name == name);
-        if !command::valid_name(name) || level > 4 || taken {
-            error!(plugin = %frame.plugin.id, name, level, taken, "command refused");
-            return abi::Status::INVALID;
+        if let Some(problem) = command::word_problem(name) {
+            return refused(name, problem);
+        }
+        if level > 4 {
+            return refused(name, "the permission level is 0-4");
+        }
+        if frame.commands.iter().any(|cmd| cmd.name == name)
+            || frame.trees.iter().any(|tree| tree.nodes[0].name == name)
+        {
+            return refused(name, command::TAKEN);
         }
         frame.commands.push(Command {
             name: name.to_owned(),
@@ -582,7 +709,7 @@ unsafe extern "C" fn register_command(
             plugin: frame.index,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 unsafe extern "C" fn listen(
@@ -592,7 +719,7 @@ unsafe extern "C" fn listen(
     call: Option<abi::ListenerFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
@@ -600,13 +727,16 @@ unsafe extern "C" fn listen(
             return abi::Status::NO_CONTEXT;
         };
         let Some(call) = call else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "there is no function to call");
         };
         if usize::from(kind) >= abi::EVENT_COUNT
             || priority > abi::MONITOR
             || flags & !abi::IGNORE_CANCELLED != 0
         {
-            return abi::Status::INVALID;
+            return fail!(
+                INVALID,
+                "event {kind}, priority {priority} or flags {flags} do not exist in this version"
+            );
         }
         pending.push(Registration {
             plugin: frame.index,
@@ -615,9 +745,10 @@ unsafe extern "C" fn listen(
             flags,
             call,
             user,
+            within: false,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 static HOST: abi::HostTable = abi::HostTable {
@@ -625,7 +756,7 @@ static HOST: abi::HostTable = abi::HostTable {
     abi_minor: abi::ABI_MINOR,
     log: Some(log),
     listen: Some(listen),
-    command: Some(register_command),
+    command: Some(command),
     player_info: Some(runtime::player_info),
     player_name: Some(runtime::player_name),
     message: Some(runtime::message),
@@ -634,7 +765,7 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
-    register_channel: Some(channels::register),
+    register_channel: Some(channels::register_channel),
     player_channel: Some(runtime::player_channel),
     send_payload: Some(runtime::send_payload),
     run_async: Some(runtime::run_async),
@@ -697,7 +828,7 @@ static HOST: abi::HostTable = abi::HostTable {
     set_container_slot: Some(runtime::set_container_slot),
     biome: Some(runtime::biome),
     heightmap: Some(runtime::heightmap),
-    command_tree: Some(command::register_tree),
+    command_tree: Some(command::command_tree),
     run_exclusive: Some(runtime::run_exclusive),
     acquire_chunk_ticket: Some(runtime::acquire_chunk_ticket),
     release_chunk_ticket: Some(runtime::release_chunk_ticket),
@@ -713,10 +844,10 @@ static HOST: abi::HostTable = abi::HostTable {
     boss_bar_read: Some(runtime::boss_bar_read),
     boss_bar_write: Some(runtime::boss_bar_write),
     chat_decorate_inline: Some(runtime::chat_decorate_inline),
-    permission_node: Some(permissions::register_node),
-    permission_provider: Some(permissions::register_provider),
+    permission_node: Some(permissions::permission_node),
+    permission_provider: Some(permissions::permission_provider),
     has_permission: Some(runtime::has_permission),
-    permission_tree: Some(command::register_permission_tree),
+    permission_tree: Some(command::permission_tree),
     event_blocks: Some(runtime::event_blocks),
     set_event_blocks: Some(runtime::set_event_blocks),
     event_amount: Some(runtime::event_amount),
@@ -735,7 +866,7 @@ static HOST: abi::HostTable = abi::HostTable {
     item_matches: Some(runtime::items::item_matches),
     commit_slots: Some(runtime::items::commit_slots),
     schedule: Some(runtime::timers::schedule),
-    cancel_task: Some(runtime::timers::cancel),
+    cancel_task: Some(runtime::timers::cancel_task),
     show_dialog: Some(runtime::show_dialog),
     entity_ai: Some(runtime::entity_ai),
     set_entity_ai: Some(runtime::set_entity_ai),
@@ -981,13 +1112,16 @@ pub struct Loader {
     channels: channels::Channels,
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
+    merges: Vec<Merge>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
     /// 短名归哪个插件，先装的得到。 / Who took over a short name; the first loaded wins.
     overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
+    offers: std::collections::BTreeMap<String, Provided>,
     directory: Option<PathBuf>,
+    world: Option<Arc<Path>>,
 }
 
 /// 装载被拒的原因。 / Why loading was refused.
@@ -1025,6 +1159,13 @@ impl Loader {
     /// statically registered tests set it to exercise a dev restart.
     pub fn set_directory(&mut self, plugins: &Path) {
         self.directory = Some(plugins.to_owned());
+    }
+
+    /// 指定世界目录，`on_load` 里的 `world_directory` 按它算。不设就是不存盘的世界。
+    /// Set the world directory that `world_directory` answers from during `on_load`; without one
+    /// the world is not saved.
+    pub fn set_world(&mut self, world: &Path) {
+        self.world = std::path::absolute(world).ok().map(Into::into);
     }
 
     /// 使用同一个登记过程装载一个静态或动态描述符。
@@ -1099,7 +1240,9 @@ impl Loader {
             self.plugins.len(),
             self.provider.is_some(),
             None,
+            self.world.clone(),
         );
+        frame.offered = self.offers.keys().cloned().collect();
         frame.taken = self.overrides.keys().cloned().collect();
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
@@ -1155,6 +1298,7 @@ impl Loader {
         if let Some(provider) = frame.providing {
             self.provider = Some(provider);
         }
+        self.offers.extend(frame.offers);
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
         for root in frame.overrides {
@@ -1172,6 +1316,7 @@ impl Loader {
         }
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
+        self.merges.extend(frame.merges);
     }
 
     fn open(
@@ -1218,21 +1363,40 @@ impl Loader {
         });
         let mut hook_mask = self.channels.mask();
         let mut extended = ExtendedHooks::default();
+        let mut scoped: Vec<ScopedHooks> = Vec::new();
         for listener in &self.listeners {
-            if listener.kind < 128 {
-                hook_mask |= 1 << listener.kind;
+            let (low, high) = if listener.within {
+                let found = scoped.iter().position(|s| s.plugin == listener.plugin);
+                let index = found.unwrap_or_else(|| {
+                    scoped.push(ScopedHooks {
+                        plugin: listener.plugin,
+                        low: 0,
+                        high: ExtendedHooks::default(),
+                    });
+                    scoped.len() - 1
+                });
+                let scope = &mut scoped[index];
+                (&mut scope.low, &mut scope.high)
             } else {
-                extended.insert(listener.kind);
+                (&mut hook_mask, &mut extended)
+            };
+            if listener.kind < 128 {
+                *low |= 1 << listener.kind;
+            } else {
+                high.insert(listener.kind);
             }
         }
+        scoped.sort_by_key(|scope| scope.plugin);
         let frozen = Arc::new(Frozen {
-            platform: Default::default(),
+            platform: runtime::platform::Platform::new(self.offers),
             anywhere: Default::default(),
             channels: self.channels,
             executor: Default::default(),
             offsets,
             hook_mask,
             extended,
+            scoped: scoped.into_boxed_slice(),
+            merges: self.merges.into_boxed_slice(),
             plugins: self.plugins.into_boxed_slice(),
             listeners: self.listeners.into_boxed_slice(),
             commands: self.commands.into_boxed_slice(),
@@ -1275,7 +1439,7 @@ pub struct Discovery {
 /// `None`，不分配。
 /// Like [`discover`], also reporting every package; both are `None` without packages.
 pub fn discover_all(directory: &Path) -> Discovery {
-    discover_with(directory, false)
+    discover_with(directory, None, false)
 }
 
 /// 开发重启在同一进程里重新装载：每个库先拷到新路径再打开，改过的代码才会生效；旧映像留在
@@ -1283,10 +1447,30 @@ pub fn discover_all(directory: &Path) -> Discovery {
 /// Reload within one process for a dev restart: every library is copied to a fresh path so
 /// changed code takes effect. The old images stay mapped (a leak); for development only.
 pub fn discover_fresh(directory: &Path) -> Discovery {
-    discover_with(directory, true)
+    discover_with(directory, None, true)
 }
 
-fn discover_with(directory: &Path, fresh: bool) -> Discovery {
+/// 同 [`discover_all`]（`fresh` 时同 [`discover_fresh`]），并让插件在 `on_load` 里就查得到
+/// `world` 里自己的数据目录。
+/// As [`discover_all`], or [`discover_fresh`] when `fresh`, with plugins able to find their data
+/// directory inside `world` from `on_load` on.
+pub fn discover_for_world(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
+    discover_with(directory, world, fresh)
+}
+
+/// 世界里存着各插件数据的目录，相对世界目录。 / Where plugins keep their data, relative to the world.
+pub const WORLD_DATA: &str = "data/bamboo_plugins";
+
+/// `world` 里插件 `id` 的数据目录。插件 ID 只有小写字母、数字、下划线，组件前面多一段 `wasm.`，
+/// 都走不出这个目录。
+/// The data directory of plugin `id` inside `world`. IDs hold only lowercase letters, digits and
+/// underscores, components with `wasm.` in front, so none can leave it.
+pub fn world_directory(world: &Path, id: &str) -> PathBuf {
+    debug_assert!(manifest::valid_id(id.strip_prefix("wasm.").unwrap_or(id)));
+    world.join(WORLD_DATA).join(id)
+}
+
+fn discover_with(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
     let manifest::Found {
         candidates,
         skipped,
@@ -1301,6 +1485,9 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
     let carried = dev::State::open(directory);
     let mut loader = Loader::default();
     loader.set_directory(directory);
+    if let Some(world) = world {
+        loader.set_world(world);
+    }
     let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
@@ -1449,6 +1636,8 @@ struct Frozen {
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: HookMask,
     extended: ExtendedHooks,
+    scoped: Box<[ScopedHooks]>,
+    merges: Box<[Merge]>,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
@@ -1472,6 +1661,12 @@ impl HookTable {
         self.frozen.ready.load(Ordering::Acquire)
     }
 
+    /// 这张表里已经进去、还没回来的回调：插件、回调、个数。
+    /// Callbacks of this table entered and not yet returned: plugin, callback and count.
+    pub fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.frozen.running()
+    }
+
     /// 对拍表不发布命令。 / Parity tables do not publish commands.
     pub fn parity(&self) -> bool {
         self.parity
@@ -1492,7 +1687,9 @@ impl HookTable {
         &self.frozen.listeners
     }
 
-    /// 低 128 位，在建岛时复制。 / Low 128 bits, copied when creating a region.
+    /// 低 128 位里全服都听的那些，在建岛时复制；按区域听的见 [`Self::scoped_hooks`]。
+    /// Low 128 bits heard everywhere, copied when creating a region; see [`Self::scoped_hooks`]
+    /// for the rest.
     pub fn hook_mask(&self) -> HookMask {
         self.frozen.hook_mask
     }
@@ -1502,14 +1699,23 @@ impl HookTable {
         self.frozen.extended
     }
 
-    /// 查询任意事件的监听位。 / Test a subscription by event number.
+    /// 用 `listen_in` 的插件，每个一条。 / One entry per plugin using `listen_in`.
+    pub fn scoped_hooks(&self) -> &[ScopedHooks] {
+        &self.frozen.scoped
+    }
+
+    /// 合岛时要插件来并的槽。 / Slots plugins combine when islands merge.
+    pub fn merges(&self) -> &[Merge] {
+        &self.frozen.merges
+    }
+
+    /// 有没有插件听这种事件，按区域听的也算。
+    /// Whether any plugin takes this event, inside regions or everywhere.
     #[inline]
     pub fn listens(&self, kind: u16) -> bool {
-        if kind < 128 {
-            self.frozen.hook_mask & (1 << kind) != 0
-        } else {
-            self.frozen.extended.contains(kind)
-        }
+        !self.listeners_for(kind).is_empty()
+            // 网络通道不登记监听器也占一位。 / Channels take a bit without a listener.
+            || kind < 128 && self.frozen.hook_mask & (1 << kind) != 0
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。
@@ -1594,11 +1800,14 @@ impl HookTable {
                     callback,
                     "plugin callback still running; skipping disable"
                 );
-            } else if p.started.load(Ordering::Acquire) && (p.component.is_none() || !p.disabled())
-            {
+            } else if p.running() && (p.component.is_none() || !p.disabled()) {
                 self.lifecycle_context(i, false, ctx, p.disable);
             }
+            // 先装的后停，停用时还能调它们的服务；停过的就不能再叫了。
+            // Earlier plugins stop later and still answer calls until then; stopped ones do not.
+            p.started.store(false, Ordering::Release);
         }
+        self.frozen.platform.close();
     }
 }
 

@@ -987,6 +987,7 @@ pub(crate) fn send_chunks_with_pool(
                 }
             };
             region.links.send_shared(id, frames);
+            crate::plugin::ghosts::again(player, &mut region.links, region.dim, pos, |_| true);
             if !light_settled {
                 player.chunks.sender.note_early_light(pos);
             }

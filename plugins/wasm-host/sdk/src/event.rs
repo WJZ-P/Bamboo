@@ -116,7 +116,10 @@ impl Event {
         self.set_cancelled(true);
         Ok(())
     }
-    /// Replace the server-list response with validated JSON during a writable ping.
+    /// 改这次查询的服务器列表。`json` 里写要改的几项，没写的保持原样，名字和 `listing` 里的一样；
+    /// 有一项不合格就返回 `INVALID`，整份都不改。
+    /// Change the listing of this ping. `json` holds the fields to change, named as in `listing`;
+    /// those left out stay as they were. One bad field returns `INVALID` and changes nothing.
     pub fn set_server_list(&self, json: &str) -> Result<(), crate::Status> {
         if !matches!(self.data, EventData::ServerListPing(_)) {
             return Err(crate::Status::INVALID);

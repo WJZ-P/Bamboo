@@ -930,7 +930,7 @@ pub(crate) fn cause_fall_damage(
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    if matches!(player.game_mode, GameMode::Creative | GameMode::Spectator) {
+    if player.may_fly() {
         return false;
     }
     if distance >= 2.0 {

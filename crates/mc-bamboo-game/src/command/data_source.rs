@@ -264,78 +264,111 @@ pub(crate) fn write(
         Kind::Entity => match source.entity.ok_or("command.failed")? {
             // 官方 `EntityDataAccessor.setData` 对玩家抛 `commands.data.entity.invalid`。
             Target::Player(_) => Err("commands.data.entity.invalid"),
-            Target::World(uid) => {
-                let target = Target::World(uid);
-                let region = world.holder(target);
-                let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
-                let tag = keep_identity(tag, &row);
-                let previous = super::text::display::text(&row);
-                let mut rebuilt = read_entity(&tag, uid)
-                    .map_err(|_| "command.failed")?
-                    .unwrap_or_else(|| row.clone());
-                if let Some(previous) = previous {
-                    let input = mc_bamboo_blocks::archive::field(&tag, "text");
-                    if input
-                        .and_then(mc_bamboo_protocol::components::text::checked_component)
-                        .is_none()
-                    {
-                        super::text::display::swap_text(&mut rebuilt, previous.clone());
-                    } else if super::text::display::needs_resolution(&rebuilt) {
-                        super::text::display::resolve(
-                            world,
-                            &mut rebuilt,
-                            previous.clone(),
-                            region.dim,
-                            |pos| block_entity_tag(region, pos).ok(),
-                        );
-                    }
-                }
-                let region = world.holder_mut(target);
-                crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
-                let position = rebuilt.public.position;
-                if region.entities.reload(
-                    uid,
-                    rebuilt,
-                    mc_bamboo_blocks::archive::field(&tag, "Tags"),
-                ) {
-                    let (mut level, ticks) = region.block_level();
-                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-                    world.game_event_with_entity(
-                        mc_bamboo_blocks::game_event::GameEvent::Splash,
-                        position,
-                        Some(uid),
-                        None,
-                    );
-                    let effects = world.into_effects();
-                    crate::interaction::send_effects(region, None, &effects);
-                }
-                if position != row.public.position {
-                    let old_chunk = row.public.chunk_position();
-                    let chunk = BlockPos::containing(position).chunk();
-                    region.dirty.mark_entities(old_chunk);
-                    region.dirty.mark_entities(chunk);
-                    if chunk != old_chunk && !region.chunks.is_loaded(chunk) {
-                        region.entity_data_moves.insert(uid);
-                    }
-                }
-                // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
-                // Displays: vanilla `readAdditionalSaveData` always forces the
-                // interpolation start dirty.
-                if let Some(mc_bamboo_blocks::entity::KindPublic::Decor(data)) = region
-                    .entities
-                    .public_at(uid)
-                    .map(|public| public.kind.clone())
-                {
-                    region.entity_tracking.force_reload_dirty(uid, &data);
-                }
-                Ok(())
-            }
+            Target::World(uid) => write_entity_data(world, uid, tag),
         },
         Kind::Block => {
             let pos = source.block.ok_or("command.failed")?;
             block_entity_cell::set_data(world.here_mut(), pos, tag).map_err(cell_error)
         }
     }
+}
+
+/// 把一个非玩家实体的整条标签写回去，种类和 UUID 改不掉。
+/// Write a non-player entity's whole tag back; its type and UUID stay.
+fn write_entity_data(
+    world: &mut impl crate::command::command_world::Dims,
+    uid: i32,
+    tag: &Tag,
+) -> Result<(), &'static str> {
+    let target = Target::World(uid);
+    let region = world.holder(target);
+    let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
+    let tag = keep_identity(tag, &row);
+    let previous = super::text::display::text(&row);
+    let mut rebuilt = read_entity(&tag, uid)
+        .map_err(|_| "command.failed")?
+        .unwrap_or_else(|| row.clone());
+    if let Some(previous) = previous {
+        let input = mc_bamboo_blocks::archive::field(&tag, "text");
+        if input
+            .and_then(mc_bamboo_protocol::components::text::checked_component)
+            .is_none()
+        {
+            super::text::display::swap_text(&mut rebuilt, previous.clone());
+        } else if super::text::display::needs_resolution(&rebuilt) {
+            super::text::display::resolve(
+                world,
+                &mut rebuilt,
+                previous.clone(),
+                region.dim,
+                |pos| block_entity_tag(region, pos).ok(),
+            );
+        }
+    }
+    let region = world.holder_mut(target);
+    crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
+    let position = rebuilt.public.position;
+    if region
+        .entities
+        .reload(uid, rebuilt, mc_bamboo_blocks::archive::field(&tag, "Tags"))
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.game_event_with_entity(
+            mc_bamboo_blocks::game_event::GameEvent::Splash,
+            position,
+            Some(uid),
+            None,
+        );
+        let effects = world.into_effects();
+        crate::interaction::send_effects(region, None, &effects);
+    }
+    if position != row.public.position {
+        let old_chunk = row.public.chunk_position();
+        let chunk = BlockPos::containing(position).chunk();
+        region.dirty.mark_entities(old_chunk);
+        region.dirty.mark_entities(chunk);
+        if chunk != old_chunk && !region.chunks.is_loaded(chunk) {
+            region.entity_data_moves.insert(uid);
+        }
+    }
+    // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
+    // Displays: vanilla `readAdditionalSaveData` always forces the
+    // interpolation start dirty.
+    if let Some(mc_bamboo_blocks::entity::KindPublic::Decor(data)) = region
+        .entities
+        .public_at(uid)
+        .map(|public| public.kind.clone())
+    {
+        region.entity_tracking.force_reload_dirty(uid, &data);
+    }
+    Ok(())
+}
+
+/// 插件合并实体数据走的 `/data merge`。UUID、位置、乘客和种类要变就一点不写，返回假。
+/// `/data merge` for plugins. Writes nothing and returns false when the UUID, position,
+/// passengers or type would change.
+pub(crate) fn merge_entity(
+    world: &mut impl crate::command::command_world::Dims,
+    uid: i32,
+    patch: &Tag,
+) -> Result<bool, &'static str> {
+    use mc_bamboo_blocks::archive::field;
+    let region = world.holder(Target::World(uid));
+    let row = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
+    let old = entity_tree(region, &row)?;
+    let mut merged = old.clone();
+    merged.merge_from(patch);
+    if ["id", "UUID", "Pos", "Passengers"]
+        .iter()
+        .any(|key| field(&merged, key) != field(&old, key))
+    {
+        return Ok(false);
+    }
+    if merged != old {
+        write_entity_data(world, uid, &merged)?;
+    }
+    Ok(true)
 }
 
 /// 官方 `EntityDataAccessor.setData`：`Entity.load` 不读 `id`，读完再 `setUUID` 换回原来的
@@ -375,7 +408,7 @@ pub(super) fn position_after_edit(
 }
 
 /// 载具和乘客使用同一棵存档树。Save the root and its passengers together.
-pub(super) fn entity_tree(region: &Region, row: &EntityRow) -> Result<Tag, &'static str> {
+pub(crate) fn entity_tree(region: &Region, row: &EntityRow) -> Result<Tag, &'static str> {
     write_entity_tree(row, &|uid| entity_row(region, uid)).map_err(|_| "command.failed")
 }
 

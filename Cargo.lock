@@ -162,6 +162,10 @@ version = "0.4.0"
 dependencies = [
  "bamboo-plugin",
  "bamboo-plugin-test",
+ "mc-bamboo-core",
+ "mc-bamboo-game",
+ "mc-bamboo-plugin",
+ "mc-bamboo-protocol",
 ]
 
 [[package]]
@@ -221,6 +225,9 @@ dependencies = [
  "mc-bamboo-protocol",
  "serde_json",
  "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -2325,6 +2332,7 @@ dependencies = [
  "thiserror 2.0.21",
  "thread_local",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -2422,6 +2430,10 @@ dependencies = [
 [[package]]
 name = "mc-bamboo-plugin-abi"
 version = "1.4.0"
+dependencies = [
+ "cc",
+ "tempfile",
+]
 
 [[package]]
 name = "mc-bamboo-plugin-example"

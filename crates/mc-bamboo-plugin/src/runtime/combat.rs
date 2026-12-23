@@ -1,12 +1,12 @@
 //! Native combat and living-state entry points. No callback owns a live pointer after it returns.
-use super::{Handle, Status, abi, context, output};
+use super::{Handle, Status, abi, context, fill, output};
 
 pub(crate) unsafe extern "C" fn attribute(
     target: abi::DataTarget,
     attribute: i32,
     out: *mut abi::AttributeInfo,
 ) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.attribute(target, attribute)) })
+    unsafe { fill(out, |ctx, _| ctx.attribute(target, attribute)) }
 }
 pub(crate) unsafe extern "C" fn set_attribute_base(
     target: abi::DataTarget,
@@ -35,10 +35,10 @@ pub(crate) unsafe extern "C" fn attribute_modifier(
 ) -> Status {
     context(|ctx, plugin| {
         if key.len > 64 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is longer than 64 bytes");
         }
         let Some(key) = (unsafe { key.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is not valid UTF-8");
         };
         unsafe { output(out, ctx.attribute_modifier(plugin, target, attribute, key)) }
     })
@@ -51,10 +51,10 @@ pub(crate) unsafe extern "C" fn set_attribute_modifier(
 ) -> Status {
     context(|ctx, plugin| {
         if key.len > 64 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is longer than 64 bytes");
         }
         let Some(key) = (unsafe { key.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is not valid UTF-8");
         };
         ctx.set_attribute_modifier(plugin, target, attribute, key, modifier)
             .map_or_else(|err| err, |()| Status::OK)
@@ -67,10 +67,10 @@ pub(crate) unsafe extern "C" fn remove_attribute_modifier(
 ) -> Status {
     context(|ctx, plugin| {
         if key.len > 64 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is longer than 64 bytes");
         }
         let Some(key) = (unsafe { key.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the key is not valid UTF-8");
         };
         ctx.remove_attribute_modifier(plugin, target, attribute, key)
             .map_or_else(|err| err, |()| Status::OK)
@@ -81,19 +81,18 @@ pub(crate) unsafe extern "C" fn clear_attribute_modifiers(
     attribute: i32,
     out: *mut u32,
 ) -> Status {
-    context(|ctx, plugin| unsafe {
-        output(
-            out,
-            ctx.clear_attribute_modifiers(plugin, target, attribute),
-        )
-    })
+    unsafe {
+        fill(out, |ctx, plugin| {
+            ctx.clear_attribute_modifiers(plugin, target, attribute)
+        })
+    }
 }
 pub(crate) unsafe extern "C" fn equipment_drop_chance(
     entity: Handle,
     slot: i32,
     out: *mut f32,
 ) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.equipment_drop_chance(entity, slot)) })
+    unsafe { fill(out, |ctx, _| ctx.equipment_drop_chance(entity, slot)) }
 }
 pub(crate) unsafe extern "C" fn set_equipment_drop_chance(
     entity: Handle,
@@ -112,19 +111,19 @@ pub(crate) unsafe extern "C" fn reset_equipment_drop_chance(entity: Handle, slot
     })
 }
 pub(crate) unsafe extern "C" fn mob_flags(entity: Handle, out: *mut u32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.mob_flags(entity)) })
+    unsafe { fill(out, |ctx, _| ctx.mob_flags(entity)) }
 }
 pub(crate) unsafe extern "C" fn set_mob_flag(entity: Handle, flag: u32, enabled: u8) -> Status {
     context(|ctx, _| {
         if enabled > 1 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "enabled is {enabled}, not 0 or 1");
         }
         ctx.set_mob_flag(entity, flag, enabled == 1)
             .map_or_else(|err| err, |()| Status::OK)
     })
 }
 pub(crate) unsafe extern "C" fn air_supply(target: abi::DataTarget, out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.air_supply(target)) })
+    unsafe { fill(out, |ctx, _| ctx.air_supply(target)) }
 }
 pub(crate) unsafe extern "C" fn set_air_supply(target: abi::DataTarget, value: i32) -> Status {
     context(|ctx, _| {
@@ -133,7 +132,7 @@ pub(crate) unsafe extern "C" fn set_air_supply(target: abi::DataTarget, value: i
     })
 }
 pub(crate) unsafe extern "C" fn freeze_ticks(target: abi::DataTarget, out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.freeze_ticks(target)) })
+    unsafe { fill(out, |ctx, _| ctx.freeze_ticks(target)) }
 }
 pub(crate) unsafe extern "C" fn set_freeze_ticks(target: abi::DataTarget, value: i32) -> Status {
     context(|ctx, _| {
@@ -142,7 +141,7 @@ pub(crate) unsafe extern "C" fn set_freeze_ticks(target: abi::DataTarget, value:
     })
 }
 pub(crate) unsafe extern "C" fn fire_ticks(target: abi::DataTarget, out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.fire_ticks(target)) })
+    unsafe { fill(out, |ctx, _| ctx.fire_ticks(target)) }
 }
 pub(crate) unsafe extern "C" fn set_fire_ticks(target: abi::DataTarget, value: i32) -> Status {
     context(|ctx, _| {
@@ -151,7 +150,7 @@ pub(crate) unsafe extern "C" fn set_fire_ticks(target: abi::DataTarget, value: i
     })
 }
 pub(crate) unsafe extern "C" fn damage_cooldown(target: abi::DataTarget, out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.damage_cooldown(target)) })
+    unsafe { fill(out, |ctx, _| ctx.damage_cooldown(target)) }
 }
 pub(crate) unsafe extern "C" fn set_damage_cooldown(target: abi::DataTarget, value: i32) -> Status {
     context(|ctx, _| {
@@ -160,7 +159,7 @@ pub(crate) unsafe extern "C" fn set_damage_cooldown(target: abi::DataTarget, val
     })
 }
 pub(crate) unsafe extern "C" fn absorption(target: abi::DataTarget, out: *mut f32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.absorption(target)) })
+    unsafe { fill(out, |ctx, _| ctx.absorption(target)) }
 }
 pub(crate) unsafe extern "C" fn set_absorption(target: abi::DataTarget, value: f32) -> Status {
     context(|ctx, _| {
@@ -169,7 +168,7 @@ pub(crate) unsafe extern "C" fn set_absorption(target: abi::DataTarget, value: f
     })
 }
 pub(crate) unsafe extern "C" fn fall_distance(target: abi::DataTarget, out: *mut f64) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.fall_distance(target)) })
+    unsafe { fill(out, |ctx, _| ctx.fall_distance(target)) }
 }
 pub(crate) unsafe extern "C" fn set_fall_distance(target: abi::DataTarget, value: f64) -> Status {
     context(|ctx, _| {
@@ -178,28 +177,28 @@ pub(crate) unsafe extern "C" fn set_fall_distance(target: abi::DataTarget, value
     })
 }
 pub(crate) unsafe extern "C" fn is_grounded(target: abi::DataTarget, out: *mut u8) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.is_grounded(target).map(u8::from)) })
+    unsafe { fill(out, |ctx, _| ctx.is_grounded(target).map(u8::from)) }
 }
 pub(crate) unsafe extern "C" fn hurt_ticks(target: abi::DataTarget, out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.hurt_ticks(target)) })
+    unsafe { fill(out, |ctx, _| ctx.hurt_ticks(target)) }
 }
 pub(crate) unsafe extern "C" fn last_damage(target: abi::DataTarget, out: *mut f32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.last_damage(target)) })
+    unsafe { fill(out, |ctx, _| ctx.last_damage(target)) }
 }
 pub(crate) unsafe extern "C" fn eye_location(
     target: abi::DataTarget,
     out: *mut abi::Location,
 ) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.eye_location(target)) })
+    unsafe { fill(out, |ctx, _| ctx.eye_location(target)) }
 }
 pub(crate) unsafe extern "C" fn entity_bounds(
     target: abi::DataTarget,
     out: *mut abi::EntityBounds,
 ) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.entity_bounds(target)) })
+    unsafe { fill(out, |ctx, _| ctx.entity_bounds(target)) }
 }
 pub(crate) unsafe extern "C" fn player_exhaustion(player: Handle, out: *mut f32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.player_exhaustion(player)) })
+    unsafe { fill(out, |ctx, _| ctx.player_exhaustion(player)) }
 }
 pub(crate) unsafe extern "C" fn set_player_exhaustion(player: Handle, value: f32) -> Status {
     context(|ctx, _| {
@@ -208,7 +207,7 @@ pub(crate) unsafe extern "C" fn set_player_exhaustion(player: Handle, value: f32
     })
 }
 pub(crate) unsafe extern "C" fn event_damage(out: *mut f32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.event_damage()) })
+    unsafe { fill(out, |ctx, _| ctx.event_damage()) }
 }
 pub(crate) unsafe extern "C" fn set_event_damage(value: f32) -> Status {
     context(|ctx, _| {
@@ -217,5 +216,5 @@ pub(crate) unsafe extern "C" fn set_event_damage(value: f32) -> Status {
     })
 }
 pub(crate) unsafe extern "C" fn damage_source(out: *mut abi::DamageInfo) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.damage_source()) })
+    unsafe { fill(out, |ctx, _| ctx.damage_source()) }
 }

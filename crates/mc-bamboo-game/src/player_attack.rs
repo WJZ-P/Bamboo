@@ -1081,6 +1081,10 @@ fn attack_inner(
                     part.position,
                     entity_bounds(part.position, part.dimensions),
                 ))
+            })
+            .or_else(|| {
+                let other = region.players.get(&PlayerId(entity_id))?;
+                (other.id != id).then(|| (entity_id, other.position(), player_bounds(other).1))
             });
         if let Some((subject, position, bounds)) = target
             && (touch
@@ -1600,24 +1604,8 @@ fn resolve_target(
     if entity_id == attacker.0 {
         return None;
     }
-    let bounds = other.bounding_box();
-    // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
-    // 所以从真正的包围盒取，不能写死站立尺寸。
-    //
-    // A crouching player is only 1.5 tall; both the sweep box and the
-    // damage-indicator particle read this size, so take it from the real
-    // bounding box instead of hard-coding the standing size.
-    let dimensions = (
-        (bounds.max_x - bounds.min_x) as f32,
-        (bounds.max_y - bounds.min_y) as f32,
-    );
-    // EntityDimensions 在 float 上算半宽，再转 double 构建碰撞盒。
-    // EntityDimensions halves the float width before widening it for the box.
-    in_reach(
-        other.position(),
-        entity_bounds(other.position(), dimensions),
-    )
-    .then(|| TargetInfo {
+    let (dimensions, bounds) = player_bounds(other);
+    in_reach(other.position(), bounds).then(|| TargetInfo {
         position: other.position(),
         entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
         is_living: true,
@@ -1633,6 +1621,26 @@ fn resolve_target(
         }),
         vehicle: false,
     })
+}
+
+/// 被点的玩家的宽高和碰撞盒，左键和右键的够距都按它算。
+///
+/// A clicked player's width, height and box; attack and interaction reach both use it.
+pub(crate) fn player_bounds(player: &Player) -> ((f32, f32), Aabb) {
+    // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
+    // 所以从真正的包围盒取，不能写死站立尺寸。
+    //
+    // A crouching player is only 1.5 tall; both the sweep box and the
+    // damage-indicator particle read this size, so take it from the real
+    // bounding box instead of hard-coding the standing size.
+    let bounds = player.bounding_box();
+    let dimensions = (
+        (bounds.max_x - bounds.min_x) as f32,
+        (bounds.max_y - bounds.min_y) as f32,
+    );
+    // EntityDimensions 在 float 上算半宽，再转 double 构建碰撞盒。
+    // EntityDimensions halves the float width before widening it for the box.
+    (dimensions, entity_bounds(player.position(), dimensions))
 }
 
 /// 官方 `AttackRange` 里玩家攻击者读得到的几项。`mob_factor` 只对非玩家
@@ -1912,8 +1920,7 @@ fn plan_attack(
         sweep_targets,
         smash,
         smash_fall_distance,
-        attacker_flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        attacker_flying: player.sync.is_fall_flying() || player.abilities().flying,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
             .enemy
@@ -2304,7 +2311,9 @@ fn finish_hit(
             y: SMASH_IMPULSE_Y,
             ..player.motion.delta
         };
-        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+        if let Some(movement) =
+            crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+        {
             player.carried_save.start_impulse(player.position(), true);
             player.motion.delta = movement;
             player.motion.travel_active = true;
@@ -2686,9 +2695,8 @@ fn do_sweep(
     let dz = -mth::cos(radians);
     for target in nearby {
         if let Some((hooks, dim)) = hooks
-            && !target.is_player
-            && let Some(public) = world.level().entities_table().public_at(target.id)
-            && hooks.sweep_attack(*dim, attacker, public)
+            && let Some(subject) = world.subject_of(target.id)
+            && hooks.sweep_attack(*dim, attacker, subject)
         {
             continue;
         }
@@ -3571,16 +3579,13 @@ fn stab_attached(
     if !may_interact {
         return false;
     }
-    let broken = !cushion_denied
-        && world.hurt_hanging(
-            target.id,
-            mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
-                .with_source(Some(attacker.0)),
-        );
+    let hit = mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
+        .with_source(Some(attacker.0));
+    let broken = !cushion_denied && world.hurt_hanging(target.id, hit);
     if broken || !knockback {
         return false;
     }
-    world.push_attached(target.id);
+    world.push_attached(target.id, &hit.told);
     true
 }
 
@@ -3734,8 +3739,7 @@ fn stabber_facts(region: &Region, id: PlayerId) -> Option<StabberFacts> {
             mc_bamboo_data::tags::fluid_tags::WATER,
         ),
         fall_flying: player.sync.is_fall_flying(),
-        flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        flying: player.sync.is_fall_flying() || player.abilities().flying,
         has_vehicle: player.riding.vehicle.is_some(),
         game_mode: match player.game_mode {
             GameMode::Survival => "survival",
@@ -3839,9 +3843,11 @@ fn apply_self_effect(
             };
             let movement = player.motion.delta.add(impulse);
             // 插件的速度事件可以拒绝这次冲量。 / The plugin's velocity event may veto the impulse.
-            if crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            let Some(movement) =
+                crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+            else {
                 return;
-            }
+            };
             player.motion.delta = movement;
             player.carried_save.apply_lunge_grace();
             // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.

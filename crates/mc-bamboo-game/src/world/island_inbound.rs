@@ -371,7 +371,7 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             inventory::on_set_carried_item(region, player, slot);
         }
         PlayRequest::SetCreativeModeSlot { slot, stack } => {
-            if menu::virtual_chest::active(region, player) {
+            if menu::virtual_chest::plugin_menu(region, player) {
                 return;
             }
             inventory::on_set_creative_mode_slot(region, player, slot, stack);

@@ -1047,7 +1047,7 @@ fn terrain_with_showcase() -> Result<ColumnCells, String> {
             .iter()
             .flatten()
             .filter(|&&state| {
-                mc_bamboo_data::block_of_state(state)
+                mc_bamboo_data::block_of_state(u32::from(state))
                     .is_some_and(|block| block.name.ends_with("_leaves"))
             })
             .count();
@@ -1063,7 +1063,8 @@ fn terrain_with_showcase() -> Result<ColumnCells, String> {
         let (section, local_y) = (layer / 16, layer % 16);
         for x in 0..16 {
             for z in 0..16 {
-                cells[section * SECTION_CELLS + (local_y << 8 | z << 4 | x)] = row[x * 16 + z];
+                cells[section * SECTION_CELLS + (local_y << 8 | z << 4 | x)] =
+                    u32::from(row[x * 16 + z]);
             }
         }
     }

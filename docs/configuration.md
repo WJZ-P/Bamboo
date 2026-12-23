@@ -267,7 +267,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `island_dead_seconds` | `30` | 多岛时一个岛卡死多久判为死岛，5..=3600 |
 | `director_mode` | `"thread"` | Director 的推进方式；`"tick"` 只在世界线程上按整刻推进，排查区块加载问题时对比用（`docs/performance-optimizations.md` §38、§39） |
 | `deliveries_per_tick` / `reclaims_per_tick` | `64` / `64` | Director 信箱每刻最多交付 / 收回多少个区块，0 = 不限 |
-| `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb` / `worldgen_cache_idle_seconds` | `128` / `64` / `30` | 世界生成缓存，见下面「世界生成缓存」 |
+| `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb` / `worldgen_cache_idle_seconds` | `80` / `64` / `30` | 世界生成缓存，见下面「世界生成缓存」 |
 | `auth_connect_timeout_seconds` / `auth_read_timeout_seconds` | `5` / `5` | 连接 Mojang session server、等它回下一段字节的时限 |
 | `log_file_level` | `""` | `logs/latest.log` 单独的级别，留空 = 和 `log_level` 一样 |
 | `log_filter` | `""` | 追加的 `EnvFilter` 指令，按模块细调级别（例如 `mc_bamboo_game::director_host=trace`） |
@@ -340,11 +340,11 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 | 键 | 默认值 | 范围 | 作用 |
 | --- | ---: | ---: | --- |
-| `worldgen_terrain_cache_mb` | 128 | 0–4096 | 进程级 CARVERS 地形缓存载荷预算（MiB）；1/4 留给调色板压缩冷层。0 不保留条目。 |
+| `worldgen_terrain_cache_mb` | 80 | 0–4096 | 进程级 CARVERS 地形缓存载荷预算（MiB）；2/5 留给调色板压缩冷层。0 不保留条目。 |
 | `worldgen_feature_cache_mb` | 64 | 0–1024 | 进程级地物写增量缓存载荷预算（MiB）。0 不保留条目；跑图时设得太小会反复计算邻居地物。 |
 | `worldgen_cache_idle_seconds` | 30 | 0–3600 | 区块计算池无在途任务，且距上一次缓存查询达到该秒数，就清空两份缓存。0 只禁用空闲清理，不禁用按依赖释放和上限淘汰。 |
 
-在线玩家超过 5 名时，前两项按人数等比放大，最多 8 倍，两份合计不超过机器内存的八分之一（不会低于上面的值），
+在线玩家超过 5 名时，前两项按人数等比放大，最多 8 倍，两份合计不超过机器内存的十分之一（不会低于上面的值），
 让分头跑图的玩家不必反复重算同一片地形。地形缓存里没压缩的热层最多只放大 2 倍，多出来的都给冷层。
 在热层里待了 10 秒的地形也会压进冷层。
 预算不包含在途任务、仍被引用的快照、生成器、表和队列自身的开销，不能当作进程内存上限。

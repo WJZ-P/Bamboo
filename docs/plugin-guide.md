@@ -65,6 +65,35 @@ ID 须以小写英文字母开头，最长 64 个字符，可用小写英文字�
 
 `Cargo.toml` 里的包名是 `my-greeter`，用于选择要构建的包。`[lib].name` 和 `plugin.toml` 的 `id` 都是 `my_greeter`，决定库名、zip 名和命令前缀。`plugin.toml` 的 `abi` 沿用模板值，对应这份源码的 SDK。升级 SDK 时用模板测试核对清单版本。
 
+## 写清单
+
+`plugin.toml` 放在插件目录或 zip 的根上，服务端启动时只看这一份就决定装不装、按什么顺序装。
+
+```toml
+id = "my_shop"              # 必填。和目录名、zip 名、[lib].name 相同
+name = "My Shop"            # 必填。显示用的名字
+version = "1.2.0"           # 必填。三段的语义化版本，别的插件拿它判断合不合用
+abi = 1                     # 必填。契约的主版本
+authors = ["Alex"]          # 可选
+description = "卖东西"       # 可选
+
+[dependencies]              # 没有就不能用的插件
+bamboo_lands = ">=0.3"
+
+[optional-dependencies]     # 有就用、没有也行的插件
+bamboo_menus = "^0.2"
+```
+
+- 键是对方的 `id`，值是[版本要求](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html)，写法和 Cargo 一样：`"*"` 不限，`"1.2"` 等于 `"^1.2"`（1.2 以上、2.0 以下），`">=1.2, <1.5"` 是范围。
+- 依赖先装、先启用，关服时后停用。对方在 `on_load` 或 `on_enable` 里发布的服务，本插件的 `on_enable` 里就找得到。
+- 必需的依赖没装、版本不合、自己没装成功，或者互相依赖绕成一圈时，本插件跳过，依赖它的插件也跟着跳过。日志和「插件」页写明缺哪一个。
+- 可选的依赖版本不合时当作没装。运行时用 `api.plugin_enabled("bamboo_menus")?` 问它在不在。
+- 不认识的键不影响装载，但会在日志里提醒，写错的 `[dependancies]` 不会悄悄变成「没有依赖」：
+
+```text
+WARN plugin.toml has an unknown key "dependancies", did you mean "dependencies"; the known keys are id, name, version, abi, authors, description, dependencies, optional-dependencies path=…/plugins/my_shop
+```
+
 ## 写监听器和命令
 
 打开 `tools/my-greeter/src/lib.rs`。`on_load` 用 `registrar.event` 登记聊天事件，用 `registrar.command` 登记命令。命令的权限级别是 0，普通玩家可以执行。
@@ -85,38 +114,309 @@ if matches!(event.data, EventData::Chat("quiet")) {
 
 `on_command` 用命令参数组装问候语，并向执行者发送系统消息、标题和副标题。模板的测试会发送 `/my_greeter:hello Bamboo`。`export_plugin!` 提供动态装载入口，也让测试直接登记同一个描述符。
 
+## 你的代码会在哪条线程上跑
+
+世界按玩家聚集的地方切成一座座**岛**，各岛在自己的线程上同时往前走。所以：
+
+- **回调会同时进来。** 两座岛上的玩家可以同时触发同一个监听器。`self` 里要改的东西放进 `Mutex` 或原子变量，编译器会拦住忘了的（插件类型要实现 `Send + Sync`）。
+- **同一个玩家的回调一次只跑一个，而且按他发送的顺序来。** 他说一句话再敲一条命令，一定先收到聊天、再收到命令，换岛也一样。只按玩家分开存的数据不会自己和自己抢。例外是 `on_suggestion`、`PreLogin`、`LoginVerdict`、`run_async`：它们在别的线程上，可能和这个玩家的其他回调同时跑，和它们共用的数据要上锁。
+- **一次回调只碰得到它那座岛。** 别的岛上的玩家和方块返回 `NOT_OWNED`：对人用 `run_on_player`，对地方用 `run_at`，对实体用 `run_on_entity`，把活送过去做。`message`、`kick` 不受这个限制。
+- **自己开的线程碰不到世界**，宿主函数返回 `NO_CONTEXT`，只有 `remote` 给的句柄能用：先在任意回调里 `api.remote()?` 取一个交给线程，线程用它排任务、写日志，插件停用或关服以后它只返回 `NO_CONTEXT`。慢活（查数据库、发请求）交给 `run_async`：先在命令里把玩家的 UUID 记进 `self`，后台做完把结果放进 `self`，再从后台直接排一个 `run_on_player`，在那里取出来用。
+
+### 每种回调在哪条线程
+
+| 回调 | 能碰到什么 | 线程 |
+| --- | --- | --- |
+| `on_enable` `on_disable` `on_retired` `run_global` `WorldSave` `Announcement` | 全局 | `bamboo-world` |
+| `ChunkDelivered` `ChunkReclaimed` | 全局 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_command` `Join` `Quit` `Chat` `Command` | 本岛 | `bamboo-world` |
+| `Break` `UseBlock` `ContainerOpen` `WindowClose` `PlayerRespawn` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `teleport` `place_structure` `when_loaded` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_exclusive` `run_together` | 全世界 | `bamboo-world` |
+| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` `PlayerHurt` `PlayerDying` `PlayerExhaustionChange` `PlayerItemDamage` `PlayerItemBreak` `RegionCross` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `EntityWaterChange` `EntityKnockback` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntityDamaged` | 这个玩家或这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntityDrops` `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_islands_merged` | 都碰不到 | `bamboo-world` |
+| `on_service_call` | 和调用方一样 | 和调用方一样 |
+| `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
+| `PreLogin` `LoginVerdict` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
+| `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
+| `on_suggestion` | 都碰不到 | 每个插件自己一条 |
+
+- `run_…`、`schedule`、`request_teleport`、`teleport`、`place_structure`、`when_loaded`、`restore_player` 指它们排的 `on_task`。
+- 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
+- 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。`run_together` 只合那几个人的岛，便宜得多，也只碰得到那几座。
+- 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。
+- `bamboo-world` 是主控线程。线程名在系统的调试器和采样工具里看得到；插件里的 `thread::current().name()` 是空的，因为动态库带着自己的一份标准库。
+
+### 别拿着自己的锁调宿主
+
+有些函数在返回**之前**就会触发事件，而事件可能又进到你自己的插件里：
+
+```rust,ignore
+// 会死锁：spawn_entity 返回之前先触发 EntitySpawn，
+// 而 on_event 也在等 self.pets 这把锁。
+let mut pets = self.pets.lock().unwrap();
+let pet = self.api.spawn_entity(PIG, at)?;
+pets.insert(pet, player);
+
+// 先调宿主，拿到结果再上锁。
+let pet = self.api.spawn_entity(PIG, at)?;
+self.pets.lock().unwrap().insert(pet, player);
+```
+
+死锁的岛停着不动，30 秒后被判死，岛上的人全部断线，上次存盘以来的改动丢失。
+
+| 函数 | 返回之前可能进来的回调 |
+| --- | --- |
+| `add_effect` `remove_effect` | `EntityPotionEffect` |
+| `capture_player` | `ContainerClose` |
+| `clear_entity_target` `set_entity_target` | `TargetChange` |
+| `close_window` | `ContainerClose` `WindowClose` |
+| `damage` | `BlockReceiveGameEvent` `EntityDamaged` `EntityDeath` `EntityDropItem` `EntityDrops` `EntityHurt` `EntityKnockback` `EntityReceiveGameEvent` `EntityResurrect` `EntitySpawn` `PlayerHurt` `PlayerVelocity` |
+| `damage_item` | `PlayerItemBreak` `PlayerItemDamage` |
+| `give_experience` `set_experience` | `ExperienceChange` |
+| `call_service` | `on_service_call` |
+| `has_permission` | `on_permission` |
+| `mount` | `EntityRide` |
+| `open_chest` | `ContainerClose` `ContainerOpen` |
+| `open_merchant` `open_window` | `ContainerClose` `ContainerOpen` `WindowClose` |
+| `place_structure` | `EntityRemove` `EntitySpawn` |
+| `push` `set_entity_velocity` | `PlayerVelocity` |
+| `remove_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRemove` `EntityRide` |
+| `respawn` | `PlayerRespawn` |
+| `restore_player` | `ChangeGameMode` `ContainerClose` |
+| `ride_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRide` |
+| `set_entity_health` | `BlockReceiveGameEvent` `EntityDamaged` `EntityDeath` `EntityDropItem` `EntityDrops` `EntityHurt` `EntityReceiveGameEvent` `EntitySpawn` |
+| `set_food` | `FoodChange` |
+| `set_game_mode` | `ChangeGameMode` |
+| `set_health` | `BlockReceiveGameEvent` `EntityDrops` `EntityReceiveGameEvent` `EntitySpawn` `PlayerDeath` `PlayerDying` |
+| `set_held_slot` | `HeldSlotChange` |
+| `set_player_spawn` | `PlayerSetSpawn` |
+| `drop_item` `spawn_entity` `spawn_entity_data` | `EntitySpawn` |
+| `fill_blocks` `write_area` `write_block` `write_blocks` | `BlockDropItem` `BlockForm` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` |
+
+表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。`call_service` 会进到对方的插件里，对方再回头调你也算。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。
+
+### 合岛、拆岛和区块卸载
+
+- **`IslandLocal` 是缓存，不是账本。** 两座岛碰到一起时只留接收方的那份，另一份直接丢掉；拆开以后新岛从缺省值开始。想两边都算进去，就用 `registrar.on_islands_merged` 登记这个槽，自己把两个值并成一个。丢不起的数据用 `PersistentKey` 存在玩家、实体或区块上，或者放进 `self`。
+- 跟着玩家的周期任务（`TASK_PLAYER`）随他换岛接着跑，下线才结束。
+- 留在一块地方的周期任务（`TASK_CHUNK`、`run_at`）等那个区块卸载就**永久结束**，收到一次 `on_retired`，区块再载入也不会恢复。要一直跑，就在 `ChunkDelivered` 里重新排。
+- 实体的句柄只在这次运行里有效，要记住一个实体就记 UUID，用 `entity_by_uuid` 换回来。
+
+这一节的两张表和各条保证由 `crates/bamboo-plugin-test/tests/threads.rs` 在单岛和多岛下跑一遍核对。
+
 ## 写测试
 
-模板的 `hides_quiet_chat_and_greets_on_command` 测试使用 `World::builder` 登记插件，然后在进程内启动超平坦世界。假玩家加入后，测试发送聊天和命令，再用 `world.tick(1)` 推进一刻。`take_events` 读取监听器全部处理完毕后的取消位，`take_output` 读取系统消息、标题和副标题。改动监听器或命令时，在这个测试里更新输入和预期值，再运行它。
+`bamboo-plugin-test` 在测试进程里开一个超平坦世界，用真的装载器装上插件，再让假玩家进来。不开端口，也不用先构建动态库。测试写在插件自己的 crate 里，模板已经带好了：
+
+```rust
+#[test]
+fn hides_quiet_chat_and_greets_on_command() {
+    World::both_modes(ID, bamboo_plugin_v1, |world| {
+        let author = world.join("Author").unwrap();
+        world.tick(1);
+        world.take_events();
+        world.received(author);
+        world.lines(author);
+
+        world.chat(author, "quiet");
+        world.tick(1);
+        let hidden = EventOutcome {
+            kind: abi::PLAYER_CHAT,
+            cancelled: true,
+        };
+        assert_eq!(world.take_events(), [hidden]);
+        assert_eq!(world.lines(author), ["Quiet message hidden."]);
+
+        assert_eq!(world.run(author, "/hello Bamboo"), ["Hello, Bamboo!"]);
+        let titles: Vec<_> = world
+            .received(author)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                Received::Title(text) | Received::Subtitle(text) => Some(text.plain()),
+                _ => None,
+            })
+            .collect();
+        assert!(titles.iter().any(|text| text == "Hello, Bamboo!"));
+        assert!(titles.iter().any(|text| text == "Welcome"));
+    });
+}
+```
 
 ```bash
 cargo test --offline -p my-greeter
 ```
 
-需要读世界状态时，用 `block` 检查已加载的主世界方块，用 `inventory_slot` 检查玩家背包，格子编号与 SDK 一致。可以用 `move_player` 和 `click_block` 将请求排入下一刻。默认是单岛齐步驱动。使用 `World::builder().mode(Mode::MultiIsland)` 时，测试玩家相隔 400 格出生，可断言插件访问另一个岛上已加载的方块时返回 `NOT_OWNED`。
+- `World::both_modes("插件 id", bamboo_plugin_v1, |world| ..)` 把同一段测试在单岛和多岛下各跑一遍。`bamboo_plugin_v1` 是 `export_plugin!` 生成的入口，插件里写成 `export_plugin!(Greeter, static_when = test)`。
+- `ID` 是插件 id，模板里写成 `const ID: &str = env!("CARGO_CRATE_NAME")`，因为库名和 id 相同。直接写字符串也行。
+- 只要一个世界时用 `World::open("插件 id", bamboo_plugin_v1)`。要放配置文件、换模式、种子或视距时用 `World::builder()`。
+- `chat`、`click_menu`、`attack` 这类动作排在下一刻，`world.tick(1)` 以后才有结果。`run`、`console`、`walk`、`break_block`、`expect_line`、`wait_until` 自己会推进。
+- 假玩家默认是生存模式，手里没有东西。
 
-模拟断线时先调用 `world.leave(player)`，再用 `world.tick(2)` 处理离服事件。旧句柄立即失效，
-但之前已收到的消息仍能用 `take_output` 读取。即使用同一个名字重新加入，也要使用新返回的句柄。
-
-测试告示牌时，先让空手玩家在交互范围内右键已有的告示牌，推进一刻后再提交四行文字。用
-`SignSide::Front` 或 `SignSide::Back` 选择正反面。每行最多 384 个 UTF-16 码元。
+### 看玩家看到的
 
 ```rust
-use bamboo_plugin_test::{Click, Face, SignSide};
+#[test]
+fn buying_from_the_menu() {
+    World::both_modes("shop", bamboo_plugin_v1, |world| {
+        let alice = world.join("Alice").unwrap();
+        world.run(alice, "/shop");
+        assert_eq!(world.menu(alice).unwrap().title.plain(), "Shop");
 
-let sign = [9, -60, 8];
-assert!(world.set_block(sign, "minecraft:oak_sign"));
-assert!(world.click_block(player, sign, Face::Up, Click::Right));
-world.tick(1);
-assert!(world.submit_sign(player, sign, SignSide::Front, ["竹林", "欢迎光临", "", ""]));
-world.tick(1);
+        world.click_menu(alice, 13);
+        world.expect_line(alice, "Bought a compass");
+        assert_eq!(world.sidebar(alice).unwrap().lines[0].0, "Coins: 90");
+        assert!(world.received(alice).iter().any(|packet| matches!(
+            packet,
+            Received::Sound { name, .. } if name == "minecraft:entity.villager.yes"
+        )));
+
+        world.run(alice, "/order");
+        world.click_dialog(alice, "Send", &[("name", "Alice")]);
+        world.expect_line(alice, "Ordered by Alice");
+    });
+}
 ```
 
-`submit_sign` 返回 `true` 只表示请求已入队，不会替玩家取得编辑权。未获编辑权或已上蜡时游戏不会分发
-`SignEdit`；监听器取消提交时不会改字。可用 `take_events()` 核对事件，或像
-[Bamboo Lands 的测试](../plugins/bamboo-lands/src/tests.rs) 那样在插件回调中读取方块实体 NBT。
+| 想看什么 | 用什么 |
+|---|---|
+| 聊天栏里的字 | `lines` 取走全部，`heard` 查有没有，`expect_line` 等它出现 |
+| 打开的菜单、对话框 | `menu`、`dialog` |
+| 侧边栏、Boss 栏、Tab 名单 | `sidebar`、`boss_bars`、`listed` |
+| 标题、动作栏、声音、粒子、冷却、药水、推力、传送、受伤 | `received`，每样一个 `Received` 变体 |
+| 还没有变体的包 | `Received::Raw`，编号在 `packets` 里 |
+| 玩家现在的样子 | `state`、`position`、`inventory`、`slot` |
+| 看不看得见某个玩家或实体 | `sees` |
 
-测试世界方块事件时，`random_tick` 对一格强制跑一次随机刻（方块的和流体的），可以触发生长、蔓延、树叶消失、耕地湿度和岩浆点火；`explode` 在指定位置按给定强度引爆一次没有来源实体的方块爆炸，触发 `BlockExplode`；`power` 在一格放上或拿掉红石块，旁边的活塞在下一刻的方块事件阶段移动，触发 `PistonMove`。`set_block` 只写方块、不通知邻格，适合摆场景。示例插件的 `tests/claims.rs` 用这三个方法测试领地保护。同一个静态描述符同一时间只能属于一个世界，并行运行的测试要轮流建世界。
+### 摆场景，再像玩家那样动手
+
+```rust
+#[test]
+fn blocks_past_twenty_are_protected() {
+    World::both_modes("shop", bamboo_plugin_v1, |world| {
+        let guest = world
+            .join_with("Guest", |join| join.at([19.5, -60.0, 8.5]))
+            .unwrap();
+        world.set_block([18, -60, 8], "oak_log[axis=x]");
+        world.set_block([20, -60, 8], "chest[facing=west]");
+        world.put([20, -60, 8], 0, "diamond", 3);
+        world.give(guest, "diamond_axe[enchantments={efficiency:5}]", 1);
+
+        assert!(world.break_block(guest, [18, -60, 8]));
+        assert!(!world.break_block(guest, [20, -60, 8]));
+        assert_eq!(world.lines(guest).last().unwrap(), "Protected");
+        assert_eq!(world.container([20, -60, 8])[&0].count, 3);
+    });
+}
+```
+
+方块和物品的写法与 `/setblock`、`/give` 相同，`minecraft:` 可以省略。名字写错会当场失败并说明哪里不对。
+
+| 想做什么 | 用什么 |
+|---|---|
+| 摆方块、往箱子里放东西 | `set_block`、`put`，读回来用 `block`、`container`、`block_entity` |
+| 生成和查找实体 | `spawn`、`spawn_with`（带 NBT）、`entities_of`、`entity` |
+| 改玩家 | `give`、`set_slot`、`set_health`、`set_mode`、`add_effect`、`teleport`、`op` |
+| 跑控制台命令 | `console` 返回输出，不知道的命令会让测试失败 |
+| 让玩家动手 | `walk`、`look_at`、`sneak`、`jump`、`use_item`、`interact`、`attack`、`drop_item`、`ride`、`break_block` |
+| 去下界、末地 | `world.dimension(Dimension::Nether)`，进服时用 `join.inside(..)` |
+| 引起世界事件 | `random_tick`、`explode`、`power`（放上或拿掉红石块） |
+| 等后台任务 | `settle_background`，不要用 `sleep` |
+
+`set_block` 只写方块，不通知邻格，也不给在线的玩家发更新包，适合摆场景。要和游戏里放方块一样，用 `world.console("setblock ..")`。刚进服的玩家有几秒不会受伤，测挨打时用 `join_with("Bob", |join| join.beside(alice).vulnerable())`。一刻里只能走一步，连着走用 `walk`。
+
+告示牌要先右键取得编辑权，再提交四行字。每行最多 384 个 UTF-16 码元：
+
+```rust
+#[test]
+fn writing_on_a_sign() {
+    let mut world = World::open("shop", bamboo_plugin_v1);
+    let alice = world.join("Alice").unwrap();
+    let sign = [9, -60, 8];
+    world.set_block(sign, "oak_sign");
+    world.click_block(alice, sign, Face::Up, Click::Right);
+    world.tick(1);
+    assert!(world.submit_sign(alice, sign, SignSide::Front, ["竹林", "欢迎光临", "", ""]));
+    world.tick(1);
+    let text = world.block_entity(sign).unwrap();
+    assert!(text.to_string().contains("欢迎光临"), "{text}");
+}
+```
+
+### 重进和重启
+
+```rust
+#[test]
+fn visits_survive_a_restart() {
+    let mut world = World::builder()
+        .plugin("shop", bamboo_plugin_v1)
+        .file("welcome.txt", "Hi there")
+        .build()
+        .unwrap();
+    let alice = world.join("Alice").unwrap();
+    world.expect_line(alice, "Hi there");
+    world.leave(alice);
+    world.tick(2);
+
+    world.restart();
+    let alice = world.join("Alice").unwrap();
+    assert_eq!(world.run(alice, "/visits").last().unwrap(), "Visit 2");
+}
+```
+
+同一个名字重进就是同一个人，UUID 不变，也可以用 `join.uuid(..)` 指定。离开以后旧的 `Player` 不能再用，要用重新 `join` 返回的那个。`restart` 先存盘再重新装载插件，在线的人都要重新进服。插件的目录是临时的，测试结束就删，路径用 `world.directory("插件 id")` 取。
+
+### 多个岛
+
+```rust
+#[test]
+fn far_apart_players_run_at_the_same_time() {
+    let mut world = World::builder()
+        .mode(Mode::ParallelIslands(2))
+        .plugin("shop", bamboo_plugin_v1)
+        .build()
+        .unwrap();
+    let alice = world.join("Alice").unwrap();
+    let bob = world.join("Bob").unwrap();
+    assert_ne!(world.island(alice), world.island(bob));
+    let carol = world.join_with("Carol", |join| join.beside(alice)).unwrap();
+    assert_eq!(world.island(alice), world.island(carol));
+}
+```
+
+多岛模式下玩家依次在相隔 400 格的地方进服，各在各的岛上。要站在一起用 `join.beside`。插件碰另一个岛上的方块会得到 `NOT_OWNED`，在这种测试里就能发现。
+
+### 插件出错时
+
+插件返回错误或 panic，测试在结束时失败，写明哪个插件、哪个回调、哪次宿主调用。要测的就是出错时，用 `expect_failures` 收下：
+
+```rust
+#[test]
+fn a_refused_command_is_reported() {
+    let mut world = World::open("shop", bamboo_plugin_v1);
+    let alice = world.join("Alice").unwrap();
+    world.run(alice, "/fail");
+    let failures = world.expect_failures();
+    assert_eq!(failures[0].errors, 1);
+}
+```
+
+- 插件的日志印在测试输出里，也可以用 `world.logs()` 读。
+- 回调 30 秒不回来就判定卡死，测试失败并说出插件和回调。时限用 `hang_limit` 改。
+- 玩家被踢以后，再让他做事会说出被踢的原因，也可以用 `world.kicked(player)` 读。
+- 测试进不进得来用 `try_login`，被拒时返回插件给的理由。
+
+### 并行
+
+`cargo test` 默认并行，不用自己加锁。链接进测试的插件在一个进程里只有一份实例，同时只能属于一个世界，所以用同一个插件的测试会自动排队，用不同插件的同时跑。要让同一个插件的测试也同时跑，换成每个测试一个进程的运行器，例如 `cargo nextest`。在同一个测试里先后开两个世界，要先丢掉前一个。
+
+测试 WASM 组件或已经构建好的动态库时，用 `WorldBuilder::plugin_directory` 装一个真实的 `plugins/` 目录，见 [`plugins/wasm-host/tests`](../plugins/wasm-host/tests)。
+
+本节的代码由 [`tests/guide.rs`](../crates/bamboo-plugin-test/tests/guide.rs) 和模板的测试运行，例子里的 `shop` 插件也在那里。
 
 `bamboo-plugin-test` 是开发依赖，只在测试中链接。它复用了 AGPL 游戏实现，采用 AGPL-3.0-only。运行时使用的 `bamboo-plugin` SDK 采用 MIT OR Apache-2.0。
 
@@ -212,7 +512,7 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 ## 写一个 WASM 组件插件
 
-WASM 支持 224 个宿主接口和 205 种事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 种事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+WASM 支持 224 个宿主接口和 205 个事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 个事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
 
 **请同时更新服务器和 wasm_host，并用配套 SDK 重新构建每个组件。** 开发版沿用 `bamboo:plugin@1.3.0` 包名，WIT 导出集合已变化。旧的二进制可能因缺少导出而无法装载。持久数据的插件命名空间变为 `wasm.<id>`，旧键不会自动迁移。
 
@@ -292,6 +592,7 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 写 guest 时记住三件事：
 
 - 缺省每个线程用自己的实例，`self` 里的数据不跨岛共享。要共享就用 `PersistentKey`、`IslandLocal`，或者在清单上加 `.single()`。
+- `PersistentKey` 能存的种类和原生 SDK 一样，列表是 `Vec<Tag>`，复合是 `Compound`；嵌套最多 128 层，因为组件的调用栈小。
 - 事件、任务和命令回调的预算是 5 ms，超出就被打断并停用。
 - 没有文件、网络、环境变量和线程；`println!` 会 trap，日志用 `api::log`。
 

@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use mc_bamboo_auth::{AuthError, Profile, ServerKeyPair, random_challenge, server_id_hash};
+use mc_bamboo_plugin::LoginCheck;
 use mc_bamboo_protocol::{
     codec::DecodeError,
     frame::append_frame,
@@ -123,26 +124,16 @@ pub(super) async fn admit(
     // 前三项用世界线程发布的只读快照；满员要带锁读玩家表，顺带查能不能绕过上限。
     if let Some(plugins) = shared.network_plugins.get() {
         plugins.ready.cancelled().await;
-        if plugins.listens(mc_bamboo_plugin::abi::PRE_LOGIN) {
-            let name = profile.name.clone();
-            let (high, low) = profile.uuid.as_u64_pair();
-            let address = connection.peer_ip.clone();
-            if let Some(Some(reason)) = plugins
-                .response(
-                    "PreLogin",
-                    std::time::Duration::from_secs(2),
-                    move |hooks, lease| {
-                        hooks.pre_login(
-                            mc_bamboo_plugin::abi::Uuid { high, low },
-                            &name,
-                            &address,
-                            lease,
-                        )
-                    },
-                )
-                .await
-            {
+        match plugins.check_login(&profile, &connection.peer_ip).await {
+            LoginCheck::Allow => {}
+            LoginCheck::Deny(reason) => {
                 connection.refuse_login_json(&reason).await?;
+                return Ok(None);
+            }
+            LoginCheck::Unfinished { .. } => {
+                connection
+                    .refuse_login(crate::network_plugins::UNFINISHED)
+                    .await?;
                 return Ok(None);
             }
         }
@@ -152,25 +143,33 @@ pub(super) async fn admit(
         .login_refusal(profile.uuid, &ip)
         .or_else(|| shared.full_for(profile.uuid));
     loop {
-        // 原版的检查有了结论再问插件；插件超时就照原版的办。
-        // Plugins are asked once vanilla has decided; one that times out changes nothing.
-        let verdict = shared
-            .network_plugins
-            .get()
-            .filter(|plugins| plugins.listens(mc_bamboo_plugin::abi::LOGIN_VERDICT));
-        let mut admitted = false;
-        if let Some(plugins) = verdict {
-            let answer = ask_verdict(plugins, &profile, &ip, refusal.as_ref()).await;
-            if let Some(Some(reason)) = &answer {
+        // 原版的检查有了结论再问插件。插件没查成时谁也不放进来，原版已经拒绝的照原版的说。
+        // Plugins are asked once vanilla has decided. A check that did not finish lets nobody in,
+        // and whoever vanilla refused is told what vanilla says.
+        let verdict = match shared.network_plugins.get() {
+            Some(plugins) if plugins.listens(mc_bamboo_plugin::abi::LOGIN_VERDICT) => {
+                Some(ask_verdict(plugins, &profile, &ip, refusal.as_ref()).await)
+            }
+            _ => None,
+        };
+        let admitted = match (&verdict, &refusal) {
+            (Some(LoginCheck::Allow), refusal) => refusal.is_some(),
+            (Some(LoginCheck::Deny(reason)), _) => {
                 connection.refuse_login_json(reason).await?;
                 return Ok(None);
             }
-            admitted = answer.is_some() && refusal.is_some();
-        }
-        if let Some(refusal) = refusal.as_ref().filter(|_| !admitted) {
-            connection.refuse_login_component(&refusal.text()).await?;
-            return Ok(None);
-        }
+            (Some(LoginCheck::Unfinished { .. }), None) => {
+                connection
+                    .refuse_login(crate::network_plugins::UNFINISHED)
+                    .await?;
+                return Ok(None);
+            }
+            (_, Some(refusal)) => {
+                connection.refuse_login_component(&refusal.text()).await?;
+                return Ok(None);
+            }
+            (None, None) => false,
+        };
         match PlayerSession::join(shared, profile.clone(), admitted).await {
             Ok(session) => return Ok(Some(session)),
             // 刚才还有空位，进的时候满了：带着「满员」再问一遍。放行过的不会再走到这里。
@@ -183,14 +182,13 @@ pub(super) async fn admit(
     }
 }
 
-/// 问 213 `LoginVerdict`：外层空是没答上，里层空是放行。
-/// Ask 213 `LoginVerdict`: no answer when the outer value is `None`, admission when the inner is.
+/// 问 213 `LoginVerdict`。 / Ask 213 `LoginVerdict`.
 async fn ask_verdict(
-    plugins: &crate::server::NetworkPlugins,
+    plugins: &crate::network_plugins::NetworkPlugins,
     profile: &Profile,
     ip: &str,
     refusal: Option<&mc_bamboo_game::admin::LoginRefusal>,
-) -> Option<Option<String>> {
+) -> LoginCheck {
     use mc_bamboo_game::admin::LoginRefusal;
     use mc_bamboo_plugin::abi;
     let verdict = match refusal {
@@ -201,18 +199,7 @@ async fn ask_verdict(
         Some(LoginRefusal::ServerFull) => abi::VERDICT_FULL,
     };
     let reason = refusal.map(|refusal| super::refusal_json(&refusal.text()).to_string());
-    let (name, address) = (profile.name.clone(), ip.to_owned());
-    let (high, low) = profile.uuid.as_u64_pair();
-    plugins
-        .response(
-            "LoginVerdict",
-            std::time::Duration::from_secs(2),
-            move |hooks, lease| {
-                let uuid = abi::Uuid { high, low };
-                hooks.login_verdict(uuid, &name, &address, verdict, reason, lease)
-            },
-        )
-        .await
+    plugins.check_verdict(profile, ip, verdict, reason).await
 }
 
 /// 名字不合规：把官方的异常文字发给玩家。

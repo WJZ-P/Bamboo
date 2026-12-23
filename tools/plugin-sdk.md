@@ -36,7 +36,7 @@ python3 tools/my-greeter/package.py
 `--locked`，让 Cargo 把它记入本地锁文件。[ID 与目录规则](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)
 
 - Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
-- `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试。普通插件无需链接游戏实现。
+- `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试，[写法和例子](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#写测试)。普通插件无需链接游戏实现。
 
 ### 选敌示例
 
@@ -48,7 +48,7 @@ python3 tools/my-greeter/package.py
 
 ### 测试导航、世界控制和跨插件交易
 
-运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services`。在 `crates/bamboo-plugin-test/tests/navigation.rs` 里看生物如何绕墙和返航，在 `services.rs` 里看商店如何向银行发请求、查询结果并处理重试。两个文件也演示了观察者隐藏与恢复、时间、天气和边界修改。详见[原生开发手册](https://wjz-p.github.io/Bamboo/docs/plugin-api-1.3.html)。
+运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services --test economy`。在 `crates/bamboo-plugin-test/tests/navigation.rs` 里看生物如何绕墙和返航，在 `services.rs` 里看商店如何向银行发请求、查询结果并处理重试，在 `economy.rs` 里看它如何用 `Currency` 收款、当场问价和在后台发工资。前两个文件也演示了观察者隐藏与恢复、时间、天气和边界修改。详见[原生开发手册](https://wjz-p.github.io/Bamboo/docs/plugin-api-1.3.html)。
 
 ## WASM 组件
 

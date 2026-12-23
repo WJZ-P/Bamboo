@@ -79,6 +79,7 @@ const SLOT_OFFHAND: i32 = 5;
 /// Cursor and remote slots for the 2×2 grid while no block menu is open.
 pub(crate) struct InventoryCursor {
     recipe_used: Option<RecipeHandle>,
+    answer: Option<Box<Answer>>,
     carried: ItemStack,
     remote_slots: Vec<RemoteSlot>,
     remote_carried: RemoteSlot,
@@ -99,8 +100,14 @@ impl InventoryCursor {
         &self.carried
     }
 
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, stack: ItemStack) {
+        self.carried = stack;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
+            answer: None,
             carried: ItemStack::empty(),
             remote_slots: vec![RemoteSlot::synchronized(); INVENTORY_SLOTS],
             remote_carried: RemoteSlot::synchronized(),
@@ -501,6 +508,12 @@ pub(crate) struct Station {
     suppress: bool,
     // 预览按一次操作合并，中间结果不会单独分发。 / Coalesce intermediate previews within one action.
     preview: Preview,
+    /// 插件上一次对预览的答复，材料没变就接着用，连着做的时候不会漏掉它。
+    /// The last answer to a preview, kept while the ingredients stay the same kinds so that repeated
+    /// crafting in one click does not slip past it.
+    answer: Option<Box<Answer>>,
+    /// 结果格里现在就是那份答复。 / The result slot currently shows that answer.
+    answered: bool,
     creative: bool,
     /// 官方 `Player.experienceLevel`：附魔台 / 铁砧的等级判定和扣等级都读它。
     /// 重放题由 `ReplayWorld` 给；真实世界每次点击前从 `Player` 刷新。
@@ -517,7 +530,10 @@ pub(crate) struct Station {
     /// Stacks this click threw out of the menu, in throw order. A real world spawns
     /// one item entity per stack after the click.
     thrown: Vec<ItemStack>,
-    result_takes: Option<Vec<mc_bamboo_plugin::abi::CraftResult>>,
+    /// 有人听 `CraftResult` 时才有。装箱：菜单每次点击要搬好几趟，平时别变大。
+    /// Present only while `CraftResult` has listeners. Boxed because a click moves the menu around
+    /// several times and it should not grow for everyone.
+    taking: Option<Box<Taking>>,
     /// 切石机上次看到的输入物品。只比物品种类，不比数量。
     ///
     /// Last stonecutter input item. Compared by item id, not count.
@@ -660,6 +676,50 @@ enum WorldEffect {
     Loom,
 }
 
+/// 一次点击里取成品的经过。 / The results one click takes.
+#[derive(Clone, Default)]
+struct Taking {
+    takes: Vec<Take>,
+    /// 插件换掉的成品，按取的次序；`None` 是照原样。 / Replaced results in take order, `None` as is.
+    edits: Vec<Option<Swap>>,
+    /// 结果格现在摆着的替换。 / The replacement now lying in the result slot.
+    swapped: Option<Swap>,
+}
+
+/// 取走一份成品那一刻的样子。 / One result as it was taken.
+#[derive(Clone)]
+struct Take {
+    event: mc_bamboo_plugin::abi::CraftResult,
+    grid: Vec<ItemStack>,
+    /// 没被 `CraftResult` 换过的。 / Before any `CraftResult` edit.
+    raw: ItemStack,
+    given: ItemStack,
+}
+
+#[derive(Clone)]
+struct Swap {
+    raw: ItemStack,
+    result: ItemStack,
+}
+
+/// 插件对一次预览的答复。 / A plugin's answer to one preview.
+#[derive(Clone)]
+struct Answer {
+    slot: usize,
+    grid: Vec<ItemStack>,
+    raw: ItemStack,
+    /// 空的是拦下了。 / Empty when refused.
+    result: ItemStack,
+}
+
+/// 数量不同也算一样。 / Counts may differ.
+fn same_kinds(a: &[ItemStack], b: &[ItemStack]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.is_empty() && b.is_empty() || a.is_same_item_same_components(b))
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Preview {
     Off,
@@ -707,12 +767,14 @@ impl Station {
             quickcraft_slots: Vec::new(),
             suppress: false,
             preview: Preview::Off,
+            answer: None,
+            answered: false,
             creative: false,
             experience_level: 0,
             selected: 0,
             bundle_sounds: Vec::new(),
             thrown: Vec::new(),
-            result_takes: None,
+            taking: None,
             stone_input: ItemStack::empty(),
             recipes: RecipeSource::default(),
             slot_recipes: RecipeSource::default(),
@@ -750,6 +812,11 @@ impl Station {
         }
     }
 
+    /// 坐骑物品栏背后的生物。 / The mob behind a mount inventory.
+    pub(super) fn mounted(&self) -> Option<i32> {
+        self.mount.as_ref().map(|mount| mount.entity)
+    }
+
     fn open_recipes(&mut self, recipes: RecipeSource) {
         self.slot_recipes = recipes.clone();
         self.recipes = recipes;
@@ -781,11 +848,13 @@ impl Station {
             .quickcraft_slots
             .clone_from(&player.inventory_cursor.quickcraft_slots);
         station.recipe_used = player.inventory_cursor.recipe_used.clone();
+        station.answer.clone_from(&player.inventory_cursor.answer);
         station
     }
 
     fn store_cursor(&self, cursor: &mut InventoryCursor) {
         cursor.recipe_used = self.recipe_used.clone();
+        cursor.answer.clone_from(&self.answer);
         cursor.carried = self.carried.clone();
         cursor.remote_slots.clone_from(&self.remote_slots);
         cursor.remote_carried = self.remote_carried.clone();
@@ -1256,7 +1325,9 @@ impl Station {
 
     fn click(&mut self, slot: i32, button: i32, input: ContainerInput) {
         self.suppress = true;
+        self.lay_edit();
         self.do_click(slot, button, input);
+        self.lift_edit();
         self.suppress = false;
     }
 
@@ -1318,7 +1389,10 @@ impl Station {
                 return;
             }
             let mut clicked = self.quick_move(index);
-            while !clicked.is_empty() && self.slots[index].is_same_item(&clicked) {
+            while !clicked.is_empty()
+                && self.slots[index].is_same_item(&clicked)
+                && !self.unasked(index)
+            {
                 clicked = self.quick_move(index);
             }
         } else {
@@ -1436,7 +1510,8 @@ impl Station {
         let mut item = self.safe_take(index, amount, i32::MAX);
         self.discard(item.clone());
         if button == 1 {
-            while !item.is_empty() && self.slots[index].is_same_item(&item) {
+            while !item.is_empty() && self.slots[index].is_same_item(&item) && !self.unasked(index)
+            {
                 item = self.safe_take(index, amount, i32::MAX);
                 self.discard(item.clone());
             }
@@ -1606,7 +1681,12 @@ impl Station {
         };
         self.record_result(index, &clicked);
         self.apply_take(index, &mut taken);
-        if self.drops_remainder(index) {
+        // 插件听着时成品可能是它给的，数量也可能放不下，剩下的掉出来，不能没了。
+        // With a plugin listening the result may be its own and larger than what fits; the rest
+        // drops instead of vanishing.
+        let edited = self.result_index() == Some(index)
+            && (self.taking.is_some() || !matches!(self.preview, Preview::Off));
+        if edited || self.drops_remainder(index) {
             self.discard(stack);
         }
         if self.kind == Kind::Stonecutter {
@@ -2009,37 +2089,175 @@ impl Station {
         }
     }
 
-    fn record_result(&mut self, index: usize, stack: &ItemStack) {
-        if self.result_takes.is_none() {
+    /// 要问插件的成品格，熔炉和酿造台没有。 / The result slot plugins are asked about, if any.
+    fn result_index(&self) -> Option<usize> {
+        match self.kind {
+            Kind::Inventory | Kind::Crafting => Some(0),
+            Kind::Stonecutter => Some(1),
+            Kind::Smithing | Kind::Loom => Some(3),
+            Kind::Grindstone | Kind::Anvil | Kind::Cartography => Some(2),
+            _ => None,
+        }
+    }
+
+    /// `event_grid` 看到的材料格。 / The ingredient cells `event_grid` reads.
+    fn ingredients(&self) -> &[ItemStack] {
+        match (self.kind, self.result_index()) {
+            (Kind::Inventory, _) => &self.slots[1..5],
+            (Kind::Crafting, _) => &self.slots[1..10],
+            (_, Some(result)) => &self.slots[..result],
+            (_, None) => &[],
+        }
+    }
+
+    /// 玩家点的时候能变的储物格：熔炉、酿造台、合成器和坐骑。
+    /// Storage a click may change: furnaces, brewing stands, crafters and mounts.
+    fn storage(&self) -> &[ItemStack] {
+        match self.kind {
+            Kind::Crafter => &self.slots[..9],
+            Kind::Mount(_) => &self.slots[..self.kind.player_start()],
+            _ => &self.slots[..self.kind.machine_len()],
+        }
+    }
+
+    /// 结果格又算过一次，插件还没看过。 / The result was recomputed and no plugin has seen it.
+    fn unasked(&self, index: usize) -> bool {
+        !self.answered
+            && matches!(self.preview, Preview::Pending(slot) if usize::from(slot) == index)
+    }
+
+    /// 结果格刚算好：材料和原样的成品都没变时换成插件上次的答复。
+    /// The result was just computed; the last answer stands while ingredients and result agree.
+    fn reuse_answer(&mut self, slot: usize) {
+        self.answered = false;
+        if matches!(self.preview, Preview::Off) {
             return;
         }
-        if matches!(
-            self.role(index),
-            Role::CraftResult
-                | Role::StoneResult
-                | Role::SmithResult
-                | Role::LoomResult
-                | Role::CartoResult
-                | Role::AnvilResult
-                | Role::GrindResult
-        ) && let Some(takes) = &mut self.result_takes
+        if let Some(answer) = &self.answer
+            && answer.slot == slot
+            && answer.raw.matches(&self.slots[slot])
+            && same_kinds(&answer.grid, self.ingredients())
         {
-            takes.push(mc_bamboo_plugin::abi::CraftResult {
+            self.slots[slot] = answer.result.clone();
+            self.answered = true;
+        }
+    }
+
+    fn record_result(&mut self, index: usize, stack: &ItemStack) {
+        if self.taking.is_none() || self.result_index() != Some(index) {
+            return;
+        }
+        let raw = self
+            .taking
+            .as_mut()
+            .and_then(|taking| taking.swapped.take())
+            .map_or_else(|| stack.clone(), |swap| swap.raw);
+        let take = Take {
+            event: mc_bamboo_plugin::abi::CraftResult {
                 container: self.container_id,
                 menu_type: self.kind.menu_type(),
                 slot: index as i32,
-                item: stack.item,
-                count: stack.count,
+                item: raw.item,
+                count: raw.count,
                 ..Default::default()
-            });
+            },
+            grid: self.ingredients().to_vec(),
+            raw,
+            given: stack.clone(),
+        };
+        if let Some(taking) = &mut self.taking {
+            taking.takes.push(take);
         }
+    }
+
+    /// 把下一次要取的成品换成插件给的。还没问到的那几次先照上一次的答复猜，问到不一样再重来。
+    /// Lay out the plugin's version of the next result. Takes not asked about yet assume the last
+    /// answer and are redone when it turns out different.
+    fn lay_edit(&mut self) {
+        let index = self.result_index();
+        let Some(taking) = &mut self.taking else {
+            return;
+        };
+        taking.swapped = None;
+        let Some(index) = index else {
+            return;
+        };
+        if let Some(Some(swap)) = taking.edits.get(taking.takes.len()).or(taking.edits.last())
+            && swap.raw.matches(&self.slots[index])
+        {
+            self.slots[index] = swap.result.clone();
+            taking.swapped = Some(swap.clone());
+        }
+    }
+
+    /// 点完还没取走的换回原样。 / Put back a replacement nobody took.
+    fn lift_edit(&mut self) {
+        if let Some(taking) = &mut self.taking
+            && let Some(swap) = taking.swapped.take()
+            && let Some(index) = self.result_index()
+            && self.slots[index].matches(&swap.result)
+        {
+            self.slots[index] = swap.raw;
+        }
+    }
+
+    /// 在副本上点一次，逐份问 `CraftResult`；插件换了哪一份，就带着它从头再点一遍，直到每一份给
+    /// 出去的都和答复一样。拦下或清空任何一份就整次都不算，返回 `None`。
+    ///
+    /// Click on a copy and ask `CraftResult` about each result taken. A replaced one redoes the
+    /// click with it in place, until everything handed out matches the answers. Refusing or
+    /// clearing any of them undoes the click: `None`.
+    fn click_asking(
+        &self,
+        local: &Option<Box<crate::plugin::IslandPlugins>>,
+        now: i64,
+        player: &Player,
+        packet: &ClickPacket,
+    ) -> Option<Self> {
+        let run = |edits: &[Option<Swap>]| {
+            let mut proposed = self.clone();
+            proposed.taking = Some(Box::new(Taking {
+                edits: edits.to_vec(),
+                ..Taking::default()
+            }));
+            proposed.click(
+                i32::from(packet.slot),
+                i32::from(packet.button),
+                packet.input,
+            );
+            let takes = proposed.taking.take().map_or_else(Vec::new, |t| t.takes);
+            (proposed, takes)
+        };
+        let mut edits = Vec::new();
+        let (mut proposed, mut takes) = run(&edits);
+        while let Some(take) = takes.get(edits.len()) {
+            let mut result = take.raw.clone();
+            let refused = crate::plugin::craft_result(
+                local,
+                now,
+                player,
+                take.event,
+                &take.grid,
+                &mut result,
+            );
+            if refused || result.is_empty() {
+                return None;
+            }
+            let as_given = result.matches(&take.given);
+            let raw = take.raw.clone();
+            edits.push((!result.matches(&raw)).then_some(Swap { raw, result }));
+            if !as_given {
+                (proposed, takes) = run(&edits);
+            }
+        }
+        Some(proposed)
     }
 
     #[cold]
     #[inline(never)]
     fn finish_preview(
         &mut self,
-        local: &mut Option<Box<crate::plugin::IslandPlugins>>,
+        local: &Option<Box<crate::plugin::IslandPlugins>>,
         now: i64,
         player: &Player,
     ) {
@@ -2048,8 +2266,15 @@ impl Station {
         };
         self.preview = Preview::Watching;
         let index = usize::from(slot);
-        let result = &self.slots[index];
-        if result.is_empty() {
+        // 照着上次答复摆出来的，问的时候还是给原样的。
+        // A slot filled from the last answer is asked about with the original again.
+        let raw = match &self.answer {
+            Some(answer) if self.answered => answer.raw.clone(),
+            _ => self.slots[index].clone(),
+        };
+        self.answered = false;
+        if raw.is_empty() {
+            self.answer = None;
             return;
         }
         let carto = self.kind == Kind::Cartography;
@@ -2057,8 +2282,8 @@ impl Station {
             container: self.container_id,
             menu_type: self.kind.menu_type(),
             slot: i32::from(slot),
-            item: result.item,
-            count: result.count,
+            item: raw.item,
+            count: raw.count,
             cost: if self.kind == Kind::Anvil {
                 self.data[0]
             } else {
@@ -2077,29 +2302,30 @@ impl Station {
             ),
             ..Default::default()
         };
-        if crate::plugin::prepare_result(local, now, player, event) {
-            self.slots[index] = ItemStack::empty();
+        let grid = self.ingredients().to_vec();
+        let mut result = raw.clone();
+        if crate::plugin::prepare_result(local, now, player, event, &grid, &mut result) {
+            result = ItemStack::empty();
+        }
+        let shown = result.matches(&self.slots[index]);
+        self.slots[index] = result.clone();
+        if result.is_empty() {
             self.recipe_used = None;
             if self.kind == Kind::Anvil {
                 self.data[0] = 0;
             }
+        }
+        self.answer = Some(Box::new(Answer {
+            slot: index,
+            grid,
+            raw,
+            result,
+        }));
+        if !shown {
             // 合成和改名可能已排入结果包。 / Crafting and renaming may have queued a result packet.
             self.packets.clear();
             self.send_all();
         }
-    }
-
-    fn refuse_results(
-        &mut self,
-        local: &mut Option<Box<crate::plugin::IslandPlugins>>,
-        now: i64,
-        player: &Player,
-    ) -> bool {
-        self.result_takes.take().is_some_and(|takes| {
-            takes
-                .into_iter()
-                .any(|e| crate::plugin::craft_result(local, now, player, e))
-        })
     }
 
     fn on_take(&mut self, index: usize, taken: &mut ItemStack) {
@@ -2108,6 +2334,11 @@ impl Station {
     }
 
     fn apply_take(&mut self, index: usize, taken: &mut ItemStack) {
+        self.settle_take(index, taken);
+        self.lay_edit();
+    }
+
+    fn settle_take(&mut self, index: usize, taken: &mut ItemStack) {
         self.take_stats(index, taken);
         match self.role(index) {
             Role::CraftResult => self.take_craft_result(taken),
@@ -2221,7 +2452,9 @@ impl Station {
         if recipe.is_some() {
             self.recipe_used = recipe;
         }
-        self.slots[0] = result.clone();
+        self.slots[0] = result;
+        self.reuse_answer(0);
+        let result = self.slots[0].clone();
         self.remote_slots[0].force(&result);
         let state_id = self.bump();
         self.packets.push(Outgoing::Slot {
@@ -2416,6 +2649,7 @@ impl Station {
             .map(normalize)
             .unwrap_or_else(ItemStack::empty);
         self.slots[3] = result;
+        self.reuse_answer(3);
         let error = !self.slots[0].is_empty()
             && !self.slots[1].is_empty()
             && !self.slots[2].is_empty()
@@ -2583,6 +2817,7 @@ impl Station {
     fn refresh_grindstone(&mut self) {
         self.preview.refresh(2);
         self.slots[2] = grindstone::compute(&self.slots[0], &self.slots[1]);
+        self.reuse_answer(2);
         self.broadcast();
     }
 
@@ -2607,6 +2842,7 @@ impl Station {
             &mut result,
         );
         self.slots[2] = result;
+        self.reuse_answer(2);
         self.anvil_outcome = outcome;
         if let Some(slot) = self.data.first_mut() {
             *slot = outcome.cost;
@@ -2689,6 +2925,7 @@ impl Station {
         }
         if !matches!(self.preview, Preview::Off) && !self.slots[2].matches(&old) {
             self.preview.refresh(2);
+            self.reuse_answer(2);
         }
         self.broadcast();
     }
@@ -2991,7 +3228,7 @@ impl Station {
         }
     }
 
-    fn grids_to_return(&mut self) -> Vec<ItemStack> {
+    pub(super) fn grids_to_return(&mut self) -> Vec<ItemStack> {
         let range = match self.kind {
             Kind::Crafting => 1..10,
             Kind::Stonecutter => 0..1,
@@ -3860,19 +4097,24 @@ fn checked_station_click(
         return false;
     }
     // 槽位、菜单随机源和地图改动一起提交。 / Commit slots, menu randomness and map changes together.
-    let mut proposed = station.clone();
-    proposed.result_takes = watches_results.then(Vec::new);
-    proposed.click(
-        i32::from(packet.slot),
-        i32::from(packet.button),
-        packet.input,
-    );
     let Some(player) = region.players.get(&id) else {
         return true;
     };
-    if proposed.refuse_results(&mut region.plugins, region.global.time.0, player) {
-        return true;
-    }
+    let proposed = if watches_results {
+        let now = region.global.time.0;
+        let Some(proposed) = station.click_asking(&region.plugins, now, player, packet) else {
+            return true;
+        };
+        proposed
+    } else {
+        let mut proposed = station.clone();
+        proposed.click(
+            i32::from(packet.slot),
+            i32::from(packet.button),
+            packet.input,
+        );
+        proposed
+    };
     if watches_drops
         && proposed.thrown.iter().any(|s| {
             crate::plugin::drop_stack(
@@ -3906,11 +4148,9 @@ fn apply_click(
     id: PlayerId,
     station: &mut Station,
     packet: &ClickPacket,
-) {
+) -> Option<super::Changes> {
     let (creative, experience_level, selected, inv) = {
-        let Some(player) = region.players.get(&id) else {
-            return;
-        };
+        let player = region.players.get(&id)?;
         (
             player.game_mode == GameMode::Creative,
             player.experience.level,
@@ -3922,6 +4162,7 @@ fn apply_click(
     station.experience_level = experience_level;
     station.load_player(&inv, selected);
     pull_machine(region, station);
+    let stored = watched_storage(region, station);
     station.set_limited(limited_for(region, id).as_ref());
     let mut maps = maps;
     if matches!(station.kind, Kind::Cartography | Kind::Crafting) && station.in_world {
@@ -3956,7 +4197,7 @@ fn apply_click(
     }
     if refused {
         station.send_all();
-        return;
+        return None;
     }
     if !station.enchantment_changes.is_empty() {
         station.suppress = true;
@@ -3986,7 +4227,7 @@ fn apply_click(
     if matches!(station.preview, Preview::Pending(_))
         && let Some(player) = region.players.get(&id)
     {
-        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        station.finish_preview(&region.plugins, region.global.time.0, player);
     }
     // 官方在点击当中就 `player.drop`，排在取结果的世界效果之前。
     // Vanilla calls `player.drop` during the click, before the take-result world effects.
@@ -4016,6 +4257,25 @@ fn apply_click(
     } else {
         station.broadcast();
     }
+    stored.map(|stored| storage_changes(station, &stored))
+}
+
+/// 有人听 `ContainerChange` 时记下储物格原来的样子。
+/// The storage as it was, when somebody listens to `ContainerChange`.
+pub(super) fn watched_storage(region: &Region, station: &Station) -> Option<Vec<ItemStack>> {
+    (region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::CONTAINER_CHANGE)
+        && !station.storage().is_empty())
+    .then(|| station.storage().to_vec())
+}
+
+fn storage_changes(station: &Station, before: &[ItemStack]) -> super::Changes {
+    use crate::plugin::Place;
+    let place = station
+        .mounted()
+        .map_or(Place::Block(station.pos), Place::Entity);
+    super::Changes::new(station.container_id, place, before, station.storage())
 }
 
 /// 右键工作台、合成器、切石机、锻造台、熔炉、酿造台、织布机或砂轮。不是这些方块就返回 `false`。
@@ -4036,7 +4296,12 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     }
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, kind.menu_type())
+        && super::ask_open(
+            region,
+            id,
+            kind.menu_type(),
+            crate::plugin::Place::Block(pos),
+        )
     {
         return false;
     }
@@ -4131,6 +4396,7 @@ pub(crate) fn click_menu_with_maps(
     let Some(mut menu) = region.menus.remove(&id) else {
         return;
     };
+    let mut changes = None;
     if let Some(station) = menu.station.as_mut() {
         if !station.valid_slot(packet.slot) {
             debug!(
@@ -4141,13 +4407,16 @@ pub(crate) fn click_menu_with_maps(
         } else if spectator(region, id) {
             resend(region, id, station);
         } else {
-            apply_click(region, maps, id, station, &packet);
+            changes = apply_click(region, maps, id, station, &packet);
             let packets = std::mem::take(&mut station.packets);
             let container_id = station.container_id;
             send_outgoing(region, id, container_id, packets);
         }
     }
     region.menus.insert(id, menu);
+    if let Some(changes) = changes {
+        changes.report(region, id);
+    }
 }
 
 /// 命令写入 2×2 合成格时，和点菜单一样立即重算并同步结果。
@@ -4188,9 +4457,10 @@ pub(crate) fn refresh_inventory_craft(region: &mut Region, id: PlayerId) {
     station.set_limited(limited.as_ref());
     station.refresh_craft();
     if matches!(station.preview, Preview::Pending(_)) {
-        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        station.finish_preview(&region.plugins, region.global.time.0, player);
     }
     player.inventory_cursor.recipe_used = station.recipe_used.take();
+    player.inventory_cursor.answer = station.answer.take();
     player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
     crate::inventory::send_slot(player, &mut region.links, 0);
 }
@@ -4298,16 +4568,19 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             return;
         }
         let before = station.state_id;
-        station.result_takes =
-            (region.hook_mask & (1 << mc_bamboo_plugin::abi::CRAFT_RESULT) != 0).then(Vec::new);
-        station.click(
-            i32::from(packet.slot),
-            i32::from(packet.button),
-            packet.input,
-        );
-        if station.refuse_results(&mut region.plugins, region.global.time.0, player) {
-            resend_inventory(region, id);
-            return;
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::CRAFT_RESULT) != 0 {
+            let now = region.global.time.0;
+            let Some(proposed) = station.click_asking(&region.plugins, now, player, &packet) else {
+                resend_inventory(region, id);
+                return;
+            };
+            station = proposed;
+        } else {
+            station.click(
+                i32::from(packet.slot),
+                i32::from(packet.button),
+                packet.input,
+            );
         }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
             && station.thrown.iter().any(|s| {
@@ -4328,7 +4601,7 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         }
         station.remote_carried.receive(packet.carried.clone());
         if matches!(station.preview, Preview::Pending(_)) {
-            station.finish_preview(&mut region.plugins, region.global.time.0, player);
+            station.finish_preview(&region.plugins, region.global.time.0, player);
         }
         if packet.state_id != before {
             station.send_all();
@@ -4534,7 +4807,7 @@ pub(crate) fn on_rename(region: &mut Region, id: PlayerId, name: &str) {
             if matches!(station.preview, Preview::Pending(_))
                 && let Some(player) = region.players.get(&id)
             {
-                station.finish_preview(&mut region.plugins, region.global.time.0, player);
+                station.finish_preview(&region.plugins, region.global.time.0, player);
             }
             let packets = std::mem::take(&mut station.packets);
             let container_id = station.container_id;

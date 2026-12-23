@@ -609,6 +609,9 @@ impl Region {
                 .partition(|pos| inside(pos));
             self.block_changes.changed = kept;
             block_changes.changed = moved;
+            let biomes = std::mem::take(&mut self.block_changes.biomes);
+            (block_changes.biomes, self.block_changes.biomes) =
+                biomes.into_iter().partition(|chunk| chunks.contains(chunk));
         }
         lap("BlockChanges");
         if moves(IslandPart::ChunkCache) {
@@ -780,6 +783,11 @@ impl Region {
             },
         };
         crate::plugin::bind_entities(&mut region);
+        // 区域跟着区块走，两边各听各的。 / Regions follow their chunks, so each side hears its own.
+        crate::plugin::regions::rescope(&mut region);
+        if !chunks.is_empty() {
+            crate::plugin::regions::rescope(self);
+        }
         Ok(region)
     }
 
@@ -802,8 +810,12 @@ impl Region {
         self.profiler.merge(&identity.profiler);
         if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
             local.due.append(&mut donor.due);
+            local.placing.append(&mut donor.placing);
             local.chunk_events.append(&mut donor.chunk_events);
+            local.loaded.append(&mut donor.loaded);
+            local.convoys.append(&mut donor.convoys);
             local.bridge.append(donor.bridge.take());
+            crate::plugin::regions::merge_values(&local.bridge, &donor.bridge);
         }
     }
 
@@ -1003,8 +1015,8 @@ impl Region {
             enforce_secure_profile: _,
             service_keys: _,
             clock_millis: _,
-            hook_mask: _,
-            extended_hooks: _,
+            hook_mask,
+            extended_hooks,
             plugins,
             global: _,
             broadcast_console_to_ops: _,
@@ -1124,6 +1136,7 @@ impl Region {
         self.dirty.absorb(dirty);
         self.light_changes.extend(light_changes);
         self.block_changes.changed.extend(block_changes.changed);
+        self.block_changes.biomes.extend(block_changes.biomes);
         lap("merge Dirty/Light/BlockChanges");
         self.sleep.mark_stale();
         for (id, player) in players {
@@ -1140,6 +1153,7 @@ impl Region {
         self.admin_changes.merge(admin_changes);
         lap("merge Players");
         self.partitioning = self.partitioning.fresh_like();
+        crate::plugin::regions::join_hooks(self, hook_mask, extended_hooks);
         identity
     }
 }

@@ -44,6 +44,8 @@ pub enum ConfigurationRequest<'a> {
     /// `ServerboundAcceptCodeOfConductPacket`: the player accepted the server code of
     /// conduct; it has no body.
     AcceptCodeOfConduct,
+    /// 客户端在 `minecraft:brand` 上报的品牌。 / The brand the client reports on `minecraft:brand`.
+    Brand(&'a str),
     Other(i32),
     /// 对话框发来的自定义点击动作。 Custom dialog click action.
     CustomClickAction(crate::packet::dialog::CustomClickAction),
@@ -147,6 +149,20 @@ impl<'a> ConfigurationRequest<'a> {
                 reader.finish()?;
                 Ok(Self::AcceptCodeOfConduct)
             }
+            // 读不出来的品牌照旧不管，不为它断开。 / An unreadable brand is ignored as before.
+            serverbound::CUSTOM_PAYLOAD => {
+                let other = Self::Other(serverbound::CUSTOM_PAYLOAD);
+                if !matches!(
+                    reader.string(MAX_STRING_CHARS),
+                    Ok("minecraft:brand" | "brand")
+                ) {
+                    return Ok(other);
+                }
+                Ok(match reader.string(MAX_STRING_CHARS) {
+                    Ok(brand) if reader.finish().is_ok() => Self::Brand(brand),
+                    _ => other,
+                })
+            }
             other => Ok(Self::Other(other)),
         }
     }
@@ -203,6 +219,13 @@ impl ClientboundPacket for ResourcePackPush<'_> {
     const ID: i32 = clientbound::RESOURCE_PACK_PUSH;
 
     fn write_body(&self, out: &mut Vec<u8>) {
+        self.write(out);
+    }
+}
+
+impl ResourcePackPush<'_> {
+    /// 配置和游戏两个阶段的包体一样。 / The body is the same in configuration and play.
+    pub(super) fn write(&self, out: &mut Vec<u8>) {
         write_uuid(out, self.id);
         write_string(out, self.url);
         write_string(out, self.hash);
@@ -390,6 +413,31 @@ mod tests {
             test_util::{body, hex},
         },
     };
+
+    #[test]
+    fn the_brand_is_read_and_everything_else_on_the_channel_is_ignored() {
+        let payload = |channel: &str, data: &[u8]| {
+            let mut out = vec![serverbound::CUSTOM_PAYLOAD as u8];
+            write_string(&mut out, channel);
+            out.extend_from_slice(data);
+            out
+        };
+        let other = Ok(ConfigurationRequest::Other(serverbound::CUSTOM_PAYLOAD));
+        let brand = payload("minecraft:brand", b"\x06fabric");
+        assert_eq!(
+            ConfigurationRequest::decode(&brand),
+            Ok(ConfigurationRequest::Brand("fabric"))
+        );
+        // 坏的、别的通道，和以前一样不断开。 / Broken or other channels are ignored as before.
+        for wire in [
+            payload("minecraft:brand", b"\x06fab"),
+            payload("minecraft:brand", b"\x01ab"),
+            payload("c:version", b"\x00"),
+            vec![serverbound::CUSTOM_PAYLOAD as u8],
+        ] {
+            assert_eq!(ConfigurationRequest::decode(&wire), other);
+        }
+    }
 
     #[test]
     fn decodes_known_packs() {

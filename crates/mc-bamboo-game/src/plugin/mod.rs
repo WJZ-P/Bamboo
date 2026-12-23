@@ -15,23 +15,46 @@ use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_plugin::{
     Context, Event, HookTable, Lease, Scheduled,
     abi::{self, Handle, Status},
+    fail,
 };
 use mc_bamboo_protocol::text::Component;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
-
-pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) struct Session {
     pub controls_used: std::sync::atomic::AtomicBool,
+    /// 有插件给过飞行或侧栏。 / Some plugin granted flight or a sidebar.
+    pub extras_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Arc<Commands>>,
     /// 全部权限节点和缺省等级：插件登记的在前，原版的在后。
     /// Every permission node with its default level, those of plugins first.
     pub nodes: Vec<(String, u8)>,
-    pub names: Option<Names>,
+    pub roster: Arc<Roster>,
+    pub blocks: Arc<blocks::Shared>,
+    pub regions: regions::Shared,
+}
+
+impl Session {
+    /// 伤害来源里攻击者的 UUID。玩家近战的来源只带编号：那个字段还管着掉落归属，空着有它自己
+    /// 的意思，所以不在来源里补，交给插件时才按名单查。
+    ///
+    /// The attacker's UUID of a damage source. A player's melee source carries only the id:
+    /// that field also decides who owns the drops, where empty means something of its own, so
+    /// it is looked up on the roster here, on the way to plugins, and never filled in there.
+    fn attacker_uuid(&self, source: &mc_bamboo_blocks::entity::mob::DamageSource) -> abi::Uuid {
+        let known = source
+            .attacker_uuid
+            .or(source.owner_credit.filter(|_| source.attacker_is_player))
+            .map(uuid::Uuid::from_bytes);
+        let (high, low) = known
+            .or_else(|| {
+                let id = source.attacker.filter(|_| source.attacker_is_player)?;
+                self.roster.uuid(PlayerId(id))
+            })
+            .unwrap_or_default()
+            .as_u64_pair();
+        abi::Uuid { high, low }
+    }
 }
 
 // 主控为命令临时拼岛时，上下文仍只拥有发起人的岛。
@@ -57,16 +80,21 @@ impl Ownership {
     }
 }
 mod block_events;
-mod blocks;
+pub(crate) mod blocks;
+pub(crate) use blocks::ghosts;
 mod changes;
 pub(crate) use changes::observe;
+pub(crate) use stacks::{
+    container_change, craft_result, prepare_result, window_click, window_close,
+};
 pub(crate) mod combat;
-mod entities;
+pub(crate) mod entities;
 mod entity_events;
 pub(crate) mod hiding;
 mod persistent;
-mod players;
-mod regions;
+pub(crate) mod players;
+pub(crate) use players::{PlayerExtras, Roster};
+pub(crate) mod regions;
 mod server;
 pub(crate) use server::{
     Desk, Draft, Errand, Nodes, Notice, ServerChange, during_command, screens_notices, submit,
@@ -83,9 +111,24 @@ pub(crate) struct IslandPlugins {
     pub bridge: Arc<EntityBridge>,
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
+    /// 主控这一刻交来的放模板的活。 / Structure work the master handed over this tick.
+    pub placing: Vec<blocks::place::Work>,
     pub chunk_events: Vec<world_events::ChunkNotice>,
+    /// 刚随区块读进来、带着插件数据的实体，这一刻开头通知。
+    /// Entities just read with their chunk that carry plugin data, announced at the tick start.
+    pub loaded: Vec<i32>,
+    /// 等主控收走的 `teleport`。 / `teleport` requests waiting for the master.
+    pub convoys: Vec<crate::world::convoy::Convoy>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
+    /// 正在问 `WindowClose` 的窗口，最里层的在末尾。 / Windows inside `WindowClose`, innermost last.
+    pub closing: Vec<crate::menu::window::Closing>,
+    /// 这座岛正按哪一份区域表办事。 / The region table this island goes by.
+    index: Arc<regions::Index>,
+    /// 有插件只听自己区域里的区块来去：岛还没碰到区域时也得先记着。
+    /// Some plugin hears chunk arrivals inside its regions only, so they are noted even before the
+    /// island touches one.
+    pub chunk_scopes: bool,
     changes: Option<Box<changes::Changes>>,
     cleaned: Vec<usize>,
     searches: (i64, u32),
@@ -94,7 +137,10 @@ pub(crate) struct IslandPlugins {
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
+        let chunks =
+            |scope: &mc_bamboo_plugin::ScopedHooks| scope.low & world_events::CHUNK_EVENTS != 0;
         Box::new(Self {
+            chunk_scopes: session.hooks.scoped_hooks().iter().any(chunks),
             changes: changes::Changes::new(&session.hooks),
             cleaned: Vec::new(),
             searches: Default::default(),
@@ -103,13 +149,21 @@ impl IslandPlugins {
             lease: None,
             owner: None,
             due: Vec::new(),
+            placing: Vec::new(),
             chunk_events: Vec::new(),
+            loaded: Vec::new(),
+            convoys: Vec::new(),
             opening_chest: false,
+            closing: Vec::new(),
+            index: Arc::default(),
             window: 0,
         })
     }
     pub fn blank(&self) -> Box<Self> {
-        Self::new(self.session.clone())
+        let mut blank = Self::new(self.session.clone());
+        blank.index = self.index.clone();
+        blank.bridge.set_index(self.index.clone());
+        blank
     }
 }
 
@@ -118,6 +172,21 @@ pub(crate) fn handle(id: PlayerId) -> Handle {
 }
 fn player_id(handle: Handle) -> Option<PlayerId> {
     i32::try_from(handle.checked_sub(1)?).ok().map(PlayerId)
+}
+/// 这次回调里找不到这名玩家。 / This callback does not reach that player.
+#[cold]
+fn absent(player: Handle) -> Status {
+    if player == 0 {
+        fail!(
+            NOT_OWNED,
+            "handle 0 is no player; commands from the console come with it"
+        )
+    } else {
+        fail!(
+            NOT_OWNED,
+            "player {player} is not on this island; use run_on_player"
+        )
+    }
 }
 fn player_info(p: &Player, dim: DimId) -> abi::PlayerInfo {
     let (high, low) = p.uuid.as_u64_pair();
@@ -155,7 +224,11 @@ enum Access<'a, 'w> {
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
-        &'a BTreeMap<PlayerId, String>,
+        // 开始放置那一刻在线的人。 / Whoever was online as the placing began.
+        &'a players::Online,
+        // 发起放置的人。他被方块世界借走了，样子先抄一份。
+        // Whoever is placing. The block world borrows them, so their view is copied beforehand.
+        Option<(PlayerId, abi::PlayerView)>,
     ),
 }
 pub(crate) mod chat_format;
@@ -166,6 +239,11 @@ pub(crate) struct GlobalSnapshot {
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
+    facts: regions::Facts,
+    /// 不在岛上的上下文才带着，岛上的从岛桥拿。
+    /// Only contexts away from an island carry it; islands use their bridge.
+    session: Option<Arc<Session>>,
+    regions: Option<Arc<regions::Index>>,
 }
 
 impl GlobalSnapshot {
@@ -174,6 +252,9 @@ impl GlobalSnapshot {
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
+            facts: global.plugin_facts(),
+            session: global.plugin_session.clone(),
+            regions: global.plugin_regions.clone(),
         }
     }
 
@@ -182,6 +263,9 @@ impl GlobalSnapshot {
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
+            facts: regions::Facts::of(view),
+            session: None,
+            regions: view.plugin_regions.clone(),
         }
     }
 }
@@ -191,9 +275,18 @@ pub(crate) struct Call<'a, 'w> {
     access: Access<'a, 'w>,
     now: i64,
     chat: Option<&'a mut chat_format::Changes>,
-    damage: Option<&'a mut combat::DamageEdit>,
+    damage: Option<combat::Fight<'a>>,
+    stacks: Option<stacks::EventStacks<'a>>,
     server: Option<Box<server::Edits>>,
     pub effects: Vec<GlobalEffect>,
+}
+impl<'a> Call<'a, '_> {
+    fn damage_edit(&mut self) -> Result<&mut combat::DamageEdit, Status> {
+        self.damage
+            .as_mut()
+            .and_then(combat::Fight::damage_edit)
+            .ok_or(Status::UNAVAILABLE)
+    }
 }
 impl Call<'_, '_> {
     pub fn global(now: i64, snapshot: GlobalSnapshot) -> Self {
@@ -204,6 +297,7 @@ impl Call<'_, '_> {
             chat: None,
             server: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         }
     }
@@ -245,8 +339,19 @@ impl Call<'_, '_> {
         Ok((r, Target::World(id)))
     }
 
+    /// 句柄是不是此刻在线的玩家，不管在哪座岛。编造的编号和已经离开的人都不算。
+    /// Whether the handle is a player online right now, on any island. Made-up handles and
+    /// players who left are not.
+    fn online(&self, player: Handle) -> Result<PlayerId, Status> {
+        player_id(player)
+            // 问不到名单时当作在线，照旧交给送信的那边。
+            // Without a roster assume so and leave it to the delivery, as before.
+            .filter(|&id| self.roster().is_none_or(|roster| roster.is_online(id)))
+            .ok_or_else(|| fail!(NOT_OWNED, "player {player} is not online"))
+    }
+
     fn owned_region(&mut self, player: Handle) -> Result<(&mut Region, PlayerId), Status> {
-        let id = player_id(player).ok_or(Status::NOT_OWNED)?;
+        let id = player_id(player).ok_or_else(|| absent(player))?;
         match &mut self.access {
             Access::Island(r)
                 if r.players.contains_key(&id)
@@ -297,6 +402,7 @@ pub(crate) fn with_world(
         chat: None,
         server: None,
         damage: None,
+        stacks: None,
         effects: Vec::new(),
     };
     work(&mut ctx);
@@ -304,6 +410,7 @@ pub(crate) fn with_world(
 }
 
 pub(crate) mod context;
+mod display;
 mod entity_api;
 mod environment;
 mod navigation;
@@ -341,6 +448,14 @@ fn scoped_with_chat<R>(
     chat: Option<&mut chat_format::Changes>,
     f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
 ) -> Option<R> {
+    scoped_with(region, chat, None, f)
+}
+fn scoped_with<R>(
+    region: &mut Region,
+    chat: Option<&mut chat_format::Changes>,
+    stacks: Option<stacks::EventStacks<'_>>,
+    f: impl FnOnce(&Session, &mut Call<'_, '_>, Option<&Lease>) -> R,
+) -> Option<R> {
     let local = region.plugins.as_ref()?;
     let session = local.session.clone();
     let lease = local.lease.clone();
@@ -352,6 +467,7 @@ fn scoped_with_chat<R>(
         chat,
         server: None,
         damage: None,
+        stacks,
         effects: Vec::new(),
     };
     let result = f(&session, &mut call, lease.as_deref());
@@ -420,9 +536,21 @@ pub(crate) fn join(r: &mut Region, id: PlayerId) {
         },
     );
 }
+/// 玩家离开时有没有插件要知道。 / Whether any plugin wants to know about players leaving.
+pub(crate) fn hears_quits(r: &Region) -> bool {
+    r.hook_mask & (1 << abi::PLAYER_QUIT) != 0
+        || r.extended_hooks.contains(abi::PLAYER_KICK)
+        || r.extended_hooks.contains(abi::REGION_CROSS)
+}
 #[cold]
 #[inline(never)]
 pub(crate) fn quit(r: &mut Region, id: PlayerId) {
+    if r.extended_hooks.contains(abi::REGION_CROSS) {
+        regions::leave_regions(r, id);
+    }
+    if let Some(player) = r.players.get_mut(&id) {
+        player.presence.go();
+    }
     if r.extended_hooks.contains(abi::PLAYER_KICK)
         && let Some(body) = r.links.take_kick_reason(id)
     {
@@ -472,6 +600,11 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
+/// 按格子跟着玩家走的两个事件，见 [`crossing`]。
+/// The two events that follow players cell by cell; see [`crossing`].
+pub(crate) const STEPS: mc_bamboo_plugin::HookMask =
+    (1 << abi::MOVE_BLOCK) | (1 << abi::MOVE_CHUNK);
+
 pub(crate) const USE_CHECKS: mc_bamboo_plugin::HookMask =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
@@ -481,6 +614,7 @@ struct BlockUseDispatch<'a> {
     lease: Option<&'a Lease>,
     dim: DimId,
     now: i64,
+    view: Option<(PlayerId, abi::PlayerView)>,
     effects: Vec<GlobalEffect>,
 }
 impl BlockUseDispatch<'_> {
@@ -533,14 +667,15 @@ impl BlockUseDispatch<'_> {
         }
     }
     fn allows<E: Event>(&mut self, world: &mut BlockWorld<'_>, mut event: E) -> bool {
-        let names = self.session.names.as_ref().unwrap().read().unwrap().clone();
+        let roster = self.session.roster.snapshot();
         let mut call = Call {
             local: Some(self.bridge),
-            access: Access::Placing(world, self.dim, &names),
+            access: Access::Placing(world, self.dim, &roster, self.view),
             now: self.now,
             chat: None,
             server: None,
             damage: None,
+            stacks: None,
             effects: Vec::new(),
         };
         unsafe {
@@ -566,7 +701,7 @@ pub(crate) fn placing(
 ) -> mc_bamboo_blocks::Outcome {
     let mask = r.hook_mask;
     let dim = r.dim;
-    with_block_dispatch(r, |world, listener| {
+    with_block_dispatch(r, id, |world, listener| {
         let item = stack.item;
         let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
         if hit.is_none()
@@ -651,6 +786,7 @@ pub(crate) fn placing(
 
 fn with_block_dispatch<T>(
     r: &mut Region,
+    actor: PlayerId,
     work: impl FnOnce(BlockWorld<'_>, &mut BlockUseDispatch<'_>) -> T,
 ) -> T {
     let local = r.plugins.as_ref().unwrap();
@@ -664,6 +800,10 @@ fn with_block_dispatch<T>(
         lease: lease.as_deref(),
         dim,
         now: r.global.time.0,
+        view: r
+            .players
+            .get(&actor)
+            .map(|p| (actor, players::view(p, session.roster.latency(actor)))),
         effects: Vec::new(),
     };
     let (mut level, ticks) = r.block_level();
@@ -675,6 +815,9 @@ fn with_block_dispatch<T>(
                 target: Some(p),
                 content,
             } if r.players.contains_key(&p) => chat::send_system_message(r, p, &content, false),
+            GlobalEffect::PluginDeliver { target, task } if r.players.contains_key(&target) => {
+                task(r);
+            }
             other => r.plugins.as_ref().unwrap().bridge.append(vec![other]),
         }
     }
@@ -722,6 +865,11 @@ pub(crate) fn take_thread_estimates(
 }
 
 pub(crate) fn run_due(r: &mut Region) {
+    blocks::place::run(r);
+    let Some(local) = &mut r.plugins else { return };
+    if !local.loaded.is_empty() {
+        entities::announce_loaded(r);
+    }
     let Some(local) = &mut r.plugins else { return };
     if local.due.is_empty() {
         return;
@@ -799,6 +947,9 @@ pub(crate) fn command(
 #[derive(Default)]
 pub(crate) struct Timers {
     pub queue: std::collections::BTreeMap<(i64, u64), Scheduled>,
+    /// 这一刻到点、还没分给各岛的；收包时关服也要给它们交代。
+    /// Due this tick and not yet given to islands; a shutdown during inbound settles these too.
+    pub due: Vec<((i64, u64), Scheduled)>,
     pub entity_searches:
         std::collections::BTreeMap<u64, Vec<(mc_bamboo_world::director::RegionId, u64)>>,
     serial: u64,

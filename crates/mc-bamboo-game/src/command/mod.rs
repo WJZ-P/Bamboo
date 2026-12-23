@@ -10,11 +10,12 @@
 
 pub(crate) use players::{change_own_mode, set_mode};
 
-/// 这名来源用不用得了这一行命令的顶层字面量（另见 [`borrow::plan_borrow`]）。
+/// 这名来源用不用得了这条命令（开头的 `/` 已经去掉）的顶层字面量，另见
+/// [`borrow::plan_borrow`]。
 ///
-/// Whether this source may use the line's root literal (see also [`borrow::plan_borrow`]).
+/// Whether this source may use the root literal of this command, already without its leading `/`
+/// (see also [`borrow::plan_borrow`]).
 pub(crate) fn may_use_root(graph: &CommandGraph, line: &str, level: u8) -> bool {
-    let line = line.strip_prefix('/').unwrap_or(line);
     let root = line.split_whitespace().next().unwrap_or("");
     graph
         .root_literal(root)
@@ -36,7 +37,7 @@ mod class;
 mod clone;
 pub(crate) mod command_world;
 pub(crate) mod console;
-mod damage;
+pub(crate) mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
@@ -66,7 +67,7 @@ mod equip;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
-mod fillbiome;
+pub(crate) mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
@@ -104,7 +105,7 @@ pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
 pub(crate) mod structure_predicate;
-mod summon;
+pub(crate) mod summon;
 mod swing;
 pub(crate) mod tag;
 mod team;
@@ -112,8 +113,9 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    PlacedTransition, place_player, place_player_at_respawn, send_teleport_entity, snap_player,
-    spectator_teleport, teleport_keeping_rotation, teleport_keeping_rotation_into,
+    PlacedTransition, place_accepted, place_player, place_player_at_respawn, rotation_of,
+    send_teleport_entity, snap_player, spectator_teleport, teleport_keeping_rotation,
+    teleport_keeping_rotation_into, teleport_player,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]
@@ -208,12 +210,21 @@ pub(crate) struct Commands {
     ///
     /// Parallel to `actions`. `/gamerule` nodes store the rule index; other commands are `None`.
     pub(crate) rules: Vec<Option<u16>>,
-    plugin_roots: std::collections::BTreeMap<String, bool>,
+    plugin_roots: std::collections::BTreeMap<String, PluginRoot>,
     node_permissions: std::collections::BTreeMap<usize, String>,
     /// 要问权限提供者的原版命令，没有提供者时是空的。
     /// Vanilla roots the permission provider is asked about; empty without one.
     vanilla: Vec<rights::Vanilla>,
     trees: TreeFrames,
+}
+
+/// 装了插件以后多出来的一个顶层命令。 / A top-level command added when plugins are installed.
+#[derive(Default)]
+struct PluginRoot {
+    /// 谁登记的；服务端自己的 `/plugins` 是空的。 / Who added it; none for the server's `/plugins`.
+    plugin: Option<usize>,
+    /// 执行时要不要整个世界。 / Whether running it borrows the whole world.
+    world: bool,
 }
 
 /// 编好的命令树包，权限相同的人共用一份。包的内容只由这棵树、权限等级和插件逐节点的决定
