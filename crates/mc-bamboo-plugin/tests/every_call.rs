@@ -383,6 +383,11 @@ impl Plugin for Everything {
         assert_eq!(event.deny_login_json(api, "\"a\""), Err(Status::INVALID));
         Ok(())
     }
+    /// 上面调的就是自己发布的这个。 / The call above reaches this very plugin.
+    fn on_service_call(&self, caller: &str, request: &str, _: u64) -> Result<String, Status> {
+        assert_eq!((caller, request), ("everything", "diamond"));
+        Ok("5".into())
+    }
 }
 bamboo_plugin::export_plugin!(Everything);
 

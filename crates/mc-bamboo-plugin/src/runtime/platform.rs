@@ -1,17 +1,18 @@
-//! 插件之间的名册、信箱和账本。 / The registry, mailboxes and ledgers between plugins.
+//! 插件之间的名册、信箱、直接调用和账本。 / The registry, mailboxes, direct calls and ledgers between plugins.
 use super::{Active, Status, active, frame};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+pub(crate) mod calls;
 mod economy;
 
 pub(super) fn access(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
     active(|entry| allowed(entry).map_or_else(|status| status, work))
 }
-/// 同 [`access`]，后台任务和网络回调里也行：账本不碰世界。
-/// As [`access`], but also from background tasks and network callbacks: ledgers need no
-/// world.
+/// 同 [`access`]，后台任务和网络回调里也行：账本和直接调用不碰世界。
+/// As [`access`], but also from background tasks and network callbacks: ledgers and direct calls
+/// need no world.
 pub(super) fn anywhere<T>(
     work: impl FnOnce(&Active<'_>) -> Result<T, Status>,
 ) -> Result<T, Status> {
@@ -39,10 +40,10 @@ pub(super) fn check_name(s: &str) -> Result<(), Status> {
     Ok(())
 }
 
-#[derive(Default)]
 pub(crate) struct Platform {
     directory: Mutex<Directory>,
     currencies: Mutex<BTreeMap<String, Arc<economy::Currency>>>,
+    calls: calls::Calls,
 }
 #[derive(Default)]
 struct Directory {
@@ -126,7 +127,9 @@ impl Platform {
             return Err(Status::INVALID);
         }
         let (mut d, _) = self.directory(f)?;
+        let direct = self.offer(f.hooks, name);
         if d.services.contains_key(name)
+            || direct.is_some_and(|offer| offer.plugin != f.index)
             || d.services.values().filter(|v| v.0 == f.index).count() >= 32
         {
             return Err(Status::REFUSED);
@@ -136,17 +139,31 @@ impl Platform {
     }
     pub(super) fn unregister_service(&self, f: &Active<'_>, name: &str) -> Result<(), Status> {
         let (mut d, _) = self.directory(f)?;
-        d.provider(f, name)?;
+        let withdrawn = self.withdraw_call(f.index, name);
+        match d.provider(f, name) {
+            Err(Status::NOT_FOUND) if withdrawn => return Ok(()),
+            other => other?,
+        }
         d.services.remove(name);
         d.requests.retain(|_, r| r.service != name);
         Ok(())
     }
     pub(super) fn service_provider(&self, f: &Active<'_>, name: &str) -> Result<String, Status> {
-        let (i, _) = self.directory(f)?.0.lookup(name)?;
+        let i = self.service(f, name)?.0;
         Ok(f.hooks.plugins()[i].id().to_owned())
     }
     pub(super) fn service_version(&self, f: &Active<'_>, name: &str) -> Result<u32, Status> {
-        Ok(self.directory(f)?.0.lookup(name)?.1)
+        Ok(self.service(f, name)?.1)
+    }
+    /// 信箱和直接调用的都算，提供者和版本。 / Provider and version, of a mailbox or a direct call.
+    fn service(&self, f: &Active<'_>, name: &str) -> Result<(usize, u32), Status> {
+        match self.directory(f)?.0.lookup(name) {
+            Err(Status::NOT_FOUND) => self
+                .offer(f.hooks, name)
+                .map(|offer| (offer.plugin, offer.version))
+                .ok_or(Status::NOT_FOUND),
+            found => found,
+        }
     }
     pub(super) fn service_request(
         &self,

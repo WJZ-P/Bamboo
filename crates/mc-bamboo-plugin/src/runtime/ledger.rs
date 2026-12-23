@@ -5,12 +5,13 @@
 //! and the registry live in `platform`. None of them reaches the game layer, so there are no
 //! matching `Context` methods.
 use super::{
-    ASYNC,
+    ASYNC, Active, SERVICE,
     anywhere::anywhere,
     args::{self, Result, check, rows},
-    platform::{self, check_name},
+    platform::{self, calls, check_name},
 };
 use crate::{
+    Provided,
     abi::{self, Status},
     manifest,
 };
@@ -63,16 +64,34 @@ pub(crate) unsafe extern "C" fn provide_call(
     name: abi::Str,
     version: u32,
     call: Option<abi::ServiceCallFn>,
-    _user: u64,
+    user: u64,
 ) -> Status {
-    let provide = || {
-        unsafe { registered(name) }?;
-        check(version != 0 && call.is_some(), ())?;
-        Err(Status::UNAVAILABLE)
+    let offer = |plugin| -> Result<_> {
+        let name = unsafe { registered(name) }?;
+        let call = call.filter(|_| version != 0).ok_or(Status::INVALID)?;
+        let offer = Provided {
+            plugin,
+            version,
+            call,
+            user,
+        };
+        Ok((name, offer))
     };
     // `on_load` 里和以后的回调里都能发布。 / Allowed during on_load and in later callbacks.
-    args::status(match args::loading(|_| provide()) {
-        Err(Status::NO_CONTEXT) => anywhere(|_, _| provide()),
+    let loading = args::loading(|frame| {
+        let (name, offer) = offer(frame.index)?;
+        let full = frame.offers.len() >= calls::OFFERS && !frame.offers.contains_key(name);
+        if full || frame.offered.iter().any(|taken| taken == name) {
+            return Err(Status::REFUSED);
+        }
+        frame.offers.insert(name.to_owned(), offer);
+        Ok(())
+    });
+    args::status(match loading {
+        Err(Status::NO_CONTEXT) => anywhere(|hooks, plugin| {
+            let (name, offer) = offer(plugin)?;
+            hooks.frozen.platform.provide_call(hooks, name, offer)
+        }),
         answer => answer,
     })
 }
@@ -82,67 +101,70 @@ pub(crate) unsafe extern "C" fn call_service(
     request: abi::Str,
     reply: *mut abi::TextBuffer,
 ) -> Status {
-    platform::access(|_| unsafe {
-        args::blob(reply, || -> Result<Vec<u8>> {
-            registered(name)?;
-            args::text(request, MESSAGE)?;
-            check(version != 0, ())?;
-            Err(Status::UNAVAILABLE)
+    unsafe {
+        args::blob(reply, || {
+            platform::anywhere(|f| {
+                let name = registered(name)?;
+                let request = args::text(request, MESSAGE)?;
+                check(version != 0, ())?;
+                let capacity = (*reply).capacity;
+                if let Some(answer) = f.calls.fetch(name, version, request, capacity) {
+                    return Ok(answer);
+                }
+                let answer = call(f, name, version, request)?;
+                if answer.len() > capacity {
+                    f.calls.keep(name, version, request, &answer);
+                }
+                Ok(answer)
+            })
         })
-    })
+    }
+}
+
+/// 在这条线程上、借着调用方的上下文叫对方。 / Call the provider on this thread with the caller's context.
+fn call(f: &Active<'_>, name: &str, version: u32, request: &str) -> Result<String> {
+    let offer = f
+        .hooks
+        .frozen
+        .platform
+        .provider_of(f.hooks, name, version)?;
+    // 再深一层就超过八层了。 / One more level would exceed eight.
+    if f.depth >= 8 {
+        return Err(Status::REFUSED);
+    }
+    let mut context = f.context.try_borrow_mut().map_err(|_| Status::NO_CONTEXT)?;
+    // 登录和服务器列表的回调手里是那次请求，被调的插件不能替调用方答复它。
+    // Login and server list callbacks hold that request, which a called plugin must not answer.
+    let mut nothing = ();
+    let context = if f.world {
+        &mut **context
+    } else {
+        &mut nothing
+    };
+    let mut reply = calls::Reply::new(MESSAGE);
+    let (caller, request) = (
+        abi::Str::borrowed(f.plugin.id()),
+        abi::Str::borrowed(request),
+    );
+    let output = (&raw mut reply).cast();
+    let status = f.hooks.labelled(
+        offer.plugin,
+        SERVICE,
+        Some(name),
+        context,
+        f.lease,
+        || unsafe { (offer.call)(caller, request, calls::Reply::answer, output, offer.user) },
+    );
+    match status {
+        Status::OK => Ok(reply.into_text()),
+        // 对方 panic 只停用对方；原样交回去，调用方一个 `?` 就把自己也停用了。`TOO_SMALL` 会被当成
+        // 缓冲不够长。
+        // A panic only disables the provider. Passed on as it is, one `?` would disable the caller
+        // too, and `TOO_SMALL` would be taken for a short buffer.
+        Status::PANICKED | Status::TOO_SMALL => Err(Status::UNAVAILABLE),
+        status => Err(status),
+    }
 }
 
 #[cfg(test)]
-#[allow(unused_unsafe)]
-mod tests {
-    use super::{
-        super::{
-            TASK,
-            probe::{inside, judge, str},
-        },
-        *,
-    };
-    use std::ptr::null_mut;
-
-    unsafe extern "C" fn serve(
-        _: abi::Str,
-        _: abi::Str,
-        _: abi::ServiceAnswerFn,
-        _: *mut u8,
-        _: u64,
-    ) -> Status {
-        Status::OK
-    }
-
-    #[test]
-    fn arguments_are_checked() {
-        let mut count = 0u32;
-        let count: *mut u32 = &mut count;
-        let mut buffer = abi::TextBuffer::default();
-        let buffer: *mut abi::TextBuffer = &mut buffer;
-        judge!(Some(TASK), passes {
-            provide_call(str("shop.price"), 1, Some(serve), 0);
-            call_service(str("shop.price"), 1, str(""), buffer);
-        } fails {
-            share_currency(str("Coins"), str("*"));
-            share_currency(str("coins"), str("No Such"));
-            currency_top(str(""), 0, null_mut(), 0, count);
-            currency_top(str("coins"), 0, null_mut(), 1, count);
-            provide_call(str("shop.price"), 0, Some(serve), 0);
-            provide_call(str("shop.price"), 1, None, 0);
-            call_service(str("shop.price"), 0, str(""), buffer);
-            call_service(str("shop.price"), 1, str(&"x".repeat(MESSAGE + 1)), buffer);
-            call_service(str("shop.price"), 1, str(""), null_mut());
-        });
-        judge!(None, passes {
-            provide_call(str("shop.price"), 1, Some(serve), 0);
-        } fails {
-            provide_call(str("shop.price"), 0, Some(serve), 0);
-        });
-        judge!(Some(ASYNC), passes {} fails { sync_currency(str("")); });
-        inside(TASK, &mut (), || {
-            let waited = unsafe { sync_currency(str("coins")) };
-            assert_eq!(waited, Status::NO_CONTEXT);
-        });
-    }
-}
+mod tests;

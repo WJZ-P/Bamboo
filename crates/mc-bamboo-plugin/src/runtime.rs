@@ -1034,6 +1034,8 @@ struct Active<'a> {
     /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。只在本层计时时累计。
     /// Nanoseconds spent in nested callbacks; accumulated only while this frame is timed.
     nested: Cell<u64>,
+    /// 直接调别的插件用的。 / For calling other plugins directly.
+    calls: platform::calls::Nested,
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -1125,7 +1127,8 @@ pub(super) const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
 const CHUNK_VIEW: usize = ASYNC + 1;
-pub(super) const CALLBACK_COUNT: usize = CHUNK_VIEW + 1;
+const SERVICE: usize = CHUNK_VIEW + 1;
+pub(super) const CALLBACK_COUNT: usize = SERVICE + 1;
 pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -1353,6 +1356,7 @@ pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "permission",
     "async task",
     "chunk view",
+    "service call",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     active_callbacks(p).next().map(|(name, _)| name)
@@ -1479,7 +1483,14 @@ impl HookTable {
         if plugin.disabled() && kind != DISABLE {
             return Status::NO_CONTEXT;
         }
-        let (depth, outer_timing) = active(|s| s.map_or((1, false), |s| (s.depth + 1, s.timing)));
+        // 不借世界的回调也能调别的插件的服务，一样要数层数。
+        // Callbacks without a world can call other plugins' services too, so they count as well.
+        let (depth, outer_timing, outer_world, outer_stopping) = frame(|s| {
+            s.map_or((1, false, false, false), |s| {
+                (s.depth + 1, s.timing, s.world, s.calls.stopping)
+            })
+        });
+        let stopping = kind == DISABLE || kind == SERVICE && outer_stopping;
         if depth > 8 {
             tracing::error!(
                 plugin = plugin.id(),
@@ -1499,7 +1510,7 @@ impl HookTable {
         }
         let _count = Count(count);
         if lease.is_some_and(Lease::revoked)
-            || self.frozen.stopped.load(Ordering::SeqCst) && kind != DISABLE
+            || self.frozen.stopped.load(Ordering::SeqCst) && !stopping
         {
             return Status::NO_CONTEXT;
         }
@@ -1512,7 +1523,9 @@ impl HookTable {
         let timing = sampled || outer_timing;
         let frame = Active {
             hooks: self,
-            world: kind != ASYNC
+            // 被调的服务用的是调用方借到的东西。 / A called service has what its caller borrowed.
+            world: (kind != SERVICE || outer_world)
+                && kind != ASYNC
                 && kind != CHUNK_VIEW
                 && kind != usize::from(abi::PRE_LOGIN)
                 && kind != usize::from(abi::LOGIN_VERDICT)
@@ -1526,6 +1539,7 @@ impl HookTable {
             depth,
             timing,
             nested: Cell::new(0),
+            calls: platform::calls::Nested::new(stopping),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let start = timing.then(std::time::Instant::now);
@@ -1539,7 +1553,7 @@ impl HookTable {
                 frame.context.borrow_mut().charge(index, own);
             }
             if outer_timing {
-                active(|outer| {
+                self::frame(|outer| {
                     if let Some(outer) = outer {
                         outer.nested.set(outer.nested.get().saturating_add(spent));
                     }
