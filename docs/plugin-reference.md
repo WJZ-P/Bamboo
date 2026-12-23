@@ -1,10 +1,10 @@
 # 插件接口速查
 
-面向 C ABI 1.4 开发版，组件契约是 WIT 1.3.0。标题带「1.4」的几节是这一版新加的，先提供给原生插件，展开的卡片上标着「仅原生」。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
+面向 C ABI 1.4 开发版，组件契约是 WIT 1.4.0。标题带「1.4」的几节是这一版新加的，还没做完的几个只有原生插件能看到，展开的卡片上标着「仅原生」。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
 
 原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误：从回调里返回的错误只算这一次没做成，宿主记日志，插件照常工作。玩家离线、区块卸载这类可预期的情况，想接着做后面的事就在回调内处理。
 
-WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件示例中的 `api::` 指 `bamboo_wasm::api`，`item` 是物品副本，`key` 是已声明的持久键。下表以 `BambooHostTable` 的字段名索引，另见 [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)、[组件 WIT](../plugins/wasm-host/wit/1.3.0/plugin.wit)和[回调权限表](plugin-api.md#回调中的同步能力)。
+WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件示例中的 `api::` 指 `bamboo_wasm::api`，`item` 是物品副本，`key` 是已声明的持久键。下表以 `BambooHostTable` 的字段名索引，另见 [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)、[组件 WIT](../plugins/wasm-host/wit/1.4.0/plugin.wit)和[回调权限表](plugin-api.md#回调中的同步能力)。
 
 ## 日志与注册
 
@@ -351,7 +351,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 玩家与名单（1.4）
 
-> 还没接上的：`set_hidden`、`set_sees_hidden`、`set_name_tag`、`set_tab_order`、`open_player`、`close_player`，现在返回 `UNAVAILABLE`。组件插件暂时没有本节的函数。
+> 还没接上的：`set_hidden`、`set_sees_hidden`、`set_name_tag`、`set_tab_order`、`open_player`、`close_player`，现在返回 `UNAVAILABLE`，组件插件没有这几个。
 
 标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。别的只能对自己这个岛上的人用，不在手里是 `NOT_OWNED`；只借到事件主体的回调里除了 `player_view` 都是 `UNAVAILABLE`，用 `run_on_player` 等一刻再做。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
@@ -380,8 +380,6 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 标题、侧栏和假画面（1.4）
 
-> 组件插件暂时没有本节的函数。
-
 这些函数只给客户端发东西，不改世界。带 `player` 的不用持有这个人：他在别的岛时由宿主转交，返回 `OK`；已经不在线返回 `GONE`。文字是 JSON 组件，坏的 JSON 是 `INVALID`。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
@@ -399,8 +397,6 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `remove_resource_pack` | 撤掉资源包 | `api.remove_resource_pack(player, None)?` | 传编号撤一个，`None` 撤掉全部。 |
 
 ## 实体与伤害（1.4）
-
-> 组件插件暂时没有这些函数。
 
 `DataTarget` 用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)` 得到。目标不在当前岛、或者已经没了，都是 `NOT_OWNED`。在命令、任务和借着整座岛的事件里能用；只借到一个玩家或一个实体的事件（伤害、死亡这些）里是 `UNAVAILABLE`，用 `run_on_player` 或 `run_on_entity` 晚一刻再做。
 
@@ -438,8 +434,6 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 ## 物品往来（1.4）
 
-> 组件插件暂时没有这些函数。
-
 物品参数是 `ItemCopy`，按种类和组件比较，数量另给。目标可以是玩家，也可以是方块容器，双箱算一个。目标不在手里是 `NOT_OWNED`。玩家只收在快捷栏和背包里，副手有同样的一堆时往上叠，不碰护甲。容器照各自的规矩：熔炉的燃料格只收燃料，合成器关掉的格子不放，潜影盒装不下潜影盒。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
@@ -456,7 +450,7 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 ## 事件里的物品、聊天和死亡（1.4）
 
-> `event_weapon`、`event_item_copy`、`set_event_item_copies`、`event_grid`、`set_event_result`、`set_event_vector`、`set_death_outcome` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> `event_weapon`、`event_item_copy`、`set_event_item_copies`、`event_grid`、`set_event_result`、`set_event_vector`、`set_death_outcome` 能用了，其余的实现还在接，接上之前返回 `UNAVAILABLE`，组件插件也没有。
 
 只在对应的事件回调里能用，别的事件里是 `UNAVAILABLE`，不在回调里是 `NO_CONTEXT`。普通监听器能改，`on_monitor` 只能读。
 
@@ -476,8 +470,6 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 | `deny_login_json` | 用组件写拒绝登录的原因 | `event.deny_login_json(api, r#"{"text":"Closed"}"#)?` | `PreLogin`、`LoginVerdict`，顺手把事件取消。别的事件 `INVALID`。 |
 
 ## 窗口与商人（1.4）
-
-> 组件插件暂时没有这些函数。
 
 `Slot { item, rule }` 说明一格放什么、能不能动：`SLOT_LOCKED`、`SLOT_TAKE`、`SLOT_PLACE` 或 `SLOT_FREE`。点击来 `WindowClick`，关掉来 `WindowClose`，两者都带着打开时的 `user`。每件东西只有一个主人：`SLOT_LOCKED`、`SLOT_TAKE` 格里的归插件，关窗时丢掉；`SLOT_PLACE`、`SLOT_FREE` 格里的归玩家，关窗时宿主还给他，只有 `WindowClose` 回调用 `window_item` 读过、并且正常返回的才归插件。
 
@@ -508,7 +500,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 方块、结构和地图（1.4）
 
-> 还没接上的：`read_chunk`、`regenerate_chunk`、`watch_blocks`，现在返回 `UNAVAILABLE`。组件插件暂时没有本节的函数。
+> 还没接上的：`read_chunk`、`regenerate_chunk`、`watch_blocks`，现在返回 `UNAVAILABLE`，组件插件没有这几个。组件的 `write_area` 用 `None` 表示不动的格。
 
 `edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。这些写法都不发事件，和 `write_block` 一样。先后顺序、出错和各种场合的结果见[批量写方块和结构](plugin-api.md#批量写方块和结构14)。
 
@@ -535,8 +527,6 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 | `watch_blocks` | 要哪些原因的方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_EXPLOSION)?` | 只在 `on_load`。登记以后 `BlockChanges` 才会来，没人要的原因不记。 |
 
 ## 维度、区域和区块票（1.4）
-
-> 组件插件暂时没有这些函数。
 
 坐标带 `x, z` 的是区块坐标。`watch_region` 圈一片地方，玩家进出时来 `RegionCross`；配合 `registrar.listen_in`，别的事件也只在圈里才来，保护插件不用自己过滤。
 
@@ -569,7 +559,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 命令、权限和控制台（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`，组件插件没有。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
@@ -581,8 +571,6 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 | `override_command` | 让短名归插件 | `registrar.override_command("tpa")?` | 只在 `on_load`，先登记这条命令。原版那条改名成 `minecraft:<名字>`。没登记过 `INVALID`，别的插件先占了 `REFUSED`。 |
 
 ## 共享账本和同步调用（1.4）
-
-> 组件插件暂时没有这些函数。
 
 都能在后台任务和网络回调里用。Rust 插件用 `Currency` 更省事：自动发请求号、说得出为什么没付成、按精度读写金额。详见[账本](plugin-api-1.3.md#经济账本)和[直接调用](plugin-api-1.3.md#直接调用另一个插件)。
 
@@ -596,7 +584,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 自己的线程、合岛和出错原因（1.4）
 
-> 还没接上的：`remote`、`remote_schedule`、`remote_log`、`last_error`，现在返回 `UNAVAILABLE`；`remote_schedule` 和 `remote_log` 因为还拿不到有效的句柄，返回 `NO_CONTEXT`。组件插件暂时没有本节的函数。
+> 还没接上的：`remote`、`remote_schedule`、`remote_log`、`last_error`，现在返回 `UNAVAILABLE`；`remote_schedule` 和 `remote_log` 因为还拿不到有效的句柄，返回 `NO_CONTEXT`；组件插件没有这几个，它也没有自己的线程。
 
 插件自己起的线程不能直接用 `Api`。先在任意回调里取一个 `Remote`，它能跨线程传，插件停用以后失效。
 
@@ -644,6 +632,18 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 }
 ```
 
+组件没有文件，自己的数据存在宿主的键值表里，所有实例共用：`Shared<T>` 存一个值，`Counter` 存一个计数，`kv` 直接读写。原生插件用 `world_directory` 得到目录，自己写文件。见[组件自己的数据](plugin-api.md#组件自己的数据)。
+
+```rust
+use bamboo_wasm::{Counter, Status, api};
+
+const VISITS: Counter = Counter::saved("visits");
+
+fn count(player: u64) -> Result<(), Status> {
+    api::message(player, &format!("第 {} 次访问", VISITS.add(1)?))
+}
+```
+
 ## 生命周期与回调
 
 | 场景 | 原生 Rust | WASM Rust | 处理方式 |
@@ -654,10 +654,10 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
 | 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
 | 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
-| 权限 | `on_permission`、`on_permission_query` | `on_permission` | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（维度还在接，现在是 0）。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
+| 权限 | `on_permission`、`on_permission_query` | 同名 | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（维度还在接，现在是 0）。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
 | 区块副本 | `on_chunk` | 暂无 | `read_chunk` 读好了，在后台线程上收到 `ChunkCopy`，没有这一块时是 `None`。 |
-| 合岛 | `on_islands_merged` | 暂无 | 两座岛并成一座时，返回这个岛内临时值该留下什么。 |
-| 同步调用 | `on_service_call` | 暂无 | 别的插件调了你用 `provide_call` 发布的服务，返回答复。 |
+| 合岛 | `on_islands_merged` | 同名 | 两座岛并成一座时，返回这个岛内临时值该留下什么。 |
+| 同步调用 | `on_service_call` | 同名 | 别的插件调了你用 `provide_call` 发布的服务，返回答复。 |
 | 开发重启 | `save_dev_state`、`restore_dev_state` | 同名 | 开发重启时可选保存和恢复状态，组件最多 1 MiB。详见[开发重启](plugin-guide.md#开发时少重启)。 |
 
 ## 返回值与错误处理

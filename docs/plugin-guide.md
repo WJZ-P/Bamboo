@@ -14,15 +14,15 @@
 | 用途 | 原生插件 | WASM 组件 |
 |---|---|---|
 | Rust 开发 | [bamboo-plugin](../crates/bamboo-plugin) · [起步模板](../tools/plugin-template) | [bamboo-wasm](../plugins/wasm-host/sdk) · [Rust 示例](../plugins/wasm-host/examples/guests) |
-| 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
+| 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.4.0](../plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 224 个，另有补全和网络回复两个辅助导入 |
-| 事件 | 217 种，1.4 的 12 种正在分批接上 | 205 种，含登录、服务器列表、插件消息和状态变化 |
+| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 325 个，另有补全、网络回复和自己的数据八个辅助导入 |
+| 事件 | 217 种，1.4 的 12 种正在分批接上 | 213 种，含登录、服务器列表、插件消息、窗口、区域和状态变化 |
 
 第一次开发建议从 Rust 入手。两套 SDK 都能处理计分板和游戏网络事件。对高频实体回调，可先按实际负载测量 CPU 和延迟。
-聊天过滤、入服提示和常规命令适合 WASM。用其他语言需要生成匹配 `bamboo:plugin@1.3.0` 的
-`plugin` 世界的组件，并确认运行时依赖符合[宿主的资源与能力限制](plugin-api.md#资源上限)。
+聊天过滤、入服提示和常规命令适合 WASM。用其他语言时按 `bamboo:plugin@1.4.0` 的 `base`
+世界加上自己要的导出生成组件，并确认运行时依赖符合[宿主的资源与能力限制](plugin-api.md#资源上限)。
 普通核心 Wasm 模块不能直接作为 Bamboo 组件使用。
 
 ### 导出源码开发包
@@ -336,9 +336,9 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 ## 写一个 WASM 组件插件
 
-WASM 支持 224 个宿主接口和 205 个事件，和 1.3 的原生接口是同一套；1.4 新加的 125 个接口和 12 个事件暂时只给原生插件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+WASM 支持 325 个宿主接口和 213 个事件，原生接口里只差还没做完的 24 个接口和 4 个事件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
 
-**请同时更新服务器和 wasm_host，并用配套 SDK 重新构建每个组件。** 开发版沿用 `bamboo:plugin@1.3.0` 包名，WIT 导出集合已变化。旧的二进制可能因缺少导出而无法装载。持久数据的插件命名空间变为 `wasm.<id>`，旧键不会自动迁移。
+**服务器和 wasm_host 要一起更新，组件不用重编**：用已发布的 1.3 SDK 编的组件照样能装能跑，要用新接口时再换 SDK。1.3 SDK 的 `Manifest` 换到这一版后要补一个 `.pooled()` 或 `.single()`。
 
 ### 装上宿主
 
@@ -377,7 +377,7 @@ struct Greeter;
 
 impl Plugin for Greeter {
     // id 必须等于安装后的文件名 greeter.wasm。
-    const MANIFEST: Manifest = Manifest::new("greeter", "1.0.0");
+    const MANIFEST: Manifest = Manifest::new("greeter", "1.0.0").pooled();
 
     fn load(_config: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::PLAYER_CHAT, priority::NORMAL, false, 0)?;
@@ -411,20 +411,21 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 ```
 
 示例注册 `/greet`，可以与原生模板的 `/hello` 同时使用。
-同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
+同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里，没装上的也在，写着原因。
 
-写 guest 时记住三件事：
+写 guest 时记住这几件事：
 
-- 缺省每个线程用自己的实例，`self` 里的数据不跨岛共享。要共享就用 `PersistentKey`、`IslandLocal`，或者在清单上加 `.single()`。
+- 清单要写 `.pooled()` 或 `.single()`。`pooled` 的每个线程用自己的实例，各岛并行，但 `self`、`static`、`Mutex` 里的数据**不互通**；`single` 只有一份内存，同一时间只跑一个回调，忙的时候别的岛会跳过这一次。拿不准就用 `pooled`，把数据放到下面这几处。
+- 全服一份的数据（封禁名单、传送点、计数）用 `Shared`、`Counter`，能存盘，见[组件自己的数据](plugin-api.md#组件自己的数据)；跟着玩家、物品、方块的用 `PersistentKey`；跟着岛的用 `IslandLocal`。
 - `PersistentKey` 能存的种类和原生 SDK 一样，列表是 `Vec<Tag>`，复合是 `Compound`；嵌套最多 128 层，因为组件的调用栈小。
-- 事件、任务和命令回调的预算是 5 ms，超出就被打断并停用。
-- 没有文件、网络、环境变量和线程；`println!` 会 trap，日志用 `api::log`。
+- 事件、任务和命令回调的预算是 5 ms，超出就被打断。被打断或者 panic 只丢掉那个实例，下一次调用换新的；一分钟里超过 5 次才停用。日志写着停在哪个函数，不要用 `strip = true` 编。
+- 没有文件、网络、环境变量和线程，标准库里碰到它们得到普通的错误。`println!` 会写进日志，要选级别用 `api::log`。
 
 [`examples`](../plugins/wasm-host/examples) 里有 `guard`、`spawn_guard`、`entity_rules`、`warp` 和 `claims` 五个原生示例的组件版。端到端测试用 `bamboo-plugin-test` 的 `WorldBuilder::plugin_directory` 装一个真实的 `plugins/` 目录，写法见 [`tests`](../plugins/wasm-host/tests)。改完跑 `plugins/wasm-host/check.sh`。
 
 ### 用 C 写 guest
 
-[`examples/c`](../plugins/wasm-host/examples/c) 是一个最小的 C 示例：装载时订阅聊天，拦下带 `spam` 的消息并提示发送者。`build.sh` 用 `wit-bindgen c` 从 WIT 生成绑定，用 `stubs.py` 给其余导出生成弱符号的缺省实现，再用 wasi-sdk 的 clang 编成组件；装法和 Rust 的一样，把 `chat_filter.wasm` 放进 `plugins/wasm_host/plugins/`。别的语言照同一份 WIT 生成绑定即可。
+[`examples/c`](../plugins/wasm-host/examples/c) 是一个最小的 C 示例：装载时订阅聊天，拦下带 `spam` 的消息并提示发送者。`build.sh` 用 `wit-bindgen c` 从 WIT 生成绑定，再用 wasi-sdk 的 clang 编成组件。`chat_filter.wit` 里 `include` 契约的 `base` 世界，再写上自己要的导出 `on-player-chat`，别的不用管；装法和 Rust 的一样，把 `chat_filter.wasm` 放进 `plugins/wasm_host/plugins/`。别的语言照同一份 WIT 生成绑定即可。
 
 
 ### 使用组件版接口
@@ -448,6 +449,7 @@ fn start_patrol(entity: u64) -> Result<(), Status> {
 | 示例源码 | 可以验证的行为 |
 |---|---|
 | [parity.rs](../plugins/wasm-host/examples/fixtures/parity.rs) | 绕墙导航、装备 NBT、战斗、状态通知、世界控制、计分板与 Boss 栏 |
+| [modern.rs](../plugins/wasm-host/examples/fixtures/modern.rs) | 1.4 的窗口、给拿物品、批量写方块、结构、区域、等区块、同步服务、合岛和共用数据 |
 | [peer.rs](../plugins/wasm-host/examples/fixtures/peer.rs) | 跨组件服务和账本权限、同名属性隔离、异步回到主控、虚拟箱子 |
 | [gateway.rs](../plugins/wasm-host/examples/fixtures/gateway.rs) | 预登录、服务器列表、消息通道、权限提供者和开发重启状态 |
 

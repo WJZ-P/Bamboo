@@ -901,7 +901,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 ### 1.4 的事件
 
-编号 205–216，先提供给原生插件，组件插件暂时收不到。
+编号 205–216。组件插件也收得到，除了还没做完的 `CustomClick`、`Announcement`、`LoginVerdict`、`BlockChanges`。
 
 > 事件还在分批接上，接上之前可以登记，但不会来。
 
@@ -1479,21 +1479,25 @@ plugins/wasm_host/
     greeter.toml                     # 可选，原文作为 load(config) 的参数
 ```
 
-契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 的契约生成，1.4 里还没接到组件的部分列在 [`wit/pending.py`](../plugins/wasm-host/wit/pending.py)：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
+契约是 WIT 包 `bamboo:plugin@1.4.0`，文件在 [`plugins/wasm-host/wit/1.4.0/plugin.wit`](../plugins/wasm-host/wit/1.4.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 的契约生成，1.4 里还没接到组件的部分列在 [`wit/pending.py`](../plugins/wasm-host/wit/pending.py)：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。任务调用用 user 标识替代原生回调指针，物品交易的冲突槽、快照的缺失格和写方块时「不动」的格用 option 表示。
 
-组件有 **224 个宿主接口、205 个事件**，和 1.3 的原生接口是同一套；原生 1.4 另有 125 个接口和 12 个事件。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，不重复计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
+里面有两个世界：`base` 是全部导入加上必须有的 `manifest`、`load` 两个导出；`plugin` 是 `base` 加上全部导出。**导出按需写**：宿主装载时看组件有哪些，缺哪个只是用不了哪个，登记时返回 `TOO_OLD`，日志写明缺的名字。SDK 会替你全部导出；用别的语言时 `include` `base` 再写自己要的几个，见 [C 示例](../plugins/wasm-host/examples/c/chat_filter.wit)。
+
+**发布过的契约不再变。** 用 1.3.0 编的组件不用重编，照样能装；清单里的 `abi` 写编它时的版本。1.4 给 `UseEntity`、`PlayerTeleport`、`PlayerDeath`、`ContainerOpen`、`ContainerClose`、`PlayerTrade` 加了字段，新记录叫 `use-entity-v2` 这样的名字，导出收新旧哪一种都行。每个发布过的版本在 [`tests/samples`](../plugins/wasm-host/tests/samples) 留一个编好的组件，测试装一遍、跑一遍。
+
+组件有 **325 个宿主接口、213 个事件**，原生接口里只差还没做完的 24 个接口和 4 个事件。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，六个 `kv-*` 存[组件自己的数据](#组件自己的数据)，都不计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
 
 | 场景 | WASM Rust 用法 | 执行边界 |
 |---|---|---|
 | 预登录 | 在 `PreLogin` 中执行 `event.deny_login("维护中")?` | 拒绝原因由宿主验证，只在本次可写监听期间有效 |
 | 服务器列表 | 从 `ServerListPing` 读取 `listing`，调用 `event.set_server_list(json)?` | 传 JSON，[各项](#登录前和服务器列表)和原生一样，只写要改的。网络事件不能直接访问世界 |
 | Play 消息 | `registrar.channel("demo:ui")?`，另登记 `kind::PLUGIN_MESSAGE` | 仅分发给登记该通道的组件，载荷复制为字节列表 |
-| 权限 | `registrar.permission_node("gate.enter", 3)?`，提供者登记 `registrar.permission_provider(17)?` | 在 `on_permission` 读取玩家快照和节点，全服只登记一个提供者。回调不能直接借用世界 |
+| 权限 | `registrar.permission_node("gate.enter", 3)?`，提供者登记 `registrar.permission_provider(17)?` | 在 `on_permission` 或 `on_permission_query` 读取玩家快照和节点，全服只登记一个提供者。后者答 `None` 是没有意见；实例都忙、叫不进去时也算没有意见，按节点的缺省等级定。回调不能直接借用世界 |
 | 查名字 | `api::find_block("stone")?`、`api::registry_id(registry::ITEM, "apple")?` | `load` 里就能用，随数据包的留到 `enable`，见[查名字和编号](#查名字和编号) |
 | 异步任务 | `api::run_async(user)?` 进入 `on_task(0, user)` | 异步回调不能读写世界。可用 `api::run_global`、`api::run_at` 或 `api::run_on_player` 回到对应上下文 |
 | 状态变化 | `registrar.event(kind::PLAYER_HEALTH_CHANGE, priority::NORMAL, false, 0)?` | 181–204 与原生共享刻末采样和只读语义，详见[状态变化通知](#状态变化通知) |
 
-网络回复只传字符串。原生记录中的函数指针留在宿主，WIT 事件字段见[组件事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。本开发版与旧组件导出集合不兼容，升级时须同步重编宿主和组件。
+网络回复只传字符串。原生记录中的函数指针留在宿主，WIT 事件字段见[组件事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。1.3 发布前的开发版编的组件要重编。
 
 ### 清单和生命周期
 
@@ -1502,25 +1506,27 @@ guest 导出 `manifest()`，返回一段 TOML：
 ```toml
 id = "greeter"          # 必须等于文件名，字符集和原生插件 ID 相同
 version = "1.0.0"
-abi = "1.3"             # 主版本必须是 1，次版本不高于宿主的 3
-instances = "pooled"    # 或 "single"，缺省是 pooled
+abi = "1.4"             # 主版本必须是 1，次版本不高于宿主的 4
+instances = "pooled"    # 或 "single"，不写是 pooled；Rust SDK 要求写明，见下一节
 ```
 
-`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志；本次装载登记的命令、通道、权限和监听器全部丢弃。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
+`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志和[统计](#统计)；本次装载登记的命令、通道、权限和监听器全部丢弃。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
 
 ### 实例池
 
 缺省每个 guest 有一个实例池，池的大小是逻辑核数加一，没有配置项。实例在第一次用到时才创建；新实例会重新执行一次 `load(config)`，这次的登记调用直接返回成功、不产生新的登记。所以：
 
 - `load` 必须是确定的，只依赖配置文本；
-- **实例内存里的状态不在线程之间共享**。要跨岛一致的数据放进持久数据或岛内值，或者声明 `instances = "single"`；
-- `single` 的 guest 只有一个实例，所有岛排队使用，适合把共享状态放在内存里的小插件（示例 `warp`）。
+- **实例内存里的状态不在线程之间共享**，字段、`static`、`Mutex`、原子变量都一样：每个实例各有一份。全服共用的数据放[组件自己的数据](#组件自己的数据)，跟着岛的放岛内值，跟着玩家和方块的放持久数据，或者声明 `instances = "single"`；
+- `single` 的 guest 只有一个实例，所有岛排队使用，适合把共享状态放在内存里的小插件（示例 `warp`）。出错换实例时内存从头来。
+
+Rust SDK 的 `Manifest` 要写 `.pooled()` 或 `.single()`，两个都不写编译不过：这一条选错了，单人测试看不出来，人多了数据才对不上。
 
 取实例的规则对两种模式相同：
 
 1. 顶层回调先取本线程固定的那个实例；它正忙就找任何空闲实例；全都忙时等本线程的实例，最多 5 ms。
 2. 等不到就跳过这一次回调（`PreLogin` 例外：最多等 5 秒，还等不到或组件已停用时算没查成，不放行）：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
-3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
+3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件，别的插件这时同步调用它的服务（`call_service`）得到 `BUSY`，稍后再试。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
 
 宿主借出实例期间不持有任何全局锁。
 
@@ -1531,14 +1537,16 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 | 事件、任务、命令、补全 | 5 ms |
 | `load`、`enable`、`disable`、新实例的初始化 | 50 ms |
 
-预算按本线程花在 guest 代码里的 CPU 时间计，宿主函数里的时间和被别的线程抢走的时间不算；另有 2 秒的墙上时间硬上限兜底，机器太忙、线程分不到 CPU 时不会误停。停用原因里写着用了多少 CPU、过了多久。Windows 上目前按墙上时间计预算，机器很忙时仍可能误停。计时的时钟周期是 1 ms，只在有 guest 运行时走，服务器空闲约 2 秒后时钟线程睡下去，下一次回调把它叫醒。
+预算按本线程花在 guest 代码里的 CPU 时间计，宿主函数里的时间和被别的线程抢走的时间不算；另有 2 秒的墙上时间硬上限兜底，机器太忙、线程分不到 CPU 时不会误停。日志里写着用了多少 CPU、过了多久。Windows 的线程 CPU 时间最细只有 15.6 ms，所以那里按线程用掉的时钟周期换算，处理器降频时算得偏少，组件会多得到一点时间。计时的时钟周期是 1 ms，只在有 guest 运行时走，服务器空闲约 2 秒后时钟线程睡下去，下一次回调把它叫醒。
 
-以下情况停用这个 guest，并把原因写进日志和快照：超出预算被打断、trap（包括 Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力）、`enable` 返回错误、新实例初始化失败。停用只影响这一个 guest：
+回调超出预算被打断，或者 trap（Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力），这一次就没做成，**出事的实例连同它的内存一起丢掉**，下一次调用新建一个，guest 接着工作：
 
-- 对应组件的宿主身份被标记为停用，`wasm_host` 和其他组件继续运行。
-- 出故障的这次事件回调里设置的取消位被丢弃，本次监听器暂存的方块列表、数量、物品、伤害和网络回复不会提交。
-- **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**；
-- 停用后它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票被释放。重新启用要重启服务端。
+- 出故障的这次事件回调里设置的取消位被丢弃，本次监听器暂存的方块列表、数量、物品、伤害和网络回复不会提交；登录检查出故障时拒绝这一次登录。
+- **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**。
+- 日志写明是哪个回调、什么原因、停在组件的哪几个函数里（最里面的在前），例如 `on-command trapped: wasm trap: ... in shop::sell < shop::on_command`。函数名来自组件的 name 段，用 `strip = true` 编的只剩函数编号。
+- `single` 的 guest 内存里的状态从头来，日志会说；要留住的放[组件自己的数据](#组件自己的数据)。
+
+一分钟里超过 5 次、`enable` 返回错误或者回调返回 `PANICKED`，就停用这个 guest，原因写进日志和快照。停用只影响它一个：`wasm_host` 和其他组件继续运行，它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票被释放（`persist` 的留着）。重新启用要重启服务端。
 
 其余回调返回的错误和原生插件一样只算这一次没做成：这次监听器暂存的修改不提交，出错之前设好的取消照算，记日志，次数和最近的错误算进快照里 `wasm_host` 那一项（`errors`、`last_error`，写明是哪个组件），guest 照常工作。出错的监听器可以加上取消，不能撤掉前面的监听器设好的取消。事件导出返回未定义的标志位按 `INVALID` 算。
 
@@ -1554,7 +1562,10 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 | 每张表的元素 | 100 000 |
 | 每个组件实例的核心实例、表、内存 | 32、32、4 |
 | guest 调用栈 | 256 KiB |
-| 传给导入的一段文本或一个列表 | 1 MiB |
+| 传给导入的一段文本或一个列表 | 1 MiB；玩家数据、实体 NBT、结构文件和地图画 16 MiB |
+| 一次回调里的空间查询 | 64 次，用完返回 `REFUSED` 并写日志 |
+| 一次回调里的权限查询 | 256 次，另算 |
+| `kv-*` | 键 128 字节，值 256 KiB，每个 guest 一共 16 MiB |
 | 一行日志 | 4096 字节，超出截断 |
 | 日志 | 每个 guest 每秒 100 行，超出丢弃 |
 | 未执行的任务 | 每个 guest 4096 个 |
@@ -1564,7 +1575,32 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 
 超过上限的导入调用返回 `REFUSED` 或 `INVALID`；内存和表增长失败按 WebAssembly 的规则返回失败值，由 guest 自己处理。
 
-文件系统、网络、环境变量、进程和线程一律不可用。组件里对这些 WASI 接口的导入可以存在（Rust 标准库会带上），但调用即 trap；标准输出和标准错误也在其中，日志要走 `log` 导入。只有时钟（`wasi:clocks`）、随机数（`wasi:random`，不是密码学强度）和空的环境变量表可用。
+文件系统、网络、环境变量、进程和线程一律不可用。标准库碰到它们得到的是普通的错误，不会停用插件：`std::fs` 打不开任何文件，连不上网，环境变量表是空的，标准输入一读就结束。`println!` 按 `INFO`、`eprintln!` 按 `WARN` 写进插件日志，攒够一行才写，每秒的行数和 `log` 合在一起算。时钟（`wasi:clocks`）和随机数（`wasi:random`，不是密码学强度）能用；`sleep` 马上返回，要等就排任务。其余的 WASI 导入可以存在，调用即 trap。
+
+### 组件自己的数据
+
+组件没有文件，领地、传送点、封禁名单、全服设置这类数据存在宿主保管的一张键值表里。所有实例看到同一份，哪座岛都能读写，不等磁盘。Rust 用这几样：
+
+```rust
+use bamboo_wasm::{Counter, Shared, Status, kv};
+
+const VISITS: Counter = Counter::saved("visits");
+const BANNED: Shared<Vec<String>> = Shared::saved("banned");
+
+fn ban(name: &str) -> Result<(), Status> {
+    // 读、改、写一步做完；别的岛同时在改就拿新值再来一次。
+    BANNED.update(|names| names.push(name.to_owned()))?;
+    VISITS.add(1)?;
+    kv::set("last", name.as_bytes(), false)
+}
+```
+
+- `saved`（`keep` 为真）的存进这个世界的 `data/bamboo_plugins/wasm.<id>/store.bin`，备份、换世界都跟着走，约一秒内落盘，关服时写完；服务端崩了最多丢最后一秒左右的改动。世界不存盘时和 `new` 的一样只在内存里。
+- `new`（`keep` 为假）的重启就没了。
+- `load` 里只能读，写从 `enable` 开始：每个新实例都要跑一遍 `load`。
+- 文件坏了不会被覆盖：改名成 `store.broken-<时间>` 留着，写日志，从空的开始。读不了时返回 `UNAVAILABLE`。
+- 每次读写都要编码、解码整个值。大的名单一人一个键（`ban/<uuid>`），用 `kv::list("ban/", "", 1024)` 翻页，不要全塞进一个 `Shared`。
+- 别的语言用 WIT 的 `kv-get`、`kv-set`、`kv-remove`、`kv-add`、`kv-swap`、`kv-list`。`kv-add` 的值是 8 个字节的小端整数。
 
 ### 和其他 guest 的隔离
 
@@ -1579,7 +1615,7 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 
 ### 统计
 
-动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。
+动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、出错次数、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。没装上的组件也在里面，`state` 是 `failed`，`reason` 写着为什么。
 
 ## 示例
 
