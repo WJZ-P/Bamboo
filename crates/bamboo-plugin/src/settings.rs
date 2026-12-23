@@ -192,10 +192,16 @@ pub fn add_new_options(path: &Path, default: &str) -> io::Result<io::Result<Vec<
         return Ok(write(&offered, &record(&now)).map(|()| Vec::new()));
     }
     let mine = fs::read_to_string(path)?;
-    let known: Option<BTreeSet<String>> = fs::read_to_string(&offered).ok().map(|text| {
-        let lines = text.lines().filter(|line| !line.starts_with('#'));
-        lines.map(str::to_owned).collect()
-    });
+    // 被清空的记录和没有一样，不然服主删掉的会全补回来。
+    // An emptied record counts as none, or everything the owner deleted would come back.
+    let record_text = fs::read_to_string(&offered).ok();
+    let known: Option<BTreeSet<String>> =
+        record_text
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| {
+                let lines = text.lines().filter(|line| !line.starts_with('#'));
+                lines.map(str::to_owned).collect()
+            });
     Ok((|| {
         // 没有记录就分不清「新加的」和「服主删掉的」，这次只记下来。
         // Without a record new options cannot be told from deleted ones, so this time only record.
@@ -206,17 +212,32 @@ pub fn add_new_options(path: &Path, default: &str) -> io::Result<io::Result<Vec<
             return Ok(Vec::new());
         }
         // 语法不对就先不动，等服主改好了下次再补。 / With broken syntax wait until the owner fixes it.
-        let Some((text, added)) = add_missing(&mine, &known, default) else {
+        let Some(result) = add_missing(&mine, &known, default) else {
             return Ok(Vec::new());
         };
-        if !added.is_empty() {
-            write(path, &text)?;
+        if let Ok((text, added)) = &result
+            && !added.is_empty()
+        {
+            // 改名能盖掉只读文件，但服主设成只读就是不让改。
+            // Renaming can replace a read-only file, but the owner made it so to keep it as it is.
+            if fs::metadata(path)?.permissions().readonly() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "文件是只读的 / the file is read-only",
+                ));
+            }
+            write(path, text)?;
         }
         // 记的是历来给过的全部选项：装回旧版再升上来，服主删掉的也不会又冒出来。
         // Every option ever offered is recorded: after going back and upgrading again, those the
         // owner deleted still stay away.
         write(&offered, &record(&(&known | &now)))?;
-        Ok(added)
+        result.map(|(_, added)| added).map_err(|missed| {
+            let missed = missed.join(", ");
+            io::Error::other(format!(
+                "看不准该放在哪，请手工加上 {missed} / no safe place was found, please add {missed} by hand"
+            ))
+        })
     })())
 }
 
@@ -266,6 +287,8 @@ enum Kind {
     Option,
     /// `[表]` / `[table]`
     Table,
+    /// 只在别的表头里路过，例如 `[a.b]` 里的 `a`。 / Only passed through in a header, like `a` in `[a.b]`.
+    Implied,
     /// `[[表]]`
     List,
 }
@@ -274,6 +297,15 @@ type Items = BTreeMap<Vec<String>, Item>;
 fn line_of(text: &str, at: usize) -> usize {
     let before = &text.as_bytes()[..at.min(text.len())];
     before.iter().filter(|byte| **byte == b'\n').count()
+}
+
+/// 值到哪里为止。点分的键（`a.b = 1`）本身不带值的范围，要看里面的。
+/// Where a value ends. Dotted keys such as `a.b = 1` do not span their values, so look inside.
+fn end(value: &Spanned<DeValue<'_>>) -> usize {
+    let inside = value.get_ref().as_table().into_iter().flatten();
+    inside
+        .map(|(_, value)| end(value))
+        .fold(value.span().end, usize::max)
 }
 
 fn items(text: &str) -> Option<Items> {
@@ -290,11 +322,18 @@ fn items(text: &str) -> Option<Items> {
             let start_of_line = lines.get(first).map_or("", |line| line.trim_start());
             let kind = match value.get_ref() {
                 _ if !start_of_line.starts_with('[') => Kind::Option,
-                DeValue::Table(_) => Kind::Table,
+                DeValue::Table(_) => {
+                    let rest = text.get(key.span().end..).unwrap_or_default();
+                    if rest.trim_start().starts_with(']') {
+                        Kind::Table
+                    } else {
+                        Kind::Implied
+                    }
+                }
                 _ => Kind::List,
             };
             let last = match kind {
-                Kind::Option => line_of(text, value.span().end),
+                Kind::Option => line_of(text, end(value)),
                 _ => first,
             };
             let mut start = first;
@@ -309,7 +348,7 @@ fn items(text: &str) -> Option<Items> {
                     kind,
                 },
             );
-            if kind == Kind::Table
+            if matches!(kind, Kind::Table | Kind::Implied)
                 && let DeValue::Table(inner) = value.get_ref()
             {
                 walk(inner, path, text, lines, out);
@@ -347,13 +386,24 @@ fn name(path: &[String]) -> String {
 
 fn names(text: &str) -> BTreeSet<String> {
     let items = items(text).unwrap_or_default();
-    items.keys().map(|path| name(path)).collect()
+    let written = items.iter().filter(|(_, item)| item.kind != Kind::Implied);
+    written.map(|(path, _)| name(path)).collect()
 }
 
-/// 把 `next` 里有、`known` 和 `mine` 都没有的选项放进 `mine`。拿不准就原样返回，语法不对返回空。
-/// Puts options of `next` that neither `known` nor `mine` has into `mine`. Returns it unchanged when
-/// in doubt and none for broken syntax.
-fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<(String, Vec<String>)> {
+/// 补好的全文和补了哪些；拿不准时是没补的那些。
+/// The completed text and what was added, or what was left out when in doubt.
+type Completed = Result<(String, Vec<String>), Vec<String>>;
+
+/// 把 `next` 里有、`known` 和 `mine` 都没有的选项放进 `mine`。拿不准就一个都不放，返回没放的那些；
+/// 语法不对返回空。
+/// Puts options of `next` that neither `known` nor `mine` has into `mine`. In doubt none is put in and
+/// the error lists them; broken syntax gives none.
+fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<Completed> {
+    // 记事本加的文件头要留在最前面。 / A byte order mark from Notepad has to stay in front.
+    if let Some(rest) = mine.strip_prefix('\u{feff}') {
+        let result = add_missing(rest, known, next)?;
+        return Some(result.map(|(text, added)| (format!("\u{feff}{text}"), added)));
+    }
     let (have, want) = (items(mine)?, items(next)?);
     let source: Vec<&str> = next.lines().collect();
     let ending = if mine.contains("\r\n") { "\r\n" } else { "\n" };
@@ -380,9 +430,18 @@ fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<(Stri
     let lines: Vec<&str> = mine.split_inclusive('\n').collect();
     let mut inserts: BTreeMap<usize, String> = BTreeMap::new();
     let mut tables: Vec<(&[String], String)> = Vec::new();
-    let mut added = Vec::new();
+    let mut added: Vec<&[String]> = Vec::new();
     for (path, item) in fresh {
         let parent = &path[..path.len() - 1];
+        // 上面哪一层服主写成了一行，都不替他改写。
+        // Whichever level above is written inline by the owner is not ours to rewrite.
+        let inline = |depth| {
+            let above = have.get(&path[..depth]);
+            above.is_some_and(|item| matches!(item.kind, Kind::Option | Kind::List))
+        };
+        if (1..path.len()).any(inline) {
+            continue;
+        }
         // 接在同一张表最后一个选项后面。 / After the last option of the same table.
         let siblings = have.iter().filter(|(other, item)| {
             item.kind == Kind::Option && other.len() == path.len() && other.starts_with(parent)
@@ -394,11 +453,10 @@ fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<(Stri
             let first = tables.map(|item| item.lines.start).min();
             let at = after.or(first).unwrap_or(lines.len());
             inserts.entry(at).or_default().push_str(&block(item));
-        } else if let Some(table) = have.get(parent) {
-            if table.kind != Kind::Table {
-                continue; // 服主写成了一行，不替他改写。 / Written inline; not ours to rewrite.
-            }
-            let at = after.unwrap_or(table.lines.end);
+        } else if let Some(at) = after.or_else(|| {
+            let table = have.get(parent)?;
+            (table.kind == Kind::Table).then_some(table.lines.end)
+        }) {
             inserts.entry(at).or_default().push_str(&block(item));
         } else if is_known(parent) || is_example(parent) {
             continue; // 整张表是服主删掉的。 / The owner deleted the whole table.
@@ -413,7 +471,7 @@ fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<(Stri
             };
             text.push_str(&block(item));
         }
-        added.push(name(path));
+        added.push(path.as_slice());
     }
 
     let mut text = String::with_capacity(mine.len() + 256);
@@ -434,15 +492,26 @@ fn add_missing(mine: &str, known: &BTreeSet<String>, next: &str) -> Option<(Stri
     }
     tables.iter().for_each(|(_, table)| put(table));
 
-    // 落盘前再读一遍：语法要对，服主原来的值一个没变。
-    // Read it once more before saving: the syntax must hold and every value of the owner be the same.
+    // 落盘前再读一遍：语法要对，服主原来的值一个没变，新的都落在该在的表里。
+    // Read it once more before saving: the syntax must hold, every value of the owner be the same and
+    // every new one be in the table it belongs to.
     let before: toml::Table = toml::from_str(mine).ok()?;
-    let safe = toml::from_str(&text).is_ok_and(|after| keeps(&before, &after));
-    Some(if safe {
-        (text, added)
-    } else {
-        (mine.to_owned(), Vec::new())
-    })
+    let same_endings: String = source.iter().flat_map(|line| [*line, ending]).collect();
+    let offered: toml::Table = toml::from_str(&same_endings).ok()?;
+    let safe = toml::from_str(&text).is_ok_and(|after| {
+        let landed = |path: &&[String]| at(&after, path) == at(&offered, path);
+        keeps(&before, &after) && added.iter().all(landed)
+    });
+    let added = added.into_iter().map(name).collect();
+    Some(if safe { Ok((text, added)) } else { Err(added) })
+}
+
+fn at<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+    let (last, tables) = path.split_last()?;
+    let table = tables
+        .iter()
+        .try_fold(table, |table, key| table.get(key)?.as_table())?;
+    table.get(last)
 }
 
 fn keeps(before: &toml::Table, after: &toml::Table) -> bool {

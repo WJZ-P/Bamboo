@@ -35,7 +35,7 @@ slot = 1
 ";
 
 fn add(mine: &str) -> (String, Vec<String>) {
-    add_missing(mine, &names(OLD), NEW).unwrap()
+    add_missing(mine, &names(OLD), NEW).unwrap().unwrap()
 }
 
 #[test]
@@ -292,4 +292,83 @@ fn permissions_links_and_read_only_folders_are_respected() {
         assert!(loaded.unwritten.is_some() && loaded.notes().len() == 1);
         assert_eq!(fs::read_to_string(&real).unwrap(), OLD);
     }
+}
+
+/// 服主手里只有 `[menus.shop]` 时，`menus` 自己的新选项不能掉进 `[menus.shop]`。
+/// With only `[menus.shop]` in the file, a new option of `menus` itself must not end up in there.
+#[test]
+fn options_land_in_their_own_table_or_not_at_all() {
+    let next =
+        "[menus]\nrows = 3\n[menus.shop]\ntitle = 'x'\nsize = 1\n[menus.bank]\ntitle = 'b'\n";
+    let old = names("[menus.shop]\ntitle = 'x'\n");
+    let add = |mine: &str| add_missing(mine, &old, next).unwrap();
+    let (text, added) = add("[menus.shop]\ntitle = 'mine'\n").unwrap();
+    assert_eq!(added, ["menus.rows", "menus.shop.size", "menus.bank.title"]);
+    assert_eq!(
+        text,
+        "[menus.shop]\ntitle = 'mine'\nsize = 1\n\n[menus]\nrows = 3\n\n[menus.bank]\ntitle = 'b'\n"
+    );
+    // 点分的键有几行就补几行，多行的值也完整。 / Dotted keys bring all their lines and whole values.
+    let (text, added) = add_missing(
+        "a = 1\n",
+        &names("a = 1\n"),
+        "a = 1\nd.e = [\n 1 ]\nd.f = 2\n",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (&*text, added),
+        ("a = 1\nd.e = [\n 1 ]\nd.f = 2\n", vec!["d".to_owned()])
+    );
+    // 上层写成了一行就整组不动，也不连累别的。 / An inline level above is left alone, and only that.
+    let mine = "menus = { shop = { title = 'mine' } }\n";
+    let (text, added) = add_missing(mine, &old, &format!("tax = 1\n{next}"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (&*text, added),
+        (&*format!("{mine}tax = 1\n"), vec!["tax".to_owned()])
+    );
+    // 记事本加的文件头还在最前面。 / A byte order mark stays in front.
+    let (text, _) = add("\u{feff}[menus.shop]\r\ntitle = 'mine'\r\n").unwrap();
+    assert!(text.starts_with("\u{feff}[menus.shop]\r\n") && text.contains("size = 1\r\n"));
+    assert!(parse::<toml::Table>(&text).is_ok());
+}
+
+/// 找不到稳妥的位置时说一次要手工加什么。 / Without a safe place it says once what to add by hand.
+#[test]
+fn what_cannot_be_placed_is_named_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    load::<toml::Table>(&path, "[a]\nx = 1\n").unwrap();
+    // `d` 的两行中间夹着 `y`，搬不出完整的一段。 / The two lines of `d` have `y` between them.
+    let next = "[a]\nx = 1\nd.e = 1\ny = 2\nd.f = 3\n";
+    let loaded = load::<toml::Table>(&path, next).unwrap();
+    let why = loaded.unwritten.expect("not placed");
+    assert!(why.contains("please add a.d, a.y by hand"), "{why}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[a]\nx = 1\n");
+    assert!(load::<toml::Table>(&path, next).unwrap().notes().is_empty());
+}
+
+#[test]
+fn an_emptied_record_and_a_read_only_file_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    load::<Settings>(&path, OLD).unwrap();
+    fs::write(&path, "reward = 9\n").unwrap();
+    // 记录清空后分不清哪些是服主删掉的。 / With the record emptied, deleted options cannot be told.
+    fs::write(offered_path(&path), "").unwrap();
+    assert!(load::<Settings>(&path, OLD).unwrap().added.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "reward = 9\n");
+
+    let writable = fs::metadata(&path).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&path, locked).unwrap();
+    let loaded = load::<Settings>(&path, NEW).unwrap();
+    assert!(loaded.unwritten.is_some() && loaded.added.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "reward = 9\n");
+    // 放开以后照样补上。 / Once it may be written they are added after all.
+    fs::set_permissions(&path, writable).unwrap();
+    assert_eq!(load::<Settings>(&path, NEW).unwrap().added.len(), 3);
 }
