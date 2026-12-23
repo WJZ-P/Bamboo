@@ -100,7 +100,25 @@ test("the map follows the saved world, running or not", { timeout: 240000 }, asy
   assert.equal(bad.status, 400);
   assert.match((await bad.json()).en, /no level 3/);
 
-  await rpc("stop_server", {});
+  // A name set for the next start does not change which world is shown, up to the end of the save.
+  const renamed = { ...settings, levelName: "next world" };
+  assert.equal((await rpc("save_settings", { settings: renamed, expected: settings })).saved, true);
+  assert.equal((await shows("the running world", color(DIAMOND))).world, first.world);
+  await run("forceload add 0 0 255 255");
+  const stopped = rpc("stop_server", {});
+  let saving = 0;
+  for (;;) {
+    const seen = await index();
+    const { state } = await rpc("get_snapshot");
+    if (state === "stopped") break;
+    if (state === "stopping") ++saving;
+    assert.equal(seen.world, first.world, "the map of a server that is " + state);
+  }
+  await stopped;
+  t.diagnostic("looked " + saving + " times during the save");
+  assert.equal((await index()).world, "");
+  assert.equal(await tile(0, 0, 0), undefined);
+  assert.equal((await rpc("save_settings", { settings, expected: renamed })).saved, true);
   await shows("the diamond with the server stopped", color(DIAMOND));
 
   // A restored backup is another world: the old pictures are gone at once.

@@ -284,6 +284,17 @@ impl ServerController {
         alive(&*self.running.lock().await).map(|server| server.handle.clone())
     }
 
+    /// 世界还在它手里的服务端：正在运行的，或者正在停、还在存盘的。
+    /// The server that still has the world: running, or stopping and not done saving.
+    pub async fn holding_world(&self) -> Option<ServerHandle> {
+        match self.handle().await {
+            Some(server) => Some(server),
+            // 停服先放好这一份才让出 `running`，中间没有空当。
+            // A stop sets this before it gives up `running`, so there is no gap in between.
+            None => self.force_handle.lock().await.clone(),
+        }
+    }
+
     /// 给采样线程看一眼正在运行的服务端。不等锁：开关服的当口这一秒就空着。
     /// A look at the running server for the sampling thread. It never waits: a second that falls
     /// on a start or stop stays empty.

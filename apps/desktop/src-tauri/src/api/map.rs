@@ -8,7 +8,7 @@
 use std::io;
 
 use mc_bamboo_server::{
-    ServerHandle, config_files,
+    config_files,
     world_map::{Index, LEVELS, Place, WorldMap},
 };
 use serde::Deserialize;
@@ -52,15 +52,11 @@ async fn look<T: Send + 'static>(
 ) -> Answer<T> {
     let root = server_directory(cx.host)?;
     let map = cx.backend.map.clone();
-    // 设置里的世界名可能改了还没重启，开着时看正在跑的那个。
-    // The settings may name a world for the next start; a running server shows its own.
-    let server = &cx.backend.server;
-    let world = |server: &ServerHandle| server.world().map(|(path, _)| path.to_owned());
-    let running = match server.handle().await {
-        Some(server) => Some(world(&server)),
-        // 正在停的也算。 / So does one that is stopping.
-        None => server.observe(world),
-    };
+    // 设置里的世界名可能改了还没重启，开着时看正在跑的那个，停到一半还在存盘的也算。
+    // The settings may name a world for the next start. A running server shows its own, and so
+    // does one that is stopping and still saves.
+    let running = cx.backend.server.holding_world().await;
+    let running = running.map(|server| server.world().map(|(path, _)| path.to_owned()));
     task::spawn_blocking(move || {
         let world = match &running {
             Some(Some(world)) => world.clone(),
