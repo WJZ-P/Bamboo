@@ -1192,16 +1192,27 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
                 None
             }
         };
-        entries.push(report::Entry { info, live });
+        // 组件只住在 `wasm_host` 里。 / Components live in `wasm_host` only.
+        let components = loader
+            .plugins
+            .iter()
+            .filter(|p| id == "wasm_host" && live.is_some() && p.component.is_some())
+            .cloned()
+            .collect();
+        entries.push(report::Entry {
+            info,
+            live,
+            components,
+        });
     }
     carried.finish();
     let mut skipped: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
     skipped.sort_by(|a, b| a.id.cmp(&b.id));
-    entries.extend(
-        skipped
-            .into_iter()
-            .map(|info| report::Entry { info, live: None }),
-    );
+    entries.extend(skipped.into_iter().map(|info| report::Entry {
+        info,
+        live: None,
+        components: Box::default(),
+    }));
     Discovery {
         hooks: loader.freeze(),
         report: Some(Report {

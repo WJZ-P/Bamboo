@@ -116,7 +116,10 @@ impl HookTable {
             drop(sender);
             queue.try_iter().for_each(drop);
             if finished.recv_timeout(GRACE) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
-                tracing::warn!("plugin workers exceeded the 100 ms shutdown deadline");
+                tracing::warn!(
+                    waited = ?GRACE,
+                    "plugin workers are still running after the shutdown grace period; plugins with a task in flight get no on_disable"
+                );
             }
         }
     }

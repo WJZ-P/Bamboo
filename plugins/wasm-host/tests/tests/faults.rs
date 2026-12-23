@@ -114,6 +114,16 @@ fn a_failing_guest_is_disabled_alone() {
     assert_eq!(messages(&mut world, alice), ["Hello!"]);
     for plugin in world.plugins() {
         assert_eq!(plugin.state, PluginState::Enabled, "{}", plugin.id);
+        // 组件返回的错误算在宿主名下，看得出是哪一个。
+        // An error a component returned counts towards the host and names the component.
+        if plugin.id == "wasm_host" {
+            assert_eq!(plugin.errors, 1, "{}", plugin.last_error);
+            assert!(
+                plugin.last_error.starts_with("wasm.invalid (1): "),
+                "{}",
+                plugin.last_error
+            );
+        }
     }
 }
 

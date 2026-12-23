@@ -1,5 +1,5 @@
 //! 已发现插件的状态快照，供控制台和桌面端查询。 / Status snapshots of discovered plugins.
-use std::{path::PathBuf, sync::Arc};
+use std::{fmt::Write, path::PathBuf, sync::Arc};
 
 use crate::{Plugin, manifest::Manifest};
 
@@ -118,11 +118,14 @@ pub struct PluginInfo {
     pub callback_nanos: u64,
     /// 回调次数（不含 `run_async` 任务），精确值。 / Callbacks excluding async tasks, exact.
     pub callback_calls: u64,
-    /// 回调返回错误的次数。这些只算那一次没做成，插件没有停用。
-    /// Callbacks that returned an error; each failed that call only.
+    /// 回调返回错误的次数。这些只算那一次没做成，插件没有停用。`wasm_host` 的含各组件的。
+    /// Callbacks that returned an error; each failed that call only. `wasm_host` includes its
+    /// components.
     pub errors: u64,
-    /// 最近记进日志的错误（哪个回调、什么状态），没有时为空。
-    /// The latest logged error, naming the callback and status, or empty.
+    /// 最近记进日志的错误（哪个回调、什么状态），没有时为空。组件的写成「组件的插件编号 (次数): 错误」，
+    /// 用分号隔开。
+    /// The latest logged error, naming the callback and status, or empty. Those of components
+    /// read `id (count): error`, separated by semicolons.
     pub last_error: String,
     /// `run_async` 任务的耗时估算，抽样同上。 / Estimated `run_async` task time, sampled alike.
     pub async_nanos: u64,
@@ -175,6 +178,35 @@ impl PluginInfo {
 pub(crate) struct Entry {
     pub info: PluginInfo,
     pub live: Option<Arc<Plugin>>,
+    /// 住在它里面的组件；只有 `wasm_host` 有。 / Components living in it; only `wasm_host` has any.
+    pub components: Box<[Arc<Plugin>]>,
+}
+
+impl Entry {
+    /// 自己的和各组件的错误次数，以及每一个最近的错误。组件不单独列出来，算在宿主名下。
+    /// Its own errors plus its components', with the latest of each. Components have no entry of
+    /// their own and count towards their host.
+    fn errors(&self, plugin: &Plugin) -> (u64, String) {
+        let mut total = plugin.errors();
+        let mut last = plugin.last_error();
+        for component in &self.components {
+            let errors = component.errors();
+            if errors == 0 {
+                continue;
+            }
+            total += errors;
+            if !last.is_empty() {
+                last.push_str("; ");
+            }
+            let _ = write!(
+                last,
+                "{} ({errors}): {}",
+                component.id(),
+                component.last_error()
+            );
+        }
+        (total, last)
+    }
 }
 
 /// 一次发现的全部插件；装上的插件在查询时读取禁用位和计时。
@@ -199,8 +231,7 @@ impl Report {
                     }
                     (info.callback_nanos, info.callback_calls) = plugin.timing();
                     (info.async_nanos, info.async_calls) = plugin.async_timing();
-                    info.errors = plugin.errors();
-                    info.last_error = plugin.last_error();
+                    (info.errors, info.last_error) = entry.errors(plugin);
                     info.stats = plugin.stats();
                 }
                 info
