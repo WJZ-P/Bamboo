@@ -64,7 +64,11 @@ impl Experience {
     /// 官方 `Player.giveExperiencePoints`（含 `increaseScore` 的 `score` 字段）。
     ///
     /// `Player.giveExperiencePoints`, including `increaseScore` on `score`.
-    pub(crate) fn give_points(&mut self, points: i32, score: &mut i32) {
+    ///
+    /// 返回一路升级时第一次到的 5 的倍数级，见 [`level_up_sound`]。
+    ///
+    /// Returns the first multiple of five reached on the way up, see [`level_up_sound`].
+    pub(crate) fn give_points(&mut self, points: i32, score: &mut i32) -> Option<i32> {
         *score = score.wrapping_add(points);
         self.progress += points as f32 / self.needed_for_next_level() as f32;
         // Java 的 `totalExperience + points` 先按 int 溢出，再 `Mth.clamp`。
@@ -83,27 +87,32 @@ impl Experience {
                 self.progress = 0.0;
             }
         }
+        let mut milestone = None;
         while self.progress >= 1.0 {
             self.progress = (self.progress - 1.0) * self.needed_for_next_level() as f32;
-            self.give_levels(1);
+            let reached = self.give_levels(1);
+            milestone = milestone.or(reached);
             // 官方把溢出点数换成新一级的进度：`progress = progress / newNeed`。
             // Official converts the overflow into the new level's progress:
             // `progress = progress / newNeed`.
             self.progress /= self.needed_for_next_level() as f32;
         }
+        milestone
     }
 
-    /// 官方 `Player.giveExperienceLevels` 的状态部分（升级音效不在这一层）。
+    /// 官方 `Player.giveExperienceLevels` 的状态部分。升到 5 的倍数级时返回这一级，音效由
+    /// [`level_up_sound`] 放。
     ///
-    /// The state part of `Player.giveExperienceLevels` (the level-up sound
-    /// is not part of this layer).
-    pub(crate) fn give_levels(&mut self, levels: i32) {
+    /// The state part of `Player.giveExperienceLevels`. Returns the level when it rose to a
+    /// multiple of five; [`level_up_sound`] plays the sound.
+    pub(crate) fn give_levels(&mut self, levels: i32) -> Option<i32> {
         self.level = self.level.saturating_add(levels);
         if self.level < 0 {
             self.level = 0;
             self.progress = 0.0;
             self.total = 0;
         }
+        (levels > 0 && self.level % 5 == 0).then_some(self.level)
     }
 
     /// 附魔时先扣除等级，再由玩家更新种子。 / Deduct the enchantment cost before the player draws a seed.
@@ -147,22 +156,19 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn apply(self, experience: &mut Experience, score: &mut i32) -> bool {
+    /// 返回有没有改动，以及升到的 5 的倍数级。
+    ///
+    /// Returns whether anything changed and the multiple of five reached.
+    fn apply(self, experience: &mut Experience, score: &mut i32) -> (bool, Option<i32>) {
         match self {
-            Self::AddPoints(n) if n != 0 => {
-                experience.give_points(n, score);
-                true
-            }
-            Self::AddLevels(n) if n != 0 => {
-                experience.give_levels(n);
-                true
-            }
-            Self::SetPoints(n) => experience.set_points(n),
+            Self::AddPoints(n) if n != 0 => (true, experience.give_points(n, score)),
+            Self::AddLevels(n) if n != 0 => (true, experience.give_levels(n)),
+            Self::SetPoints(n) => (experience.set_points(n), None),
             Self::SetLevel(n) if experience.level != n => {
                 experience.set_level(n);
-                true
+                (true, None)
             }
-            _ => false,
+            _ => (false, None),
         }
     }
 
@@ -172,19 +178,35 @@ impl Change {
             return false;
         };
         if r.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) == 0 {
-            match self {
+            let milestone = match self {
                 Self::AddPoints(n) => p.give_experience_points(n),
                 Self::AddLevels(n) => p.give_experience_levels(n),
                 Self::SetPoints(n) => {
                     p.set_experience_points(n);
+                    None
                 }
-                Self::SetLevel(n) => p.set_experience_levels(n),
+                Self::SetLevel(n) => {
+                    p.set_experience_levels(n);
+                    None
+                }
+            };
+            if let Some(level) = milestone {
+                level_up_sound(r, id, level);
             }
             return true;
         }
-        self.checked(p, &mut r.plugins, r.global.time.0)
+        let Some(milestone) = self.checked(p, &mut r.plugins, r.global.time.0) else {
+            return false;
+        };
+        if let Some(level) = milestone {
+            level_up_sound(r, id, level);
+        }
+        true
     }
 
+    /// 插件拒绝时是 `None`，否则是升到的 5 的倍数级。
+    ///
+    /// `None` when a plugin refused, otherwise the multiple of five reached.
     #[cold]
     #[inline(never)]
     fn checked(
@@ -192,19 +214,56 @@ impl Change {
         p: &mut crate::player::Player,
         plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
         now: i64,
-    ) -> bool {
+    ) -> Option<Option<i32>> {
         let mut next = p.experience;
         let mut score = p.score;
-        if self.apply(&mut next, &mut score) {
+        let (changed, milestone) = self.apply(&mut next, &mut score);
+        if changed {
             if crate::plugin::experience_change(plugins, now, p, next) {
-                return false;
+                return None;
             }
             p.experience = next;
             p.score = score;
             p.last_sent_exp = -1;
         }
-        true
+        Some(milestone)
     }
+}
+
+/// `Player.giveExperienceLevels` 末尾：升到 5 的倍数级，离上一声超过 100 刻就放
+/// `entity.player.levelup`，音量按等级到 30 级封顶。是 `level.playSound(null, …)`：客户端不自己放，
+/// 本人和旁人都由这里发。
+///
+/// The end of `Player.giveExperienceLevels`: reaching a multiple of five plays
+/// `entity.player.levelup` when the last one is over 100 ticks old, louder up to level 30. It is
+/// `level.playSound(null, …)`: no client plays it by itself, so the player and everyone nearby
+/// get it from here.
+fn level_up_sound(region: &mut Region, id: crate::inbound::PlayerId, level: i32) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    // 官方两边都转成 `float` 再比。
+    // Vanilla compares both as `float`.
+    if player.last_level_up_time as f32 >= player.entity_ticks as f32 - 100.0 {
+        return;
+    }
+    player.last_level_up_time = player.entity_ticks;
+    let at = player.position();
+    let volume = if level > 30 { 1.0 } else { level as f32 / 30.0 };
+    let packet = mc_bamboo_protocol::packet::play::Sound {
+        sound: i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:entity.player.levelup",
+        )),
+        inline: None,
+        source: mc_bamboo_data::sounds::PLAYERS,
+        x: at.x,
+        y: at.y,
+        z: at.z,
+        volume: volume * 0.75,
+        pitch: 1.0,
+        seed: region.sound_seed_generator.source().next_long(),
+    };
+    crate::interaction::send_sound(region, None, &packet);
 }
 
 /// 官方 `ServerPlayer.doTick` 末尾：总经验和上次发包时不同才补发一包。

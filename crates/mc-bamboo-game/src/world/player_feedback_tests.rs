@@ -10,6 +10,7 @@ use mc_bamboo_data::{items, packets::play::clientbound, sounds, sounds::SoundSou
 use mc_bamboo_protocol::{codec::Reader, item::ItemStack, packet::play::GameMode};
 
 use crate::{
+    experience::Change,
     player::Player,
     world::tests::{Client, Harness, frames_with_id},
 };
@@ -166,4 +167,60 @@ fn drinking_is_heard_by_others_only() {
         assert_eq!(sip.volume, 0.5);
         assert!((0.9..1.0).contains(&sip.pitch), "{sip:?}");
     }
+}
+
+/// `Player.giveExperienceLevels`：升到 5 的倍数级，离上一声超过 100 刻才响，本人和旁人都收；
+/// 音量按等级，30 级以上不再变大。加点数一路升上去也一样。
+///
+/// `Player.giveExperienceLevels`: reaching a multiple of five plays the level-up sound for
+/// everyone unless one played within 100 ticks; the volume grows up to level 30. Points that
+/// carry the player over such a level count too.
+#[test]
+fn every_fifth_level_plays_the_level_up_sound() {
+    let mut stage = Stage::new();
+    let player = stage.eater.id;
+    let level_up = id("minecraft:entity.player.levelup");
+    let give = |stage: &mut Stage, wait: usize, change: Change| {
+        for _ in 0..wait {
+            stage.server.tick();
+        }
+        stage.forget();
+        change.on_player(stage.server.region(), player);
+        stage.server.tick();
+        let eater: Vec<_> = heard(&stage.eater)
+            .into_iter()
+            .filter(|h| h.sound == level_up)
+            .collect();
+        let witness: Vec<_> = heard(&stage.witness)
+            .into_iter()
+            .filter(|h| h.sound == level_up)
+            .collect();
+        assert_eq!(eater, witness);
+        assert!(
+            eater
+                .iter()
+                .all(|h| h.source == source(sounds::PLAYERS) && h.pitch == 1.0)
+        );
+        eater.iter().map(|h| h.volume).collect::<Vec<_>>()
+    };
+
+    assert_eq!(give(&mut stage, 120, Change::AddLevels(4)), [0.0; 0]);
+    assert_eq!(
+        give(&mut stage, 0, Change::AddLevels(1)),
+        [5.0 / 30.0 * 0.75]
+    );
+    assert_eq!(
+        give(&mut stage, 0, Change::AddLevels(5)),
+        [0.0; 0],
+        "too soon"
+    );
+    // 10 级再要 27 + 29 + … 点；1000 点越过 15、20，只响第一声。
+    // 1000 points pass levels 15 and 20; only the first one sounds.
+    assert_eq!(
+        give(&mut stage, 101, Change::AddPoints(1000)),
+        [15.0 / 30.0 * 0.75]
+    );
+    assert_eq!(give(&mut stage, 101, Change::SetLevel(34)), [0.0; 0]);
+    assert_eq!(give(&mut stage, 0, Change::AddLevels(1)), [0.75]);
+    assert_eq!(give(&mut stage, 101, Change::AddLevels(-5)), [0.0; 0]);
 }

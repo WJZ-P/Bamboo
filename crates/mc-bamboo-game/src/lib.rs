@@ -353,8 +353,12 @@ pub fn replay_experience(
     player.score = score;
     player.random = JavaRandom::new(seed);
     match op {
-        "give_points" => player.give_experience_points(value),
-        "give_levels" => player.give_experience_levels(value),
+        "give_points" => {
+            player.give_experience_points(value);
+        }
+        "give_levels" => {
+            player.give_experience_levels(value);
+        }
         "set_points" => {
             let _ = player.set_experience_points(value);
         }

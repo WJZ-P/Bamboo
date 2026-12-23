@@ -392,6 +392,11 @@ pub(crate) struct Player {
     /// Entity tick count, used modulo 20/10 by peaceful regeneration. Relative,
     /// so island splits and merges need no rebasing.
     pub(crate) entity_ticks: i32,
+    /// `Player.lastLevelUpTime`：上一声升级音效时的 `entity_ticks`。不存盘，重生后从 0 开始。
+    ///
+    /// `Player.lastLevelUpTime`: `entity_ticks` at the last level-up sound. Not saved; a respawn
+    /// starts again from 0.
+    pub(crate) last_level_up_time: i32,
 
     /// `lastHurtByMob` / `lastHurtMob` / `lastDamageSource`，狼保护主人时读。
     ///
@@ -577,6 +582,7 @@ impl Player {
             dim: mc_bamboo_core::DimId::Overworld,
             respawn_forced: false,
             entity_ticks: 0,
+            last_level_up_time: 0,
             swing: Default::default(),
 
             combat_memory: Default::default(),
@@ -616,21 +622,26 @@ impl Player {
     ///
     /// Official `ServerPlayer.giveExperiencePoints`: zero is a no-op; changes
     /// force a packet on the next tick.
-    pub(crate) fn give_experience_points(&mut self, points: i32) {
+    ///
+    /// 返回升到的 5 的倍数级，见 [`crate::experience::Experience::give_points`]。
+    ///
+    /// Returns the multiple of five reached, see
+    /// [`crate::experience::Experience::give_points`].
+    pub(crate) fn give_experience_points(&mut self, points: i32) -> Option<i32> {
         if points == 0 {
-            return;
+            return None;
         }
-        self.experience.give_points(points, &mut self.score);
         self.last_sent_exp = -1;
+        self.experience.give_points(points, &mut self.score)
     }
 
     /// 官方 `ServerPlayer.giveExperienceLevels`。
-    pub(crate) fn give_experience_levels(&mut self, levels: i32) {
+    pub(crate) fn give_experience_levels(&mut self, levels: i32) -> Option<i32> {
         if levels == 0 {
-            return;
+            return None;
         }
-        self.experience.give_levels(levels);
         self.last_sent_exp = -1;
+        self.experience.give_levels(levels)
     }
 
     /// 官方 `ServerPlayer.setExperiencePoints`。
