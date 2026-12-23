@@ -135,7 +135,7 @@ fn run(server: &mut Harness, client: &Client, command: &str) -> Vec<Frame> {
 ///
 /// Confirms the latest teleport as a client does (queued for the next tick): after a
 /// cross-dimension trip it ends `isChangingDimension`.
-fn confirm_latest_teleport(server: &mut Harness, client: &Client) {
+pub(super) fn confirm_latest_teleport(server: &mut Harness, client: &Client) {
     let player = player_mut(server, client.id);
     let id = player.teleport.latest_id;
     let at = player.teleport.awaiting_position.expect("有传送等着确认");

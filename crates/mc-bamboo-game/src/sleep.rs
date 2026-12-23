@@ -74,6 +74,24 @@ impl SleepStatus {
         self.sleeping >= self.sleepers_needed(percentage)
     }
 
+    /// `announceSleepStatus` 的文字：睡够了是「正在跳过夜晚」，否则是「N/M 人在睡觉」。
+    ///
+    /// The text of `announceSleepStatus`: the night being skipped once enough sleep, otherwise
+    /// how many of how many are sleeping.
+    pub(crate) fn notice(&self, percentage: i32) -> Component {
+        if self.enough_sleeping(percentage) {
+            Component::translate("sleep.skipping_night", [])
+        } else {
+            Component::translate(
+                "sleep.players_sleeping",
+                [
+                    self.sleeping.into(),
+                    self.sleepers_needed(percentage).into(),
+                ],
+            )
+        }
+    }
+
     /// `SleepStatus.update(players)`：重数活跃 / 睡觉的人数，返回名单有没有变。
     /// 单独传玩家表，免得和 `Region.sleep` 的可变借用撞上。
     ///
@@ -344,7 +362,7 @@ pub(crate) fn update_sleeping_player_list(region: &mut Region) {
     announce_sleep_status(region);
 }
 
-/// `ServerLevel.announceSleepStatus`：多人服（非单人）按 `N/M players sleeping` 广播。
+/// `ServerLevel.announceSleepStatus`：多人服（非单人）广播 [`SleepStatus::notice`]。
 fn announce_sleep_status(region: &mut Region) {
     let percentage = region
         .global
@@ -353,13 +371,7 @@ fn announce_sleep_status(region: &mut Region) {
     if percentage > 100 {
         return;
     }
-    let content = Component::translate(
-        "sleep.players_sleeping",
-        [
-            region.sleep.sleeping.into(),
-            region.sleep.sleepers_needed(percentage).into(),
-        ],
-    );
+    let content = region.sleep.notice(percentage);
     let ids: Vec<_> = region.players.keys().copied().collect();
     for id in ids {
         crate::chat::send_system_message(region, id, &content, true);

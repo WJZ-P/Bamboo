@@ -7111,6 +7111,8 @@ mod profilers;
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;
 #[cfg(test)]
+mod sleep_notice_tests;
+#[cfg(test)]
 #[path = "world/tests/slow_tick_moves.rs"]
 mod slow_tick_moves;
 #[cfg(test)]
