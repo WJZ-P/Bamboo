@@ -297,8 +297,9 @@ impl BrewingStandEntity {
                 drop_item_stack(world, self.pos, &remainder);
             }
         }
-        // `levelEvent(1035)` 是中客户端粒子，世界里没有声音和粒子，不发送。
-        let _ = world;
+        // 酿好的那一声（`block.brewing_stand.brew`）。
+        // The sound of a finished brew (`block.brewing_stand.brew`).
+        world.level_event(1035, self.pos, 0);
     }
 
     /// 燃料用完时补一格，并按官方立刻 `setChanged`。真的消耗了才返回真。
@@ -560,5 +561,62 @@ impl BlockEntity for BrewingStandEntity {
         if let Some(sleep) = &mut self.sleep {
             sleep.rebase(delta);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::{blocks, items};
+
+    use super::*;
+    use crate::{BlockState, level::Effect, testing::TestLevel, ticks::BlockTicks};
+
+    /// `BrewingStandBlockEntity.doBrew` 结尾的 `levelEvent(1035, pos, 0)`：酿好时响一声，
+    /// 酿的过程里没有。
+    ///
+    /// The `levelEvent(1035, pos, 0)` at the end of `BrewingStandBlockEntity.doBrew`: one sound
+    /// when the brew finishes and none while it is brewing.
+    #[test]
+    fn a_finished_brew_makes_its_sound() {
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.set_block(
+            pos,
+            BlockState(blocks::BREWING_STAND),
+            crate::world::UPDATE_ALL,
+        );
+        world.with_block_entity::<BrewingStandEntity, _>(pos, |stand, _| {
+            stand.set_item(0, crate::block_entity_sleep::water_bottle());
+            stand.set_item(3, ItemStack::new(items::NETHER_WART, 1));
+            stand.set_data(1, 5);
+        });
+        let mut heard = Vec::new();
+        for now in 1..=402 {
+            ticks.set_time(now);
+            crate::block_entity::set_block_entity_clock(now);
+            let mut world = World::new(&mut level, &mut ticks);
+            world.tick_block_entities();
+            heard.extend(
+                world
+                    .into_effects()
+                    .into_iter()
+                    .filter(|effect| matches!(effect, Effect::LevelEvent { event: 1035, .. }))
+                    .map(|effect| (now, effect)),
+            );
+        }
+        assert_eq!(
+            heard,
+            [(
+                401,
+                Effect::LevelEvent {
+                    event: 1035,
+                    pos,
+                    data: 0,
+                    except_initiator: false,
+                }
+            )]
+        );
     }
 }
