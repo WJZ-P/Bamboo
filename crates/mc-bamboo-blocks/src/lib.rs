@@ -122,7 +122,9 @@ pub use random_tick::{
 };
 pub use shape::{Aabb, Boxes, CollisionContext, EntityContext};
 pub use state::{BlockState, FluidState, Property, PropertyValue, SupportType};
-pub use ticks::{BlockTicks, Busy, ChunkTicks, ScheduledFluidTick, ScheduledTick, TickPriority};
+pub use ticks::{
+    AreaTicks, BlockTicks, Busy, ChunkTicks, ScheduledFluidTick, ScheduledTick, TickPriority,
+};
 pub use weather::{BlockWeather, Precipitation, PrecipitationFacts};
 pub use world::World;
 pub use world_border::{

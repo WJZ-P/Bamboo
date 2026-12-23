@@ -65,6 +65,7 @@ struct BlockInfo {
 ///
 /// One collected clone.
 struct Plan {
+    area: Area,
     /// 按放置顺序排：实心的、带方块实体的、其它的。
     ///
     /// In placing order: solid, with a block entity, other.
@@ -88,6 +89,7 @@ struct Plan {
 /// 检查过的范围：源区的两个角，和从源到目标的偏移。
 ///
 /// A checked range: the source's corners and the offset from source to destination.
+#[derive(Clone, Copy)]
 struct Area {
     min: BlockPos,
     max: BlockPos,
@@ -174,11 +176,11 @@ fn chunks_loaded(region: &Region, min: BlockPos, max: BlockPos) -> bool {
 fn plan_clone<'w>(
     source: &mut World<'w>,
     mut to: Option<&mut World<'w>>,
-    area: &Area,
+    area: Area,
     filter: &SourceFilter,
     style: Style,
 ) -> Plan {
-    let &Area { min, max, offset } = area;
+    let Area { min, max, offset } = area;
     // 官方按 z、y、x 三层循环收集，分成实心、有方块实体、其它三张表。
     // Vanilla collects in z, y, x order into three lists: solid, block entities and other.
     let mut solid = Vec::new();
@@ -220,6 +222,7 @@ fn plan_clone<'w>(
     blocks.append(&mut with_entity);
     blocks.append(&mut other);
     Plan {
+        area,
         blocks,
         first_entity,
         entities,
@@ -320,6 +323,26 @@ fn place_clone(target: &mut Region, id: PlayerId, plan: &Plan, style: Style) -> 
     count
 }
 
+/// 官方 `clone` 最后的 `toLevel.getBlockTicks().copyAreaFrom(fromLevel.getBlockTicks(), …)`：
+/// 源区排着的方块计划刻照抄到目标区，供电的循环命令方块、正在数时间的中继器和按钮因此接着走。
+/// 每种模式都做，不看过滤，搬走时源区的刻也留着；流体的计划刻官方不抄。
+///
+/// The `toLevel.getBlockTicks().copyAreaFrom(fromLevel.getBlockTicks(), …)` at the end of
+/// vanilla `clone`: the block ticks scheduled in the source are copied to the destination, so a
+/// powered repeating command block, a repeater or a button counting down carries on. Every mode
+/// does it regardless of the filter, and moving leaves the source's ticks in place. Vanilla does
+/// not copy fluid ticks.
+fn copy_block_ticks(source: &mut Region, target: Option<&mut Region>, area: Area) {
+    let ticks = source.block_ticks.copy_area(area.min, area.max);
+    // 官方全世界一个 `gameTime`；这里每个岛有自己的时钟，到期时刻换算成目标那边的。
+    // Vanilla has one `gameTime`; here each island has its own clock, so the trigger times are
+    // converted to the target's.
+    let from = source.tick.game_time();
+    let target = target.unwrap_or(source);
+    let shift = target.tick.game_time() - from;
+    target.block_ticks.paste_area(ticks, area.offset, shift);
+}
+
 /// 建一个方块世界跑 `work`，再发出它的效果。
 ///
 /// Run `work` in a block world, then send its effects.
@@ -354,7 +377,7 @@ fn collect(
         let mut other = parts
             .as_mut()
             .map(|(level, ticks)| World::new(level, ticks));
-        plan_clone(&mut world, other.as_mut(), &area, filter, style)
+        plan_clone(&mut world, other.as_mut(), area, filter, style)
     };
     read_entities(source, &mut plan);
     Ok(plan)
@@ -532,7 +555,9 @@ fn clone_command(
             if style.mode == CloneMode::Move {
                 clear_sources(source, id, &plan, style.strict);
             }
-            place_clone(target.unwrap_or(source), id, &plan, style)
+            let count = place_clone(target.as_deref_mut().unwrap_or(source), id, &plan, style);
+            copy_block_ticks(source, target, plan.area);
+            count
         })
     };
     let count = result?;
@@ -553,6 +578,9 @@ fn clone_command(
 
 #[cfg(test)]
 pub(crate) mod entity_tests;
+
+#[cfg(test)]
+mod tick_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
