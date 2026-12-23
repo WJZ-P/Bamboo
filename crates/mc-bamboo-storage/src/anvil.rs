@@ -27,7 +27,7 @@ pub const SECTOR_BYTES: usize = 4096;
 /// 头的字节数（两个扇区）。
 pub const HEADER_BYTES: usize = 8192;
 /// 一个区域文件里的区块数。
-const ENTRIES: usize = 1024;
+pub const ENTRIES: usize = 1024;
 /// 区块载荷超过这么多扇区时写外置文件，官方 `EXTERNAL_CHUNK_THRESHOLD`。
 const EXTERNAL_SECTORS: usize = 256;
 /// 外置流标记，官方 `EXTERNAL_STREAM_FLAG`。
@@ -282,7 +282,7 @@ impl RegionPos {
     /// [`Self::file_name`] 反过来；别的文件名是 `None`。
     ///
     /// The inverse of [`Self::file_name`]; `None` for any other name.
-    pub(crate) fn from_file_name(name: &str) -> Option<Self> {
+    pub fn from_file_name(name: &str) -> Option<Self> {
         let (x, z) = name
             .strip_prefix("r.")?
             .strip_suffix(".mca")?
@@ -294,12 +294,19 @@ impl RegionPos {
     }
 
     /// 头里第 `index` 项是哪个区块。 / The chunk of header entry `index`.
-    fn chunk(self, index: usize) -> ChunkPos {
+    pub fn chunk(self, index: usize) -> ChunkPos {
         ChunkPos::new(
             self.x.wrapping_mul(32) + (index % 32) as i32,
             self.z.wrapping_mul(32) + (index / 32) as i32,
         )
     }
+}
+
+/// 区域文件头里的一项。 / One entry of a region file's header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub offset: i32,
+    pub written: i32,
 }
 
 /// 存档查询只读已有的区域文件，不创建文件、不回写修复后的头。
@@ -320,6 +327,20 @@ impl RegionReader {
             false,
         )
         .map(Self)
+    }
+
+    /// 头里 1024 项各自的位置和写入时间（秒），没有区块的是空的。区块每次重写都换地方，这两样都没变
+    /// 就是没写过。
+    ///
+    /// Where each of the 1024 header entries points and when it was written, in seconds; `None`
+    /// without a chunk. A rewritten chunk always moves, so with both unchanged it was not written.
+    pub fn stamps(&self) -> [Option<Stamp>; ENTRIES] {
+        std::array::from_fn(|index| {
+            (self.0.offsets[index] != 0).then(|| Stamp {
+                offset: self.0.offsets[index],
+                written: self.0.timestamps[index],
+            })
+        })
     }
 
     /// 有表项的区块，按数据在文件里的先后；要全读一遍时这样最快。`at` 是这个文件的坐标。

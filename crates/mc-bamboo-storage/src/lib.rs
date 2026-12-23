@@ -13,4 +13,5 @@ pub mod data_versions;
 pub mod level_dat;
 pub mod player_data;
 pub mod poi_nbt;
+pub mod surface;
 pub mod world_dir;
