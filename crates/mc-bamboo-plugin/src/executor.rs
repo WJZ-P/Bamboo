@@ -131,10 +131,14 @@ impl HookTable {
             .for_each(accept);
     }
 
-    /// 关服开始时关闭后台任务入口并限时等候。 / Close admission and bound the wait for running workers.
+    /// 关服开始时关闭后台任务入口并限时等候，只等一次；停用插件时再调就直接返回。
+    /// Close admission and bound the wait for running workers. It waits once: the call made
+    /// again while disabling plugins returns at once.
     pub fn stop_async(&self) {
         let executor = &self.frozen.executor;
-        executor.closed.store(true, Ordering::SeqCst);
+        if executor.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let lanes = [&executor.work, &executor.logins, &executor.listings];
         lanes.iter().for_each(|lane| lane.close());
         executor.returning.lock().unwrap().clear();
@@ -271,6 +275,8 @@ mod tests {
         let mut count = 0;
         hooks.drain_async_tasks(|_| count += 1);
         let start = Instant::now();
+        // 关服就是这两步，总共只等一次。 / Shutdown is these two steps and waits once in all.
+        hooks.stop_async();
         hooks.disable();
         let elapsed = start.elapsed();
         RELEASE.store(true, Ordering::Release);
@@ -279,7 +285,7 @@ mod tests {
         // 卡住的任务要到上面放行才结束，能返回就说明没有等它。
         // The stalled task only ends once released above, so returning at all means not waiting
         // for it.
-        assert!(elapsed >= GRACE, "{elapsed:?}");
+        assert!(elapsed >= GRACE && elapsed < GRACE * 2, "{elapsed:?}");
         assert_eq!(hooks.submit_async(0, || {}), Err(Status::NO_CONTEXT));
         let deadline = Instant::now() + Duration::from_secs(2);
         while !FINISHED.load(Ordering::Acquire) && Instant::now() < deadline {
