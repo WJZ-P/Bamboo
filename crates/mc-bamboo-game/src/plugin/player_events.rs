@@ -61,6 +61,16 @@ pub(crate) fn use_air(r: &mut Region, id: PlayerId, hand: Hand) -> bool {
 #[cold]
 #[inline(never)]
 pub(crate) fn use_entity(r: &mut Region, id: PlayerId, entity: i32, pos: Vec3, hand: Hand) -> bool {
+    let clicked = PlayerId(entity);
+    let target = abi::DataTarget {
+        owner: handle(clicked),
+        kind: if r.players.contains_key(&clicked) {
+            abi::DATA_PLAYER
+        } else {
+            abi::DATA_ENTITY
+        },
+        ..Default::default()
+    };
     dispatch(
         r,
         abi::UseEntity {
@@ -71,6 +81,7 @@ pub(crate) fn use_entity(r: &mut Region, id: PlayerId, entity: i32, pos: Vec3, h
             entity,
             hand: hand as u8,
             item: r.players[&id].inventory.held(hand).item,
+            target,
         },
     )
 }
@@ -267,6 +278,7 @@ pub(crate) fn death(
             header: header::<abi::PlayerDeath>(),
             player: handle(p.id),
             damage_type: source.kind.registry_id().unwrap_or(0),
+            ..Default::default()
         },
     );
 }
@@ -486,6 +498,7 @@ fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> boo
                 player,
                 from,
                 to,
+                ..Default::default()
             },
         )
     {

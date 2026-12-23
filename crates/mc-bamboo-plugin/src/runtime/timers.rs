@@ -48,15 +48,9 @@ impl Timers {
     }
 }
 
-pub(crate) unsafe extern "C" fn schedule(
-    plan: abi::TaskPlan,
-    task: abi::Task,
-    out: *mut Handle,
-) -> Status {
-    if task.call.is_none() || out.is_null() {
-        return Status::INVALID;
-    }
-    let target = match plan.kind {
+/// 计划说的目标，种类或坐标不对是 `None`。 / Where a plan runs, `None` for a bad kind or chunk.
+pub(super) fn target(plan: &abi::TaskPlan) -> Option<Target> {
+    Some(match plan.kind {
         abi::TASK_GLOBAL => Target::Global,
         abi::TASK_CHUNK
             if plan.chunk_x.unsigned_abs() <= 1_875_000
@@ -66,7 +60,20 @@ pub(crate) unsafe extern "C" fn schedule(
         }
         abi::TASK_PLAYER => Target::Player(plan.uuid),
         abi::TASK_ENTITY => Target::Entity(plan.uuid),
-        _ => return Status::INVALID,
+        _ => return None,
+    })
+}
+
+pub(crate) unsafe extern "C" fn schedule(
+    plan: abi::TaskPlan,
+    task: abi::Task,
+    out: *mut Handle,
+) -> Status {
+    if task.call.is_none() || out.is_null() {
+        return Status::INVALID;
+    }
+    let Some(target) = target(&plan) else {
+        return Status::INVALID;
     };
     context(|ctx, plugin| {
         active(|frame| {

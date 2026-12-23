@@ -288,6 +288,7 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
     unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
     let table = loader.freeze().unwrap();
     struct Registry;
+    crate::plain_context!(Registry);
     impl Context for Registry {
         fn find_block(&self, name: &str) -> Result<abi::Handle, Status> {
             match name {
@@ -697,6 +698,7 @@ fn explosion_edits_commit_per_accepted_listener() {
         cells: Vec<abi::BlockPos>,
         pending: Option<Vec<abi::BlockPos>>,
     }
+    crate::plain_context!(Blast);
     impl Context for Blast {
         fn event_block_count(&self) -> Result<usize, Status> {
             Ok(self.pending.as_ref().unwrap_or(&self.cells).len())
@@ -769,6 +771,7 @@ fn explosion_edits_commit_per_accepted_listener() {
 #[test]
 fn sampled_callbacks_charge_the_island_context() {
     struct Charges(Vec<(usize, u64)>);
+    crate::plain_context!(Charges);
     impl Context for Charges {
         fn charge(&mut self, plugin: usize, nanos: u64) {
             self.0.push((plugin, nanos));
@@ -808,4 +811,121 @@ fn sampled_callbacks_charge_the_island_context() {
         estimate,
         charges.0.iter().map(|&(_, n)| n).sum::<u64>() * TIMING_SAMPLE
     );
+}
+
+/// 1.4 能改内容的事件：每个监听器返回以后问一次采不采纳，出错的和旁观的都不采纳。
+/// Editable 1.4 events: after each listener the context is asked once whether to keep its edits;
+/// a failed or monitoring listener keeps none.
+#[test]
+fn staged_edits_are_settled_after_every_listener() {
+    #[derive(Default)]
+    struct Settled(Vec<(&'static str, u16, bool)>);
+    impl crate::PlayersContext for Settled {}
+    impl crate::BlocksContext for Settled {}
+    impl crate::RegionsContext for Settled {}
+    impl crate::EntitiesContext for Settled {
+        fn finish_entity_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("entity", kind, accept));
+        }
+    }
+    impl crate::StacksContext for Settled {
+        fn finish_item_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("item", kind, accept));
+        }
+    }
+    impl crate::ServerContext for Settled {
+        fn finish_server_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("server", kind, accept));
+        }
+    }
+    impl Context for Settled {}
+    extern "C" fn listener(_: *mut abi::EventHeader, fails: u64) -> Status {
+        if fails == 1 {
+            Status::INVALID
+        } else {
+            Status::OK
+        }
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let listen = unsafe { (*host).listen.unwrap() };
+        for kind in [
+            abi::PLAYER_DEATH,
+            abi::ENTITY_DROPS,
+            abi::ANNOUNCEMENT,
+            abi::PLAYER_JOIN,
+        ] {
+            for (priority, fails) in [(abi::LOW, 1), (abi::NORMAL, 0), (abi::MONITOR, 0)] {
+                let status = unsafe { listen(kind, priority, 0, Some(listener), fails) };
+                assert_eq!(status, Status::OK);
+            }
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("edits", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    let mut seen = Settled::default();
+    unsafe {
+        table.dispatch(&mut abi::PlayerDeath::default(), &mut seen, None);
+        table.dispatch(&mut abi::EntityDrops::default(), &mut seen, None);
+        table.dispatch(&mut abi::Announcement::default(), &mut seen, None);
+        table.dispatch(&mut abi::PlayerJoin::default(), &mut seen, None);
+    }
+    let each = |group, kind| [false, true, false].map(|accept| (group, kind, accept));
+    let expected: Vec<_> = [
+        each("entity", abi::PLAYER_DEATH),
+        each("item", abi::ENTITY_DROPS),
+        each("server", abi::ANNOUNCEMENT),
+    ]
+    .concat();
+    assert_eq!(seen.0, expected);
+}
+
+#[test]
+fn a_crossing_is_only_refused_when_it_may_be() {
+    extern "C" fn refuse(header: *mut abi::EventHeader, _: u64) -> Status {
+        let event = unsafe { &mut *header.cast::<abi::RegionCross>() };
+        event.can_cancel = 1;
+        event.header.flags |= abi::CANCELLED;
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*host).listen.unwrap()(abi::REGION_CROSS, abi::NORMAL, 0, Some(refuse), 0) }
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("gate", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    for can_cancel in [0, 1] {
+        let mut event = abi::RegionCross {
+            can_cancel,
+            ..Default::default()
+        };
+        unsafe { table.dispatch(&mut event, &mut (), None) };
+        assert_eq!(event.header.flags & abi::CANCELLED != 0, can_cancel == 1);
+        assert_eq!(event.can_cancel, can_cancel);
+    }
+}
+
+#[test]
+fn callback_names_follow_the_event_numbers() {
+    let name = |kind: u16| runtime::NAMES[usize::from(kind)];
+    for (kind, expected) in [
+        (abi::ENTITY_ATTRIBUTE_CHANGE, "EntityAttributeChange"),
+        (abi::ENTITY_DROPS, "EntityDrops"),
+        (abi::PLAYER_DYING, "PlayerDying"),
+        (abi::LOGIN_VERDICT, "LoginVerdict"),
+        (abi::REGION_CROSS, "RegionCross"),
+    ] {
+        assert_eq!(name(kind), expected);
+    }
+    assert_eq!(runtime::NAMES[abi::EVENT_COUNT], "command");
+    assert_eq!(runtime::NAMES[runtime::ASYNC], "async task");
 }

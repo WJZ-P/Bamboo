@@ -25,7 +25,7 @@ type Result<T> = std::result::Result<T, Status>;
 #[derive(Default)]
 pub(super) struct ItemCopies(BTreeMap<Handle, ItemStack>);
 impl ItemCopies {
-    fn add(&mut self, value: ItemStack) -> Result<Handle> {
+    pub(super) fn add(&mut self, value: ItemStack) -> Result<Handle> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let handle = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
@@ -34,12 +34,12 @@ impl ItemCopies {
         Ok(handle)
     }
 
-    fn item(&mut self, handle: Handle) -> Result<&mut ItemStack> {
+    pub(super) fn item(&mut self, handle: Handle) -> Result<&mut ItemStack> {
         self.0.get_mut(&handle).ok_or(Status::NO_CONTEXT)
     }
 }
 
-fn access<T>(
+pub(super) fn access<T>(
     f: impl FnOnce(&Active<'_>, &mut dyn Context, &mut ItemCopies) -> Result<T>,
 ) -> Result<T> {
     active(|s| {
@@ -57,11 +57,11 @@ fn access<T>(
         f(frame, *ctx, &mut items)
     })
 }
-fn status(r: Result<()>) -> Status {
+pub(super) fn status(r: Result<()>) -> Status {
     r.err().unwrap_or(Status::OK)
 }
 
-unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
+pub(super) unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     if bytes.len == 0 {
         return Ok(&[]);
     }
@@ -70,7 +70,7 @@ unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     }
     Ok(unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len) })
 }
-fn decode(bytes: &[u8]) -> Result<Tag> {
+pub(super) fn decode(bytes: &[u8]) -> Result<Tag> {
     let mut reader = Reader::new(
         bytes,
         Accounter::with_depth(DEFAULT_QUOTA, fields::VALUE_DEPTH),
@@ -81,12 +81,12 @@ fn decode(bytes: &[u8]) -> Result<Tag> {
     }
     Ok(tag)
 }
-fn encode(tag: &Tag) -> Vec<u8> {
+pub(super) fn encode(tag: &Tag) -> Vec<u8> {
     let mut bytes = Vec::new();
     tag.write_network(&mut bytes);
     bytes
 }
-fn valid_item(item: &ItemStack) -> Result<()> {
+pub(super) fn valid_item(item: &ItemStack) -> Result<()> {
     if !(0..items::ITEMS.len() as i32).contains(&item.item)
         || item.count < 0
         || (item.item == items::AIR) != (item.count == 0)

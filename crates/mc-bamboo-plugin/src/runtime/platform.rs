@@ -17,7 +17,7 @@ pub(super) fn access(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
         work(f)
     })
 }
-fn check_name(s: &str) -> Result<(), Status> {
+pub(super) fn check_name(s: &str) -> Result<(), Status> {
     if s.is_empty()
         || s.len() > 64
         || !s.as_bytes()[0].is_ascii_lowercase()

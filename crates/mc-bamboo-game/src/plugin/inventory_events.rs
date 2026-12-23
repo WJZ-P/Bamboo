@@ -10,6 +10,7 @@ pub(crate) fn container_open(r: &mut Region, id: PlayerId, menu_type: i32) -> bo
             header: header::<abi::ContainerOpen>(),
             player: handle(id),
             menu_type,
+            ..Default::default()
         },
     )
 }
@@ -27,6 +28,7 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
             header: header::<abi::ContainerClose>(),
             player: handle(id),
             container,
+            ..Default::default()
         },
     );
 }

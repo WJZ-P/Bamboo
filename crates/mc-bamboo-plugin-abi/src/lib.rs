@@ -110,6 +110,8 @@ comparable!(
     MobEffect(id, duration, amplifier, ambient, particles, icon),
     Food(level, saturation),
     Experience(level, total, progress),
+    PlayerRef(uuid, player, hidden),
+    SpawnPoint(at, yaw, pitch),
 );
 
 impl core::fmt::Display for Uuid {
@@ -176,7 +178,14 @@ mod tests {
             assert_eq!(bad.parse::<Uuid>(), Err(Status::INVALID), "{bad}");
         }
         assert_eq!(Status::NOT_OWNED.to_string(), "NOT_OWNED");
+        assert_eq!(Status::GONE.to_string(), "GONE");
         assert_eq!(Status(77).to_string(), "status 77");
+        let id = Uuid {
+            high: u64::MAX - 1,
+            low: 0x8000_0001_ffff_fff0,
+        };
+        assert_eq!(DataTarget::uuid(id).as_uuid(), Some(id));
+        assert_eq!(DataTarget::player(1).as_uuid(), None);
     }
 }
 
@@ -211,6 +220,44 @@ impl DataTarget {
             kind: DATA_BLOCK_ENTITY,
             owner: dimension,
             pos,
+        }
+    }
+    /// 离线玩家的存档，句柄来自 `open_player`。 / An offline player's save from `open_player`.
+    pub fn player_file(data: Handle) -> Self {
+        Self {
+            kind: DATA_PLAYER_FILE,
+            owner: data,
+            ..Self::default()
+        }
+    }
+    /// 只知道 UUID 的玩家或实体，给 `hide_from`、`show_to` 用。
+    /// A player or entity known by UUID only, for `hide_from` and `show_to`.
+    pub fn uuid(uuid: Uuid) -> Self {
+        Self {
+            kind: DATA_UUID,
+            owner: uuid.high,
+            pos: BlockPos {
+                x: (uuid.low >> 32) as i32,
+                y: uuid.low as i32,
+                z: 0,
+            },
+        }
+    }
+    /// [`Self::uuid`] 的反面，别的种类没有。 / The inverse of [`Self::uuid`], `None` for other kinds.
+    pub fn as_uuid(self) -> Option<Uuid> {
+        (self.kind == DATA_UUID).then_some(Uuid {
+            high: self.owner,
+            low: u64::from(self.pos.x as u32) << 32 | u64::from(self.pos.y as u32),
+        })
+    }
+}
+impl BlockWrite {
+    /// 一格和要写的状态。 / One cell and the state to write.
+    pub fn new(pos: BlockPos, state: Handle) -> Self {
+        Self {
+            pos,
+            state,
+            ..Self::default()
         }
     }
 }
@@ -264,7 +311,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = ENTITY_ATTRIBUTE_CHANGE as usize + 1;
+pub const EVENT_COUNT: usize = REGION_CROSS as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -327,6 +374,13 @@ pub const fn cancellable(kind: u16) -> bool {
                 | ENTITY_FLAGS_CHANGE
                 | ENTITY_EQUIPMENT_CHANGE
                 | ENTITY_ATTRIBUTE_CHANGE
+                | ENTITY_DROPS
+                | ENTITY_DAMAGED
+                | ENTITY_LOADED
+                | CUSTOM_CLICK
+                | WINDOW_CLOSE
+                | CONTAINER_CHANGE
+                | BLOCK_CHANGES
         )
 }
 

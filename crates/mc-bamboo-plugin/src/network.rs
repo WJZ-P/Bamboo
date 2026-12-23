@@ -3,6 +3,7 @@
 use super::{Context, HookTable, Lease, abi, runtime::network_reply};
 use abi::{EventHeader, Status, Str};
 
+crate::plain_context!(Reply);
 struct Reply {
     validate: fn(&str) -> bool,
     value: Option<String>,

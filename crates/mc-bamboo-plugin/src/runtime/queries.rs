@@ -308,6 +308,7 @@ mod tests {
         );
     }
 
+    crate::plain_context!(Local);
     struct Local;
     impl Context for Local {
         fn context_kind(&self) -> Result<u8, Status> {

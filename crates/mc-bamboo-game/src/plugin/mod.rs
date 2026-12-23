@@ -54,11 +54,17 @@ impl Ownership {
     }
 }
 mod block_events;
+mod blocks;
 mod changes;
 pub(crate) use changes::observe;
 pub(crate) mod combat;
+mod entities;
 mod entity_events;
 mod persistent;
+mod players;
+mod regions;
+mod server;
+mod stacks;
 pub(crate) use entity_events::{
     EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
 };

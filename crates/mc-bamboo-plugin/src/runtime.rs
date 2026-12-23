@@ -107,8 +107,80 @@ pub struct SlotChange {
     pub replacement: mc_bamboo_protocol::item::ItemStack,
 }
 
-/// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
-pub trait Context {
+/// 一组 1.4 的游戏侧方法，每个都缺省返回 `UNAVAILABLE`；`then` 里的照抄。
+/// One group of 1.4 game methods, each defaulting to `UNAVAILABLE`; `then` is copied as is.
+macro_rules! defaults {
+    ($(#[$doc:meta])* pub trait $name:ident(&mut self) {
+        $($(#[$note:meta])* fn $method:ident($($arg:ident: $kind:ty),* $(,)?) -> $answer:ty;)*
+    } $(then {$($rest:tt)*})?) => {
+        $(#[$doc])*
+        pub trait $name {
+            $(
+                $(#[$note])*
+                fn $method(&mut self, $($arg: $kind),*) -> std::result::Result<$answer, Status> {
+                    let _ = ($($arg,)*);
+                    Err(Status::UNAVAILABLE)
+                }
+            )*
+            $($($rest)*)?
+        }
+    };
+    ($(#[$doc:meta])* pub trait $name:ident(&self): Send + Sync {
+        $($(#[$note:meta])* fn $method:ident($($arg:ident: $kind:ty),* $(,)?) -> $answer:ty;)*
+    }) => {
+        $(#[$doc])*
+        pub trait $name: Send + Sync {
+            $(
+                $(#[$note])*
+                fn $method(&self, $($arg: $kind),*) -> std::result::Result<$answer, Status> {
+                    let _ = ($($arg,)*);
+                    Err(Status::UNAVAILABLE)
+                }
+            )*
+        }
+    };
+}
+
+mod anywhere;
+mod args;
+pub(super) mod blocks;
+pub(super) mod entities;
+pub(super) mod ledger;
+pub(super) mod players;
+#[cfg(test)]
+mod probe;
+pub(super) mod regions;
+pub(super) mod server;
+pub(super) mod stacks;
+pub(super) use anywhere::Sources;
+pub use args::Receipt;
+pub use blocks::{BlocksAnywhere, BlocksContext, ChunkReader, MapRect};
+pub use entities::EntitiesContext;
+pub use players::{PlayersAnywhere, PlayersContext, ResourcePack};
+pub use regions::{RegionsAnywhere, RegionsContext};
+pub use server::{NameTagLayer, ServerAnywhere, ServerContext};
+pub use stacks::{StacksContext, Trade, Window, WindowCell};
+
+/// 1.4 的几组一样都不实现，给测试和不碰世界的上下文用。
+/// Leaves every 1.4 group unimplemented, for tests and contexts without a world.
+#[macro_export]
+macro_rules! plain_context {
+    ($($name:ty),* $(,)?) => {$(
+        impl $crate::PlayersContext for $name {}
+        impl $crate::EntitiesContext for $name {}
+        impl $crate::StacksContext for $name {}
+        impl $crate::BlocksContext for $name {}
+        impl $crate::RegionsContext for $name {}
+        impl $crate::ServerContext for $name {}
+    )*};
+}
+plain_context!(());
+
+/// 游戏层为一次回调实际持有的资源。1.4 起的方法按主题分在六个上级 trait 里。
+/// Resources borrowed by one game callback. Methods since 1.4 live in the six supertraits.
+pub trait Context:
+    PlayersContext + EntitiesContext + StacksContext + BlocksContext + RegionsContext + ServerContext
+{
     /// None retires a removed goal. False skips this turn without dropping the timer.
     fn goal_due(&mut self, _: usize, _: Handle, _: Handle) -> Option<bool> {
         None
@@ -1052,7 +1124,8 @@ pub(super) const ENABLE: usize = RETIRED + 1;
 pub(super) const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
-pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
+const CHUNK_VIEW: usize = ASYNC + 1;
+pub(super) const CALLBACK_COUNT: usize = CHUNK_VIEW + 1;
 pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
@@ -1259,6 +1332,18 @@ pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityFlagsChange",
     "EntityEquipmentChange",
     "EntityAttributeChange",
+    "EntityDrops",
+    "EntityDamaged",
+    "EntityLoaded",
+    "CustomClick",
+    "WindowClick",
+    "WindowClose",
+    "PlayerDying",
+    "Announcement",
+    "LoginVerdict",
+    "ContainerChange",
+    "BlockChanges",
+    "RegionCross",
     "command",
     "suggestion",
     "task",
@@ -1267,6 +1352,7 @@ pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "on_disable",
     "permission",
     "async task",
+    "chunk view",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
     active_callbacks(p).next().map(|(name, _)| name)
@@ -1295,6 +1381,7 @@ impl HookTable {
             uuid,
             name: abi::Str::borrowed(name),
             level,
+            dimension: 0,
         };
         let Some(provider) = &self.frozen.provider else {
             return self
@@ -1397,7 +1484,9 @@ impl HookTable {
         let frame = Active {
             hooks: self,
             world: kind != ASYNC
+                && kind != CHUNK_VIEW
                 && kind != usize::from(abi::PRE_LOGIN)
+                && kind != usize::from(abi::LOGIN_VERDICT)
                 && kind != usize::from(abi::SERVER_LIST_PING),
             context: RefCell::new(ctx),
             items: RefCell::default(),
@@ -1524,6 +1613,17 @@ impl HookTable {
             if matches!(kind, abi::PLAYER_HURT | abi::ENTITY_HURT) {
                 ctx.finish_damage_listener(accept);
             }
+            // 种类是编译期的常量，别的事件这三行什么都不剩。
+            // The kind is a compile-time constant; other events compile these three to nothing.
+            if const { entities::edits(E::KIND) } {
+                ctx.finish_entity_edits(kind, accept);
+            }
+            if const { stacks::edits(E::KIND) } {
+                ctx.finish_item_edits(kind, accept);
+            }
+            if const { server::edits(E::KIND) } {
+                ctx.finish_server_edits(kind, accept);
+            }
             finish(ctx, accept, &mut flags);
         }
         event.header().flags = flags;
@@ -1604,7 +1704,9 @@ impl HookTable {
             // 补全线程上没有外层回调，只看自己抽没抽中。
             // No outer callback on the suggestion worker; only this call's sample matters.
             let start = slot.count().then(std::time::Instant::now);
-            let status = input.call(call, node.suggest_user, values);
+            let status = anywhere::reading_as(self, tree.plugin, || {
+                input.call(call, node.suggest_user, values)
+            });
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
@@ -1756,6 +1858,16 @@ impl Event for abi::PlayerFish {
 impl sealed::Sealed for abi::EntityRide {}
 impl Event for abi::EntityRide {
     const KIND: u16 = abi::ENTITY_RIDE;
+    fn header(&mut self) -> &mut abi::EventHeader {
+        &mut self.header
+    }
+    fn can_cancel(&self) -> bool {
+        self.can_cancel != 0
+    }
+}
+impl sealed::Sealed for abi::RegionCross {}
+impl Event for abi::RegionCross {
+    const KIND: u16 = abi::REGION_CROSS;
     fn header(&mut self) -> &mut abi::EventHeader {
         &mut self.header
     }
@@ -1974,7 +2086,18 @@ EntityArrowCountChange:ENTITY_ARROW_COUNT_CHANGE,
 EntityStingerCountChange:ENTITY_STINGER_COUNT_CHANGE,
 EntityFlagsChange:ENTITY_FLAGS_CHANGE,
 EntityEquipmentChange:ENTITY_EQUIPMENT_CHANGE,
-EntityAttributeChange:ENTITY_ATTRIBUTE_CHANGE);
+EntityAttributeChange:ENTITY_ATTRIBUTE_CHANGE,
+EntityDrops:ENTITY_DROPS,
+EntityDamaged:ENTITY_DAMAGED,
+EntityLoaded:ENTITY_LOADED,
+CustomClick:CUSTOM_CLICK,
+WindowClick:WINDOW_CLICK,
+WindowClose:WINDOW_CLOSE,
+PlayerDying:PLAYER_DYING,
+Announcement:ANNOUNCEMENT,
+LoginVerdict:LOGIN_VERDICT,
+ContainerChange:CONTAINER_CHANGE,
+BlockChanges:BLOCK_CHANGES);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

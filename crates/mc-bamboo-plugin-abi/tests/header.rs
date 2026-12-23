@@ -45,26 +45,38 @@ fn generated_header_matches_contract() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), out);
 }
 
+/// C 里类型要先声明再用，字段和参数都算。 / C needs every type declared before a field or argument uses it.
 #[test]
-fn callback_typedefs_precede_struct_fields() {
+fn types_are_declared_before_they_are_used() {
     let mut text = String::new();
     declarations(&mut text);
-    let mut declared = std::collections::BTreeSet::new();
-    for line in text.lines() {
-        if let Some((_, tail)) = line.split_once("(*Bamboo") {
-            declared.insert(tail.split_once(')').unwrap().0);
-        } else if let Some(name) = line
-            .trim_start()
-            .strip_prefix("Bamboo")
-            .and_then(|s| s.split_whitespace().next())
-            && name.ends_with("Fn")
-        {
+    let mut declared = std::collections::BTreeSet::from(["BambooStatus"]);
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for line in text.lines().filter(|line| !line.starts_with("#define")) {
+        // 一行的最后一个名字是它声明的，记录在右括号那一行才算声明完。
+        // The last name of a line is what it declares; a record is complete at its closing brace.
+        let names: Vec<_> = line
+            .split(|c| !is_name(c))
+            .filter(|name| name.starts_with("Bamboo"))
+            .collect();
+        let new = if let Some((_, tail)) = line.split_once("(*") {
+            tail.split_once(')').map(|(name, _)| name)
+        } else if line.starts_with("typedef struct") {
+            continue;
+        } else if line.starts_with(['t', '}']) {
+            names.last().copied()
+        } else {
+            None
+        };
+        for name in names.iter().filter(|name| Some(**name) != new) {
             assert!(
                 declared.contains(name),
-                "undeclared callback type in {line}"
+                "{name} used before it is declared: {line}"
             );
         }
+        declared.extend(new);
     }
+    assert!(declared.len() > 300);
 }
 
 fn declarations(out: &mut String) {
@@ -72,10 +84,17 @@ fn declarations(out: &mut String) {
         ($(#[$d:meta])* $name:ident: $ty:ty = $value:expr) => {
             writeln!(
                 out,
-                "#define BAMBOO_{} (({}){})",
+                "#define BAMBOO_{} (({}){}{})",
                 stringify!($name),
                 c_type(stringify!($ty)),
-                $value as $ty
+                $value as $ty,
+                // 超出有符号范围的常量不加后缀，C 编译器会警告。
+                // C compilers warn about unsuffixed constants beyond the signed range.
+                if i64::try_from($value as $ty).is_err() {
+                    "ULL"
+                } else {
+                    ""
+                }
             )
             .unwrap()
         };
@@ -188,10 +207,14 @@ fn assert_extends_frozen(version: &str, frozen_header: &str) {
         let actual = current
             .get(name)
             .unwrap_or_else(|| panic!("missing {version} declaration {name}"));
+        // 宿主自己分配、按指针交给插件的，长在末尾也不碍旧插件读前面。
+        // Allocated by the host and lent by pointer, so older plugins still read its prefix.
+        let lent = name == "BambooPermissionSubject";
         let extensible = name != "BambooEventHeader"
-            && fields.first().is_some_and(|field| {
-                matches!(field.trim(), "uint32_t size;" | "BambooEventHeader header;")
-            });
+            && (lent
+                || fields.first().is_some_and(|field| {
+                    matches!(field.trim(), "uint32_t size;" | "BambooEventHeader header;")
+                }));
         if extensible {
             assert!(
                 actual.starts_with(&fields),
@@ -241,6 +264,57 @@ fn current_contract_extends_the_frozen_1_3_prefix() {
         3
     ));
     assert!(!mc_bamboo_plugin_abi::supports_minor(2, 3));
+}
+
+/// 1.4 起的记录不留看不见的空洞：C 和别的语言的绑定照字段抄就对，日后也不会有人往空洞里塞字段。
+/// Records since 1.4 have no hidden padding: other bindings can copy the fields as listed, and no
+/// later field can slip into a hole.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn records_since_1_4_spell_out_their_padding() {
+    use mc_bamboo_plugin_abi::*;
+    use std::mem::{offset_of, size_of};
+    const FROZEN: &str = include_str!("snapshots/bamboo_plugin_1_3.h");
+    // 老记录里只看新加的那一段。 / Only the appended part of older records counts.
+    let mut checked = 0;
+    let mut check = |name: &str, fields: &[(usize, usize)], size: usize| {
+        let old = FROZEN
+            .split_once(&format!("typedef struct Bamboo{name} {{\n"))
+            .map_or(0, |(_, rest)| {
+                rest.split_once('}').unwrap().0.lines().count()
+            });
+        if old == fields.len() || name == "HostTable" {
+            return;
+        }
+        checked += 1;
+        let ends = fields[1..].iter().map(|field| field.0).chain([size]);
+        for (index, (&(offset, bytes), end)) in fields.iter().zip(ends).enumerate().skip(old) {
+            assert_eq!(offset + bytes, end, "hole in {name} after field {index}");
+        }
+    };
+    macro_rules! number {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! status {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! alias {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! callback {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! record {
+        ($(#[$d:meta])* $record:ident { $($(#[$f:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+            check(
+                stringify!($record),
+                &[$( (offset_of!($record, $field), size_of::<$ty>()) ),*],
+                size_of::<$record>(),
+            );
+        };
+    }
+    records!();
+    assert!(checked >= 42, "{checked}");
 }
 
 #[test]
