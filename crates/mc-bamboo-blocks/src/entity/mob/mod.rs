@@ -4741,6 +4741,18 @@ impl MobEvent {
 }
 
 impl Mob {
+    /// 这只生物要顶替实体 `old` 的位置（换种类，编号不变）。公开副本只看代数决定要不要重抄属性、
+    /// 效果和装备，新建的表代数可能正好和旧的一样，所以接着旧的往上走。
+    ///
+    /// This mob takes the place of entity `old` (its type changes, its id does not). The public
+    /// copy decides by generation alone whether to copy attributes, effects and equipment again,
+    /// and freshly made tables may happen to match the old ones, so continue past them.
+    pub fn follow_tables_of(&mut self, old: &Self) {
+        self.attributes.follow(&old.attributes);
+        self.effects.follow(&old.effects);
+        self.equipment.follow(&old.equipment);
+    }
+
     /// Change the goal selector's target. External callers must use EntityStore::with_mut
     /// on the owning island so the acting entity and veto hooks are bound for this call.
     pub fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {

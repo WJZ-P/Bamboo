@@ -7,7 +7,7 @@ use mc_bamboo_data::{
 
 use crate::{
     codec::{DecodeError, Reader, write_varint},
-    components::{ComponentPatch, ComponentValue, defaults, validate},
+    components::{ComponentPatch, ComponentValue, PatchEntry, cursor::Cursor, defaults, validate},
 };
 
 /// 官方校验的数量上限（`ItemStack.MAP_CODEC`）。
@@ -244,6 +244,21 @@ impl ItemStack {
     /// 类型化的组件补丁。解不开时当成空补丁。
     pub fn patch(&self) -> ComponentPatch {
         ComponentPatch::from_opaque(self).unwrap_or_default()
+    }
+
+    /// 补丁里的一个组件，别的不解。解不开时当成补丁里没有它。
+    ///
+    /// One component of the patch, without decoding the others. One that does not decode counts
+    /// as absent from the patch.
+    pub fn patch_entry(&self, kind: i32) -> Option<PatchEntry> {
+        if self.removed.contains(&kind) {
+            return Some(PatchEntry::Removed);
+        }
+        let (_, bytes) = self.added.iter().find(|(id, _)| *id == kind)?;
+        let mut cursor = Cursor::new(bytes);
+        let value = ComponentValue::read(&mut cursor, kind).ok()?;
+        cursor.finish().ok()?;
+        Some(PatchEntry::Set(value))
     }
 
     /// 官方 `ItemStack.isDamaged` 里看补丁的那一半。

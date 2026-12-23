@@ -1182,7 +1182,11 @@ impl Context for Call<'_, '_> {
         self.mutate_entity(entity, |e| {
             let tags = e.tags().to_vec();
             let name = e.custom_name().cloned();
-            e.kind = replacement.kind;
+            let mut kind = replacement.kind;
+            if let (Some(old), Some(new)) = (e.kind.mob(), kind.mob_mut()) {
+                new.follow_tables_of(old);
+            }
+            e.kind = kind;
             e.dimensions = replacement.dimensions;
             e.box_override = replacement.box_override;
             *e.tags_mut() = tags;
@@ -1710,18 +1714,19 @@ impl Context for Call<'_, '_> {
         );
         Ok(())
     }
-    fn persistent_data(
+    fn look_persistent(
         &mut self,
         target: abi::DataTarget,
-    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
-        self.read_owner_data(target)
-    }
-    fn write_persistent_data(
-        &mut self,
-        target: abi::DataTarget,
-        values: Vec<(String, mc_bamboo_nbt::Tag)>,
+        look: &mut mc_bamboo_plugin::fields::Look<'_>,
     ) -> Result<(), Status> {
-        self.write_owner_data(target, values)
+        self.look_owner_data(target, look)
+    }
+    fn edit_persistent(
+        &mut self,
+        target: abi::DataTarget,
+        edit: &mut mc_bamboo_plugin::fields::Edit<'_>,
+    ) -> Result<(), Status> {
+        self.edit_owner_data(target, edit)
     }
     fn copy_slot(
         &mut self,

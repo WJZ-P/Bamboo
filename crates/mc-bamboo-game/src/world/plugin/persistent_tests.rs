@@ -19,6 +19,58 @@ const NUMBER: PersistentKey<i32> = PersistentKey::new("number");
 const BYTES: PersistentKey<Vec<u8>> = PersistentKey::new("stack");
 const CHEST: abi::BlockPos = abi::BlockPos { x: 4, y: -60, z: 4 };
 
+/// 插件能存的最深一层，加上外面区块、箱子、物品那几层，读档时也还读得回来。
+/// The deepest value plugins may store; with the chunk, chest and item around it, it still loads.
+const DEEPEST: usize = 447;
+const DEEP: PersistentKey<Compound> = PersistentKey::new("deep");
+const PIECE: usize = 480 << 10;
+const FILL: [PersistentKey<Vec<u8>>; 9] = [
+    PersistentKey::new("fill0"),
+    PersistentKey::new("fill1"),
+    PersistentKey::new("fill2"),
+    PersistentKey::new("fill3"),
+    PersistentKey::new("fill4"),
+    PersistentKey::new("fill5"),
+    PersistentKey::new("fill6"),
+    PersistentKey::new("fill7"),
+    PersistentKey::new("fill8"),
+];
+
+fn nested(levels: usize) -> Compound {
+    (1..levels).fold(Vec::new(), |inner, _| {
+        vec![("in".to_owned(), Tag::Compound(inner))]
+    })
+}
+
+/// 存得下的都读得回来；太深的、太多的当场就被拒，已经存好的不受影响。
+/// Whatever is accepted loads again; what is too deep or too much is refused on the spot and
+/// leaves what was stored alone.
+fn fill_to_the_brim(api: Api, owners: [DataTarget; 4]) -> Result<(), Status> {
+    for target in owners {
+        DEEP.set(api, target, &nested(DEEPEST))?;
+        assert_eq!(
+            DEEP.set(api, target, &nested(DEEPEST + 2)),
+            Err(Status::INVALID)
+        );
+        let fits = if target.kind == abi::DATA_CHUNK { 8 } else { 2 };
+        for (i, key) in FILL.iter().enumerate() {
+            let stored = key.set(api, target, &vec![0; PIECE]);
+            if i < fits {
+                stored?;
+            } else {
+                assert_eq!(stored, Err(Status::REFUSED));
+                assert!(!key.has(api, target)?);
+            }
+        }
+        // 满了以后还能改小、改别的键的值，也能删。
+        // Once full, values still shrink, other keys still change, and removal works.
+        NUMBER.set(api, target, &(NUMBER.get(api, target)?.unwrap()))?;
+        FILL[1].set(api, target, &Vec::new())?;
+        FILL[1].remove(api, target)?;
+    }
+    Ok(())
+}
+
 struct Archive(Api);
 impl Plugin for Archive {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
@@ -83,6 +135,7 @@ impl Plugin for Archive {
             );
             nested.remove(api, player)?;
             assert!(!nested.has(api, player)?);
+            fill_to_the_brim(api, owners)?;
             assert_eq!(
                 NUMBER.get(api, DataTarget::chunk(dim ^ 1, 0, 0)),
                 Err(Status::NOT_OWNED)
@@ -132,6 +185,8 @@ impl Plugin for Archive {
             assert!(matches!(old.info(api), Err(Status::NO_CONTEXT)));
             for (i, target) in owners.into_iter().enumerate() {
                 assert_eq!(NUMBER.get(api, target)?, Some(30 + i as i32));
+                assert_eq!(DEEP.get(api, target)?, Some(nested(DEEPEST)));
+                assert_eq!(FILL[0].get(api, target)?, Some(vec![0; PIECE]));
             }
             for sword in [
                 api.copy_slot(player, 0)?,

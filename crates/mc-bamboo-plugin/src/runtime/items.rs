@@ -1,5 +1,6 @@
 //! 回调内的完整物品副本和持久数据入口。 / Callback-owned stacks and persistent fields.
 use super::{Active, Context, Lease, abi, active, bytes_out, output};
+use crate::fields::{self, Key};
 use abi::{DataTarget, Handle, Status};
 use mc_bamboo_data::{items, registries::data_component_type as kinds};
 use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader, Tag};
@@ -14,11 +15,11 @@ use mc_bamboo_protocol::{
     item::ItemStack,
 };
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-type Fields = Vec<(String, Tag)>;
 type Result<T> = std::result::Result<T, Status>;
 
 #[derive(Default)]
@@ -70,7 +71,10 @@ unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     Ok(unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len) })
 }
 fn decode(bytes: &[u8]) -> Result<Tag> {
-    let mut reader = Reader::new(bytes, Accounter::new(DEFAULT_QUOTA));
+    let mut reader = Reader::new(
+        bytes,
+        Accounter::with_depth(DEFAULT_QUOTA, fields::VALUE_DEPTH),
+    );
     let tag = reader.tag().map_err(|_| Status::INVALID)?;
     if reader.read() != bytes.len() {
         return Err(Status::INVALID);
@@ -218,9 +222,8 @@ fn component_type(name: &str) -> Result<i32> {
         .map_err(|_| Status::INVALID)
 }
 fn component_bytes(item: &ItemStack, kind: i32) -> Result<Vec<u8>> {
-    let patch = item.patch();
-    let value = defaults::resolve(item.item, &patch, kind).ok_or(Status::NOT_FOUND)?;
-    let encoded = components::encode_value(value, 0).map_err(|_| Status::INVALID)?;
+    let value = component(item, kind).ok_or(Status::NOT_FOUND)?;
+    let encoded = components::encode_value(&value, 0).map_err(|_| Status::INVALID)?;
     if matches!(kind, kinds::CUSTOM_NAME | kinds::LORE) {
         Ok(
             mc_bamboo_protocol::components::archive::dynamic::dyn_to_json(&encoded)
@@ -316,103 +319,87 @@ pub(crate) unsafe extern "C" fn set_item_component(
     }))
 }
 
-fn read_fields(
-    ctx: &mut dyn Context,
-    items: &mut ItemCopies,
-    target: DataTarget,
-) -> Result<Fields> {
-    if target.kind != abi::DATA_ITEM {
-        return ctx.persistent_data(target);
-    }
-    let item = items.item(target.owner)?;
-    let patch = item.patch();
-    let Some(ComponentValue::CustomData(fields)) =
-        defaults::resolve(item.item, &patch, kinds::CUSTOM_DATA)
-    else {
-        return Ok(Vec::new());
-    };
-    match fields
-        .iter()
-        .find(|(k, _)| k == "PublicBukkitValues")
-        .map(|p| &p.1)
-    {
-        Some(Tag::Compound(v)) => Ok(v.clone()),
-        None => Ok(Vec::new()),
-        _ => Err(Status::INVALID),
+/// 物品的自定义数据里放插件字段的那一项。 / The entry of an item's custom data for plugin fields.
+const ITEM_FIELDS: &str = "PublicBukkitValues";
+
+/// 一个组件在这件物品上的值，只解它自己。 / A component as this item has it, decoding no other.
+fn component(item: &ItemStack, kind: i32) -> Option<Cow<'static, ComponentValue>> {
+    match item.patch_entry(kind) {
+        Some(PatchEntry::Set(value)) => Some(Cow::Owned(value)),
+        Some(PatchEntry::Removed) => None,
+        None => defaults::of_item(item.item).get(kind).map(Cow::Borrowed),
     }
 }
-fn write_fields(
+fn custom_data(item: &ItemStack) -> Cow<'static, [(String, Tag)]> {
+    match component(item, kinds::CUSTOM_DATA) {
+        Some(Cow::Owned(ComponentValue::CustomData(fields))) => Cow::Owned(fields),
+        Some(Cow::Borrowed(ComponentValue::CustomData(fields))) => Cow::Borrowed(fields),
+        _ => Cow::Borrowed(&[]),
+    }
+}
+fn look(
     ctx: &mut dyn Context,
     items: &mut ItemCopies,
     target: DataTarget,
-    values: Fields,
+    look: &mut fields::Look<'_>,
+) -> Result<()> {
+    if target.kind == abi::DATA_ITEM {
+        fields::look_in(&custom_data(items.item(target.owner)?), ITEM_FIELDS, look)
+    } else {
+        ctx.look_persistent(target, look)
+    }
+}
+fn edit(
+    ctx: &mut dyn Context,
+    items: &mut ItemCopies,
+    target: DataTarget,
+    edit: &mut fields::Edit<'_>,
 ) -> Result<()> {
     if target.kind != abi::DATA_ITEM {
-        return ctx.write_persistent_data(target, values);
+        return ctx.edit_persistent(target, edit);
     }
     let item = items.item(target.owner)?;
     if item.is_empty() {
         return Err(Status::INVALID);
     }
-    let patch = item.patch();
-    let mut fields = match defaults::resolve(item.item, &patch, kinds::CUSTOM_DATA) {
-        Some(ComponentValue::CustomData(v)) => v.clone(),
-        _ => Vec::new(),
-    };
-    fields.retain(|(k, _)| k != "PublicBukkitValues");
-    if !values.is_empty() {
-        fields.push(("PublicBukkitValues".into(), Tag::Compound(values)));
-    }
-    patch_item(
-        item,
-        kinds::CUSTOM_DATA,
-        if fields.is_empty() {
+    let mut data = custom_data(item).into_owned();
+    if fields::edit_in(&mut data, ITEM_FIELDS, edit)? {
+        let entry = if data.is_empty() {
             PatchEntry::Removed
         } else {
-            PatchEntry::Set(ComponentValue::CustomData(fields))
-        },
-    );
-    Ok(())
-}
-fn key(id: &str, name: &str) -> Result<String> {
-    let path = match name.split_once(':') {
-        Some((ns, path)) if ns == id => path,
-        Some(_) => return Err(Status::INVALID),
-        None => name,
-    };
-    if path.is_empty()
-        || path.len() + id.len() + 1 > u16::MAX as usize
-        || !path
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"/._-".contains(&c))
-    {
-        return Err(Status::INVALID);
+            PatchEntry::Set(ComponentValue::CustomData(data))
+        };
+        patch_item(item, kinds::CUSTOM_DATA, entry);
     }
-    Ok(format!("{id}:{path}"))
+    Ok(())
 }
 fn typed(value: &Tag, kind: u8) -> Result<()> {
     let mut todo = vec![value];
     let mut first = true;
     while let Some(tag) = todo.pop() {
-        let id = match tag {
-            Tag::Byte(_) => 1,
-            Tag::Int(_) => 3,
-            Tag::Long(_) => 4,
-            Tag::Double(_) => 6,
-            Tag::ByteArray(_) => 7,
-            Tag::String(_) => 8,
-            Tag::Compound(fields) => {
-                todo.extend(fields.iter().map(|p| &p.1));
-                10
-            }
-            _ => return Err(Status::INVALID),
-        };
-        if first && id != kind {
+        let id = kind_of(tag);
+        if id == 0 || first && id != kind {
             return Err(Status::INVALID);
+        }
+        if let Tag::Compound(fields) = tag {
+            todo.extend(fields.iter().map(|p| &p.1));
         }
         first = false;
     }
     Ok(())
+}
+/// 插件能存的种类的 NBT 编号，别的是 0。 / The NBT id of a kind plugins may store, 0 for others.
+fn kind_of(tag: &Tag) -> u8 {
+    match tag {
+        Tag::Byte(_) => 1,
+        Tag::Int(_) => 3,
+        Tag::Long(_) => 4,
+        Tag::Double(_) => 6,
+        Tag::ByteArray(_) => 7,
+        Tag::String(_) => 8,
+        Tag::Compound(_) => 10,
+        _ => 0,
+    }
 }
 pub(crate) unsafe extern "C" fn persistent_get(
     target: DataTarget,
@@ -420,20 +407,46 @@ pub(crate) unsafe extern "C" fn persistent_get(
     kind: u8,
     out: *mut abi::TextBuffer,
 ) -> Status {
-    let bytes = access(|frame, ctx, items| {
-        let key = key(
+    status(access(|frame, ctx, items| {
+        let key = Key::new(
             frame.plugin.id(),
             unsafe { name.as_str() }.ok_or(Status::INVALID)?,
         )?;
-        let fields = read_fields(ctx, items, target)?;
-        let (_, value) = fields
-            .iter()
-            .find(|p| p.0 == key)
-            .ok_or(Status::NOT_FOUND)?;
-        typed(value, kind)?;
-        Ok(encode(value))
-    });
-    unsafe { bytes_out(out, bytes.as_deref().map_err(|e| *e)) }
+        look(ctx, items, target, &mut |fields| {
+            let value = key.find(fields).ok_or(Status::NOT_FOUND)?;
+            typed(value, kind)?;
+            match unsafe { value_out(out, value) } {
+                Status::OK => Ok(()),
+                failed => Err(failed),
+            }
+        })
+    }))
+}
+/// 数值直接写给插件，别的才先编成一段字节。
+/// Numbers go straight to the plugin; only other values are encoded into a buffer first.
+unsafe fn value_out(out: *mut abi::TextBuffer, value: &Tag) -> Status {
+    let mut number = [0; 9];
+    let used = match value {
+        Tag::Byte(v) => {
+            number[1] = *v as u8;
+            2
+        }
+        Tag::Int(v) => {
+            number[1..5].copy_from_slice(&v.to_be_bytes());
+            5
+        }
+        Tag::Long(v) => {
+            number[1..].copy_from_slice(&v.to_be_bytes());
+            9
+        }
+        Tag::Double(v) => {
+            number[1..].copy_from_slice(&v.to_be_bytes());
+            9
+        }
+        _ => return unsafe { bytes_out(out, Ok(&encode(value))) },
+    };
+    number[0] = kind_of(value);
+    unsafe { bytes_out(out, Ok(&number[..used])) }
 }
 pub(crate) unsafe extern "C" fn persistent_set(
     target: DataTarget,
@@ -442,34 +455,30 @@ pub(crate) unsafe extern "C" fn persistent_set(
     bytes: abi::Bytes,
 ) -> Status {
     status(access(|frame, ctx, items| {
-        let key = key(
+        let key = Key::new(
             frame.plugin.id(),
             unsafe { name.as_str() }.ok_or(Status::INVALID)?,
         )?;
         let value = decode(unsafe { input(bytes) }?)?;
         typed(&value, kind)?;
-        let mut fields = read_fields(ctx, items, target)?;
-        if let Some(p) = fields.iter_mut().find(|p| p.0 == key) {
-            p.1 = value;
+        let room = if target.kind == abi::DATA_CHUNK {
+            fields::CHUNK_ROOM
         } else {
-            fields.push((key, value));
-        }
-        write_fields(ctx, items, target, fields)
+            fields::OBJECT_ROOM
+        };
+        let mut value = Some(value);
+        edit(ctx, items, target, &mut |fields| {
+            key.put(fields, value.take().ok_or(Status::UNAVAILABLE)?, room)
+        })
     }))
 }
 pub(crate) unsafe extern "C" fn persistent_remove(target: DataTarget, name: abi::Str) -> Status {
     status(access(|frame, ctx, items| {
-        let key = key(
+        let key = Key::new(
             frame.plugin.id(),
             unsafe { name.as_str() }.ok_or(Status::INVALID)?,
         )?;
-        let mut fields = read_fields(ctx, items, target)?;
-        let len = fields.len();
-        fields.retain(|p| p.0 != key);
-        if fields.len() != len {
-            write_fields(ctx, items, target, fields)?;
-        }
-        Ok(())
+        edit(ctx, items, target, &mut |fields| Ok(key.remove(fields)))
     }))
 }
 pub(crate) unsafe extern "C" fn persistent_has(
@@ -481,8 +490,13 @@ pub(crate) unsafe extern "C" fn persistent_has(
         output(
             out,
             access(|frame, ctx, items| {
-                let key = key(frame.plugin.id(), name.as_str().ok_or(Status::INVALID)?)?;
-                Ok(read_fields(ctx, items, target)?.iter().any(|p| p.0 == key) as u8)
+                let key = Key::new(frame.plugin.id(), name.as_str().ok_or(Status::INVALID)?)?;
+                let mut found = false;
+                look(ctx, items, target, &mut |fields| {
+                    found = key.find(fields).is_some();
+                    Ok(())
+                })?;
+                Ok(u8::from(found))
             }),
         )
     }
@@ -492,15 +506,19 @@ pub(crate) unsafe extern "C" fn persistent_keys(
     out: *mut abi::TextBuffer,
 ) -> Status {
     let result = access(|frame, ctx, items| {
-        let fields = read_fields(ctx, items, target)?;
         let id = frame.plugin.id();
-        let mut keys: Vec<_> = fields
-            .iter()
-            .map(|p| p.0.as_str())
-            .filter(|k| k.split_once(':').is_some_and(|(ns, _)| ns == id))
-            .collect();
-        keys.sort_unstable();
-        serde_json::to_vec(&keys).map_err(|_| Status::INVALID)
+        let mut json = Vec::new();
+        look(ctx, items, target, &mut |fields| {
+            let mut keys: Vec<_> = fields
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .filter(|key| fields::in_namespace(key, id).is_some())
+                .collect();
+            keys.sort_unstable();
+            json = serde_json::to_vec(&keys).map_err(|_| Status::INVALID)?;
+            Ok(())
+        })?;
+        Ok(json)
     });
     unsafe { bytes_out(out, result.as_deref().map_err(|e| *e)) }
 }

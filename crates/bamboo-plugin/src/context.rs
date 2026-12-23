@@ -33,28 +33,41 @@ pub(crate) fn read<T: Default>(f: impl FnOnce(&mut T) -> Status) -> Result<T, St
     Ok(value)
 }
 fn name(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<String, Status> {
-    String::from_utf8(bytes(f)?).map_err(|_| Status::INVALID)
+    with_bytes(f, |bytes| match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(_) => Err(Status::INVALID),
+    })
 }
 pub(crate) fn bytes(f: impl Fn(&mut abi::TextBuffer) -> Status) -> Result<Vec<u8>, Status> {
-    let mut bytes = vec![0; 64];
-    loop {
+    with_bytes(f, |bytes| Ok(bytes.to_vec()))
+}
+/// 把宿主写回的一段字节交给 `read`。多数值几百字节以内，放在栈上，一次就取完；更大的才分配。
+///
+/// Hand `read` the bytes the host writes back. Most values are at most a few hundred bytes and fit
+/// on the stack in one call; only larger ones allocate.
+pub(crate) fn with_bytes<T>(
+    f: impl Fn(&mut abi::TextBuffer) -> Status,
+    read: impl FnOnce(&[u8]) -> Result<T, Status>,
+) -> Result<T, Status> {
+    let fill = |bytes: &mut [u8]| {
         let mut out = abi::TextBuffer {
             ptr: bytes.as_mut_ptr(),
             capacity: bytes.len(),
             len: 0,
         };
         let status = f(&mut out);
-        if status == Status::TOO_OLD && out.len > bytes.len() {
-            bytes.resize(out.len, 0);
-            continue;
-        }
-        result(status)?;
-        if out.len > bytes.len() {
-            return Err(Status::INVALID);
-        }
-        bytes.truncate(out.len);
-        return Ok(bytes);
+        (status, out.len)
+    };
+    let mut small = [0; 512];
+    let (mut status, mut len) = fill(&mut small);
+    let mut large = Vec::new();
+    while status == Status::TOO_OLD && len > small.len().max(large.len()) {
+        large = vec![0; len];
+        (status, len) = fill(&mut large);
     }
+    result(status)?;
+    let filled = if large.is_empty() { &small[..] } else { &large };
+    read(filled.get(..len).ok_or(Status::INVALID)?)
 }
 impl Api {
     /// 查询在线玩家的命名权限。 / Check an online player's named permission.

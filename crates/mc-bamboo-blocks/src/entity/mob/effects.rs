@@ -656,6 +656,14 @@ impl EffectMap {
         *self = other;
     }
 
+    /// 顶替 `old` 时代数要接着它往上走，见 [`super::Mob::follow_tables_of`]。
+    /// Continue past the generation of `old` when taking its place; see
+    /// [`super::Mob::follow_tables_of`].
+    pub(super) fn follow(&mut self, old: &Self) {
+        self.generation = old.generation;
+        self.generation.bump();
+    }
+
     pub(crate) fn copy_from(&mut self, other: &Self) {
         if other.entries.is_empty() {
             self.entries.clear();

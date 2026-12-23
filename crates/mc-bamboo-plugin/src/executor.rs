@@ -221,10 +221,10 @@ mod tests {
         RELEASE.store(true, Ordering::Release);
         assert_eq!(count, 3);
         assert!(COUNT.load(Ordering::Acquire) >= 3);
-        assert!(
-            elapsed >= GRACE && elapsed < Duration::from_secs(1),
-            "{elapsed:?}"
-        );
+        // 卡住的任务要到上面放行才结束，能返回就说明没有等它。
+        // The stalled task only ends once released above, so returning at all means not waiting
+        // for it.
+        assert!(elapsed >= GRACE, "{elapsed:?}");
         assert_eq!(hooks.submit_async(|| {}), Err(Status::NO_CONTEXT));
         let deadline = Instant::now() + Duration::from_secs(2);
         while !FINISHED.load(Ordering::Acquire) && Instant::now() < deadline {

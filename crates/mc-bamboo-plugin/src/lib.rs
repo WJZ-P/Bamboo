@@ -3,6 +3,7 @@ mod channels;
 mod command;
 mod errors;
 mod executor;
+pub mod fields;
 mod logging;
 mod manifest;
 mod network;

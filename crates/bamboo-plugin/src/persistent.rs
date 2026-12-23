@@ -1,7 +1,7 @@
 //! 类型化的插件持久数据和回调内的物品副本。 / Typed persistent data and callback-scoped stack copies.
 use crate::{
     Api, Status, abi,
-    context::{bytes, read, result},
+    context::{bytes, read, result, with_bytes},
 };
 pub use mc_bamboo_nbt::Tag;
 use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader};
@@ -19,8 +19,11 @@ fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
     Ok(tag)
 }
 fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(16);
     tag.write_network(&mut bytes);
+    if !matches!(tag, Tag::String(_) | Tag::List(_) | Tag::Compound(_)) {
+        return Ok(bytes);
+    }
     // 存档字符串有长度上限；发现截断时让写入失败。
     // Detect string truncation before submitting the value.
     let decoded = unpack(&bytes)?;
@@ -31,8 +34,9 @@ fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
 }
 fn same_value(a: &Tag, b: &Tag) -> bool {
     match (a, b) {
-        (Tag::Double(x), Tag::Double(y)) => x.to_bits() == y.to_bits(),
-        (Tag::Float(x), Tag::Float(y)) => x.to_bits() == y.to_bits(),
+        // 负零读回来是正零。 / A negative zero reads back as a positive one.
+        (Tag::Double(x), Tag::Double(y)) => x == y || x.to_bits() == y.to_bits(),
+        (Tag::Float(x), Tag::Float(y)) => x == y || x.to_bits() == y.to_bits(),
         (Tag::Compound(x), Tag::Compound(y)) => {
             x.len() == y.len()
                 && x.iter()
@@ -108,8 +112,12 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
     /// 读一项；存在但类型错误时返回 INVALID。 / Read a value with an exact type match.
     pub fn get(&self, api: Api, target: abi::DataTarget) -> Result<Option<T>, Status> {
         let f = api.0.persistent_get.ok_or(Status::TOO_OLD)?;
-        match bytes(|out| unsafe { f(target, abi::Str::borrowed(self.name), T::KIND, out) }) {
-            Ok(v) => Ok(Some(T::from_tag(unpack(&v)?)?)),
+        let value = with_bytes(
+            |out| unsafe { f(target, abi::Str::borrowed(self.name), T::KIND, out) },
+            |bytes| T::from_tag(unpack(bytes)?),
+        );
+        match value {
+            Ok(value) => Ok(Some(value)),
             Err(Status::NOT_FOUND) => Ok(None),
             Err(e) => Err(e),
         }

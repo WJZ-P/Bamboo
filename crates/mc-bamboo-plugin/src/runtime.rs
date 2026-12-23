@@ -1,5 +1,5 @@
 //! 回调期借用和分发。 / Call-scoped borrows and dispatch.
-use super::{HookTable, Plugin, abi};
+use super::{HookTable, Plugin, abi, fields};
 use abi::{Handle, Status};
 use std::{
     cell::{Cell, RefCell},
@@ -875,18 +875,20 @@ pub trait Context {
     ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
-    /// 读取对象存档中的插件复合。 / Read the object's persistent compound.
-    fn persistent_data(
+    /// 借看对象存档里各插件的字段。 / Look at the plugin fields in the object's save.
+    fn look_persistent(
         &mut self,
         _: abi::DataTarget,
-    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
+        _: &mut fields::Look<'_>,
+    ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
-    /// 更新对象的插件复合并标记存档。 / Replace the compound and mark its owner dirty.
-    fn write_persistent_data(
+    /// 就地改对象存档里各插件的字段，真改了才标记存档。
+    /// Edit the plugin fields in the object's save in place, marking it only when they changed.
+    fn edit_persistent(
         &mut self,
         _: abi::DataTarget,
-        _: Vec<(String, mc_bamboo_nbt::Tag)>,
+        _: &mut fields::Edit<'_>,
     ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }

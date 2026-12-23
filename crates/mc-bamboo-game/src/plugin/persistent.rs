@@ -2,21 +2,14 @@
 use super::*;
 use crate::region::block_entity_cell;
 use mc_bamboo_nbt::Tag;
-type Fields = Vec<(String, Tag)>;
+use mc_bamboo_plugin::fields::{Edit, Fields, Look, edit_in, look_in};
+use std::collections::btree_map::Entry;
 
-fn read_root(root: &[(String, Tag)], name: &str) -> Result<Fields, Status> {
-    match root.iter().find(|(k, _)| k == name).map(|p| &p.1) {
-        Some(Tag::Compound(values)) => Ok(values.clone()),
-        None => Ok(Vec::new()),
-        _ => Err(Status::INVALID),
-    }
-}
-fn write_root(root: &mut Fields, name: &str, values: Fields) {
-    root.retain(|(k, _)| k != name);
-    if !values.is_empty() {
-        root.push((name.to_owned(), Tag::Compound(values)));
-    }
-}
+/// 各类对象的存档里放插件字段的那一项，名字和 Paper 一样，搬世界时数据还在。
+/// The entry for plugin fields in each kind of save, named as in Paper so data survives a move.
+const PLAYER_FIELDS: &str = "BukkitValues";
+const CHUNK_FIELDS: &str = "ChunkBukkitValues";
+const BLOCK_ENTITY_FIELDS: &str = "PublicBukkitValues";
 
 impl Call<'_, '_> {
     fn data_cell(&mut self, t: abi::DataTarget) -> Result<(&mut Region, BlockPos), Status> {
@@ -39,56 +32,51 @@ impl Call<'_, '_> {
         }
         Ok((r, pos))
     }
-    pub(super) fn read_owner_data(&mut self, t: abi::DataTarget) -> Result<Fields, Status> {
+    pub(super) fn look_owner_data(
+        &mut self,
+        t: abi::DataTarget,
+        look: &mut Look<'_>,
+    ) -> Result<(), Status> {
         match t.kind {
             abi::DATA_PLAYER => {
                 let (r, id) = self.owned_region(t.owner)?;
-                read_root(&r.players[&id].carried_save.preserved, "BukkitValues")
+                look_in(&r.players[&id].carried_save.preserved, PLAYER_FIELDS, look)
             }
             abi::DATA_ENTITY => {
                 let (r, id) = self.entity_owner(t.owner)?;
-                Ok(r.entities
-                    .persistent_data()
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default())
+                look(
+                    r.entities
+                        .persistent_data()
+                        .get(&id)
+                        .map_or(&[], Vec::as_slice),
+                )
             }
             abi::DATA_CHUNK => {
                 let (r, pos) = self.data_cell(t)?;
-                read_root(
-                    &r.chunks.chunk(pos.chunk()).archive().preserved,
-                    "ChunkBukkitValues",
-                )
+                let chunk = r.chunks.chunk(pos.chunk());
+                look_in(&chunk.archive().preserved, CHUNK_FIELDS, look)
             }
             abi::DATA_BLOCK_ENTITY => {
                 let (r, pos) = self.data_cell(t)?;
                 let name = block_entity_cell::type_name(r, pos).ok_or(Status::NOT_FOUND)?;
                 match block_entity_cell::preserved(r.chunks.chunk(pos.chunk()), pos, name) {
-                    Some(Tag::Compound(root)) => read_root(root, "PublicBukkitValues"),
-                    _ => Ok(Vec::new()),
+                    Some(Tag::Compound(root)) => look_in(root, BLOCK_ENTITY_FIELDS, look),
+                    _ => look(&[]),
                 }
             }
             _ => Err(Status::INVALID),
         }
     }
-    pub(super) fn write_owner_data(
+    pub(super) fn edit_owner_data(
         &mut self,
         t: abi::DataTarget,
-        values: Fields,
+        edit: &mut Edit<'_>,
     ) -> Result<(), Status> {
         match t.kind {
             abi::DATA_PLAYER => {
                 let (r, id) = self.owned_region(t.owner)?;
-                write_root(
-                    &mut r
-                        .players
-                        .get_mut(&id)
-                        .ok_or(Status::NOT_OWNED)?
-                        .carried_save
-                        .preserved,
-                    "BukkitValues",
-                    values,
-                );
+                let player = r.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
+                edit_in(&mut player.carried_save.preserved, PLAYER_FIELDS, edit)?;
             }
             abi::DATA_ENTITY => {
                 let (r, id) = self.entity_owner(t.owner)?;
@@ -97,21 +85,37 @@ impl Call<'_, '_> {
                     .public_at(id)
                     .ok_or(Status::NOT_OWNED)?
                     .chunk_position();
-                if values.is_empty() {
-                    r.entities.persistent_data_mut().remove(&id);
-                } else {
-                    r.entities.persistent_data_mut().insert(id, values);
+                let table = r.entities.persistent_data_mut();
+                let changed = match table.entry(id) {
+                    Entry::Occupied(mut entry) => {
+                        let changed = edit(entry.get_mut());
+                        if entry.get().is_empty() {
+                            entry.remove();
+                        }
+                        changed?
+                    }
+                    Entry::Vacant(entry) => {
+                        let mut fields = Fields::new();
+                        let changed = edit(&mut fields)?;
+                        if !fields.is_empty() {
+                            entry.insert(fields);
+                        }
+                        changed
+                    }
+                };
+                if changed {
+                    r.dirty.mark_entities(pos);
                 }
-                r.dirty.mark_entities(pos);
             }
             abi::DATA_CHUNK => {
                 let (r, pos) = self.data_cell(t)?;
-                let root = r
+                let changed = r
                     .chunks
-                    .preserved_fields_mut(pos.chunk())
-                    .ok_or(Status::NOT_OWNED)?;
-                write_root(root, "ChunkBukkitValues", values);
-                r.dirty.mark(pos.chunk());
+                    .edit_preserved_fields(pos.chunk(), |root| edit_in(root, CHUNK_FIELDS, edit))
+                    .ok_or(Status::NOT_OWNED)??;
+                if changed {
+                    r.dirty.mark(pos.chunk());
+                }
             }
             abi::DATA_BLOCK_ENTITY => {
                 let (r, pos) = self.data_cell(t)?;
@@ -122,11 +126,12 @@ impl Call<'_, '_> {
                 let Tag::Compound(root) = &mut tag else {
                     return Err(Status::INVALID);
                 };
-                write_root(root, "PublicBukkitValues", values);
-                if !r.chunks.set_preserved_block_entity(pos, tag) {
-                    return Err(Status::NOT_FOUND);
+                if edit_in(root, BLOCK_ENTITY_FIELDS, edit)? {
+                    if !r.chunks.set_preserved_block_entity(pos, tag) {
+                        return Err(Status::NOT_FOUND);
+                    }
+                    r.dirty.mark(pos.chunk());
                 }
-                r.dirty.mark(pos.chunk());
             }
             _ => return Err(Status::INVALID),
         }

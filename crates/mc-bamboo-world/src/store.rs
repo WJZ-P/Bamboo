@@ -377,20 +377,29 @@ impl ChunkStore {
         self.edited.get(&pos).unwrap_or(&self.template)
     }
 
-    /// 修改已加载区块的未知根字段并登记存盘。 / Edit preserved fields on a loaded chunk and mark it for saving.
-    pub fn preserved_fields_mut(
+    /// 就地改已加载区块的未知根字段，`edit` 说改了才登记存盘。没加载时是 `None`。
+    ///
+    /// Edit a loaded chunk's preserved fields in place, marking it for saving only when `edit`
+    /// says it changed something. `None` when it is not loaded.
+    pub fn edit_preserved_fields<E>(
         &mut self,
         pos: ChunkPos,
-    ) -> Option<&mut Vec<(String, mc_bamboo_nbt::Tag)>> {
+        edit: impl FnOnce(&mut Vec<(String, mc_bamboo_nbt::Tag)>) -> Result<bool, E>,
+    ) -> Option<Result<bool, E>> {
         if !self.is_loaded(pos) {
             return None;
         }
-        self.mark_changed(pos);
-        Some(
-            self.edited
-                .chunk_mut(pos, &self.template)
-                .preserved_fields_mut(),
-        )
+        let chunk = self
+            .edited
+            .chunks
+            .entry(pos)
+            .or_insert_with(|| self.template.clone());
+        let changed = edit(chunk.preserved_fields_mut());
+        if matches!(changed, Ok(true)) {
+            self.edited.bump_revision(pos);
+            self.mark_changed(pos);
+        }
+        Some(changed)
     }
 
     /// 消费完工表后把已加载区块标脏，即使处理没有改变方块也要保存空表。

@@ -1,6 +1,6 @@
 use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_nbt::{Accounter, Reader, Tag};
+use mc_bamboo_nbt::{Accounter, Reader, Tag, UNCOMPRESSED_QUOTA};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::chunk::HeightmapKind;
 
@@ -54,7 +54,10 @@ impl Call<'_, '_> {
         bytes: &[u8],
     ) -> Result<(), Status> {
         let (region, pos) = self.world_cell(dim, pos)?;
-        let mut reader = Reader::new(bytes, Accounter::uncompressed_quota());
+        let mut reader = Reader::new(
+            bytes,
+            Accounter::with_depth(UNCOMPRESSED_QUOTA, mc_bamboo_plugin::fields::VALUE_DEPTH),
+        );
         let tag = Tag::Compound(reader.compound().map_err(|_| Status::INVALID)?);
         if reader.read() != bytes.len() {
             return Err(Status::INVALID);

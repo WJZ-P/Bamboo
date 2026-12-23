@@ -310,7 +310,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `persistent_get` | 按类型读取键 | `key.get(api, target)?` | 返回 `Option<T>`，缺失时为 `None`。处理错误时区分键缺失和目标不可访问。 |
-| `persistent_set` | 写入本插件的键 | `key.set(api, target, &42)?` | 传目标和同类型的值引用。键名可省略自己的命名空间，不得使用其他插件前缀。 |
+| `persistent_set` | 写入本插件的键 | `key.set(api, target, &42)?` | 传目标和同类型的值引用。键名可省略自己的命名空间，不得使用其他插件前缀。存满时返回 `REFUSED`，见[容量](plugin-api.md#持久数据)。 |
 | `persistent_remove` | 删除指定键 | `key.remove(api, target)?` | 只删除当前插件在此目标上的该项，不清空其他数据。 |
 | `persistent_has` | 检查键是否存在 | `key.has(api, target)?` | 返回布尔值，无需取回和反序列化完整数据。 |
 | `persistent_keys` | 列出自己的键 | `api.persistent_keys(target)?` | 返回键名列表。原生 C 接口输出 JSON 字符串数组。 |
