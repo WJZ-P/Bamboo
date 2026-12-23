@@ -7,7 +7,7 @@ use mc_bamboo_blocks::{
     world::{UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
-use mc_bamboo_data::{blocks, registries};
+use mc_bamboo_data::{blocks, registries, state_cell};
 use mc_bamboo_world::chunk::HeightmapKind;
 use mc_bamboo_worldgen::{
     feature::{FeatureChunks, FeatureResult, Heightmaps, world::FeatureWorld},
@@ -27,7 +27,7 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
     let blocks = std::array::from_fn(|index| {
         let chunk = chunk_at(center, index);
         if !region.chunks.is_loaded(chunk) {
-            return vec![vec![blocks::AIR; 256]; level.height() as usize];
+            return vec![vec![state_cell(blocks::AIR); 256]; level.height() as usize];
         }
         let chunk = region.chunks.chunk(chunk);
         for x in 0..16 {
@@ -52,7 +52,7 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
         (level.min_y()..level.top_y())
             .map(|y| {
                 (0..16)
-                    .flat_map(|x| (0..16).map(move |z| chunk.block(x, y, z)))
+                    .flat_map(|x| (0..16).map(move |z| state_cell(chunk.block(x, y, z))))
                     .collect()
             })
             .collect()
@@ -139,7 +139,11 @@ pub(super) fn apply(
                             min_y + y as i32,
                             z0 + (xz % 16) as i32,
                         );
-                        world.set_block(pos, BlockState(new), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+                        world.set_block(
+                            pos,
+                            BlockState(u32::from(new)),
+                            UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
+                        );
                     }
                 }
             }

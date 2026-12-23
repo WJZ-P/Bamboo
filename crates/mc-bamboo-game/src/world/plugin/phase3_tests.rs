@@ -395,6 +395,17 @@ fn phase_three_world_commands_and_events() {
         let frames = guest.take_frames();
         assert!(super::tests::has_message(&frames, "owned arguments"));
         assert!(super::tests::has_message(&frames, "whole arguments"));
+        // 链尾是插件的命令也照样执行，要整个世界的照样借到。
+        // A plugin command at the end of a chain runs too, with the whole world when it needs it.
+        for head in ["execute as @s run", "execute run execute run", "return run"] {
+            let line = format!("{head} whole typed 7 2.5 \"three words here\" 408 -60 8 @s @a");
+            command(&mut h, &guest, &line);
+            let frames = guest.take_frames();
+            assert!(
+                super::tests::has_message(&frames, "whole arguments"),
+                "{line}"
+            );
+        }
         command(&mut h, &guest, "ticket add");
         if threads != 0 {
             let owner = h.world.islands.island_of_player(remote.id).unwrap();

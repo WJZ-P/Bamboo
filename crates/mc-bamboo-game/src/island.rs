@@ -1353,10 +1353,21 @@ impl Islands {
     /// boundary only, with every island parked.
     pub(crate) fn ensure(&mut self, id: RegionId, origin: SectionPos) -> &mut Island {
         if !self.slots.contains_key(&id) {
+            // 一轮光照算到一半的岛不能拆：先找别的岛，都这样就把这座的算完。
+            // An island in the middle of a light round cannot be split: take another one, or finish
+            // the light here when none is ready.
             let template = self.template().expect("建空岛要有一个停放着的岛当模板");
+            let ready = |id: &RegionId| self.slots[id].region.chunks.ready_to_split();
+            let template = std::iter::once(template)
+                .chain(self.parked_ids())
+                .find(ready)
+                .unwrap_or(template);
             let time = self.slots[&template].region.global.time.0;
             let salt = self.derivation_salt(origin, time);
             let home = &mut **self.slots.get_mut(&template).expect("模板在表里");
+            if !home.region.chunks.ready_to_split() {
+                home.region.chunks.finish_light_updates();
+            }
             let random = home
                 .region
                 .derive_island_random(home.region.global.seed ^ salt, origin);
@@ -2317,6 +2328,11 @@ impl Island {
         let region = &mut self.region;
         region.profiler.start_sub(SubPhase::StorageDirty);
         let mut changes = SaveChanges::default();
+        // 方块实体改过的区块由方块实体表自己记着，一并取走。
+        // The block entity table keeps its own set of changed chunks.
+        for pos in region.block_entities.take_unsaved() {
+            region.dirty.mark(pos);
+        }
         for pos in region.chunks.take_changed_chunks() {
             if !region.chunks.is_loaded(pos) {
                 continue;
@@ -2405,7 +2421,7 @@ impl Island {
             .map(|(pos, result)| {
                 let portals = if matches!(result, Some(Ok(_))) {
                     // 整柱快照里已经有实体那一份，这一轮不用再单编。
-                    region.dirty.entity_round_done(pos);
+                    region.dirty.encoded_whole(pos);
                     Some(crate::portal_index::portals_in_store(&region.poi, pos))
                 } else {
                     None

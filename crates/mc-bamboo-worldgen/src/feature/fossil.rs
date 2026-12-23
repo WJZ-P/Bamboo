@@ -388,6 +388,7 @@ fn place_in_world(
     // `block_rot` 的 `nextFloat` 也按这个顺序取。
     // `processBlockInfos` walks `Palette.blocks()` in `buildInfoList` order, which is
     // also the order of `block_rot`'s `nextFloat` draws.
+    let mut placed = Vec::new();
     for index in crate::structure::template_place::ordered_blocks(template, palette_index) {
         let block = &template.blocks[index];
         let Some(entry) = block.entry(palette) else {
@@ -465,8 +466,13 @@ fn place_in_world(
         state = transform(state, Mirror::None, rotation);
         // `placeInWorld` 走 `level.setBlock` → `WorldGenRegion.setBlock`，会更新 FINAL 高度图。
         // `placeInWorld` goes through `WorldGenRegion.setBlock`, which updates the FINAL maps.
-        world.set_block_with_heightmaps(target.0, target.1, target.2, state);
+        if world.set_block_with_heightmaps(target.0, target.1, target.2, state) {
+            placed.push(target);
+        }
     }
+    // 没设 `knownShape`：化石露在含水层、岩浆或沙砾旁时，它们在这里排上计划刻。
+    // `knownShape` is unset: water, lava or gravel next to the fossil gets scheduled here.
+    crate::structure::template_place::update_placed_shapes(world, &placed, &mut Vec::new());
 }
 
 /// 把 `PaletteEntry`（名字 + 属性）还原成状态 ID。
@@ -620,7 +626,12 @@ mod tests {
         let chunk_blocks = || {
             let mut blocks = Vec::with_capacity(height);
             for _ in 0..height {
-                blocks.push(vec![mc_bamboo_data::blocks::STONE; 256]);
+                blocks.push(vec![
+                    mc_bamboo_data::state_cell(
+                        mc_bamboo_data::blocks::STONE
+                    );
+                    256
+                ]);
             }
             blocks
         };

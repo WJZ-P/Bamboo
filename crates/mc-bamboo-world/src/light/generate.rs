@@ -95,7 +95,7 @@ pub fn generate_light_in(
 /// bit-identical to [`generate_light`].
 pub fn generate_light_from_layers(
     center: ChunkPos,
-    columns: &[(ChunkPos, &[Vec<u32>])],
+    columns: &[(ChunkPos, &[Vec<u16>])],
 ) -> Result<GeneratedLight, String> {
     generate_light_from_layers_in(center, columns, LevelHeight::OVERWORLD, true)
 }
@@ -108,7 +108,7 @@ pub fn generate_light_from_layers(
 /// false. Nether and end generation light goes through here.
 pub fn generate_light_from_layers_in(
     center: ChunkPos,
-    columns: &[(ChunkPos, &[Vec<u32>])],
+    columns: &[(ChunkPos, &[Vec<u16>])],
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<GeneratedLight, String> {
@@ -148,7 +148,7 @@ impl LightChunk {
     ///
     /// Build one from worldgen block layers (layout as in
     /// [`generate_light_from_layers_in`]).
-    pub fn from_layers(height: LevelHeight, layers: &[Vec<u32>]) -> Result<Self, String> {
+    pub fn from_layers(height: LevelHeight, layers: &[Vec<u16>]) -> Result<Self, String> {
         Ok(Self {
             chunk: Chunk::for_light(height, layers)?,
         })
@@ -511,13 +511,13 @@ mod tests {
     #[test]
     fn stacked_writes_match_a_whole_chunk_conversion() {
         let height = LevelHeight::OVERWORLD;
-        let layers_of = |chunk: &Chunk| -> Vec<Vec<u32>> {
+        let layers_of = |chunk: &Chunk| -> Vec<Vec<u16>> {
             (height.min_y()..height.top_y())
                 .map(|y| {
                     let mut layer = vec![0; 256];
                     for x in 0..16 {
                         for z in 0..16 {
-                            layer[x * 16 + z] = chunk.block(x, y, z);
+                            layer[x * 16 + z] = mc_bamboo_data::state_cell(chunk.block(x, y, z));
                         }
                     }
                     layer
@@ -576,7 +576,8 @@ mod tests {
                             .ok()
                             .and_then(|index| layers.get_mut(index))
                         {
-                            layer[(wx & 15) as usize * 16 + (wz & 15) as usize] = state;
+                            layer[(wx & 15) as usize * 16 + (wz & 15) as usize] =
+                                mc_bamboo_data::state_cell(state);
                         }
                     }
                 }
@@ -614,13 +615,13 @@ mod tests {
                 split_view.push(split);
                 // 没叠写的那一份没被改动。
                 // The base the writes were stacked on is unchanged.
-                assert_eq!(base.block(0, MIN_Y, 0), terrain[0][0]);
+                assert_eq!(base.block(0, MIN_Y, 0), u32::from(terrain[0][0]));
                 positions.push(ChunkPos::new(x, z));
                 folded.push(layers);
                 stacked.push(light);
             }
         }
-        let columns: Vec<(ChunkPos, &[Vec<u32>])> = positions
+        let columns: Vec<(ChunkPos, &[Vec<u16>])> = positions
             .iter()
             .copied()
             .zip(folded.iter().map(Vec::as_slice))

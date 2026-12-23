@@ -4,8 +4,12 @@
 //! 方块的 `updateShape` 逻辑在 `mc-bamboo-blocks` 里，它们通过 [`Level`] 读世界。
 //! [`ShapeLevel`] 把地物阶段的 [`FeatureWorld`] 包成一个 `Level`：只有读方块和写方块
 //! 是真的，实体、方块实体、红石记忆这些表都是空的，世界生成阶段也确实没有它们。
-//! `updateShape` 里排的计划刻落在一张临时表里，随后丢掉；官方把它们记进
-//! `ProtoChunk`，这里只比方块，暂不保存。
+//! `updateShape` 里排的计划刻（流体、含水方块、沙砾……）先落在一张临时表里，再交给
+//! [`BlockAccess::schedule_generated`]，见 [`super::ticks`]。
+//!
+//! 树叶例外：官方给树的每片外层叶子都排一刻重算 `distance`，这里不排。`TreeFeature`
+//! 刚用 `updateLeaves` 算好了同一个值，只有贴着另一棵树的叶子会变小一点，而叶子周围
+//! 的方块一变就会重算。照排的话平均每个区块多近百条刻，森林里更多。
 //!
 //! `StructureTemplate.updateShapeAtEdge`: for every outer face of a voxel shape, the
 //! blocks on both sides of the face run one `updateShape`. Trees (the last step of
@@ -15,8 +19,14 @@
 //! [`Level`]. [`ShapeLevel`] wraps the feature-stage [`FeatureWorld`] as a `Level`:
 //! only block reads and writes are real; the entity, block-entity and redstone tables
 //! are empty, as they are during world generation. Ticks scheduled by `updateShape`
-//! land in a temporary table that is dropped; vanilla records them in the `ProtoChunk`,
-//! which is not kept here because only blocks are compared.
+//! (fluids, waterlogged blocks, sand and gravel, ...) land in a temporary table and go to
+//! [`BlockAccess::schedule_generated`], see [`super::ticks`].
+//!
+//! Leaves are the exception: vanilla schedules a tick for every outer leaf of a tree to
+//! recompute its `distance`, and this does not. `updateLeaves` has just computed the same
+//! value, only a leaf touching another tree would shrink a little, and any change next to a
+//! leaf recomputes it anyway. Scheduling them would add close to a hundred ticks to the
+//! average chunk and far more in a forest.
 
 use std::collections::HashSet;
 
@@ -26,7 +36,10 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, LightLayer, sign::SignContent};
 
-use super::world::FeatureWorld;
+use super::{
+    ticks::{GeneratedTick, keep_idle_ticks},
+    world::FeatureWorld,
+};
 
 type Pos = (i32, i32, i32);
 
@@ -67,6 +80,14 @@ pub trait BlockAccess {
     /// collects them.
     fn add_generated_entity(&mut self, _entity: super::GeneratedEntity) {}
 
+    /// `level.scheduleTick`：形状更新和灌水排下的计划刻。默认丢弃，只有记生成期计划刻的
+    /// 调用方（`FeatureWorld`）需要实现；实时世界的写入自己会排。
+    ///
+    /// `level.scheduleTick`: a tick scheduled by a shape update or by waterlogging. The
+    /// default drops it; only `FeatureWorld` records generation ticks, and live writes
+    /// schedule their own.
+    fn schedule_generated(&mut self, _tick: GeneratedTick) {}
+
     /// 实时世界自己跑 `updateShapeAtEdge` 的一个面（真的方块行为、真的计划刻、
     /// `level.getRandom()`），返回 `true`；别的实现返回 `false`，由这里的假世界跑。
     ///
@@ -96,6 +117,10 @@ impl BlockAccess for FeatureWorld<'_> {
 
     fn add_generated_entity(&mut self, entity: super::GeneratedEntity) {
         self.entities.push(entity);
+    }
+
+    fn schedule_generated(&mut self, tick: GeneratedTick) {
+        self.record_tick(tick);
     }
 
     fn live_update_face(&mut self, cell: Pos, direction: Direction) -> bool {
@@ -242,6 +267,37 @@ impl Level for ShapeLevel<'_> {
     }
 }
 
+impl ShapeLevel<'_> {
+    /// 跑一次形状更新，把它排下的计划刻交给世界；`ticks` 交回时是空的，可以接着用。
+    ///
+    /// Run one shape update and hand the ticks it scheduled to the world; `ticks` comes back
+    /// empty for the next one.
+    fn update_shape(
+        &mut self,
+        ticks: &mut BlockTicks,
+        state: BlockState,
+        pos: BlockPos,
+        direction: Direction,
+        neighbor_pos: BlockPos,
+        neighbor: BlockState,
+    ) -> BlockState {
+        let updated = state.update_shape(
+            &mut World::new(self, ticks),
+            pos,
+            direction,
+            neighbor_pos,
+            neighbor,
+        );
+        if !ticks.touched_chunks().is_empty() {
+            for tick in GeneratedTick::queued(ticks) {
+                self.world.schedule_generated(tick);
+            }
+            *ticks = BlockTicks::default();
+        }
+        updated
+    }
+}
+
 /// `AxisCycle`：坐标轴的轮换。
 ///
 /// `AxisCycle`: a rotation of the coordinate axes.
@@ -318,9 +374,9 @@ pub fn update_from_neighbour_shapes(world: &mut dyn BlockAccess, pos: Pos) -> u3
     for direction in ORDER {
         let neighbour_pos = block_pos.relative(direction);
         let neighbour = level.block_state(neighbour_pos);
-        let mut block_world = World::new(&mut level, &mut ticks);
-        state = state.update_shape(
-            &mut block_world,
+        state = level.update_shape(
+            &mut ticks,
+            state,
             block_pos,
             direction,
             neighbour_pos,
@@ -357,9 +413,10 @@ pub fn update_shape_at_edge(
         Some(cells) => cells.contains(cell),
         None => shape.contains(&cell),
     };
+    let mut ticks = BlockTicks::default();
     for_all_faces(filled, min, size, |cell, direction| {
         if !level.world.live_update_face(cell, direction) {
-            update_face(&mut level, cell, direction);
+            update_face(&mut level, &mut ticks, cell, direction);
         }
     });
     level.writes
@@ -465,47 +522,83 @@ fn for_all_faces(
     }
 }
 
+/// 不含水的树叶：形状更新返回原状态，只排一条这里不要的树叶刻（见文件头），整个跳过。
+///
+/// A leaf without water: its shape update returns the same state and only schedules the
+/// leaf tick this file leaves out (see the top), so skip it altogether.
+fn is_inert_leaf(state: BlockState) -> bool {
+    state.is_a(mc_bamboo_data::BlockAncestor::LeavesBlock)
+        && state.fluid().is_empty()
+        && !keep_idle_ticks()
+}
+
 /// `updateShapeAtEdge` 里对一个面的处理：先更新形状内的这一格，再更新面对面的邻居。
 ///
 /// One face of `updateShapeAtEdge`: update the cell inside the shape, then the
 /// neighbour across the face.
-fn update_face(level: &mut ShapeLevel<'_>, cell: Pos, direction: Direction) {
+fn update_face(
+    level: &mut ShapeLevel<'_>,
+    ticks: &mut BlockTicks,
+    cell: Pos,
+    direction: Direction,
+) {
     let pos = BlockPos::new(cell.0, cell.1, cell.2);
     let neighbor_pos = pos.relative(direction);
     let state = level.block_state(pos);
     let neighbor = level.block_state(neighbor_pos);
-    let mut ticks = BlockTicks::default();
-    // 树叶的形状更新只排水和树叶的计划刻，返回原状态。本面临时刻表随即丢弃，
-    // 对侧查询的是另一格。实时世界已走 live_update_face，仍会正常排刻。
-    // A leaf only schedules water and leaf ticks and returns itself. This face's
-    // queue is discarded and the opposite side queries a different position.
-    // Live updates already took live_update_face and retain their ticks.
-    let new_state = if state.is_a(mc_bamboo_data::BlockAncestor::LeavesBlock) {
+    let new_state = if is_inert_leaf(state) {
         state
     } else {
-        let mut world = World::new(level, &mut ticks);
-        let updated = state.update_shape(&mut world, pos, direction, neighbor_pos, neighbor);
+        let updated = level.update_shape(ticks, state, pos, direction, neighbor_pos, neighbor);
         if updated != state {
             level.write_block(pos, updated, 2);
         }
         updated
     };
-    if neighbor.is_a(mc_bamboo_data::BlockAncestor::LeavesBlock) {
+    if is_inert_leaf(neighbor) {
         return;
     }
-    let new_neighbor = {
-        let mut world = World::new(level, &mut ticks);
-        neighbor.update_shape(
-            &mut world,
-            neighbor_pos,
-            direction.opposite(),
-            pos,
-            new_state,
-        )
-    };
+    let new_neighbor = level.update_shape(
+        ticks,
+        neighbor,
+        neighbor_pos,
+        direction.opposite(),
+        pos,
+        new_state,
+    );
     if new_neighbor != neighbor {
         level.write_block(neighbor_pos, new_neighbor, 2);
     }
+}
+
+/// 在 `world` 上真的执行一条计划刻，返回它写的方块加上它新排的刻的条数；只给对拍用。
+///
+/// Really run one tick against `world`, returning how many blocks it wrote plus how many
+/// ticks it scheduled; for the oracles only.
+#[cfg(feature = "perf")]
+pub fn run_tick(world: &mut dyn BlockAccess, tick: GeneratedTick) -> usize {
+    use mc_bamboo_blocks::{TickPriority, run_scheduled_ticks};
+    let mut level = ShapeLevel {
+        world,
+        block_entities: BlockEntities::default(),
+        block_events: BlockEvents::default(),
+        redstone: RedstoneMemory::default(),
+        entities: EntityStore::default(),
+        random: LevelRandom::new(0),
+        writes: Vec::new(),
+    };
+    let pos = BlockPos::new(tick.pos.0, tick.pos.1, tick.pos.2);
+    let mut ticks = BlockTicks::default();
+    match tick.kind {
+        super::ticks::TickKind::Block(block) => {
+            ticks.schedule(pos, block as usize, 0, TickPriority::Normal);
+        }
+        super::ticks::TickKind::Fluid(fluid) => {
+            ticks.schedule_fluid(pos, fluid, 0, TickPriority::Normal);
+        }
+    }
+    run_scheduled_ticks(&mut level, &mut ticks, 0);
+    level.writes.len() + ticks.pending().count() + ticks.pending_fluids().count()
 }
 
 #[cfg(test)]

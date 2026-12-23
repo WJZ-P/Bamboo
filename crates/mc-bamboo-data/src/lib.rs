@@ -871,6 +871,17 @@ static CLIENT_SYNCABLE_ATTRIBUTE_MASK: LazyLock<u64> = LazyLock::new(|| {
         .fold(0, |mask, (id, _)| mask | 1 << id)
 });
 
+/// 生成期的方块层用 16 位存状态 ID，一份地形约 200 KiB 而不是 400；状态总数放得下。
+///
+/// A state id as the 16-bit cell that worldgen block layers store, which halves a
+/// terrain snapshot to about 200 KiB; every state fits.
+#[inline]
+pub const fn state_cell(state: u32) -> u16 {
+    const { assert!(blocks::TOTAL_STATES <= 1 << 16) };
+    debug_assert!(state < 1 << 16);
+    state as u16
+}
+
 /// 每个状态所属方块的注册表 ID，编译期从 [`blocks::BLOCKS`] 的连续区间展开，
 /// 让热路径上的 [`block_id_of_state`] 变成一次下标访问。
 ///

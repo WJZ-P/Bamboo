@@ -477,6 +477,18 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
         Either::Merged(merge_pending(main, deferred.into_iter()))
     }
 
+    /// 到 `now` 为止到期的条数。搁置的都已经到期，按区块加起来，不排序：视距比模拟距离大时
+    /// 会有几万条刻搁在不能 tick 的区块里。
+    ///
+    /// How many ticks are due by `now`. Deferred ones are all due and are summed per chunk
+    /// without sorting: a view distance beyond the simulation distance leaves tens of
+    /// thousands waiting in chunks that do not tick.
+    fn due_count(&self, now: i64) -> usize {
+        let main = self.queue.keys();
+        self.deferred.values().map(Vec::len).sum::<usize>()
+            + main.take_while(|order| order.trigger_tick <= now).count()
+    }
+
     /// `LevelTicks.sortContainersToTick` 加 `collectTicks`：把到期的计划刻取出来等着执行，
     /// 之后排的要等下一刻。不能 tick 的区块里到期的刻整组搁置，保留原来的排序键。
     ///
@@ -775,6 +787,13 @@ impl BlockTicks {
                 trigger_tick: order.trigger_tick,
                 priority: order.priority,
             })
+    }
+
+    /// 到 `now` 为止到期的方块和流体计划刻条数，搁置的也算。
+    ///
+    /// How many block and fluid ticks are due by `now`, deferred ones included.
+    pub fn due_count(&self, now: i64) -> usize {
+        self.blocks.due_count(now) + self.fluids.due_count(now)
     }
 
     /// 把这一刻到期的方块计划刻取出来，同时把时钟拨到 `now`。
@@ -1082,6 +1101,25 @@ impl ChunkTicks {
             blocks: Vec::new(),
             fluids: Vec::new(),
         }
+    }
+
+    /// 把 `later` 接在后面，同一格同一种已经有的不再加，官方 `ProtoChunkTicks.schedule`
+    /// 就是这样去重的。
+    ///
+    /// Append `later`, skipping positions that already hold a tick of the same kind, the way
+    /// vanilla's `ProtoChunkTicks.schedule` deduplicates.
+    pub fn append(&mut self, later: Self) {
+        fn join<T: Copy + Eq + Hash>(into: &mut Vec<SavedTick<T>>, later: Vec<SavedTick<T>>) {
+            let seen: std::collections::HashSet<_> =
+                into.iter().map(|tick| (tick.pos, tick.kind)).collect();
+            into.extend(
+                later
+                    .into_iter()
+                    .filter(|tick| !seen.contains(&(tick.pos, tick.kind))),
+            );
+        }
+        join(&mut self.blocks, later.blocks);
+        join(&mut self.fluids, later.fluids);
     }
 
     /// 盒子里的方块刻，按执行顺序。存档编码和读回后用。
@@ -1828,6 +1866,10 @@ mod tests {
         assert_eq!(drain_blocks(&mut ticks, 1, &frozen), []);
         assert_eq!(drain_all_fluids(&mut ticks, &frozen), []);
         assert!(!ticks.will_tick_this_tick(POS, 1));
+        // 搁置的两条已经到期，OTHER 下一刻才到期。
+        // The two deferred ones are due, OTHER only at the next tick.
+        assert_eq!(ticks.due_count(1), 2);
+        assert_eq!(ticks.due_count(2), 3);
 
         let boxed = ticks.take_chunk(CHUNK_A).unwrap();
         assert!(!ticks.has_scheduled_tick(POS, 1));

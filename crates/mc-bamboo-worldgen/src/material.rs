@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use mc_bamboo_data::{block_by_name, blocks};
+use mc_bamboo_data::{block_by_name, blocks, state_cell};
 use serde_json::Value;
 
 use crate::{
@@ -527,7 +527,7 @@ impl MaterialRules {
     #[allow(clippy::too_many_arguments)]
     pub fn build_surface(
         &self,
-        layers: &mut [Vec<u32>],
+        layers: &mut [Vec<u16>],
         chunk_x: i32,
         chunk_z: i32,
         settings: &Settings,
@@ -736,7 +736,7 @@ impl MaterialRules {
     #[allow(clippy::too_many_arguments)]
     pub fn top_material(
         &self,
-        layers: &[Vec<u32>],
+        layers: &[Vec<u16>],
         chunk_x: i32,
         chunk_z: i32,
         x: i32,
@@ -975,7 +975,7 @@ impl<'a> Scan<'a> {
     fn new(
         rules: &'a MaterialRules,
         system: &'a System,
-        _layers: &[Vec<u32>],
+        _layers: &[Vec<u16>],
         chunk_x: i32,
         chunk_z: i32,
         settings: &Settings,
@@ -1654,7 +1654,7 @@ fn vein_row(volume: &Volume, column: Option<usize>, y: i32) -> Option<(usize, us
 /// `MaterialSystem.erodedBadlandsExtension`。
 #[allow(clippy::too_many_arguments)]
 fn eroded_badlands_extension(
-    layers: &mut [Vec<u32>],
+    layers: &mut [Vec<u16>],
     system: &System,
     settings: &Settings,
     x: i32,
@@ -1715,7 +1715,7 @@ fn eroded_badlands_extension(
 /// `MaterialSystem.frozenOceanExtension`。
 #[allow(clippy::too_many_arguments)]
 fn frozen_ocean_extension(
-    layers: &mut [Vec<u32>],
+    layers: &mut [Vec<u16>],
     system: &System,
     settings: &Settings,
     x: i32,
@@ -1835,21 +1835,21 @@ fn make_bands(random: &Random, bands: &mut [u32], base: i32, state: u32) {
 }
 
 /// `MaterialSystem.getSurfaceGradientX`：给 `topMaterial` 用。
-pub fn surface_gradient_x(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 {
+pub fn surface_gradient_x(layers: &[Vec<u16>], min_y: i32, x: i32, z: i32) -> i32 {
     world_surface_height(layers, min_y, (x + 1).min(15), z)
         - world_surface_height(layers, min_y, (x - 1).max(0), z)
 }
 
 /// `MaterialSystem.getSurfaceGradientZ`：给 `topMaterial` 用。
-pub fn surface_gradient_z(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 {
+pub fn surface_gradient_z(layers: &[Vec<u16>], min_y: i32, x: i32, z: i32) -> i32 {
     world_surface_height(layers, min_y, x, (z + 1).min(15))
         - world_surface_height(layers, min_y, x, (z - 1).max(0))
 }
 
 /// `WORLD_SURFACE_WG`：从顶往下第一个非空方块。
-fn world_surface_height(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 {
+fn world_surface_height(layers: &[Vec<u16>], min_y: i32, x: i32, z: i32) -> i32 {
     for (index, layer) in layers.iter().enumerate().rev() {
-        if !biome_manager::is_air(layer[x as usize * 16 + z as usize]) {
+        if !biome_manager::is_air(u32::from(layer[x as usize * 16 + z as usize])) {
             return min_y + index as i32;
         }
     }
@@ -1861,12 +1861,12 @@ fn world_surface_height(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 
 struct SurfaceHeights([i32; 256]);
 
 impl SurfaceHeights {
-    fn new(layers: &[Vec<u32>], min_y: i32) -> Self {
+    fn new(layers: &[Vec<u16>], min_y: i32) -> Self {
         // 上界只对初始高度生效，后续地表扩展可能写到更高处。
         // Limit only the initial scan. Later extensions can raise the surface.
         let height = layers
             .iter()
-            .rposition(|layer| layer.as_slice() != [blocks::AIR; 256])
+            .rposition(|layer| layer.as_slice() != [state_cell(blocks::AIR); 256])
             .map_or(0, |i| i + 1);
         Self(std::array::from_fn(|i| {
             world_surface_height(&layers[..height], min_y, (i / 16) as i32, (i % 16) as i32)
@@ -1881,7 +1881,7 @@ impl SurfaceHeights {
         self.0[x as usize * 16 + z as usize]
     }
 
-    fn refresh(&mut self, layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) {
+    fn refresh(&mut self, layers: &[Vec<u16>], min_y: i32, x: i32, z: i32) {
         self.0[x as usize * 16 + z as usize] = world_surface_height(layers, min_y, x, z);
     }
 
@@ -1901,7 +1901,7 @@ enum SurfaceLayer {
 }
 
 fn surface_layer(
-    layers: &[Vec<u32>],
+    layers: &[Vec<u16>],
     min_y: i32,
     x: i32,
     y: i32,
@@ -1934,20 +1934,20 @@ fn is_stone(state: u32) -> bool {
     !biome_manager::is_air(state) && biome_manager::fluid_is_empty(state)
 }
 
-fn layer_get(layers: &[Vec<u32>], min_y: i32, x: i32, y: i32, z: i32) -> u32 {
+fn layer_get(layers: &[Vec<u16>], min_y: i32, x: i32, y: i32, z: i32) -> u32 {
     let index = y.wrapping_sub(min_y);
     if index < 0 || index as usize >= layers.len() {
         return blocks::AIR;
     }
-    layers[index as usize][x as usize * 16 + z as usize]
+    u32::from(layers[index as usize][x as usize * 16 + z as usize])
 }
 
-fn layer_set(layers: &mut [Vec<u32>], min_y: i32, x: i32, y: i32, z: i32, state: u32) {
+fn layer_set(layers: &mut [Vec<u16>], min_y: i32, x: i32, y: i32, z: i32, state: u32) {
     let index = y.wrapping_sub(min_y);
     if index < 0 || index as usize >= layers.len() {
         return;
     }
-    layers[index as usize][x as usize * 16 + z as usize] = state;
+    layers[index as usize][x as usize * 16 + z as usize] = state_cell(state);
 }
 
 fn block_state(name: &str) -> Result<u32, String> {
@@ -2186,7 +2186,7 @@ mod tests {
     fn stone_runs_stop_at_fluids_air_and_the_column_floor() {
         use SurfaceLayer::{Air, Fluid, Stone};
 
-        let mut layers = vec![vec![blocks::STONE; 256]; 8];
+        let mut layers = vec![vec![state_cell(blocks::STONE); 256]; 8];
         layer_set(&mut layers, -4, 3, -2, 5, blocks::WATER);
         layer_set(&mut layers, -4, 3, 0, 5, blocks::AIR);
         let mut bottom = I32_MAX;
@@ -2213,7 +2213,7 @@ mod tests {
     #[test]
     fn surface_heights_follow_column_edits_and_clamp_edges() {
         let min = -64;
-        let mut layers = vec![vec![blocks::AIR; 256]; 48];
+        let mut layers = vec![vec![state_cell(blocks::AIR); 256]; 48];
         let mut heights = SurfaceHeights::new(&layers, min);
         assert_eq!(heights.highest_section(min), -1);
         for (x, z, y, state) in [

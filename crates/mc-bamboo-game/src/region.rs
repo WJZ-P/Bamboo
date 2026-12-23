@@ -1006,8 +1006,10 @@ impl Region {
             == Some(crate::container::ContainerKind::Chest)
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
-            self.block_entities.notify_cell(chest.first);
-            self.block_entities.notify_cell(chest.second);
+            for half in [chest.first, chest.second] {
+                self.dirty.mark(half.chunk());
+                self.block_entities.notify_cell(half);
+            }
         }
     }
 

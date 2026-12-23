@@ -2550,17 +2550,7 @@ impl World {
         let (mut players, mut entities, mut due, mut loaded) = (0, 0, 0, 0);
         for island in self.islands.parked() {
             let region = &island.region;
-            let next_time = region.tick.game_time() + 1;
-            due += region
-                .block_ticks
-                .pending()
-                .take_while(move |tick| tick.trigger_tick <= next_time)
-                .count()
-                + region
-                    .block_ticks
-                    .pending_fluids()
-                    .take_while(move |tick| tick.trigger_tick <= next_time)
-                    .count();
+            due += region.block_ticks.due_count(region.tick.game_time() + 1);
             players += region.players.len();
             entities += region.entities.len();
             loaded += region.chunks.loaded_count().unwrap_or(0);
@@ -7097,6 +7087,12 @@ mod game_event_listener_tests;
 #[cfg(test)]
 #[path = "world/gametest_tests.rs"]
 mod gametest_tests;
+#[cfg(test)]
+#[path = "world/generated_tick_tests.rs"]
+mod generated_tick_tests;
+#[cfg(test)]
+#[path = "world/growth_save_tests.rs"]
+mod growth_save_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]
@@ -7170,6 +7166,9 @@ mod registry_save_tests;
 mod reward_tests;
 #[cfg(test)]
 mod survival_bench;
+#[cfg(test)]
+#[path = "world/typical_day_bench.rs"]
+mod typical_day_bench;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(any(test, feature = "plugin-test"))]

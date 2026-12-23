@@ -968,8 +968,8 @@ fn generation_packs_freeze_across_reload_and_isolate_same_seed_worlds() {
             assert_eq!(router.sample(RouterOutput::FinalDensity, 33, 80, -20), -1.0);
             let layers = generator.noise(0, 0)?;
             let y = (level - generator.level_min_y()) as usize;
-            assert_eq!(layers[y - 1][0], blocks::WATER);
-            assert_eq!(layers[y][0], blocks::AIR);
+            assert_eq!(layers[y - 1][0], mc_bamboo_data::state_cell(blocks::WATER));
+            assert_eq!(layers[y][0], mc_bamboo_data::state_cell(blocks::AIR));
             Ok(())
         })
         .unwrap();

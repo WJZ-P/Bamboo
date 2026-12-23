@@ -548,6 +548,7 @@ pub fn place_processed(
                     // returns false.
                     if let Some(filled_state) = place_liquid(state_out, is_water, source) {
                         world.set_block(pos.0, pos.1, pos.2, filled_state);
+                        world.schedule_fluid_tick(pos.0, pos.1, pos.2);
                     }
                     if !source {
                         to_fill.push(pos);
@@ -592,6 +593,7 @@ pub fn place_processed(
                     let (is_water, is_source) = to_place.unwrap_or((false, false));
                     if let Some(filled_state) = place_liquid(state, is_water, is_source) {
                         world.set_block(pos.0, pos.1, pos.2, filled_state);
+                        world.schedule_fluid_tick(pos.0, pos.1, pos.2);
                     }
                     filled = true;
                     continue;
@@ -926,6 +928,12 @@ pub trait BlockWriter {
     /// handle the nbt themselves.
     fn set_block_entity(&mut self, _x: i32, _y: i32, _z: i32, _nbt: &mc_bamboo_nbt::Tag) {}
 
+    /// `placeLiquid` 灌水后的 `level.scheduleTick(pos, WATER, delay)`。默认什么都不做。
+    ///
+    /// The `level.scheduleTick(pos, WATER, delay)` after `placeLiquid` waterlogs a block. The
+    /// default is a no-op.
+    fn schedule_fluid_tick(&mut self, _x: i32, _y: i32, _z: i32) {}
+
     /// `level.getFluidState(pos)`：返回 `(是否有水, 是否源)`。
     /// `None` 表示调用方不支持流体模型（整段 watering 跳过）。
     ///
@@ -962,6 +970,10 @@ impl BlockWriter for crate::feature::world::FeatureWorld<'_> {
     /// block entity store.
     fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {
         crate::feature::world::FeatureWorld::set_block_entity(self, x, y, z, nbt);
+    }
+
+    fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32) {
+        crate::feature::world::FeatureWorld::schedule_fluid_tick(self, x, y, z);
     }
 
     /// `level.getFluidState(pos)`，见 [`crate::feature::world::FeatureWorld::fluid_state`]。

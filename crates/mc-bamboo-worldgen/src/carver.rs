@@ -10,7 +10,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
-use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, blocks};
+use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, blocks, state_cell};
 use serde_json::Value;
 
 use crate::{
@@ -516,7 +516,7 @@ impl Carvers {
     #[allow(clippy::too_many_arguments)]
     pub fn generate(
         &self,
-        layers: &mut [Vec<u32>],
+        layers: &mut [Vec<u16>],
         chunk_x: i32,
         chunk_z: i32,
         settings: &Settings,
@@ -717,7 +717,7 @@ impl Carvers {
         &self,
         mask: &CarvingMask,
         post_processing: &mut Vec<(i32, i32, i32)>,
-        layers: &mut [Vec<u32>],
+        layers: &mut [Vec<u16>],
         chunk_x: i32,
         chunk_z: i32,
         settings: &Settings,
@@ -1138,20 +1138,20 @@ fn update_vertical_radius(
     radius * f64::from(factor) * f64::from(0.75 + random.next_float() * 0.25)
 }
 
-fn layer_get(layers: &[Vec<u32>], min_y: i32, x: i32, y: i32, z: i32) -> u32 {
+fn layer_get(layers: &[Vec<u16>], min_y: i32, x: i32, y: i32, z: i32) -> u32 {
     let index = y.wrapping_sub(min_y);
     if index < 0 || index as usize >= layers.len() {
         return blocks::AIR;
     }
-    layers[index as usize][x as usize * 16 + z as usize]
+    u32::from(layers[index as usize][x as usize * 16 + z as usize])
 }
 
-fn layer_set(layers: &mut [Vec<u32>], min_y: i32, x: i32, y: i32, z: i32, state: u32) {
+fn layer_set(layers: &mut [Vec<u16>], min_y: i32, x: i32, y: i32, z: i32, state: u32) {
     let index = y.wrapping_sub(min_y);
     if index < 0 || index as usize >= layers.len() {
         return;
     }
-    layers[index as usize][x as usize * 16 + z as usize] = state;
+    layers[index as usize][x as usize * 16 + z as usize] = state_cell(state);
 }
 
 fn block_state(name: &str) -> Result<u32, String> {

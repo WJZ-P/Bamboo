@@ -98,12 +98,6 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
             Borrow::Islands(BTreeSet::from([into]), BorrowClass::Other)
         };
     }
-    if home.region.plugins.is_some()
-        && root == "execute"
-        && super::plugin_tree::world_tail(&home.region, command, id, level)
-    {
-        return Borrow::World(BorrowClass::Execute);
-    }
     // 权限门（4.5 原文）：不够的解析一定失败，不能让没有权限的玩家随手让全服顿一下。
     // Permission gate (plan 4.5): such a line cannot parse, and a player
     // without permission must not stall the whole server at will.
@@ -117,9 +111,16 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     if class::scope_of(command) == class::CommandScope::Players {
         return Borrow::All;
     }
-    let parsed = match commands().graph.parse(command, level) {
-        Ok(parsed) => parsed,
-        Err(_) => return Borrow::All,
+    // `run` 后面可能是插件的命令，要用这名玩家的整棵树解析。规划器不认得它，会借整个世界。
+    // A plugin command may follow `run`, which takes this player's whole tree to parse. The planner
+    // does not know it and borrows the whole world.
+    let parsed = if matches!(root, "execute" | "return") {
+        super::player_graph(&home.region, id, level).parse(command, level)
+    } else {
+        commands().graph.parse(command, level)
+    };
+    let Ok(parsed) = parsed else {
+        return Borrow::All;
     };
     // 命令类别只用来给剖析指标分组。
     // The command class only groups the profiler samples.

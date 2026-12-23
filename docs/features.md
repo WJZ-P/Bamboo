@@ -745,8 +745,6 @@
   `finalizeSpawn`（骑手 / 幼年 / 装备）已经接上，见下一条「生成期生物的 `finalizeSpawn`」；
   **已知限制**：官方 `getMobsAt` 按 `getAllStructuresAt` 的哈希表遍历顺序选第一个适用的刷怪覆盖。
   这里按结构名查，差异限于同一格有多个同类覆盖。对齐需要保留引用插入次序并复现结构键的哈希桶顺序。
-  要塞入口的岩浆等结构件排入的计划刻尚未交付。需要把方块和流体计划刻随结构写入一并收集，
-  合并到区块队列时保留到期时间、优先级、先后顺序和去重规则。
 - **生成期生物的 `finalizeSpawn`（分支 `gen-finalize`）**：结构和生成期刷怪放下的生物照官方在生成区域里跑
   `finalizeSpawn`（`crates/mc-bamboo-game/src/worldgen_finalize.rs`）。模板实体照 `StructureTemplate.placeEntities`
   在放下它的那个区块的 FEATURES 里依次跑 `finalizeSpawn(STRUCTURE)`（只有 jigsaw 结构件的 `SinglePoolElement`
@@ -772,6 +770,10 @@
   模板实体和结构件直接生成的生物按放置顺序交错初始化，共用该区块的区域随机源。
   **已知限制**：① 任务排队期间若改变难度或月相，已派发的任务仍用派发时的值；② 主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）。
   雪屋地下室的村民和僵尸村民随模板按旋转支点、校正高度和区块边界放置，不跑 `finalizeSpawn`，保留模板里的牧师职业。
+- **泉水和岩浆泉会流（分支 `spring-flow`）**：生成期排的计划刻随区块交付。洞穴里的泉水、下界岩壁上的岩浆泉、
+  要塞入口的岩浆、晶洞裂缝旁的水、苍白花园的闭眼花，在区块开始 tick 后照官方流动或动作，跨区块的也一样；
+  没流完就卸载的，读回来接着流。全部来源和两处故意的不同见 `docs/worldgen.md`「生成期的计划刻」。
+  **已知限制**：以前生成好的区块不会补，那里的泉眼仍是一格静止的源方块，旁边的方块变动后才会流。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按
@@ -891,7 +893,7 @@
   世界生成缓存（[配置](configuration.md#世界生成缓存)）只影响速度和内存，不影响结果：官方在
   `ChunkMap.releaseGeneration` 等真实持有引用处释放，Bamboo 用「邻域使用者完成位 + 空闲定时」近似，
   已生成区域最外几圈可能提前释放、下次再要时现算（约 10–20 ms/区块）；空闲清理是进程级策略，
-  官方没有对应行为。默认地形 128 MiB、地物 64 MiB、空闲 30 s。
+  官方没有对应行为。默认地形 80 MiB、地物 64 MiB、空闲 30 s。
   奖励箱按官方专用服务端默认关闭。
   随机种子（`level-seed` 为空）用 `nanoTime ^ uniquifier` 近似官方 `RandomSupport`，进程内固定，
   只和官方「空种子 = 随机」的语义一致、不逐位比较。`normal` 世界有 6 名玩家分散飞行时仍会积压区块任务。

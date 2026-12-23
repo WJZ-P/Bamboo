@@ -479,7 +479,13 @@ pub(crate) fn call<R>(
     instance.store.data_mut().queries_left = 64;
     instance.store.data_mut().meter.begin(budget_ms);
     instance.store.set_epoch_deadline(1);
-    run(&instance.exports, &mut instance.store).map_err(|e| describe(&e, budget_ms))
+    run(&instance.exports, &mut instance.store).map_err(|error| {
+        let mut reason = describe(&error, budget_ms);
+        if let Some(at) = instance.store.data().meter.interrupted {
+            reason += &format!(" ({} ms of CPU in {} ms)", at.cpu_ms, at.wall_ms);
+        }
+        reason
+    })
 }
 
 /// 借出的实例；离开作用域时归还。 / A borrowed instance, returned when it leaves scope.

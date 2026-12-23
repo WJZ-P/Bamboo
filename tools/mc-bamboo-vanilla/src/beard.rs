@@ -488,7 +488,7 @@ fn compare(worldgen: &Worldgen, parsed: &Parsed, break_self_test: bool) -> Resul
             let generator = &generators[&case.seed];
             let layers =
                 generator.terrain_with_beardifier(case.x, case.z, stage, Some(&beardifier))?;
-            let flat: Vec<u32> = layers.iter().flatten().copied().collect();
+            let flat: Vec<u32> = layers.iter().flatten().map(|&cell| cell.into()).collect();
             if flat.len() != snapshot.blocks.len() {
                 push(
                     &mut mismatches,

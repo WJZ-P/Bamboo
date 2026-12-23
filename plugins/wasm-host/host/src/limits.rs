@@ -40,8 +40,12 @@ pub(crate) const GUEST_DEPTH: u32 = 4;
 pub(crate) const CALL_BUDGET_MS: u64 = 5;
 /// 装载、启用、停用和实例化的预算，毫秒。 / Budget of load, enable, disable and instantiation.
 pub(crate) const LIFECYCLE_BUDGET_MS: u64 = 50;
-/// 墙上时间的硬上限是预算的多少倍。 / Hard wall-clock cap as a multiple of the budget.
-pub(crate) const WALL_FACTOR: u64 = 20;
+/// 一次调用的墙上时间硬上限，毫秒，和预算无关。只兜底：机器被别的程序占满时，线程可能上百毫秒
+/// 分不到 CPU，那不是 guest 的错。
+/// Hard wall-clock cap of one call in milliseconds, whatever its budget. Only a backstop: on a
+/// machine kept busy by other programs a thread can go a hundred milliseconds without CPU,
+/// which is not the guest's fault.
+pub(crate) const WALL_CAP_MS: u64 = 2000;
 /// 顶层调用等一个空闲实例最多等多久。 / Longest wait of a top-level call for a free instance.
 pub(crate) const ACQUIRE_WAIT: Duration = Duration::from_millis(5);
 /// 登录检查等一个空闲实例最多等多久。跳过它等于放行，而它不占世界的线程，等得起；比宿主给一次

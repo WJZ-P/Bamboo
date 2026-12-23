@@ -429,7 +429,8 @@ pub(crate) fn return_run(
         (None, None) => return Err(fail("command.unknown.command")),
     };
     let custom = library::kind_of(tail) == EntryKind::Custom;
-    let action = commands().actions.get(tail.action).copied().flatten();
+    let actions = &command::region_commands(region).actions;
+    let action = actions.get(tail.action).copied().flatten();
     let mode = TailMode {
         returning: true,
         ..exec::tail_mode()

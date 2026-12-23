@@ -657,16 +657,6 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
     }
 
     fn begin_block_entity_tick(&mut self, now: i64) {
-        // 睡着的实体醒来、真正跑了 tick 时会改持久化的数值：把所在区块标脏。
-        // 宁多勿少，多存一次没有错（复查「高 3」+ main 的休眠熔炉）。
-        let positions: Vec<BlockPos> = self
-            .block_entities_table()
-            .ticker_positions()
-            .map(|(pos, _)| pos)
-            .collect();
-        for pos in positions {
-            self.mark_chunk_dirty(pos.chunk());
-        }
         self.block_entities_table_mut().begin_tick(now);
     }
 
