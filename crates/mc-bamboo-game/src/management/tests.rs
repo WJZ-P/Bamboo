@@ -24,6 +24,7 @@ fn scene(names: &[(&str, u8)]) -> Scene {
                 game_mode: GameMode::Creative,
                 latency: 0,
                 permission_level: 0,
+                joined_ms: 0,
                 show_hat: true,
                 chat_session: None,
             },

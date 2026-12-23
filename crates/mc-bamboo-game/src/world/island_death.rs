@@ -42,7 +42,7 @@ use crate::{global_port::GlobalEffect, inbound::PlayerId, island::Borrow};
 ///
 /// How long one island tick may run before it is reported as slow, and the
 /// interval between further reports.
-const SLOW_ISLAND_WARNING: Duration = Duration::from_secs(5);
+const SLOW_ISLAND_WARNING: Duration = crate::lag::STUCK;
 
 /// 主控给一个不在手里的岛攒的出站投递最多这么多条（岛的实施计划 5.6.5）。
 ///

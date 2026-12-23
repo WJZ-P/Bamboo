@@ -97,6 +97,7 @@ impl Sample {
                         game_mode,
                         latency: 0,
                         permission_level: 0,
+                        joined_ms: 0,
                         show_hat: true,
                         chat_session: None,
                     },

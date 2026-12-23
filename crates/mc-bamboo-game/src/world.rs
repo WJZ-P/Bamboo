@@ -580,6 +580,9 @@ pub(crate) struct Master {
     /// 有人要知道「为什么卡」时才有（[`World::watch_lag`]）。
     /// Present once someone wants to know why it lags ([`World::watch_lag`]).
     lag: Option<Box<crate::lag::LagWatch>>,
+    /// 有管理界面时才有（[`World::feed_live`]）。
+    /// Present when there is an admin UI ([`World::feed_live`]).
+    live: Option<Box<crate::live::Sampler>>,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -1173,6 +1176,7 @@ impl World {
                 editor_tickets: Default::default(),
                 watchdog: None,
                 lag: None,
+                live: None,
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -1970,6 +1974,7 @@ impl World {
             if self.master.lag.is_some() {
                 self.watch_tick(expected, actual, now);
             }
+            self.tick_live(now);
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;
@@ -2766,6 +2771,7 @@ impl World {
             self.profiler().lap(Phase::WeatherAndTime);
             self.run_detached_tick()?;
         } else {
+            self.begin_inline_errands();
             self.tick_ticket_timeouts();
             self.record_delivery_metrics();
             self.profiler().lap(Phase::Delivery);
@@ -2843,6 +2849,7 @@ impl World {
                     run_island_simulation(&mut self.islands, master, entity_pool);
                 });
             }
+            self.finish_inline_errands();
         }
         self.tick_game_tests();
         self.finish_tick()
@@ -3577,14 +3584,15 @@ impl World {
         // 多岛时每个岛各交给一条 tick 线程（尽量回到上次那条），全部交回再往下走。
         // With several islands each goes to a tick thread (its last one when
         // possible), and the master continues once all are back.
-        let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
         let dispatched = Instant::now();
         let mut away = 0;
         for id in self.islands.ids() {
+            let errand = self.master.errand(id);
+            let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
             let ticket = self.islands.next_ticket();
             let slot = self.islands.slot_mut(id).expect("岛在表里");
             let mut island = slot.take(ticket);
-            island.errand = self.master.lag.as_mut().and_then(|lag| lag.errand(id));
+            island.errand = errand;
             island.dispatch();
             let hint = island.last_worker;
             if let Err(mut island) = pool.dispatch(hint, island, ticket) {
@@ -3645,8 +3653,12 @@ impl World {
             started_first = started_first.min(started);
             finished_last = finished_last.max(finished);
             let busy = finished.saturating_duration_since(started);
+            let mut errand = island.errand.take();
+            if let Some(live) = &mut self.master.live {
+                let queued = started.saturating_duration_since(dispatched);
+                live.island_ran(island.id, queued, busy, finished, errand.as_deref_mut());
+            }
             if let Some(lag) = &mut self.master.lag {
-                let errand = island.errand.take();
                 lag.island_ran(island.id, Duration::ZERO, busy, errand, &island.region);
             }
             self.record_bench_island(island.id, busy);
@@ -4386,6 +4398,7 @@ impl World {
             game_mode,
             latency: 0,
             permission_level,
+            joined_ms: crate::admin::now_millis(),
             show_hat: shows_hat(&request.client),
             chat_session: None,
         };
@@ -7125,6 +7138,7 @@ mod lag;
 #[cfg(test)]
 #[path = "world/tests/legacy_palette.rs"]
 mod legacy_palette;
+mod live;
 #[cfg(test)]
 mod loaded_tests;
 #[cfg(test)]

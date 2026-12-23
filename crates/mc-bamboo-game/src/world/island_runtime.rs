@@ -168,6 +168,9 @@ impl World {
             }
             self.adopt_held_writes_of_empty_islands();
             self.islands.drop_empty();
+            if changed && let Some(live) = &mut self.master.live {
+                live.islands_changed();
+            }
             if !changed && moved == 0 {
                 break;
             }

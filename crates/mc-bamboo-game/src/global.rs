@@ -53,6 +53,8 @@ pub(crate) struct RosterEntry {
     /// 毫秒。
     pub(crate) latency: i32,
     pub(crate) permission_level: u8,
+    /// 进到世界里的时刻（Unix 毫秒）。 / When they entered the world, in Unix milliseconds.
+    pub(crate) joined_ms: i64,
     pub(crate) show_hat: bool,
     /// 验过的聊天会话。进服时还没有，等 `chat_session_update` 之后再单独广播。
     ///
@@ -106,6 +108,9 @@ pub(crate) struct Global {
     end_clock: Clock,
     pack_clocks: Option<Box<PackClocks>>,
     roster: BTreeMap<PlayerId, RosterEntry>,
+    /// 名单换过几版：有人进出、改模式、改权限时加一。延迟变了不算。
+    /// Goes up when someone comes or goes or their mode or permission changes, not for latency.
+    roster_version: u64,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
     permission_players: Option<Arc<crate::plugin::permissions::Players>>,
     /// 官方 `MinecraftServer.tickCount`：每次开服从 0 数起，不存档。
@@ -416,6 +421,7 @@ impl Default for Global {
             end_clock: Clock::default(),
             pack_clocks: None,
             roster: BTreeMap::new(),
+            roster_version: 0,
             tab_names: None,
             permission_players: None,
             server_ticks: 0,
@@ -588,6 +594,29 @@ impl Global {
             .values()
             .map(|entry| (entry.name.clone(), entry.latency))
             .collect()
+    }
+
+    /// 一名在线玩家的延迟（毫秒）；不在线是 `None`。
+    /// An online player's latency in milliseconds, `None` when not online.
+    pub(crate) fn latency(&self, id: PlayerId) -> Option<i32> {
+        self.roster.get(&id).map(|entry| entry.latency)
+    }
+
+    /// 管理界面看的在线名单，按进服先后。 / The list of who is online for the admin UI, in join order.
+    pub(crate) fn online(&self) -> Vec<crate::live::Online> {
+        let online = self.roster.iter().map(|(&id, entry)| crate::live::Online {
+            id,
+            uuid: entry.uuid,
+            name: entry.name.clone(),
+            mode: crate::server_properties::game_mode_name(entry.game_mode),
+            op_level: entry.permission_level,
+            joined_ms: entry.joined_ms,
+        });
+        online.collect()
+    }
+
+    pub(crate) fn roster_version(&self) -> u64 {
+        self.roster_version
     }
 
     /// 全服的自定义 Boss 栏。
@@ -1190,6 +1219,7 @@ impl Global {
             );
         }
         self.roster.insert(id, entry);
+        self.roster_version += 1;
         frames
     }
 
@@ -1214,6 +1244,7 @@ impl Global {
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
         self.tick_requests.remove(&id);
         let entry = self.roster.remove(&id)?;
+        self.roster_version += 1;
         if let Some(service) = &self.management {
             service.notify(
                 "players/left",
@@ -1279,6 +1310,7 @@ impl Global {
     pub(crate) fn set_roster_permission(&mut self, uuid: Uuid, level: u8) {
         if let Some((&id, entry)) = self.roster.iter_mut().find(|(_, entry)| entry.uuid == uuid) {
             entry.permission_level = level;
+            self.roster_version += 1;
             if let Some(players) = &mut self.permission_players {
                 Arc::make_mut(players)
                     .insert(id, crate::plugin::permissions::Profile::from(&*entry));
@@ -1367,6 +1399,7 @@ impl Global {
             return None;
         }
         entry.game_mode = game_mode;
+        self.roster_version += 1;
         update_frames(PlayerInfoUpdate::UPDATE_GAME_MODE, &[entry.tab_entry()])
     }
 
@@ -1627,6 +1660,7 @@ mod tests {
             latency: 42,
             show_hat: true,
             permission_level: 0,
+            joined_ms: 0,
             chat_session: None,
         }
     }

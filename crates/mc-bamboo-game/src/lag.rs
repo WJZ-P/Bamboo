@@ -63,6 +63,13 @@ const STUCK_ACCESS: Duration = Duration::from_secs(1);
 const SUSPECTS: usize = 2;
 const SPOTS: usize = 3;
 const NAMES: usize = 5;
+/// 一处每刻至少要这么多毫秒才列出来；用来解释卡顿的门槛高一些。
+/// The milliseconds per tick a spot needs to be listed, more when it is to explain lag.
+const LEAST_SPOT: f64 = 0.1;
+const LAG_SPOT: f64 = 1.0;
+/// 岛的一刻跑了这么久还没回来：日志开始报，界面上算卡住。
+/// An island tick out for this long is logged, and shown as stuck.
+pub(crate) const STUCK: Duration = Duration::from_secs(5);
 
 /// 时间花在哪类活上。 / A kind of work the time went to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -203,13 +210,41 @@ pub enum LagEvent {
     Calm(Health),
 }
 
-/// 岛带着上路的便签：这一刻量一下 CPU 时间，`survey` 时再细看一遍。
-/// The note an island takes along: measure this run's CPU time, and look closer with `survey`.
+/// 岛带着上路的便签：这一刻量一下 CPU 时间，`survey` 时再细看一遍，有 `sample` 就给界面抄一份。
+/// The note an island takes along: measure this run's CPU time, look closer with `survey`, and
+/// fill in the `sample` for the admin UI when there is one.
 #[derive(Default)]
 pub(crate) struct Errand {
     pub(crate) survey: bool,
+    pub(crate) sample: Option<crate::live::Sample>,
     pub(crate) cpu: Option<Duration>,
     pub(crate) found: Option<Survey>,
+}
+
+impl Errand {
+    /// 岛的这一刻开始之前。 / Before the island's tick begins.
+    pub(crate) fn begin(&mut self, region: &mut Region) {
+        if self.survey {
+            region.profiler.begin_survey();
+            crate::datapack::time_functions();
+        }
+        self.cpu = thread_cpu();
+    }
+
+    /// 同一条线程上，这一刻跑完以后。 / On the same thread, once the tick is over.
+    pub(crate) fn finish(&mut self, region: &mut Region) {
+        self.cpu = thread_cpu()
+            .zip(self.cpu)
+            .map(|(after, before)| after.saturating_sub(before));
+        if self.survey {
+            let functions = crate::datapack::take_function_times();
+            let blocks = region.profiler.end_survey();
+            self.found = Some(survey(region, blocks, functions));
+        }
+        if let Some(sample) = &mut self.sample {
+            sample.take(region);
+        }
+    }
 }
 
 /// 岛在自己的一刻里数出来的东西。 / What an island found during one of its own ticks.
@@ -218,8 +253,22 @@ pub(crate) struct Survey {
     /// 细看的那一刻各段一共几毫秒。 / All phases of the surveyed tick, in milliseconds.
     ms: f64,
     entities: usize,
+    /// 每种实体几个，多的在前。 / How many of each entity, most first.
+    kinds: Vec<Counted>,
     spots: Vec<LagSpot>,
     functions: Vec<Named>,
+}
+
+impl Survey {
+    /// 给点名要看这个岛的人。 / For whoever asked about this island.
+    pub(crate) fn report(&self) -> crate::live::IslandSurvey {
+        crate::live::IslandSurvey {
+            at_ms: crate::admin::now_millis(),
+            entities: self.entities,
+            kinds: self.kinds.clone(),
+            spots: self.spots.clone(),
+        }
+    }
 }
 
 /// 一个窗口里超时的刻的合计。 / The sum of the over-long ticks in one window.
@@ -390,6 +439,10 @@ pub(crate) struct LagWatch {
     fine: u32,
     /// 已经告诉过对方跟不上了。 / The receiver knows we are behind.
     began: bool,
+    /// 报出去说跟不上的岛，一个都没有是说整台；没在报就没有。
+    /// The islands reported as behind, none of them for the whole server; `None` while nothing is
+    /// reported.
+    reported: Option<Vec<RegionId>>,
     last_calm: Option<Instant>,
     /// 下一次派出时要细看的岛。 / Islands to look closely at on their next run.
     suspects: Vec<RegionId>,
@@ -413,6 +466,7 @@ impl LagWatch {
             slow: 0,
             fine: 0,
             began: false,
+            reported: None,
             last_calm: None,
             suspects: Vec::new(),
             found: BTreeMap::new(),
@@ -453,9 +507,11 @@ impl LagWatch {
         region: &Region,
     ) {
         let mut cpu = None;
-        if let Some(errand) = errand {
+        // 平时也可能有便签，那是界面要的。 / While all is well a note is the admin UI's.
+        if let Some(errand) = errand.filter(|_| self.began) {
             cpu = errand.cpu;
-            if let Some(found) = errand.found {
+            if let Some(mut found) = errand.found {
+                found.spots.retain(|spot| spot.ms >= LAG_SPOT);
                 self.found.insert(id, found);
             }
             // 插件的估算几十刻才更新一次，不能只在细看的那一刻取。
@@ -472,6 +528,13 @@ impl LagWatch {
                 cpu,
             );
         }
+    }
+
+    /// 现在是不是在说岛 `id` 卡；说整台都卡时每个岛都算。
+    /// Whether island `id` is being reported as lagging, as all are when the whole server is.
+    pub(crate) fn reports(&self, id: RegionId) -> bool {
+        let reported = self.reported.as_ref();
+        reported.is_some_and(|islands| islands.is_empty() || islands.contains(&id))
     }
 
     /// 这个窗口到现在几刻。 / Ticks in this window so far.
@@ -598,6 +661,7 @@ impl LagWatch {
             let mut evidence =
                 self.evidence(&behind, window, scene, server_cpu, (tps, target), place);
             evidence.health = health;
+            self.reported = Some(behind.iter().map(|&(id, _)| id).collect());
             (self.send)(LagEvent::Slow(Box::new(evidence)));
         }
         self.suspects = behind.iter().take(SUSPECTS).map(|&(id, _)| id).collect();
@@ -616,6 +680,7 @@ impl LagWatch {
         self.slow = 0;
         if self.fine >= 2 && self.began {
             self.began = false;
+            self.reported = None;
             self.suspects.clear();
             self.found.clear();
             self.plugins.clear();
@@ -802,21 +867,15 @@ pub(crate) fn run_errand(island: &mut Island, run: impl FnOnce(&mut Island)) {
         run(island);
         return;
     };
-    if errand.survey {
-        island.region.profiler.begin_survey();
-        crate::datapack::time_functions();
-    }
-    let before = thread_cpu();
+    errand.begin(&mut island.region);
     run(island);
-    errand.cpu = thread_cpu()
-        .zip(before)
-        .map(|(after, before)| after.saturating_sub(before));
-    if errand.survey {
-        let functions = crate::datapack::take_function_times();
-        let blocks = island.region.profiler.end_survey();
-        errand.found = Some(survey(&island.region, blocks, functions));
-    }
+    errand.finish(&mut island.region);
     island.errand = Some(errand);
+}
+
+/// 不跑刻，数一数停着的岛。 / Count what a parked island holds without running a tick.
+pub(crate) fn count(region: &Region) -> Survey {
+    survey(region, HashMap::new(), Vec::new())
 }
 
 /// 一个区块里的东西。 / What one chunk holds.
@@ -865,6 +924,10 @@ fn survey(
         pile.nanos += cost.nanos as f64;
         pile.blocks.push((kind, cost));
     }
+    let mut kinds: HashMap<i32, usize> = HashMap::new();
+    for (&kind, count) in piles.values().flat_map(|pile| &pile.kinds) {
+        *kinds.entry(kind).or_default() += count;
+    }
     let players: Vec<(&str, Vec3)> = region
         .players
         .values()
@@ -890,7 +953,7 @@ fn survey(
             }
         }
         let spot = spot_of(region.dim, around, &players);
-        if spot.ms < 1.0 {
+        if spot.ms < LEAST_SPOT {
             break;
         }
         spots.push(spot);
@@ -902,9 +965,23 @@ fn survey(
     Survey {
         ms: all,
         entities,
+        kinds: counted(kinds),
         spots,
         functions,
     }
+}
+
+/// 每种实体几个，多的在前。 / How many of each entity, most first.
+fn counted(kinds: HashMap<i32, usize>) -> Vec<Counted> {
+    let mut kinds: Vec<(i32, usize)> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    kinds
+        .into_iter()
+        .filter_map(|(kind, count)| {
+            let id = registries::entity_type::name_of(kind)?;
+            Some(Counted { id, count })
+        })
+        .collect()
 }
 
 fn spot_of(dim: DimId, around: Vec<Pile>, players: &[(&str, Vec3)]) -> LagSpot {
@@ -958,8 +1035,12 @@ fn spot_of(dim: DimId, around: Vec<Pile>, players: &[(&str, Vec3)]) -> LagSpot {
     // Whatever takes under a fifth of the spot's time merely happens to be there.
     let by_blocks = block_nanos as f64 >= 0.2 * nanos;
     let by_entities = nanos - block_nanos as f64 >= 0.2 * nanos;
-    let mut kinds: Vec<(i32, usize)> = kinds.into_iter().filter(|_| by_entities).collect();
-    kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut kinds = if by_entities {
+        counted(kinds)
+    } else {
+        Vec::new()
+    };
+    kinds.truncate(3);
     let mut blocks: Vec<(TriggerKind, TriggerCost)> =
         blocks.into_iter().filter(|_| by_blocks).collect();
     blocks.sort_by(|a, b| b.1.nanos.cmp(&a.1.nanos).then(a.0.cmp(&b.0)));
@@ -970,14 +1051,7 @@ fn spot_of(dim: DimId, around: Vec<Pile>, players: &[(&str, Vec3)]) -> LagSpot {
         z: at.z.floor() as i32,
         ms: nanos * 1e-6,
         entities: if by_entities { entities } else { 0 },
-        kinds: kinds
-            .into_iter()
-            .take(3)
-            .filter_map(|(kind, count)| {
-                let id = registries::entity_type::name_of(kind)?;
-                Some(Counted { id, count })
-            })
-            .collect(),
+        kinds,
         blocks: blocks
             .into_iter()
             .take(3)

@@ -423,6 +423,7 @@ pub(crate) struct Shared {
     events: broadcast::Sender<ServerEvent>,
     tick_metrics: OnceLock<Arc<crate::tick_metrics::Latest>>,
     lag: crate::lag::Latest,
+    live: crate::live::Live,
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
     /// Cancelled by a second Ctrl+C / a second desktop stop press: force quit.
     pub(crate) force_stop: CancellationToken,
@@ -638,6 +639,14 @@ impl ServerHandle {
     /// Whether the server lags and why; available about half a minute into ticking.
     pub fn lag_report(&self) -> Option<Arc<crate::LagReport>> {
         self.shared.lag.snapshot()
+    }
+
+    /// 谁在线、各人在哪、各个岛忙不忙，给管理界面看。名单是世界里的：还在登录、读条的人不算。
+    ///
+    /// Who is online, where they are and how busy each island is, for an admin UI. The list is the
+    /// world's: nobody still logging in or loading is on it.
+    pub fn live(&self) -> crate::live::Live {
+        self.shared.live.clone()
     }
 
     /// 返回当前在线的玩家。
@@ -940,6 +949,7 @@ impl Server {
             events,
             tick_metrics: OnceLock::new(),
             lag: crate::lag::Latest::default(),
+            live: crate::live::Live::default(),
             force_stop: CancellationToken::new(),
             plugins: report,
             dev_restart: std::sync::atomic::AtomicBool::new(false),
@@ -1127,6 +1137,7 @@ impl Server {
         let tick_count = self.tick_count.take();
         let ticks = self.shared.tick_metrics.get().cloned();
         let lag = self.shared.lag.clone();
+        let live = self.shared.live.feed();
         let management = self.shared.management.clone();
         let failure = Arc::clone(&self.shared.world_failure);
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
@@ -1162,6 +1173,7 @@ impl Server {
                         world.set_profile_lookup(lookup);
                     }
                     world.watch_lag(crate::lag::listen(lag));
+                    world.feed_live(live);
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
                     }

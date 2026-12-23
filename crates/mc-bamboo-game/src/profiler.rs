@@ -807,6 +807,19 @@ impl PhaseTimes {
         self.sum(&Phase::ALL)
     }
 
+    /// 齐步时家岛和主控记在同一份里，去掉主控的几段才是岛的。
+    /// In lockstep the home island shares its record with the master, whose phases are left out.
+    pub(crate) fn island(&self) -> Duration {
+        let master = self.sum(&[
+            Phase::Inbox,
+            Phase::Delivery,
+            Phase::WeatherAndTime,
+            Phase::Flush,
+            Phase::TickTail,
+        ]);
+        Duration::from_nanos(self.total() - master)
+    }
+
     pub(crate) fn by_cost(&self) -> [(LagCost, u64); 11] {
         // 主控线程上的函数和收发区块都发生在 `Inbox` 一段里。
         // On the master thread functions and chunk mail both happen inside `Inbox`.

@@ -1200,6 +1200,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         game_mode: player.game_mode,
                         latency: 0,
                         permission_level: player.permission_level,
+                        joined_ms: 0,
                         show_hat: true,
                         chat_session: None,
                     },

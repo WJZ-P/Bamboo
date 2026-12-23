@@ -256,6 +256,12 @@ impl IslandPool {
         })
     }
 
+    /// 能跑岛的线程数，被放弃的不算。不拿锁。
+    /// Threads that can run islands, abandoned ones left out. Takes no lock.
+    pub(crate) fn working(&self) -> usize {
+        self.handles.len().saturating_sub(self.abandoned)
+    }
+
     /// 线程数（含被放弃的和补上的）。
     #[cfg(test)]
     pub(crate) fn threads(&self) -> usize {

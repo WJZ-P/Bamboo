@@ -237,6 +237,7 @@ mod tests {
                     game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
                     latency: 0,
                     permission_level: 0,
+                    joined_ms: 0,
                     show_hat: true,
                     chat_session: None,
                 },

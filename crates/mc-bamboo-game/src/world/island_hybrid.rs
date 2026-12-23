@@ -910,9 +910,12 @@ impl World {
         });
         let busy = finished.saturating_duration_since(started);
         self.record_bench_island(island.id, busy);
+        let mut errand = island.errand.take();
+        if let Some(live) = &mut self.master.live {
+            live.island_ran(island.id, start, busy, finished, errand.as_deref_mut());
+        }
         if let Some(lag) = &mut self.master.lag {
             // 要在子段并进主控之前看。 / Look before its sub-phases join the master's.
-            let errand = island.errand.take();
             lag.island_ran(island.id, start, busy, errand, &island.region);
         }
         let profiler = &mut *self.master.profiler;
@@ -1123,6 +1126,7 @@ impl World {
     fn dispatch_island(&mut self, id: RegionId) {
         #[cfg(test)]
         self.arm_stall(id);
+        let errand = self.master.errand(id);
         let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
         let ticket = self.islands.next_ticket();
         let tick = self.master.hybrid.tick;
@@ -1142,7 +1146,7 @@ impl World {
             (self.master.hybrid.frozen_ticks >> slot.debt) & 1 == 0;
         island.tick_key = tick_key;
         island.replay = replay;
-        island.errand = self.master.lag.as_mut().and_then(|lag| lag.errand(id));
+        island.errand = errand;
         island.dispatch();
         let hint = island.last_worker;
         if let Err(mut island) = pool.dispatch(hint, island, ticket) {
