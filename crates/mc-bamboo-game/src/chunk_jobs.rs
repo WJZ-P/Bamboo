@@ -16,7 +16,9 @@ use mc_bamboo_world::{director::SaveSeq, ticket::ChunkStatus};
 
 use crate::{
     chunk_assemble::{AssembleInputs, assemble},
-    chunk_codec::{ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk},
+    chunk_codec::{
+        ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk, encode_unloaded,
+    },
     chunk_generator::{CenterSnapshot, ChunkGenerator},
     compute_pool::PoolJob,
     region::{RegionColumn, chunk_content},
@@ -59,6 +61,8 @@ pub(crate) enum ChunkWork {
     /// 把收回的盒子编成两份 NBT。盒子只借来读，回执里原样交还。
     Save {
         seq: SaveSeq,
+        /// 只写实体，见 `DirectorHost::unload_write`。 / Entities only, see `DirectorHost::unload_write`.
+        entities_only: bool,
         column: Box<RegionColumn>,
     },
     /// 生成的末尾阶段和组装共用一份任务。取消时仍能取回原盒子。
@@ -203,9 +207,13 @@ impl PoolJob for ChunkJob {
                     *generation_time,
                 ))
             }
-            ChunkWork::Save { column, .. } => {
+            ChunkWork::Save {
+                column,
+                entities_only,
+                ..
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.save");
-                ChunkOutput::Encoded(encode_column(pos, column))
+                ChunkOutput::Encoded(encode_unloaded(pos, column, *entities_only))
             }
             ChunkWork::Assemble {
                 column,
@@ -263,20 +271,20 @@ impl PoolJob for ChunkJob {
                 ChunkOutcome::Generated { stage, output }
             }
             (ChunkWork::Generate { .. }, Err(error)) => ChunkOutcome::GenerateFailed { error },
-            (ChunkWork::Save { seq, column }, Ok(ChunkOutput::Encoded(encoded))) => {
+            (ChunkWork::Save { seq, column, .. }, Ok(ChunkOutput::Encoded(encoded))) => {
                 ChunkOutcome::Saved {
                     seq,
                     column,
                     encoded,
                 }
             }
-            (ChunkWork::Save { seq, column }, Err(error)) => ChunkOutcome::Saved {
+            (ChunkWork::Save { seq, column, .. }, Err(error)) => ChunkOutcome::Saved {
                 seq,
                 column,
                 encoded: Err(error),
             },
             // `run` 对每种任务只产出对应的那种输出，走不到这里；真走到了也不丢盒子。
-            (ChunkWork::Save { seq, column }, Ok(_)) => ChunkOutcome::Saved {
+            (ChunkWork::Save { seq, column, .. }, Ok(_)) => ChunkOutcome::Saved {
                 seq,
                 column,
                 encoded: Err("mismatched compute output".to_owned()),
@@ -307,8 +315,12 @@ impl PoolJob for ChunkJob {
             ChunkWork::Decode { .. } => ChunkOutcome::Cancelled { column: None },
             ChunkWork::Generate { center, .. } => ChunkOutcome::Cancelled { column: center },
             // 宿主从不取消存盘；万一取消了，照样编码，盒子和快照都不丢。
-            ChunkWork::Save { seq, column } => {
-                let encoded = encode_column(self.pos, &column);
+            ChunkWork::Save {
+                seq,
+                column,
+                entities_only,
+            } => {
+                let encoded = encode_unloaded(self.pos, &column, entities_only);
                 ChunkOutcome::Saved {
                     seq,
                     column,
@@ -480,6 +492,7 @@ mod bench_tests {
                     pos: ChunkPos::new(i, 0),
                     generation: 1,
                     work: ChunkWork::Save {
+                        entities_only: false,
                         seq: i as u64,
                         column: edited_column(i),
                     },

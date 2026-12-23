@@ -345,6 +345,12 @@ fn typical_day() {
         world.islands.region.random.source().seed(),
         hash.unwrap_or(0),
     );
+    // 停服写下的（和没写的）对不对：每个区块盘上读出来的和停服前内存里的比。
+    // Did the shutdown write, and skip, the right chunks? Compare each one on disk
+    // with what memory held.
+    server.world.master.host.record_reclaimed(false);
     server.shut_down();
+    let (compared, unloads) = super::unload_save_tests::compare_with_disk(&mut server);
+    eprintln!("shutdown {unloads:?}, {compared} chunks match the disk");
     let _ = std::fs::remove_dir_all(&copy);
 }

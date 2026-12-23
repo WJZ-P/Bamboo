@@ -458,6 +458,23 @@ impl BlockEntities {
         }
     }
 
+    /// 这个区块卸载时要不要当成改过：方块实体改过，或者有计时器正在走（见
+    /// [`Self::mark_timers_unsaved`]），不存的话重新加载以后进度就倒回去了。
+    ///
+    /// Whether an unloading chunk counts as changed: a block entity changed, or a timer is
+    /// running (see [`Self::mark_timers_unsaved`]) and would fall back without a save.
+    pub fn owes_save(&self, chunk: ChunkPos) -> bool {
+        self.unsaved.contains(&chunk)
+            || self.by_chunk.get(&chunk).is_some_and(|positions| {
+                positions.iter().any(|pos| {
+                    self.positions
+                        .get(pos)
+                        .and_then(|&index| self.slots[index]?.wake_at)
+                        .is_some_and(|at| at != i64::MAX)
+                })
+            })
+    }
+
     /// 取走方块实体改过的区块。 / Take the chunks whose block entities changed.
     pub fn take_unsaved(&mut self) -> BTreeSet<ChunkPos> {
         std::mem::take(&mut self.unsaved)
@@ -841,10 +858,11 @@ impl BlockEntities {
     }
 
     /// 睡着的条目被提前叫醒或者停住：正在走的计时器走到了哪里从此记在实体里，不再能从
-    /// 日程里看出来，算作改过。
+    /// [`Self::owes_save`] 的日程里看出来，算作改过。
     ///
     /// A sleeper is woken or paused early. From here on the entity itself holds how far its
-    /// timer got and the schedule no longer shows it, so it counts as changed.
+    /// timer got and the schedule no longer shows it ([`Self::owes_save`]), so it counts as
+    /// changed.
     fn end_sleep(&mut self, ticker: Ticker) {
         self.unschedule(ticker.ordinal, ticker.wake_at);
         if ticker.wake_at.is_some_and(|at| at != i64::MAX) {

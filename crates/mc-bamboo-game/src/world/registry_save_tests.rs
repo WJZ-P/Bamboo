@@ -104,6 +104,15 @@ fn reopen(missing: bool, parallel: bool, load_prefix: bool) {
                 assert!(start.elapsed() < Duration::from_secs(120));
                 std::thread::yield_now();
             }
+            // 没改过的卸载时不写，每个都改一格。 / Unchanged chunks are not written: edit each.
+            for &pos in batch {
+                let id = server.world.islands.island_of_chunk(pos).expect("已加载");
+                let region = &mut server.world.islands.get_mut(id).expect("停放着").region;
+                let block = mc_bamboo_core::BlockPos::new(pos.x * 16 + 5, 90, pos.z * 16 + 5);
+                region
+                    .chunks
+                    .set_block(block, mc_bamboo_data::blocks::STONE);
+            }
             server.world.apply_ticket_ops(batch.iter().map(|&pos| {
                 mc_bamboo_world::director::TicketOp::Remove {
                     ty: mc_bamboo_world::ticket::TicketType::PlayerLoading,

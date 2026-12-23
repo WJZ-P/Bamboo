@@ -159,6 +159,8 @@ fn take_blob<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>, String> {
 pub struct DecodedColumn {
     pub column: Box<RegionColumn>,
     pub persisted_status: ChunkStatus,
+    /// 三份都读得出，没有跳过任何一项。 / All three parts were readable and nothing was skipped.
+    pub(crate) intact: bool,
 }
 
 /// 解析/序列化接口。以后可以换成把工作丢进计算池的实现。
@@ -197,6 +199,23 @@ pub(crate) fn encode_entities(
     chunk_content::encode_entity_file(pos, entities, &mut problems)
         .as_ref()
         .map(named_bytes)
+}
+
+/// 编卸载的盒子：整柱，或者只编实体（盘上的方块还是现在这一份）。
+/// Encode an unloaded box: whole, or entities only when the blocks on disk are current.
+pub(crate) fn encode_unloaded(
+    pos: ChunkPos,
+    column: &RegionColumn,
+    entities_only: bool,
+) -> Result<PackedChunk, String> {
+    if entities_only {
+        return Ok(PackedChunk {
+            chunk: None,
+            entities: encode_entities(pos, column.entities()),
+            poi: None,
+        });
+    }
+    crate::chunk_jobs::encode_column(pos, column)
 }
 
 /// POI 段编成 `SectionStorage.writeChunk` 的根标签字节。空列返回 `None`。
@@ -309,6 +328,7 @@ fn decode_packed(
     });
     let mut decoded =
         chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)?;
+    let intact = decoded.problems.is_empty() && entities_tag.is_some() == packed.entities.is_some();
     for problem in &decoded.problems {
         warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
     }
@@ -334,6 +354,7 @@ fn decode_packed(
     Ok(DecodedColumn {
         column: decoded.column,
         persisted_status: decoded.persisted_status,
+        intact,
     })
 }
 

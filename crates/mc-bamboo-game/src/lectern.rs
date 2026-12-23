@@ -91,6 +91,12 @@ impl Tables {
         self.pending.extend(other.pending);
     }
 
+    /// 见 [`crate::pos_map::PosMap::take_touched`]。
+    /// See [`crate::pos_map::PosMap::take_touched`].
+    pub(crate) fn take_touched(&mut self, chunk: mc_bamboo_core::ChunkPos) -> bool {
+        self.books.take_touched(chunk)
+    }
+
     /// 测试专用：直接给一名玩家排上一份待发格子。
     #[cfg(test)]
     pub(crate) fn insert_pending_for_test(

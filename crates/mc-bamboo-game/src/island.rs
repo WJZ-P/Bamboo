@@ -47,7 +47,7 @@ use crate::{
     global_port::GlobalEffect,
     island_partition::SectionPos,
     profiler::{Metric, SubPhase},
-    region::{Region, RegionColumn, dirty::EntitySaves},
+    region::{Region, RegionColumn, content_id::miss, dirty::EntitySaves},
 };
 
 /// 收回的积压大了之后，每刻收掉其中的这么多分之一。
@@ -2331,7 +2331,9 @@ impl Island {
         // 方块实体改过的区块由方块实体表自己记着，一并取走。
         // The block entity table keeps its own set of changed chunks.
         for pos in region.block_entities.take_unsaved() {
-            region.dirty.mark(pos);
+            if !region.dirty.misses(miss::BLOCK_ENTITIES) {
+                region.dirty.mark(pos);
+            }
         }
         for pos in region.chunks.take_changed_chunks() {
             if !region.chunks.is_loaded(pos) {
@@ -2347,8 +2349,13 @@ impl Island {
         }
         // 计划刻的增删单独记在 BlockTicks 里，一并取走。
         for pos in region.block_ticks.take_dirty() {
-            region.dirty.mark(pos);
+            if !region.dirty.misses(miss::BLOCK_TICKS) {
+                region.dirty.mark(pos);
+            }
         }
+        // 上层改过的区块，上次记下的那一份内容不再是现在的（`region/content_id.rs`）。
+        // Upper-layer changes void the chunk's last known content (`region/content_id.rs`).
+        region.dirty.void_pending();
         changes.content = region
             .dirty
             .take()
@@ -2357,13 +2364,15 @@ impl Island {
             .collect();
         // POI 的脏标记按区块分组，照官方 `SectionStorage.tick` 在写盘时取走。
         // 写失败时主控的 `retry_dirty` 会重新标脏（它同时记进 `changes.content`）。
-        changes.content.extend(
-            region
-                .poi
-                .take_dirty_chunks()
-                .into_iter()
-                .filter(|&pos| region.chunks.is_loaded(pos)),
-        );
+        for pos in region.poi.take_dirty_chunks() {
+            if region.dirty.misses(miss::POI) {
+                continue;
+            }
+            region.dirty.forget_content(pos);
+            if region.chunks.is_loaded(pos) {
+                changes.content.push(pos);
+            }
+        }
         region.profiler.end_sub();
         changes
     }
@@ -2380,8 +2389,6 @@ impl Island {
             encode,
             metrics,
             entities,
-            #[cfg(test)]
-            verify,
             ..
         } = plan;
         let region = &mut self.region;
@@ -2396,16 +2403,6 @@ impl Island {
             let whole: std::collections::HashSet<ChunkPos> = encode.iter().copied().collect();
             rounds.retain(|pos| !whole.contains(pos));
         }
-        #[cfg(test)]
-        {
-            // 校验器：被判成「没改过」的已保存区块，重新编码必须和上次写出的字节一致。
-            for (pos, revision) in verify {
-                if region.chunks.revision(pos) == revision {
-                    let immutable: &Region = region;
-                    immutable.dirty.verify_clean(immutable, pos);
-                }
-            }
-        }
         if let Some((candidates, snapshots)) = metrics {
             region
                 .profiler
@@ -2419,12 +2416,16 @@ impl Island {
             .into_iter()
             .zip(results)
             .map(|(pos, result)| {
-                let portals = if matches!(result, Some(Ok(_))) {
-                    // 整柱快照里已经有实体那一份，这一轮不用再单编。
-                    region.dirty.encoded_whole(pos);
-                    Some(crate::portal_index::portals_in_store(&region.poi, pos))
+                let (portals, content) = if let Some(Ok(packed)) = &result {
+                    region
+                        .dirty
+                        .note_entity_file(pos, packed.entities.is_some());
+                    (
+                        Some(crate::portal_index::portals_in_store(&region.poi, pos)),
+                        Some(region.snapshot_content(pos)),
+                    )
                 } else {
-                    None
+                    (None, None)
                 };
                 Encoded {
                     pos,
@@ -2432,6 +2433,7 @@ impl Island {
                     result,
                     entities_only: false,
                     portals,
+                    content,
                 }
             })
             .collect();
@@ -2447,6 +2449,7 @@ impl Island {
                 continue;
             };
             snapshots += 1;
+            region.dirty.note_entity_file(pos, bytes.is_some());
             out.push(Encoded {
                 pos,
                 revision: region.chunks.revision(pos),
@@ -2457,6 +2460,7 @@ impl Island {
                 })),
                 entities_only: true,
                 portals: None,
+                content: None,
             });
         }
         if entities != EntitySaves::None {
@@ -2496,22 +2500,12 @@ impl SavePlan {
             .partition(inside);
         self.encode = kept;
         // 实体存盘轮由各岛自己的集合推进：两边照同一个口径做。
-        #[cfg(test)]
-        let verify = {
-            let (verify, kept) = std::mem::take(&mut self.verify)
-                .into_iter()
-                .partition(|(pos, _)| chunks.contains(pos));
-            self.verify = kept;
-            verify
-        };
         Self {
             remark,
             encode,
             metrics: None,
             drain: self.drain,
             entities: self.entities,
-            #[cfg(test)]
-            verify,
         }
     }
 
@@ -2524,8 +2518,6 @@ impl SavePlan {
         self.metrics = self.metrics.or(other.metrics);
         self.drain |= other.drain;
         self.entities = self.entities.max(other.entities);
-        #[cfg(test)]
-        self.verify.extend(other.verify);
     }
 }
 
@@ -2584,9 +2576,6 @@ pub(crate) struct SavePlan {
     /// 实体存盘轮这一次怎么推进（各岛按自己的实体改动集合做）。
     /// How this pass advances the entity-save round (each island on its own set).
     pub(crate) entities: EntitySaves,
-    /// 测试专用：主控判成「没改过」的已存区块和它们存时的版本号，岛复核没漏标脏。
-    #[cfg(test)]
-    pub(crate) verify: Vec<(ChunkPos, ChunkRevision)>,
 }
 
 /// 一个版本号变过的已加载区块。
@@ -2619,6 +2608,9 @@ pub(crate) struct Encoded {
     /// Portal positions captured alongside a whole-chunk snapshot so the
     /// master keeps the portal index in sync with what is queued to disk.
     pub(crate) portals: Option<Vec<mc_bamboo_core::BlockPos>>,
+    /// 整柱快照成功时，拍下的是哪一份内容。
+    /// The content a successful whole-chunk snapshot holds.
+    pub(crate) content: Option<crate::region::content_id::ContentId>,
 }
 
 /// 岛交回的存盘报告。

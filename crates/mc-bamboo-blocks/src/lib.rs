@@ -56,6 +56,7 @@ pub(crate) mod sleep_clock;
 pub mod state;
 pub mod ticks;
 pub mod timeline;
+pub mod touched;
 pub mod weather;
 pub(crate) mod wire_memo;
 pub mod world;

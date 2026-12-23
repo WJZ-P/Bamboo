@@ -1505,8 +1505,6 @@ impl World {
             metrics,
             drain,
             entities,
-            #[cfg(test)]
-            verify,
         } = plan;
         let parked: Vec<RegionId> = self.islands.parked_ids().into_iter().filter(mine).collect();
         let mut plans: BTreeMap<RegionId, SavePlan> = parked
@@ -1548,11 +1546,6 @@ impl World {
         for pos in encode {
             let id = owner(self, pos);
             plans.entry(id).or_default().encode.push(pos);
-        }
-        #[cfg(test)]
-        for (pos, revision) in verify {
-            let id = owner(self, pos);
-            plans.entry(id).or_default().verify.push((pos, revision));
         }
         plans.entry(fallback).or_default().metrics = metrics;
         for (id, plan) in plans {

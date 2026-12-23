@@ -62,8 +62,11 @@ pub(crate) use column::take_pristine_cost;
 pub(crate) mod block_entity_cell;
 #[cfg(test)]
 mod column_tests;
+pub(crate) mod content_id;
 pub(crate) mod content_snapshot;
 pub(crate) mod dirty;
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod disk_check;
 pub(crate) mod island_split;
 pub(crate) mod parking;
 pub(crate) mod partition;

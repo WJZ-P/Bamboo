@@ -23,6 +23,7 @@ use crate::{
     shape::Aabb,
     state::{BlockState, NoteBlockInstrument},
     ticks::TickPriority,
+    touched::TouchedChunks,
     world_border::BlockBox,
 };
 
@@ -3171,6 +3172,8 @@ pub struct RedstoneMemory {
     /// The book about to be placed. Block logic cannot see item components,
     /// so the caller deposits the facts before the use.
     pending_lectern: Option<LecternFacts>,
+    /// 改过的区块，见 [`crate::touched`]。 / Chunks written to, see [`crate::touched`].
+    touched: TouchedChunks,
     /// 每个区块里**可能**有红石记忆的位置，是超集：一张表里删掉的格子可不去掉。
     /// 只在某张表新增键时登记，按区块取出时只走这个集合。
     by_chunk: HashMap<ChunkPos, HashSet<BlockPos>>,
@@ -3403,7 +3406,11 @@ impl RedstoneMemory {
 
     /// `ComparatorBlockEntity.setOutputSignal`。
     pub fn set_comparator_output(&mut self, pos: BlockPos, signal: i32) {
-        if self.comparator_outputs.insert(pos, signal).is_none() {
+        let before = self.comparator_outputs.insert(pos, signal);
+        if before != Some(signal) {
+            self.touched.mark(pos.chunk());
+        }
+        if before.is_none() {
             self.note_pos(pos);
         }
     }
@@ -3415,6 +3422,7 @@ impl RedstoneMemory {
 
     /// 放进或者拿出一本书时记下是哪一格。
     pub fn set_last_bookshelf_slot(&mut self, pos: BlockPos, slot: usize) {
+        self.touched.mark(pos.chunk());
         if self.bookshelf_slots.insert(pos, slot).is_none() {
             self.note_pos(pos);
         }
@@ -3429,6 +3437,7 @@ impl RedstoneMemory {
     ///
     /// Record whether this cell plays after `play` / `stop`; `play` resets the timer.
     pub fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
+        self.touched.mark(pos.chunk());
         if playing {
             self.set_jukebox_ticks(pos, 0);
         } else {
@@ -3483,6 +3492,7 @@ impl RedstoneMemory {
     }
 
     fn set_test_block_flag(&mut self, pos: BlockPos, flag: u8, on: bool) {
+        self.touched.mark(pos.chunk());
         if on {
             let flags = self.test_blocks.entry(pos).or_insert(0);
             let fresh = *flags == 0;
@@ -3509,6 +3519,7 @@ impl RedstoneMemory {
     ///
     /// Store a crafter's disabled slots. An all-zero mask is not recorded.
     pub fn set_crafter_disabled(&mut self, pos: BlockPos, mask: u16) {
+        self.touched.mark(pos.chunk());
         if mask == 0 {
             self.crafter_disabled.remove(&pos);
         } else if self.crafter_disabled.insert(pos, mask).is_none() {
@@ -3526,6 +3537,7 @@ impl RedstoneMemory {
             }
         } else {
             self.crafter_crafting.remove(&pos);
+            self.touched.mark(pos.chunk());
         }
     }
 
@@ -3548,6 +3560,7 @@ impl RedstoneMemory {
 
     /// 这一格换了方块，官方把方块实体删掉，下次新建的是空的。
     pub fn forget_block_entity(&mut self, pos: BlockPos) {
+        self.touched.mark(pos.chunk());
         self.comparator_outputs.remove(&pos);
         self.bookshelf_slots.remove(&pos);
         self.jukebox_playing.remove(&pos);
@@ -3576,6 +3589,7 @@ impl RedstoneMemory {
     ///
     /// Stores the lectern facts at `pos`.
     pub fn set_lectern(&mut self, pos: BlockPos, facts: LecternFacts) {
+        self.touched.mark(pos.chunk());
         if self.lecterns.insert(pos, facts).is_none() {
             self.note_pos(pos);
         }
@@ -3592,7 +3606,28 @@ impl RedstoneMemory {
     ///
     /// Drops the lectern facts when the book is removed or the block goes away.
     pub fn clear_lectern(&mut self, pos: BlockPos) {
+        self.touched.mark(pos.chunk());
         self.lecterns.remove(&pos);
+    }
+
+    /// 这个区块上次整柱拍快照以后改过没有，或者有走着的计时（在放的唱片机、在合成的合成器）。
+    ///
+    /// Whether the chunk changed since its last whole snapshot, or holds a running clock (a
+    /// playing jukebox, a crafting crafter).
+    pub fn touched(&self, chunk: ChunkPos) -> bool {
+        self.touched.contains(chunk)
+            || (!(self.jukebox_playing.is_empty() && self.crafter_crafting.is_empty())
+                && self.by_chunk.get(&chunk).is_some_and(|positions| {
+                    positions.iter().any(|pos| {
+                        self.jukebox_playing.contains_key(pos)
+                            || self.crafter_crafting.contains_key(pos)
+                    })
+                }))
+    }
+
+    /// 整柱拍过快照了，见 [`TouchedChunks::take`]。 / Snapshot whole, see [`TouchedChunks::take`].
+    pub fn take_touched(&mut self, chunk: ChunkPos) -> bool {
+        self.touched.take(chunk)
     }
 
     /// 清空开关记录。存档往返用：官方不存 `RECENT_TOGGLES`，读回后是空的。
@@ -3640,7 +3675,10 @@ impl RedstoneMemory {
     pub fn split_off(&mut self, chunks: &std::collections::BTreeSet<ChunkPos>) -> Self {
         debug_assert!(self.pending_lectern.is_none());
         debug_assert!(self.index_covers_tables(), "红石记忆的按区块索引漏了位置");
-        let mut out = Self::default();
+        let mut out = Self {
+            touched: self.touched.split_off(chunks),
+            ..Self::default()
+        };
         // 要搬的区块比索引里的区块少时逐个取，否则扫一遍索引；结果相同。
         // Take chunk by chunk when fewer chunks move than are indexed, else
         // scan the index once; same result.
@@ -3752,6 +3790,7 @@ impl RedstoneMemory {
             self.by_chunk.entry(chunk).or_default().extend(positions);
         }
         self.torch_toggles.absorb(other.torch_toggles);
+        self.touched.absorb(other.touched);
     }
 
     /// 把 `chunk` 里的红石记忆装进盒子搬走。只在 tick 边界调用。
