@@ -302,6 +302,104 @@ fn opening_while_they_join_never_loses_or_doubles() {
     }
 }
 
+/// 存档正在后台读，他进来改了东西又走了，都在主控看结果之前：给插件的是他走时存下的，不是先读到的。
+/// While a save is being read they join, change and leave, all before the master looks at the
+/// result: the plugin gets what was saved as they left, not what was read earlier.
+#[test]
+fn a_visit_while_the_save_is_read_voids_what_was_read() {
+    for threads in [0, 2] {
+        let mut s = start("visit", threads);
+        let bob = Uuid::from_u128(0xb0b6);
+        s.visit(bob, 3);
+        assert_eq!(s.on_disk(bob).unwrap().xp_level, 3);
+        let saves = s.s.h.inbox.load_player(s.dir.root(), bob.as_bytes());
+        let opened = once_open(|api, file| {
+            let data = api.capture_player(file, abi::PART_EXPERIENCE).unwrap();
+            give(api, file, 1);
+            api.close_player(file, true).unwrap();
+            let quota = mc_bamboo_nbt::Accounter::with_depth(1 << 24, 512);
+            let tag = mc_bamboo_nbt::Reader::new(&data, quota).tag().unwrap();
+            PlayerData::decode(&tag).unwrap().xp_level
+        });
+        let asked = s.ask(At::Here, move |api, _| api.open_player(id(bob), OPENED));
+        assert_eq!(asked, Ok(()));
+        // 读到了旧的，主控还没看。 / The old one has been read and the master has not looked.
+        s.until("开始读", |h| !h.world.plugin_tickets.files.0.is_empty());
+        let reading = &mut s.h.world.plugin_tickets.files.0[0].reading;
+        let old = reading.take().expect("在读").recv().unwrap();
+        assert_eq!(old.as_ref().unwrap().xp_level, 3);
+        let (again, read) = channel();
+        again.send(old).unwrap();
+        *reading = Some(read);
+        let client = s.s.h.join_with_saves("Bob", bob, saves);
+        let line = "experience set Bob 9 levels".to_owned();
+        s.s.h.inbox.send(Inbound::ConsoleCommand(line)).unwrap();
+        s.h.leave(&client);
+        assert_eq!(s.wait(opened), 9);
+        s.ticks(3);
+        let data = s.on_disk(bob).unwrap();
+        assert_eq!((data.xp_level, data.inventory.len()), (9, 2));
+        s.s.h.shut_down();
+    }
+}
+
+/// 关服时岛卡住回不来：离线的人的存档不在岛上，插件改过的照样写盘。
+/// Stopping without a stuck island: saves of offline players are not on it, so what plugins edited
+/// is still written.
+#[test]
+fn edited_saves_are_written_when_stopping_without_an_island() {
+    let mut s = start("stuck", 0);
+    let bobs = [0xb0b7, 0xb0b8].map(Uuid::from_u128);
+    for bob in bobs {
+        s.visit(bob, 3);
+    }
+    let files = bobs.map(|bob| {
+        s.open(bob, |api, file| {
+            give(api, file, 5);
+            file
+        })
+    });
+    let [closed, _open] = files;
+    s.ask(At::Here, move |api, _| api.close_player(closed, true))
+        .unwrap();
+    assert!(s.s.h.world.shut_down_without_island().is_break());
+    for bob in bobs {
+        assert_eq!(s.stored(bob).unwrap().inventory.len(), 2);
+    }
+}
+
+/// 存档里没有游戏模式和 UUID：写回去补的是进服时会用的，不是生存模式和一串零。
+/// A save without a game mode or UUID gets what a join would use, not survival and zeros.
+#[test]
+fn fields_that_did_not_read_are_written_as_a_join_would_use_them() {
+    let mut s = start("unread", 0);
+    let bob = Uuid::from_u128(0xb0b9);
+    s.visit(bob, 3);
+    let mut data = s.on_disk(bob).unwrap();
+    let mc_bamboo_nbt::Tag::Compound(mut keys) = data.encode() else {
+        unreachable!()
+    };
+    keys.retain(|(key, _)| !["playerGameType", "UUID"].contains(&key.as_str()));
+    let bytes = mc_bamboo_nbt::write_compressed(
+        "",
+        &mc_bamboo_nbt::Tag::Compound(keys),
+        mc_bamboo_nbt::Compression::Gzip,
+    );
+    let dir = files::WorldDir::new(s.dir.root());
+    let path = dir.player_dat(&files::player_uuid_string(bob.as_bytes()));
+    std::fs::write(path, bytes.unwrap()).unwrap();
+    s.open(bob, |api, file| {
+        give(api, file, 5);
+        api.close_player(file, true).unwrap();
+    });
+    s.ticks(2);
+    data = s.on_disk(bob).unwrap();
+    let mode = s.h.world.master.global.view().default_game_mode;
+    assert_eq!(data.game_type, mode as i32);
+    assert_ne!(mode, GameMode::Survival, "不然看不出来");
+    assert_eq!(data.uuid, [0, 0, 0, 0xb0b9]);
+}
+
 /// 在线的人：到他的岛上回调，不管他在哪座岛；谁都能再打开一次。
 /// Someone online: the callback runs on their island, wherever that is, and anyone may open again.
 #[test]
