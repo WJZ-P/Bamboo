@@ -65,6 +65,35 @@ ID 须以小写英文字母开头，最长 64 个字符，可用小写英文字�
 
 `Cargo.toml` 里的包名是 `my-greeter`，用于选择要构建的包。`[lib].name` 和 `plugin.toml` 的 `id` 都是 `my_greeter`，决定库名、zip 名和命令前缀。`plugin.toml` 的 `abi` 沿用模板值，对应这份源码的 SDK。升级 SDK 时用模板测试核对清单版本。
 
+## 写清单
+
+`plugin.toml` 放在插件目录或 zip 的根上，服务端启动时只看这一份就决定装不装、按什么顺序装。
+
+```toml
+id = "my_shop"              # 必填。和目录名、zip 名、[lib].name 相同
+name = "My Shop"            # 必填。显示用的名字
+version = "1.2.0"           # 必填。三段的语义化版本，别的插件拿它判断合不合用
+abi = 1                     # 必填。契约的主版本
+authors = ["Alex"]          # 可选
+description = "卖东西"       # 可选
+
+[dependencies]              # 没有就不能用的插件
+bamboo_lands = ">=0.3"
+
+[optional-dependencies]     # 有就用、没有也行的插件
+bamboo_menus = "^0.2"
+```
+
+- 键是对方的 `id`，值是[版本要求](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html)，写法和 Cargo 一样：`"*"` 不限，`"1.2"` 等于 `"^1.2"`（1.2 以上、2.0 以下），`">=1.2, <1.5"` 是范围。
+- 依赖先装、先启用，关服时后停用。对方在 `on_load` 或 `on_enable` 里发布的服务，本插件的 `on_enable` 里就找得到。
+- 必需的依赖没装、版本不合、自己没装成功，或者互相依赖绕成一圈时，本插件跳过，依赖它的插件也跟着跳过。日志和「插件」页写明缺哪一个。
+- 可选的依赖版本不合时当作没装。运行时用 `api.plugin_enabled("bamboo_menus")?` 问它在不在。
+- 不认识的键不影响装载，但会在日志里提醒，写错的 `[dependancies]` 不会悄悄变成「没有依赖」：
+
+```text
+WARN plugin.toml has an unknown key "dependancies", did you mean "dependencies"; the known keys are id, name, version, abi, authors, description, dependencies, optional-dependencies path=…/plugins/my_shop
+```
+
 ## 写监听器和命令
 
 打开 `tools/my-greeter/src/lib.rs`。`on_load` 用 `registrar.event` 登记聊天事件，用 `registrar.command` 登记命令。命令的权限级别是 0，普通玩家可以执行。
