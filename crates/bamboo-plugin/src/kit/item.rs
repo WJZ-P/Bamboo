@@ -75,12 +75,8 @@ impl<'a> Stack<'a> {
     }
     /// 写描述，一项一行。 / With a description, one line each.
     pub fn lore<L: Into<Text>>(self, lines: impl IntoIterator<Item = L>) -> Result<Self> {
-        let lines: Vec<_> = lines
-            .into_iter()
-            .map(|line| line.into().settle().json())
-            .collect();
-        let json = format!("[{}]", lines.join(","));
-        self.item.set_lore(self.server.core.api, &json)?;
+        let lines: Vec<_> = lines.into_iter().map(|line| line.into().settle()).collect();
+        self.item.set_lore(self.server.core.api, &list(&lines))?;
         Ok(self)
     }
     /// 换一个组件，写法和数据包里一样；没写 `minecraft:` 也认。名字和描述用 [`Self::named`]、
@@ -321,35 +317,43 @@ impl Icon {
         }));
         self
     }
-    fn components(&self) -> impl Iterator<Item = (&str, Value)> {
-        let name = self
-            .name
-            .iter()
-            .map(|name| ("minecraft:custom_name", name.value()));
-        let lore = (!self.lore.is_empty()).then(|| {
-            (
-                "minecraft:lore",
-                self.lore.iter().map(Text::value).collect(),
-            )
-        });
+    /// 名字和描述以外的，后面的盖住前面的。 / All but name and lore; later ones win.
+    fn parts(&self) -> impl Iterator<Item = (&str, Value)> {
         let attributes = (!self.attributes.is_empty()).then(|| {
             let all = self.attributes.clone().into();
             ("minecraft:attribute_modifiers", all)
         });
-        let parts = self
-            .parts
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()));
-        name.chain(lore).chain(attributes).chain(parts)
+        let parts = self.parts.iter();
+        attributes
+            .into_iter()
+            .chain(parts.map(|(key, value)| (key.as_str(), value.clone())))
     }
     pub(super) fn build<'a>(&self, server: Server<'a>) -> Result<Stack<'a>> {
         let what = || format!("物品 / item {} x {}", self.item, self.count);
         let stack = server.item(&self.item, self.count).context(what())?;
-        for (component, value) in self.components() {
+        let api = server.core.api;
+        if let Some(name) = &self.name {
+            stack
+                .item
+                .set_custom_name(api, &name.json())
+                .context(what())?;
+        }
+        if !self.lore.is_empty() {
+            stack
+                .item
+                .set_lore(api, &list(&self.lore))
+                .context(what())?;
+        }
+        for (component, value) in self.parts() {
             stack.put(component, &value).context(what())?;
         }
         Ok(stack)
     }
+}
+/// 描述的 JSON 数组。 / Lore as a JSON array.
+fn list(lines: &[Text]) -> String {
+    let lines: Vec<_> = lines.iter().map(Text::json).collect();
+    format!("[{}]", lines.join(","))
 }
 
 const MARK: PersistentKey<'static, String> = PersistentKey::new("item");
@@ -389,11 +393,16 @@ impl ItemDef {
     /// The data pack recipe that crafts this very item, mark included. Save it as
     /// `data/<namespace>/recipe/<name>.json` in a data pack and `/reload`.
     pub fn recipe(&self, recipe: Recipe, count: i32) -> String {
-        let mut parts: Map<_, _> = self
-            .icon
-            .components()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect();
+        let icon = &self.icon;
+        let mut parts = Map::new();
+        if let Some(name) = &icon.name {
+            parts.insert("minecraft:custom_name".into(), name.value());
+        }
+        if !icon.lore.is_empty() {
+            let lore = icon.lore.iter().map(Text::value).collect();
+            parts.insert("minecraft:lore".into(), lore);
+        }
+        parts.extend(icon.parts().map(|(key, value)| (key.to_owned(), value)));
         // 和宿主存持久键的位置一样。 / Where the host keeps persistent keys.
         let data = parts.entry("minecraft:custom_data").or_insert(json!({}));
         data["PublicBukkitValues"][format!("{}:item", self.owner)] = json!(self.name);

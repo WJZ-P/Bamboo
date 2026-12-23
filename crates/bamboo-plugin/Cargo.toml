@@ -9,8 +9,9 @@ description = "Safe registration and lifecycle callbacks for native Bamboo plugi
 
 [features]
 default = ["config"]
-# 用 TOML 写的配置和文案。不用的话关掉，插件小一些。
-# Settings and messages written in TOML. Turning it off makes the plugin smaller.
+# 用 TOML 写的配置和文案。没用到时不占动态库的大小，关掉只是少编一个依赖。
+# Settings and messages written in TOML. Unused, they take no room in the library; turning this off
+# only saves compiling a dependency.
 config = ["dep:toml"]
 
 [dependencies]

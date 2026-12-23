@@ -122,12 +122,12 @@ pub use text::{Click, Color, Text, keybind, text, tr};
 /// Every name a plugin needs, all events included: `use bamboo_plugin::prelude::*;`.
 pub mod prelude {
     pub use super::{
-        After, App, Block, BlockPosExt, Call, Click, Closed, Color, Cooldown, Dialog, Dimension,
-        Direction, Entity, Error, Flow, Gone, Hints, Holder, Icon, Island, IslandState, ItemDef,
-        LocationExt, Markup, Me, Menu, Messages, Next, On, Player, PlayerId, PlayerMap, Plugin,
-        Press, Priority, Query, Recipe, Result, ResultExt, Saved, Seat, Seen, Server, Signal, Span,
-        Stack, Stored, Target, Task, TaskGroup, Text, Vec3, World, button, cmd, event::events::*,
-        input, keybind, show, text, tr,
+        After, App, Block, BlockPosExt, Call, Click, Closed, Color, Cooldown, DeathOutcome, Dialog,
+        Dimension, Direction, Entity, Error, Flow, Gone, Hints, Holder, Icon, Island, IslandState,
+        ItemDef, LocationExt, Markup, Me, Menu, Messages, Next, On, Player, PlayerId, PlayerMap,
+        Plugin, Press, Priority, Query, Recipe, Result, ResultExt, Saved, Seat, Seen, Server,
+        Signal, Span, Stack, Stored, Target, Task, TaskGroup, Text, Turn, Vec3, World, button, cmd,
+        event::events::*, input, keybind, show, text, tr,
     };
     #[cfg(feature = "config")]
     pub use super::{Config, Live, Problem};

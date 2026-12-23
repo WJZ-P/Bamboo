@@ -139,7 +139,7 @@ player.every(20, move |_: &Self, player| -> Result<Next> {
 })?;
 // 投到别的地方去做：一个人、一片区块、主控、整个世界。
 server.at(Dimension::Overworld, [0, 0]).run(|_: &Self, island: Island| {
-    let top = BlockPos { x: 0, y: 64, z: 0 };
+    let top = abi::BlockPos { x: 0, y: 64, z: 0 };
     island.set_block(Dimension::Overworld, top, &Block::new("gold_block"))
 })?;
 // 一批人各做一件，各在自己的岛上；不在线的跳过。
@@ -152,7 +152,6 @@ server
 server.global().group(&self.round).every(20, |_: &Self, server| server.broadcast("滴"))?;
 self.round.cancel();
 # Ok(()) } }
-# use bamboo_plugin::abi::BlockPos;
 ```
 
 - `run`、`after`、`every` 返回的 `Task` 可以 `cancel()`；丢掉它任务照跑。
@@ -300,7 +299,7 @@ settings.reload()?;
 ## 物品和方块
 
 ```rust
-# use bamboo_plugin::{kit::Turn, prelude::*};
+# use bamboo_plugin::prelude::*;
 # const LEVEL: PersistentKey<i32> = PersistentKey::new("level");
 # struct Forge { ruby: ItemDef }
 # impl Forge {
@@ -337,7 +336,7 @@ let ruby = app.item("ruby", Icon::new("diamond").name(text("红宝石").red()).g
 ## 菜单
 
 ```rust
-# use bamboo_plugin::{kit::Closed, prelude::*};
+# use bamboo_plugin::prelude::*;
 # struct Shop;
 # impl Shop {
 fn open(&self, player: Player) -> Result {
@@ -364,11 +363,7 @@ fn open(&self, player: Player) -> Result {
 ## 花多少
 
 订阅、派发、任务都没有额外的查表：事件回调比直接用 C 写多不到 1 纳秒，提交一个闭包任务约 0.1 微秒。
-配置和文案用的 TOML 约占动态库 200 KB，都不用时关掉：
-
-```toml
-bamboo-plugin = { version = "1.4", default-features = false }
-```
+没用到的部分（菜单、配置、文案文件、JSON 解析）不会编进动态库。
 
 ## 从底层写法搬过来
 

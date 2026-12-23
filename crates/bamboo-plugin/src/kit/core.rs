@@ -5,7 +5,7 @@ use super::{
     flow::{Alarm, Run},
     id::PlayerId,
     jobs::{Job, Roster},
-    menu::Open,
+    menu::Screen,
     messages::Messages,
     saved::Flush,
     text::Text,
@@ -32,7 +32,7 @@ pub struct Core {
     pub(super) jobs: Roster<Job>,
     pub(super) flows: Roster<Run>,
     pub(super) alarms: Roster<Alarm>,
-    pub(super) screens: Roster<Open>,
+    pub(super) screens: Roster<dyn Screen>,
     /// 每名玩家一份的数据，下线时清。 / Per-player data cleared on quit.
     pub(super) forget: Mutex<Vec<Forget>>,
     /// 停用时要写完的数据。 / Data to finish writing when disabled.

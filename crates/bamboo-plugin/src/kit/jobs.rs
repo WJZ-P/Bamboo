@@ -93,10 +93,10 @@ impl Job {
 /// 交给宿主、还没回来的东西，`user` 就是它的地址。按地址分片，各岛同时提交时很少抢同一把锁。
 /// What was handed to the host and is not back yet, keyed by the address given as `user`. Sharded
 /// by address, so islands submitting at once rarely meet on a lock.
-pub(super) struct Roster<T>([Page<T>; 16]);
+pub(super) struct Roster<T: ?Sized>([Page<T>; 16]);
 /// 独占缓存行，相邻两片不会互相拖慢。 / On its own cache lines, so shards do not slow each other.
 #[repr(align(128))]
-struct Page<T>(Mutex<Table<T>>);
+struct Page<T: ?Sized>(Mutex<Table<T>>);
 type Table<T> = HashMap<u64, Arc<T>, BuildHasherDefault<ByAddress>>;
 /// 键就是地址，本来就不重样，乘一次打散就够。
 /// The keys are addresses and already distinct; one multiplication spreads them.
@@ -113,18 +113,18 @@ impl Hasher for ByAddress {
         self.0
     }
 }
-impl<T> Default for Roster<T> {
+impl<T: ?Sized> Default for Roster<T> {
     fn default() -> Self {
         Self(std::array::from_fn(|_| Page(Mutex::default())))
     }
 }
-impl<T> Roster<T> {
+impl<T: ?Sized> Roster<T> {
     fn shard(&self, user: u64) -> MutexGuard<'_, Table<T>> {
         let page = &self.0[(user >> 7) as usize % 16];
         page.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub(super) fn send(&self, item: Arc<T>) -> u64 {
-        let user = Arc::as_ptr(&item) as u64;
+        let user = Arc::as_ptr(&item).cast::<()>() as u64;
         self.shard(user).insert(user, item);
         user
     }

@@ -247,7 +247,7 @@ impl Menu {
             slots.insert(size + 4, show(Icon::new("paper").name(name)));
         }
         // 自己摆的在上面，可以盖住翻页键。 / Your own slots go on top and may cover the turning keys.
-        slots.append(&mut self.slots);
+        slots.extend(std::mem::take(&mut self.slots));
         self.slots = slots;
         self
     }
@@ -356,81 +356,95 @@ impl<'a> Closed<'a> {
     }
 }
 
+/// 名册里的一个窗口。隔着这层，没用菜单的插件里就没有菜单的代码。
+/// A window in the roster. Behind this, a plugin without menus carries no menu code.
+pub(super) trait Screen: Send + Sync {
+    fn click(&self, core: &'static Core, click: &abi::WindowClick) -> Status;
+    fn close(&self, core: &'static Core, close: &abi::WindowClose) -> Status;
+}
 pub(super) unsafe extern "C" fn clicked(event: *mut abi::EventHeader, user: u64) -> Status {
     let core = unsafe { &*(user as *const Core) };
     let click = unsafe { &*event.cast::<abi::WindowClick>() };
-    // 拖动和双击都跟在普通点击后面，按钮只认一次。
-    // Drags and double clicks follow an ordinary click, and a button counts it once.
-    let slot = usize::try_from(click.slot).unwrap_or(usize::MAX);
-    if click.region != abi::CLICK_WINDOW || !matches!(click.input, 0..=2) {
-        return Status::OK;
-    }
     // 不在名册里的是插件用旧接口开的。 / Not listed: opened through the lower-level API.
-    let Some(open) = core.screens.get(click.user) else {
-        return Status::OK;
-    };
-    let menu = open.menu();
-    let Some(press) = menu.slots.get(&slot).and_then(|slot| slot.press.as_ref()) else {
-        return Status::OK;
-    };
-    let run = || {
-        let player = Player::new(Server::new(core), click.player);
-        let after = press(
-            core,
-            Press {
-                player,
-                right: click.button == 1,
-                shift: click.input == 1,
-                slot,
-                window: click.window,
-            },
-        )?;
-        let close = || core.api.close_window(player.handle(), Some(click.window));
-        match after {
-            After::Stay => {}
-            After::Close => close()?,
-            After::Run(command) => {
-                let line = command.strip_prefix('/').unwrap_or(&command);
-                core.api.run_command(Some(player.handle()), 0, line, None)?;
-                close()?;
-            }
-            After::Open(next) if menu.becomes(&next) => {
-                let next = next.laid_out(player);
-                let slots: Vec<_> = (0..).zip(next.build(player.server)?).collect();
-                core.api
-                    .set_window_slots(player.handle(), click.window, &slots)?;
-                *open.menu.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
-            }
-            After::Open(next) => next.open(player)?,
-        }
-        Ok(())
-    };
-    guard(core, "menu button", &open.strikes, run, || click.player)
+    match core.screens.get(click.user) {
+        Some(open) => open.click(core, click),
+        None => Status::OK,
+    }
 }
 pub(super) unsafe extern "C" fn closed(event: *mut abi::EventHeader, user: u64) -> Status {
     let core = unsafe { &*(user as *const Core) };
     let close = unsafe { &*event.cast::<abi::WindowClose>() };
-    let Some(open) = core.screens.finish(close.user) else {
-        return Status::OK;
-    };
-    let menu = open.menu();
-    let Some(on_close) = &menu.close else {
-        return Status::OK;
-    };
-    let mut kept = true;
-    let run = || {
-        let closed = Closed {
-            player: Player::new(Server::new(core), close.player),
-            reason: close.reason,
-            window: close.window,
+    match core.screens.finish(close.user) {
+        Some(open) => open.close(core, close),
+        None => Status::OK,
+    }
+}
+impl Screen for Open {
+    fn click(&self, core: &'static Core, click: &abi::WindowClick) -> Status {
+        // 拖动和双击都跟在普通点击后面，按钮只认一次。
+        // Drags and double clicks follow an ordinary click, and a button counts it once.
+        let slot = usize::try_from(click.slot).unwrap_or(usize::MAX);
+        if click.region != abi::CLICK_WINDOW || !matches!(click.input, 0..=2) {
+            return Status::OK;
+        }
+        let menu = self.menu();
+        let Some(press) = menu.slots.get(&slot).and_then(|slot| slot.press.as_ref()) else {
+            return Status::OK;
         };
-        on_close(core, closed).inspect_err(|_| kept = false)
-    };
-    let status = guard(core, "Menu::on_close", &open.strikes, run, || close.player);
-    // `say` 的话对宿主是正常返回，但这里正常返回就等于收下了东西。
-    // A spoken line counts as success for the host, which here would keep the items.
-    match status {
-        Status::OK if !kept => Status::REFUSED,
-        status => status,
+        let run = || {
+            let player = Player::new(Server::new(core), click.player);
+            let after = press(
+                core,
+                Press {
+                    player,
+                    right: click.button == 1,
+                    shift: click.input == 1,
+                    slot,
+                    window: click.window,
+                },
+            )?;
+            let close = || core.api.close_window(player.handle(), Some(click.window));
+            match after {
+                After::Stay => {}
+                After::Close => close()?,
+                After::Run(command) => {
+                    let line = command.strip_prefix('/').unwrap_or(&command);
+                    core.api.run_command(Some(player.handle()), 0, line, None)?;
+                    close()?;
+                }
+                After::Open(next) if menu.becomes(&next) => {
+                    let next = next.laid_out(player);
+                    let slots: Vec<_> = (0..).zip(next.build(player.server)?).collect();
+                    core.api
+                        .set_window_slots(player.handle(), click.window, &slots)?;
+                    *self.menu.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+                }
+                After::Open(next) => next.open(player)?,
+            }
+            Ok(())
+        };
+        guard(core, "menu button", &self.strikes, run, || click.player)
+    }
+    fn close(&self, core: &'static Core, close: &abi::WindowClose) -> Status {
+        let menu = self.menu();
+        let Some(on_close) = &menu.close else {
+            return Status::OK;
+        };
+        let mut kept = true;
+        let run = || {
+            let closed = Closed {
+                player: Player::new(Server::new(core), close.player),
+                reason: close.reason,
+                window: close.window,
+            };
+            on_close(core, closed).inspect_err(|_| kept = false)
+        };
+        let status = guard(core, "Menu::on_close", &self.strikes, run, || close.player);
+        // `say` 的话对宿主是正常返回，但这里正常返回就等于收下了东西。
+        // A spoken line counts as success for the host, which here would keep the items.
+        match status {
+            Status::OK if !kept => Status::REFUSED,
+            status => status,
+        }
     }
 }

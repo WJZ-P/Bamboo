@@ -7,7 +7,7 @@ use super::{
 };
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
@@ -35,15 +35,23 @@ struct Language {
 /// page turns; giving the same key replaces them.
 #[derive(Clone)]
 pub struct Messages(Arc<Inner>);
+type Reader = fn(&Path) -> Result<Table>;
+/// 一种语言的来处。 / Where one language comes from.
+struct File {
+    name: String,
+    /// 自带的。 / Built in.
+    defaults: Table,
+    /// 服主能改的文件和读它的函数；不用文件的插件里就不带解析器。
+    /// The file owners edit and what reads it, so plugins without files carry no parser.
+    edited: Option<(PathBuf, Reader)>,
+}
 struct Inner {
     now: Shelf<Vec<Language>>,
     console: OnceLock<String>,
-    /// 文件和自带的那份。 / Each language's file and defaults.
-    #[cfg_attr(not(feature = "config"), allow(dead_code))]
-    files: Vec<(String, Option<PathBuf>, Table)>,
+    files: Vec<File>,
 }
 impl Messages {
-    fn build(files: Vec<(String, Option<PathBuf>, Table)>) -> Result<Self> {
+    fn build(files: Vec<File>) -> Result<Self> {
         if files.is_empty() {
             return Err(Error::new(
                 "至少要有一种语言 / at least one language is needed",
@@ -63,20 +71,28 @@ impl Messages {
     ) -> Result<Self> {
         let table = |(language, phrases): (&str, &[(&str, &str)])| {
             let phrases = phrases.iter().map(|(key, source)| phrase(key, source));
-            Ok((language.to_owned(), None, phrases.collect::<Result<_>>()?))
+            Ok(File {
+                name: language.to_owned(),
+                defaults: phrases.collect::<Result<_>>()?,
+                edited: None,
+            })
         };
         Self::build(all.into_iter().map(table).collect::<Result<_>>()?)
     }
     /// 每种语言一份 TOML，放在 `<插件目录>/lang/<语言>.toml`；不在就写下自带的那份。
     /// One TOML per language at `<plugin dir>/lang/<language>.toml`, written when missing.
     #[cfg(feature = "config")]
-    pub(super) fn open(dir: &std::path::Path, defaults: &[(&str, &str)]) -> Result<Self> {
+    pub(super) fn open(dir: &Path, defaults: &[(&str, &str)]) -> Result<Self> {
         let mut files = Vec::new();
         for (language, source) in defaults {
             let path = dir.join("lang").join(format!("{language}.toml"));
             super::disk::write_new(&path, source.as_bytes())?;
-            let table = parse(source).map_err(|why| Error::new(format!("{language}{why}")))?;
-            files.push(((*language).to_owned(), Some(path), table));
+            let defaults = parse(source).map_err(|why| Error::new(format!("{language}{why}")))?;
+            files.push(File {
+                name: (*language).to_owned(),
+                defaults,
+                edited: Some((path, read)),
+            });
         }
         Self::build(files)
     }
@@ -116,27 +132,24 @@ fn phrase(key: &str, source: &str) -> Result<(String, Markup)> {
     let markup = Markup::parse(source).map_err(|why| Error::new(format!("{key}: {why}")))?;
     Ok((key.to_owned(), markup))
 }
-fn gather(files: &[(String, Option<PathBuf>, Table)]) -> Result<Vec<Language>> {
-    files
-        .iter()
-        .map(|(name, path, defaults)| {
-            #[allow(unused_mut)]
-            let mut phrases = defaults.clone();
-            #[cfg(feature = "config")]
-            if let Some(path) = path {
-                let source = std::fs::read_to_string(path)?;
-                let own =
-                    parse(&source).map_err(|why| Error::new(format!("lang/{name}.toml{why}")))?;
-                phrases.extend(own);
-            }
-            #[cfg(not(feature = "config"))]
-            let _ = path;
-            Ok(Language {
-                name: name.clone(),
-                phrases,
-            })
+fn gather(files: &[File]) -> Result<Vec<Language>> {
+    let language = |file: &File| {
+        let mut phrases = file.defaults.clone();
+        if let Some((path, read)) = &file.edited {
+            phrases.extend(read(path)?);
+        }
+        Ok(Language {
+            name: file.name.clone(),
+            phrases,
         })
-        .collect()
+    };
+    files.iter().map(language).collect()
+}
+#[cfg(feature = "config")]
+fn read(path: &Path) -> Result<Table> {
+    let source = std::fs::read_to_string(path)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    parse(&source).map_err(|why| Error::new(format!("lang/{name}{why}")))
 }
 
 /// 表套表的键用点连起来：`[shop] bought = ".."` 是 `shop.bought`。
