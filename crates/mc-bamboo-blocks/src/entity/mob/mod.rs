@@ -121,6 +121,8 @@ pub mod spear;
 pub mod spellcaster;
 pub mod spider;
 pub mod squid;
+#[cfg(test)]
+mod step_sound_tests;
 pub mod stray;
 pub mod strider;
 pub mod sulfur_cube;
@@ -463,6 +465,20 @@ pub enum MobType {
     /// The `Shulker` (an `AbstractGolem` + `Enemy`): attached to a block face, peeks
     /// open and shut, teleports, fires homing bullets and may duplicate when hit by one.
     Shulker,
+}
+
+/// 走路时放什么声音，见 [`MobType::step_sound`]。
+///
+/// What a footstep plays, see [`MobType::step_sound`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StepSound {
+    /// 脚下方块 `SoundType` 的脚步声。 / The step sound of the block below.
+    Block,
+    Silent,
+    /// 固定的一种和音量。 / Always the same sound, with its volume.
+    Own(&'static str, f32),
+    /// 看品种、年龄或状态。 / Depends on the variant, age or state.
+    Varies,
 }
 
 impl MobType {
@@ -1244,29 +1260,6 @@ impl MobType {
         )
     }
 
-    /// 走路声用脚下方块的 `SoundType`（`Entity.playStepSound` 的缺省实现），不是生物自己的音效。
-    ///
-    /// Footsteps use the `SoundType` of the block below (the default `Entity.playStepSound`).
-    pub const fn uses_block_step_sound(self) -> bool {
-        matches!(
-            self,
-            Self::Mannequin
-                | Self::Giant
-                | Self::Creeper
-                | Self::Enderman
-                | Self::Witch
-                | Self::Slime
-                | Self::MagmaCube
-                | Self::Phantom
-                | Self::Pillager
-                | Self::SulfurCube
-                | Self::Ocelot
-                | Self::Cat
-                | Self::Blaze
-                | Self::Ghast
-        )
-    }
-
     /// `Spider.onClimbable()` 读 `DATA_FLAGS_ID` 的第 0 位，攀爬物理因此改走实体标志。
     ///
     /// `Spider.onClimbable()` reads bit 0 of `DATA_FLAGS_ID`, so climbing physics
@@ -1513,10 +1506,10 @@ impl MobType {
         }
     }
 
-    /// `Entity.getMovementEmission().emitsSounds()`：鱿鱼覆盖成 `EVENTS`，移动不出声。
+    /// `Entity.getMovementEmission().emitsSounds()`：覆盖成 `EVENTS` 或 `NONE` 的几种移动不出声。
     ///
-    /// `Entity.getMovementEmission().emitsSounds()`: squid override it to `EVENTS` and
-    /// move silently.
+    /// `Entity.getMovementEmission().emitsSounds()`: the ones overriding it with `EVENTS` or
+    /// `NONE` move silently.
     pub const fn emits_movement_sounds(self) -> bool {
         !squid::is_squid(self)
             && !matches!(
@@ -1524,13 +1517,11 @@ impl MobType {
                 Self::Bat
                     | Self::Silverfish
                     | Self::Endermite
-                    // `HappyGhast.playStepSound` 空实现，飞着走也不出移动声。
-                    // `HappyGhast.playStepSound` is empty, so flying makes no step sound.
-                    | Self::HappyGhast
-                    // `Guardian.getMovementEmission()` = `EVENTS`。
-                    // `Guardian.getMovementEmission()` = `EVENTS`.
                     | Self::Guardian
                     | Self::ElderGuardian
+                    | Self::Breeze
+                    // 潜影贝是 `NONE`。 / Shulkers are `NONE`.
+                    | Self::Shulker
             )
     }
 
@@ -2209,128 +2200,110 @@ impl MobType {
         }
     }
 
-    pub const fn step_sound(self) -> Option<&'static str> {
+    /// 走路声，按谁重写了 `Entity.playStepSound` 分。马科另走 `equine::play_step_sound`。
+    ///
+    /// Footsteps, by who overrides `Entity.playStepSound`. Equines go through
+    /// `equine::play_step_sound` instead.
+    pub const fn step_sound(self) -> StepSound {
         match self {
-            Self::Warden => Some("minecraft:entity.warden.step"),
-            Self::Rabbit | Self::Fox | Self::Wolf | Self::Slime => None,
+            // 没有重写的：脚下方块的声音。
+            // Not overridden: the block below.
+            Self::Rabbit
+            | Self::Fox
+            | Self::Ocelot
+            | Self::Cat
+            | Self::Slime
+            | Self::MagmaCube
+            | Self::Witch
+            | Self::Pillager
+            | Self::Vindicator
+            | Self::Evoker
+            | Self::Illusioner
+            | Self::Vex
+            | Self::Creeper
+            | Self::Enderman
+            | Self::Squid
+            | Self::GlowSquid
+            | Self::Dolphin
+            | Self::Axolotl
+            | Self::Bat
+            | Self::Phantom
+            | Self::SnowGolem
+            | Self::Villager
+            | Self::WanderingTrader
+            | Self::Guardian
+            | Self::ElderGuardian
+            | Self::Breeze
+            | Self::ArmorStand
+            | Self::Giant
+            | Self::Mannequin
+            | Self::Wither
+            | Self::EnderDragon
+            | Self::Blaze
+            | Self::Ghast
+            | Self::Shulker => StepSound::Block,
+            // 重写成空方法的。 / Overridden to do nothing.
+            Self::Cod
+            | Self::Salmon
+            | Self::TropicalFish
+            | Self::Pufferfish
+            | Self::Tadpole
+            | Self::Nautilus
+            | Self::ZombieNautilus
+            | Self::Bee
+            | Self::Allay
+            | Self::HappyGhast => StepSound::Silent,
             Self::Cow
             | Self::Mooshroom
             | Self::Pig
             | Self::Chicken
-            | Self::Creeper
-            | Self::Enderman => None,
-            Self::Sheep => Some("minecraft:entity.sheep.step"),
-            Self::PolarBear => Some("minecraft:entity.polar_bear.step"),
-            Self::Panda => Some("minecraft:entity.panda.step"),
-            Self::Zombie => Some("minecraft:entity.zombie.step"),
-            Self::Giant | Self::Mannequin => None,
-            Self::Husk => Some("minecraft:entity.husk.step"),
-            Self::Skeleton => Some("minecraft:entity.skeleton.step"),
-            Self::Stray => Some("minecraft:entity.stray.step"),
-            Self::Bogged => Some("minecraft:entity.bogged.step"),
-            Self::Parched => Some("minecraft:entity.parched.step"),
-            Self::Drowned => Some("minecraft:entity.drowned.step"),
-            // 女巫没覆写 `getStepSound`，走方块自己的脚步声（和史莱姆一样）。
-            // 唤魔者、幻术师和恼鬼也没覆写，同样没有自己的脚步声。
-            //
-            // A witch does not override `getStepSound`; the block's own step sound plays.
-            // Evokers, illusioners and vexes do not override it either.
-            Self::Witch | Self::Pillager | Self::Evoker | Self::Vex | Self::Illusioner => None,
-            Self::Spider | Self::CaveSpider => Some("minecraft:entity.spider.step"),
-            // `MovementEmission.EVENTS`：没有脚步声。
-            // `MovementEmission.EVENTS`: no step sound.
-            Self::Squid | Self::GlowSquid => None,
-            // `AbstractFish.playStepSound` 是空实现。
-            // `AbstractFish.playStepSound` is empty.
-            Self::Cod | Self::Salmon | Self::TropicalFish | Self::Pufferfish => None,
-            Self::Turtle => Some("minecraft:entity.turtle.shamble"),
-            // 海豚和美西螈游泳时不发脚步声（`playStepSound` 不走一般路径）。
-            // Neither emits a ground step sound while swimming.
-            Self::Dolphin | Self::Axolotl => None,
-            Self::Horse => Some("minecraft:entity.horse.step"),
-            Self::Donkey => Some("minecraft:entity.horse.step"),
-            Self::Mule => Some("minecraft:entity.horse.step"),
-            Self::Llama => Some("minecraft:entity.llama.step"),
-            Self::Armadillo => Some("minecraft:entity.armadillo.step"),
-            Self::Goat => Some("minecraft:entity.goat.step"),
-            Self::Frog => Some("minecraft:entity.frog.step"),
-            // `MovementEmission.EVENTS`：没有脚步声。
-            // `MovementEmission.EVENTS`: no step sound.
-            Self::Tadpole | Self::Bat | Self::Ocelot | Self::Cat => None,
-            Self::Parrot => Some("minecraft:entity.parrot.step"),
-            // 幻翼没覆写 `playStepSound`，用方块自己的脚步声。
-            // Phantoms keep the default `playStepSound`: the block's own step sound.
-            Self::Phantom => None,
-            Self::Camel => Some("minecraft:entity.camel.step"),
-            Self::CamelHusk => Some("minecraft:entity.camel_husk.step"),
-            Self::SkeletonHorse => Some("minecraft:entity.skeleton_horse.step_water"),
-            Self::ZombieHorse => Some("minecraft:entity.horse.step"),
-            // `Bee.playStepSound` 是空实现。
-            Self::Bee => None,
-            Self::IronGolem => Some("minecraft:entity.iron_golem.step"),
-            Self::SnowGolem => None,
-            Self::Silverfish => Some("minecraft:entity.silverfish.step"),
-            Self::Endermite => Some("minecraft:entity.endermite.step"),
-            // 村民没覆写 `playStepSound`，走脚下方块自己的声音。
-            //
-            // Villagers do not override `playStepSound`; the block's sound plays.
-            Self::Villager => None,
-            Self::ZombieVillager => Some("minecraft:entity.zombie_villager.step"),
-            // `Guardian.getMovementEmission()` = `EVENTS`：没有脚步声。
-            // `Guardian.getMovementEmission()` = `EVENTS`: no step sound.
-            Self::Creaking => Some("minecraft:entity.creaking.step"),
-            Self::Guardian
-            | Self::ElderGuardian
+            | Self::Wolf
+            | Self::Turtle
+            | Self::CopperGolem
+            | Self::Strider
             | Self::SulfurCube
-            | Self::Nautilus
-            | Self::ZombieNautilus
-            | Self::CopperGolem => None,
-            Self::Sniffer => Some("minecraft:entity.sniffer.step"),
-            Self::Breeze => None,
-            // `HappyGhast.playStepSound` 空实现，没有脚步声。
-            // `HappyGhast.playStepSound` is empty, so there is no step sound.
-            Self::HappyGhast => None,
-            // `AbstractIllager` / `Vindicator` 没有覆写脚步声；劫掠兽有自己的。
-            Self::Vindicator => None,
-            Self::Ravager => Some("minecraft:entity.ravager.step"),
-            // `Allay.playStepSound()` 覆写成空方法。
-            // `Allay.playStepSound()` is overridden to a no-op.
-            Self::Allay => None,
-            // 流浪商人和村民一样用脚下方块的脚步声。
-            // Wandering traders, like villagers, use the block's step sound.
-            Self::WanderingTrader => None,
-            Self::TraderLlama => Some("minecraft:entity.llama.step"),
-            Self::ArmorStand => None,
-            // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
-            // The wither flies: no dedicated step sound and no block step sound.
-            Self::Wither => None,
-            // 末影龙也不走路。 / The ender dragon does not walk either.
-            Self::EnderDragon => None,
-            // `playStepSound`：音量 0.15、音高 1。
-            // `playStepSound`: volume 0.15, pitch 1.
-            Self::Hoglin => Some("minecraft:entity.hoglin.step"),
-            Self::Zoglin => Some("minecraft:entity.zoglin.step"),
-            // `Blaze` 没有覆写 `playStepSound`，走脚下方块的 `SoundType`。
-            // `Blaze` keeps the default `playStepSound` with the block's `SoundType`.
-            Self::Blaze => None,
-            // `Ghast` 同样没有覆写 `playStepSound`。
-            // `Ghast` keeps the default `playStepSound` as well.
-            Self::Ghast => None,
-            // `AbstractCubeMob` 不覆写 `playStepSound`，走脚下方块的声音。
-            // `AbstractCubeMob` keeps the block step sound.
-            Self::MagmaCube => None,
-            Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.step"),
-            // `ZombifiedPiglin` 不覆写 `getStepSound`，用 `Zombie` 的。
+            | Self::Horse
+            | Self::Donkey
+            | Self::Mule
+            | Self::SkeletonHorse
+            | Self::ZombieHorse
+            | Self::Llama
+            | Self::TraderLlama
+            | Self::Camel
+            | Self::CamelHusk => StepSound::Varies,
+            Self::IronGolem => StepSound::Own("minecraft:entity.iron_golem.step", 1.0),
+            // 音量 10：160 格内都听得到。 / Volume 10: heard within 160 blocks.
+            Self::Warden => StepSound::Own("minecraft:entity.warden.step", 10.0),
+            Self::Sheep => StepSound::Own("minecraft:entity.sheep.step", 0.15),
+            Self::PolarBear => StepSound::Own("minecraft:entity.polar_bear.step", 0.15),
+            Self::Panda => StepSound::Own("minecraft:entity.panda.step", 0.15),
+            Self::Armadillo => StepSound::Own("minecraft:entity.armadillo.step", 0.15),
+            Self::Goat => StepSound::Own("minecraft:entity.goat.step", 0.15),
+            Self::Frog => StepSound::Own("minecraft:entity.frog.step", 0.15),
+            Self::Parrot => StepSound::Own("minecraft:entity.parrot.step", 0.15),
+            Self::Sniffer => StepSound::Own("minecraft:entity.sniffer.step", 0.15),
+            // `ZombifiedPiglin` 沿用 `Zombie.getStepSound`。
             // `ZombifiedPiglin` keeps `Zombie.getStepSound`.
-            Self::ZombifiedPiglin => Some("minecraft:entity.zombie.step"),
-            Self::Piglin => Some("minecraft:entity.piglin.step"),
-            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.step"),
-            // `Strider.playStepSound` 按在不在岩浆里换声音，见 `strider::step_sound`。
-            // `Strider.playStepSound` picks by `isInLava`; see `strider::step_sound`.
-            Self::Strider => Some("minecraft:entity.strider.step"),
-            // `Shulker.getMovementEmission()` 是 `NONE`，不出脚步声。
-            // `Shulker.getMovementEmission()` is `NONE`: no step sounds.
-            Self::Shulker => None,
+            Self::Zombie | Self::ZombifiedPiglin => {
+                StepSound::Own("minecraft:entity.zombie.step", 0.15)
+            }
+            Self::Husk => StepSound::Own("minecraft:entity.husk.step", 0.15),
+            Self::Drowned => StepSound::Own("minecraft:entity.drowned.step", 0.15),
+            Self::ZombieVillager => StepSound::Own("minecraft:entity.zombie_villager.step", 0.15),
+            Self::Skeleton => StepSound::Own("minecraft:entity.skeleton.step", 0.15),
+            Self::Stray => StepSound::Own("minecraft:entity.stray.step", 0.15),
+            Self::Bogged => StepSound::Own("minecraft:entity.bogged.step", 0.15),
+            Self::Parched => StepSound::Own("minecraft:entity.parched.step", 0.15),
+            Self::WitherSkeleton => StepSound::Own("minecraft:entity.wither_skeleton.step", 0.15),
+            Self::Spider | Self::CaveSpider => StepSound::Own("minecraft:entity.spider.step", 0.15),
+            Self::Silverfish => StepSound::Own("minecraft:entity.silverfish.step", 0.15),
+            Self::Endermite => StepSound::Own("minecraft:entity.endermite.step", 0.15),
+            Self::Creaking => StepSound::Own("minecraft:entity.creaking.step", 0.15),
+            Self::Ravager => StepSound::Own("minecraft:entity.ravager.step", 0.15),
+            Self::Hoglin => StepSound::Own("minecraft:entity.hoglin.step", 0.15),
+            Self::Zoglin => StepSound::Own("minecraft:entity.zoglin.step", 0.15),
+            Self::Piglin => StepSound::Own("minecraft:entity.piglin.step", 0.15),
+            Self::PiglinBrute => StepSound::Own("minecraft:entity.piglin_brute.step", 0.15),
         }
     }
 

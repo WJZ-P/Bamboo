@@ -634,7 +634,6 @@ fn ticks_flapping(me: &Entity, mob: &Mob) -> bool {
     }
 }
 
-/// `vibrationAndSoundEffectsFromBlock`。
 /// `Entity.nextStep()`：海龟覆写成 `moveDist + 0.15F`，其余是 `floor(moveDist) + 1`。
 ///
 /// `Entity.nextStep()`: turtles override it with `moveDist + 0.15F`.
@@ -649,6 +648,9 @@ fn next_step_value(mob: &Mob) -> f32 {
     }
 }
 
+/// `Entity.vibrationAndSoundEffectsFromBlock`。
+///
+/// `Entity.vibrationAndSoundEffectsFromBlock`.
 fn step_effects(
     me: &mut Entity,
     mob: &mut Mob,
@@ -667,70 +669,8 @@ fn step_effects(
     if !(me.on_ground || climbable || crouching && collided.y == 0.0) {
         return false;
     }
-    if play_sound && mob.mob_type == super::MobType::CopperGolem {
-        // `CopperGolem.playStepSound` 用的是自己的脚步声，音量 1.0（不是通用的 0.15）。
-        // `CopperGolem.playStepSound` plays its own step sound at volume 1.0, not 0.15.
-        super::living::play_sound(
-            me,
-            mob,
-            super::copper_golem::step_sound(mob.copper_golem.weather_state),
-            1.0,
-            1.0,
-        );
-    } else if play_sound && mob.mob_type == super::MobType::Strider {
-        // `Strider.playStepSound`：在岩浆里 `strider.step_lava`，否则 `strider.step`，音量 1。
-        // `Strider.playStepSound`: `strider.step_lava` in lava, else `strider.step`, volume 1.
-        let sound = super::strider::step_sound(living::is_in_lava(me, mob));
-        super::living::play_sound(me, mob, sound, 1.0, 1.0);
-    } else if play_sound && mob.mob_type.is_slime_like() {
-        // 史莱姆没有覆写 `playStepSound`：放脚下方块的脚步声，音量乘 0.15。
-        // Slimes do not override `playStepSound`: the block's own step sound at 0.15 volume.
-        let sounds = state.sound_type();
-        let name = mc_bamboo_data::sounds::SOUND_EVENTS[usize::from(sounds.step_sound)].name;
-        super::living::play_sound(me, mob, name, sounds.volume * 0.15, sounds.pitch);
-    } else if play_sound
-        && !mob.mob_type.is_water_animal()
-        && !matches!(
-            mob.mob_type,
-            // `AbstractNautilus.playStepSound` 是空实现，但这一步仍算「踩过」。
-            // `AbstractNautilus.playStepSound` is empty yet the step still counts.
-            super::MobType::Bee | super::MobType::Nautilus | super::MobType::ZombieNautilus
-        )
-    {
-        // `AbstractCow.playStepSound`：`playSound(stepSound, 0.15F, 1.0F)`。
-        // 马科按自己的 `playStepSound`（方块声音类型、奔跑步声）走。
-        // 苦力怕和末影人走 `Entity.playStepSound`（方块 `SoundType` 的脚步声）。
-        // `AbstractFish.playStepSound` 是空实现，但这一步仍算「踩过」。
-        // `Wolf.playStepSound` 用叫声品种里的脚步声。
-        //
-        // `AbstractCow.playStepSound`: `playSound(stepSound, 0.15F, 1.0F)`.
-        // Equines go through their own `playStepSound` (block sound type, gallop).
-        // Creepers and endermen use `Entity.playStepSound` (the block `SoundType` step sound).
-        // `AbstractFish.playStepSound` is empty yet the step still counts.
-        // `Wolf.playStepSound` uses the step sound of its sound set.
-        if mob.mob_type.is_equine() {
-            super::equine::play_step_sound(me, mob, view, pos, state);
-        } else {
-            let sound = match mob.mob_type {
-                super::MobType::Turtle => super::turtle::step_sound(mob.is_baby()),
-                super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Step),
-                super::MobType::Pig | super::MobType::Chicken => {
-                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
-                }
-                kind => kind.step_sound().unwrap_or_else(|| {
-                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
-                }),
-            };
-            if mob.mob_type.uses_block_step_sound() {
-                // `Entity.playStepSound`：方块 `SoundType` 的脚步声，音量乘 0.15。
-                // `Entity.playStepSound`: the block `SoundType` step sound at 0.15 volume.
-                let kind = state.sound_type();
-                let sound = mc_bamboo_data::SOUND_EVENTS[usize::from(kind.step_sound)].name;
-                super::living::play_sound(me, mob, sound, kind.volume * 0.15, kind.pitch);
-            } else {
-                super::living::play_sound(me, mob, sound, 0.15, 1.0);
-            }
-        }
+    if play_sound {
+        play_step_sound(me, mob, view, pos, state);
     }
     if play_sound
         && state.is_tagged(block_tags::CRYSTAL_SOUND_BLOCKS)
@@ -751,6 +691,51 @@ fn step_effects(
         mob.last_crystal_sound_tick = me.tick_count;
     }
     true
+}
+
+/// `playStepSound`：按 [`super::MobType::step_sound`] 分。
+///
+/// `playStepSound`, by [`super::MobType::step_sound`].
+fn play_step_sound(
+    me: &mut Entity,
+    mob: &mut Mob,
+    view: &dyn BlockView,
+    pos: BlockPos,
+    state: BlockState,
+) {
+    use super::{MobType, StepSound, farm_variant, living::play_sound};
+    if mob.mob_type.is_equine() {
+        super::equine::play_step_sound(me, mob, view, pos, state);
+        return;
+    }
+    let (sound, volume) = match mob.mob_type.step_sound() {
+        StepSound::Silent => return,
+        StepSound::Own(sound, volume) => (sound, volume),
+        StepSound::Varies => match mob.mob_type {
+            MobType::Turtle => (super::turtle::step_sound(mob.is_baby()), 0.15),
+            MobType::Wolf => (super::wolf::sound(mob, super::wolf::Sound::Step), 0.15),
+            MobType::CopperGolem => (
+                super::copper_golem::step_sound(mob.copper_golem.weather_state),
+                1.0,
+            ),
+            MobType::Strider => (super::strider::step_sound(living::is_in_lava(me, mob)), 1.0),
+            // 吞了方块的硫磺方块怪不出声。 / A sulfur cube holding a block is silent.
+            MobType::SulfurCube if super::sulfur_cube::has_body_item(mob) => return,
+            MobType::SulfurCube => return play_block_step_sound(me, mob, state),
+            _ => (farm_variant::sound(mob, farm_variant::Slot::Step), 0.15),
+        },
+        StepSound::Block => return play_block_step_sound(me, mob, state),
+    };
+    play_sound(me, mob, sound, volume, 1.0);
+}
+
+/// `Entity.playStepSound`：方块 `SoundType` 的脚步声，音量乘 0.15。
+///
+/// `Entity.playStepSound`: the block's `SoundType` step sound at 0.15 of its volume.
+fn play_block_step_sound(me: &mut Entity, mob: &mut Mob, state: BlockState) {
+    let kind = state.sound_type();
+    let sound = mc_bamboo_data::SOUND_EVENTS[usize::from(kind.step_sound)].name;
+    super::living::play_sound(me, mob, sound, kind.volume * 0.15, kind.pitch);
 }
 
 /// `Entity.isFree(box)`：没有碰撞，也没有液体。
