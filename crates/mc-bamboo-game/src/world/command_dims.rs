@@ -226,12 +226,7 @@ impl World {
             }));
             return;
         }
-        let dim = dim_of(id);
-        let across = effects.iter().any(|effect| {
-            matches!(effect, GlobalEffect::Deferred { bound, .. }
-                if bound.source.dim.is_some_and(|other| other != dim))
-        });
-        if across && self.islands.several() && self.islands.spans_dimensions() {
+        if self.lands_across(id, &effects) {
             // 不拼岛（混合驱动下别的岛可能不在主控手里）：每个维度借编号最小的那个停放着的岛，
             // 别的岛上的方块在这条命令看来没加载。
             // No joining (under the hybrid drive other islands may be away): each
@@ -250,6 +245,35 @@ impl World {
         self.on_master(id, borrow, |global, region| {
             crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
         });
+    }
+
+    /// 这批改动里有命令要在别的维度上落地。
+    ///
+    /// Whether this batch has commands that land in another dimension.
+    fn lands_across(&self, id: RegionId, effects: &[GlobalEffect]) -> bool {
+        let dim = dim_of(id);
+        self.islands.several()
+            && self.islands.spans_dimensions()
+            && effects.iter().any(|effect| {
+                matches!(effect, GlobalEffect::Deferred { bound, .. }
+                    if bound.source.dim.is_some_and(|other| other != dim))
+            })
+    }
+
+    /// 这批改动落地时别的岛一个玩家都不用动（[`Borrow::Nobody`]）。
+    ///
+    /// Whether landing this batch moves no player of another island ([`Borrow::Nobody`]).
+    pub(super) fn lands_alone(&self, id: RegionId, effects: &[GlobalEffect]) -> bool {
+        #[cfg(test)]
+        if self.islands.always_borrow {
+            return false;
+        }
+        self.islands.several()
+            && !self.lands_across(id, effects)
+            && self
+                .islands
+                .get(id)
+                .is_some_and(|island| matches!(borrow_for(effects, &island.region), Borrow::Nobody))
     }
 
     /// [`World::with_players`] 的命令版：只有一个岛时经岛的端口，否则经

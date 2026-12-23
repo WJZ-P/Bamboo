@@ -3558,11 +3558,37 @@ impl World {
         work: impl FnOnce(&mut Global, &mut Region) -> R,
     ) -> R {
         let _scope = scope("on_master.alone");
+        let (out, items) = self.work_alone(into, work);
+        self.publish_global();
+        self.deliver_elsewhere(into, away, items);
+        out
+    }
+
+    /// 在岛 `into` 上做一件事，别的岛一个玩家都不动，返回给他们的投递。
+    ///
+    /// Run something on island `into` without moving any player of another island; returns what
+    /// is for them.
+    fn work_alone<R>(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        work: impl FnOnce(&mut Global, &mut Region) -> R,
+    ) -> (R, Vec<crate::links::FanOut>) {
         let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
         region.links.begin_fan_out_elsewhere();
         let out = work(&mut self.master.global, region);
-        let items = region.links.end_fan_out();
-        self.publish_global();
+        (out, region.links.end_fan_out())
+    }
+
+    /// 把 [`Self::work_alone`] 收集的投递发给别的岛，再收拾 `into` 上走散的实体。
+    ///
+    /// Hand what [`Self::work_alone`] collected to the other islands, then collect the
+    /// entities that strayed from `into`.
+    fn deliver_elsewhere(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        away: &[mc_bamboo_world::director::RegionId],
+        items: Vec<crate::links::FanOut>,
+    ) {
         if !items.is_empty() {
             for island in self.islands.parked_mut().filter(|island| island.id != into) {
                 crate::links::deliver(&mut island.region, &items);
@@ -3571,7 +3597,6 @@ impl World {
         self.move_stray_entities(into);
         self.master.dim_transits.credits.apply_fan_out(&items);
         self.post_fan_out(away, items);
-        out
     }
 
     /// 分离驱动的第 2 段：岛交给 tick 线程跑它的一刻，主控同时推进 Director，再等岛交回。

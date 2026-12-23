@@ -38,7 +38,11 @@
 use mc_bamboo_world::director::{HOME_REGION, RegionId};
 
 use super::World;
-use crate::global_port::{FunctionWrite, GlobalEffect, HeldKey, HeldWrite};
+use crate::{
+    command::CommandWorld,
+    global_port::{FunctionWrite, GlobalEffect, HeldKey, HeldWrite},
+    links::FanOut,
+};
 
 impl World {
     /// 混合驱动下岛 `id` 交回：它这一刻的函数写排进它的槽位（[`HeldKey`] 的刻号是这次派出跑
@@ -98,16 +102,17 @@ impl World {
                 None => return,
             }
         };
+        let mut stale = false;
         while let Some((owner, key)) = self.islands.held_front() {
             if key.tick > watermark || !self.islands.is_parked(owner) {
-                return;
+                break;
             }
             let next = self
                 .islands
                 .held_front_except(Some(owner))
                 .map(|(_, key)| key);
             let Some(slot) = self.islands.slot_mut(owner) else {
-                return;
+                break;
             };
             let count = slot
                 .held
@@ -121,8 +126,47 @@ impl World {
                 .drain(..count)
                 .map(|write| write.write.into_effect())
                 .collect();
-            self.land_effects(owner, effects);
+            self.land_held(owner, effects, &mut stale);
         }
+        if stale {
+            self.publish_global();
+        }
+    }
+
+    /// 落地岛 `id` 排着的一批写。全部岛的写一起到期，几十个岛就有几十批连着落地，每批都给全部岛
+    /// 重发快照，花的时间是岛数的平方。所以别的岛一个玩家都不用动时先不发，只记下 `stale`，
+    /// 整串落完由 [`Self::flush_held_writes`] 发一次。前面几批改过、后面落地又会从快照里读的只有
+    /// 计分板和命令存储，落地前把这两份的引用换给那个岛。
+    ///
+    /// Land a batch held by island `id`. Every island's writes come due together, so dozens of
+    /// islands land dozens of batches in a row, and republishing to every island after each
+    /// costs the square of their number. When no player of another island has to move, that is
+    /// put off and noted in `stale` for [`Self::flush_held_writes`] to do once at the end. All
+    /// that earlier batches change and a later landing reads from the snapshot is the scoreboard
+    /// and command storage; the island about to land is handed those two references.
+    fn land_held(&mut self, id: RegionId, effects: Vec<GlobalEffect>, stale: &mut bool) {
+        if *stale && let Some(island) = self.islands.get_mut(id) {
+            self.master.global.refresh_shared(&mut island.region);
+        }
+        if !self.lands_alone(id, &effects) {
+            if std::mem::take(stale) {
+                self.publish_global();
+            }
+            self.land_effects(id, effects);
+            return;
+        }
+        let ((), items) = self.work_alone(id, |global, region| {
+            crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
+        });
+        *stale = true;
+        // 要在别的岛上执行的投递会读那边的快照。
+        // Deliveries that run on another island read its snapshot.
+        if items.iter().any(|item| matches!(item, FanOut::Run(_))) {
+            self.publish_global();
+            *stale = false;
+        }
+        let away = self.islands.away_ids();
+        self.deliver_elsewhere(id, &away, items);
     }
 
     /// 岛 `from` 要并进 `into`（或者要拆掉）：它排着的写交给 `into` 的槽位，先后不变（先后
