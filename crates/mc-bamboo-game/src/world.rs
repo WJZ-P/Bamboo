@@ -2550,17 +2550,7 @@ impl World {
         let (mut players, mut entities, mut due, mut loaded) = (0, 0, 0, 0);
         for island in self.islands.parked() {
             let region = &island.region;
-            let next_time = region.tick.game_time() + 1;
-            due += region
-                .block_ticks
-                .pending()
-                .take_while(move |tick| tick.trigger_tick <= next_time)
-                .count()
-                + region
-                    .block_ticks
-                    .pending_fluids()
-                    .take_while(move |tick| tick.trigger_tick <= next_time)
-                    .count();
+            due += region.block_ticks.due_count(region.tick.game_time() + 1);
             players += region.players.len();
             entities += region.entities.len();
             loaded += region.chunks.loaded_count().unwrap_or(0);
