@@ -88,4 +88,3 @@ save("icon.icns", icnsBlock("icns", Buffer.concat(
   Object.entries(mac).map(([type, size]) => icnsBlock(type, images.get(size))),
 )));
 save("../../../../assets/icon.png", images.get(256));
-save("../../../web/src/assets/icon.png", images.get(256));
