@@ -69,7 +69,7 @@ impl Call<'_, '_> {
     pub(super) fn roster(&self) -> Option<&Roster> {
         match (&self.local, &self.access) {
             (Some(local), _) => Some(&local.session().roster),
-            (None, Access::Global(snapshot)) => snapshot.roster.as_deref(),
+            (None, Access::Global(snapshot)) => snapshot.session.as_ref().map(|s| &*s.roster),
             (None, Access::World(world)) => Some(&world.plugins.as_ref()?.session.roster),
             (None, Access::Island(r)) => Some(&r.plugins.as_ref()?.session.roster),
             _ => None,

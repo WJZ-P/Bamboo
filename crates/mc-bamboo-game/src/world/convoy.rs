@@ -199,7 +199,7 @@ impl World {
     /// 收走停放着的岛上记下的 `teleport`；同一个对象再传一次时，前一件作废。
     /// Collect the `teleport` requests of parked islands; a newer one for the same body voids
     /// the older.
-    pub(super) fn collect_convoys(&mut self) {
+    pub(in crate::world) fn collect_convoys(&mut self) {
         let since = self.master.director_tick;
         let mut fresh = Vec::new();
         for island in self.islands.parked_mut() {
@@ -374,8 +374,7 @@ impl World {
         spot: Vec3,
     ) -> bool {
         let source = &mut self.islands.get_mut(from).expect("停放着").region;
-        const HEARD: u128 = (1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION);
-        if source.hook_mask & HEARD == 0 {
+        if !crate::plugin::hears_teleports(source) {
             return true;
         }
         let Some(root) = position(source, party.roots[0]) else {

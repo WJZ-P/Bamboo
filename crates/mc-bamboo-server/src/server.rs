@@ -852,11 +852,11 @@ impl Server {
         let mc_bamboo_plugin::Discovery {
             hooks: plugins,
             report,
-        } = if fresh_libraries {
-            mc_bamboo_plugin::discover_fresh(&plugins_dir)
-        } else {
-            mc_bamboo_plugin::discover_all(&plugins_dir)
-        };
+        } = mc_bamboo_plugin::discover_for_world(
+            &plugins_dir,
+            config.world_dir.as_deref(),
+            fresh_libraries,
+        );
         let shared = Arc::new(Shared {
             services: config.online_mode.then(|| {
                 Arc::new(ProfileLookup::new(

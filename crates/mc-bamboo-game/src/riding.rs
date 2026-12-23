@@ -477,12 +477,16 @@ pub(crate) fn rejects_ride(
 /// notes how far plugins were told, where the next one starts; [`settle`] checks it once the
 /// player has really moved.
 fn refuses_step(region: &mut Region, id: PlayerId, to: Vec3) -> bool {
-    if region.hook_mask & crate::plugin::STEPS == 0 {
+    if !crate::plugin::hears_steps(region) {
         return false;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
+    // 退服时的下坐骑，插件已经听说他走了。 / Getting off while quitting, after plugins heard of it.
+    if player.presence.is_gone() {
+        return false;
+    }
     let from = player.riding.told.unwrap_or_else(|| player.position());
     if BlockPos::containing(from) != BlockPos::containing(to)
         && crate::plugin::crossing(
@@ -497,7 +501,16 @@ fn refuses_step(region: &mut Region, id: PlayerId, to: Vec3) -> bool {
         return true;
     }
     player.riding.told = Some(to);
-    false
+    region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+        && crate::plugin::regions::refuses_region(
+            &region.plugins,
+            region.global.time.0,
+            player,
+            to,
+            mc_bamboo_plugin::abi::CROSS_RIDE,
+        )
 }
 
 /// 报过的去处和人最后在的地方不是一格时（问过以后坐骑又被拉了回去），补报一次，让跟着
@@ -545,7 +558,7 @@ fn seat_after(
 /// and a refusal keeps them off. Event 46 has already reported getting on, so getting off
 /// follows.
 pub(crate) fn refuses_seat(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
-    if region.hook_mask & crate::plugin::STEPS == 0 {
+    if !crate::plugin::hears_steps(region) {
         return false;
     }
     let seat = seat_after(region, id, vehicle, |public| {
@@ -1746,7 +1759,7 @@ pub(crate) fn tick(region: &mut Region) {
         .filter(|(_, player)| player.riding.is_passenger())
         .map(|(id, _)| *id)
         .collect();
-    let asks = region.hook_mask & crate::plugin::STEPS != 0;
+    let asks = crate::plugin::hears_steps(region);
     let kept = if asks {
         ask_riders(region, &riders)
     } else {
@@ -2279,7 +2292,7 @@ pub(crate) fn on_move_vehicle(
         && !region.global.properties.allow_flight
         && enclosed_in_air(new_box, |pos| blocks.state(pos));
     let refused = !reject
-        && region.hook_mask & crate::plugin::STEPS != 0
+        && crate::plugin::hears_steps(region)
         && refuses_drive(region, vehicle, target, target_yaw, since_last_tick);
     if reject || refused {
         // 插件不许时连朝向也还原：光是转身就能把后座的人甩进别的格子。

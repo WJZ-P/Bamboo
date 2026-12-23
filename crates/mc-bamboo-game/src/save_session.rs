@@ -919,6 +919,15 @@ impl SaveSession {
                 });
             }
         }
+        if let Some(session) = &global.plugin_session
+            && let Some(tag) = session.regions.save(&session.hooks)
+        {
+            files.push(EncodedFile {
+                path: self.dir.saved_data(crate::world::SAVED_PLUGIN_TICKETS),
+                backup: None,
+                bytes: encode_saved_data(&tag)?,
+            });
+        }
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在
         // `SavedDataStorage.saveAndJoin` 写脏的命名空间。Bamboo 的 `save-all`

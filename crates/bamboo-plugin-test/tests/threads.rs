@@ -36,6 +36,8 @@ static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LINGER: AtomicBool = AtomicBool::new(false);
 
 const SCORE: IslandLocal<i64> = IslandLocal::new(1);
+/// 合岛时插件自己并的。 / Combined by the plugin when islands merge.
+const JOINED: IslandLocal<i64> = IslandLocal::new(2);
 
 thread_local! {
     static CALLING: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -445,6 +447,23 @@ impl Watch {
             y: me.y,
             z: me.z,
         };
+        api.when_loaded(me.dimension, cx, cz, 0, 200, 13)?;
+        api.run_together(&[me.uuid], 1, 14)?;
+        let ahead = me.x.floor() as i32 + 2;
+        let gate = abi::Area {
+            dimension: me.dimension,
+            min: abi::BlockPos {
+                x: ahead,
+                y: -64,
+                z: -1000,
+            },
+            max: abi::BlockPos {
+                x: ahead + 1,
+                y: 320,
+                z: 1000,
+            },
+        };
+        api.watch_region(gate, abi::WATCH_CROSSING, 0)?;
         let cow = api.spawn_entity(zombie, here)?;
         let corner = abi::BlockPos {
             x: here.x as i32,
@@ -502,6 +521,7 @@ impl Plugin for Watch {
         }
         reg.command("go", 0, 0)?;
         reg.permission_provider(0)?;
+        reg.on_islands_merged(2, 0)?;
         Ok(Self(reg.api()))
     }
     fn on_enable(&self) -> Status {
@@ -539,10 +559,20 @@ impl Plugin for Watch {
             "calls" => self.calls(player),
             "tasks" => self.tasks(player),
             "plan" => self.plan(player),
-            "set" => SCORE.set(api, &number),
+            "set" => {
+                JOINED.set(api, &number)?;
+                SCORE.set(api, &number)
+            }
             "get" => {
                 let score = SCORE.get(api)?;
-                LOG.lock().unwrap().push(format!("read {score}"));
+                let joined = JOINED.get(api)?;
+                let mut log = LOG.lock().unwrap();
+                log.extend([format!("read {score}"), format!("joined {joined}")]);
+                Ok(())
+            }
+            "bridge" => {
+                let dim = api.player(player)?.dimension;
+                api.acquire_chunk_ticket_at(dim, 13, 0, 13, abi::TICKET_LOAD, false)?;
                 Ok(())
             }
             "tp" => {
@@ -573,6 +603,8 @@ impl Plugin for Watch {
             10 => "request_teleport",
             11 => "teleport",
             12 => "place_structure",
+            13 => "when_loaded",
+            14 => "run_together",
             30 => "restore_player",
             31 => "run_on_player",
             20 | 21 => "schedule",
@@ -588,6 +620,17 @@ impl Plugin for Watch {
                 .push(format!("task {user} {}", SCORE.get(self.0)?));
         }
         Ok(())
+    }
+    fn on_islands_merged(
+        &self,
+        _: u64,
+        kept: &str,
+        dropped: &str,
+        _: u64,
+    ) -> Result<String, Status> {
+        drop(Entered::new(self.0, "on_islands_merged", 0));
+        let value = |text: &str| text.parse::<i64>().map_err(|_| Status::INVALID);
+        Ok((value(kept)? + value(dropped)?).to_string())
     }
     fn on_retired(&self, user: u64) -> Result<(), Status> {
         drop(Entered::new(self.0, "on_retired", 0));
@@ -623,6 +666,7 @@ fn the_tutorial_tells_the_truth_about_threads() {
     where_callbacks_run(root.path());
     one_player_never_overlaps(root.path());
     merging_keeps_one_side(root.path());
+    merging_asks_the_plugin(root.path());
 
     let (places, inside) = (PLACES.lock().unwrap(), INSIDE.lock().unwrap());
     dump("PLACE", &places);
@@ -778,6 +822,40 @@ fn merging_keeps_one_side(root: &Path) {
         !after[ended..]
             .iter()
             .any(|line| line.starts_with("task 20"))
+    );
+}
+
+/// 区块票填满两座岛之间的空档，它们就并成一座：登记过的槽两边都算，没登记的只留一边。
+/// A ticket fills the gap between two islands and they become one: a registered slot counts both
+/// sides, an unregistered one keeps a single side.
+fn merging_asks_the_plugin(root: &Path) {
+    let mut w = open(Mode::MultiIsland, root);
+    let (alice, bob) = (w.join("Alice").unwrap(), w.join("Bob").unwrap());
+    w.tick(5);
+    go(&mut w, alice, "set 100");
+    go(&mut w, bob, "set 200");
+    w.tick(2);
+    go(&mut w, alice, "bridge");
+    for _ in 0..400 {
+        for player in [alice, bob] {
+            let at = w.position(player).unwrap();
+            w.move_player(player, at, true);
+        }
+        w.tick(1);
+        if w.island(alice) == w.island(bob) {
+            break;
+        }
+    }
+    assert_eq!(w.island(alice), w.island(bob));
+    w.tick(2);
+    LOG.lock().unwrap().clear();
+    go(&mut w, bob, "get");
+    w.tick(2);
+    let read = std::mem::take(&mut *LOG.lock().unwrap());
+    assert!(read.contains(&"joined 300".to_owned()), "{read:?}");
+    assert!(
+        read.contains(&"read 100".to_owned()) || read.contains(&"read 200".to_owned()),
+        "{read:?}"
     );
 }
 

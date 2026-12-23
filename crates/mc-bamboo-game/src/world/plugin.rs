@@ -1,7 +1,11 @@
 use super::*;
 use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
-use mc_bamboo_plugin::{Scheduled, Target};
-use std::collections::BTreeMap;
+use mc_bamboo_plugin::{Scheduled, Target, abi};
+use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
+use std::collections::{BTreeMap, btree_map};
+#[path = "plugin/regions.rs"]
+mod regions;
+pub(crate) const SAVED_PLUGIN_TICKETS: &str = regions::SAVED_TICKETS;
 #[path = "plugin/placing.rs"]
 pub(super) mod placing;
 type Due = Vec<((i64, u64), Scheduled)>;
@@ -23,7 +27,20 @@ impl World {
             roster.clone(),
         ));
         hooks.serve_blocks(blocks.clone());
+        let directory = self.master.save.as_ref().map(|save| save.dir().root());
+        let directory = directory.and_then(|root| std::path::absolute(root).ok());
+        let shared = crate::plugin::regions::Shared::new(&hooks, directory);
+        let saved = self.master.save.as_ref().and_then(|save| {
+            mc_bamboo_storage::world_dir::read_saved_data(save.dir(), regions::SAVED_TICKETS)
+        });
+        let restored = saved.map(|tag| shared.restore(&hooks, &tag));
+        let restored = restored.unwrap_or_default().into_iter();
+        let restored = restored.map(mc_bamboo_plugin::TicketChange::Place);
+        self.master.global.plugin_ticket_changes.extend(restored);
+        hooks.serve_regions(shared.board.clone());
+        let first = crate::plugin::regions::initial_hooks(&hooks);
         let session = Arc::new(Session {
+            regions: shared,
             controls_used: Default::default(),
             extras_used: Default::default(),
             blocks,
@@ -42,8 +59,7 @@ impl World {
         }
         session.hooks.serve_players(session.roster.clone());
         let install = |r: &mut Region| {
-            r.hook_mask = session.hooks.hook_mask();
-            r.extended_hooks = session.hooks.extended_hooks();
+            (r.hook_mask, r.extended_hooks) = first;
             r.plugins = Some(IslandPlugins::new(session.clone()));
             crate::plugin::bind_entities(r);
         };
@@ -64,6 +80,17 @@ impl World {
         if session.hooks.has_permissions() {
             self.master.global.install_permission_view();
         }
+        // 世界已经锁住：先把各插件的目录建好，`on_enable` 起就能写。
+        // The world is locked: create the plugins' directories so they can write from `on_enable`.
+        if self.master.save.is_some() {
+            for plugin in session.hooks.plugins() {
+                let _ = mc_bamboo_plugin::RegionsAnywhere::world_directory(
+                    &*session.regions.board,
+                    plugin.id(),
+                );
+            }
+        }
+        self.publish_plugin_board(&session);
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
         self.plugin_suggestions = (public_commands
             && session
@@ -140,7 +167,12 @@ impl World {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
                 }
+                GlobalEffect::PluginRegion(request) => {
+                    self.master.global.plugin_requests.push(request)
+                }
                 GlobalEffect::PluginWorld(..)
+                | GlobalEffect::PluginRule { .. }
+                | GlobalEffect::PluginSpawn(_)
                 | GlobalEffect::PluginScoreboard(_)
                 | GlobalEffect::PluginBoss { .. }
                 | GlobalEffect::PluginTabHeader { .. }
@@ -531,8 +563,43 @@ mod world_api_tests;
 
 #[derive(Default)]
 pub(super) struct Tickets {
-    owned: BTreeMap<u64, (DimId, ChunkPos)>,
-    columns: BTreeMap<(DimId, ChunkPos), usize>,
+    owned: BTreeMap<u64, abi::ChunkTicket>,
+    columns: BTreeMap<Hold, usize>,
+    ground: regions::Ground,
+}
+
+/// 票表里的一格：维度、区块、种类、等级。同样的只挂一张，数着有几个人要。
+/// One entry of the ticket table: dimension, chunk, type and level. Equal ones are placed once and
+/// counted.
+type Hold = (DimId, ChunkPos, TicketType, i32);
+
+/// 一张插件的票要挂哪些。
+///
+/// 只加载的挂一张，等级从中间往外升，边上正好是整块。要跑的每块各挂一张：从中间往外升的话，
+/// 「方块照走」那档中间几块的实体也会动起来。
+///
+/// What a plugin ticket places. Loading takes one ticket whose level rises outward and is just
+/// full at the edge. Ticking takes one per chunk: with rising levels, the chunks in the middle of
+/// a block-ticking square would tick entities as well.
+fn holds(ticket: &abi::ChunkTicket) -> impl Iterator<Item = Hold> + use<> {
+    let &abi::ChunkTicket {
+        x,
+        z,
+        radius,
+        level,
+        ..
+    } = ticket;
+    let (ty, spread, level) = match level {
+        abi::TICKET_LOAD => (TicketType::Plugin, 0, FULL_CHUNK_LEVEL - radius),
+        abi::TICKET_BLOCKS => (TicketType::PluginActive, radius, FULL_CHUNK_LEVEL - 1),
+        _ => (TicketType::PluginActive, radius, FULL_CHUNK_LEVEL - 2),
+    };
+    let dim = DimId::from_index(ticket.dimension as usize);
+    dim.into_iter().flat_map(move |dim| {
+        (-spread..=spread).flat_map(move |dx| {
+            (-spread..=spread).map(move |dz| (dim, ChunkPos::new(x + dx, z + dz), ty, level))
+        })
+    })
 }
 
 impl World {
@@ -574,22 +641,37 @@ impl World {
         let mut affected = std::collections::BTreeMap::new();
         for change in changes {
             match change {
-                TicketChange::Acquire { ticket, dim, x, z }
+                TicketChange::Acquire { .. } | TicketChange::Place(_)
                     if !shutdown && !session.hooks.plugins()[change.owner()].disabled() =>
                 {
-                    let Some(dim) = DimId::from_index(dim as usize) else {
-                        continue;
+                    let ticket = match change {
+                        TicketChange::Acquire { ticket, dim, x, z } => abi::ChunkTicket {
+                            ticket,
+                            dimension: dim,
+                            x,
+                            z,
+                            ..Default::default()
+                        },
+                        TicketChange::Place(ticket) => ticket,
+                        TicketChange::Release(_) => unreachable!(),
                     };
-                    let key = (dim, ChunkPos::new(x, z));
-                    if self.plugin_tickets.owned.insert(ticket, key).is_none() {
-                        let count = self.plugin_tickets.columns.entry(key).or_default();
-                        affected.entry(key).or_insert(*count != 0);
-                        *count += 1;
+                    if let btree_map::Entry::Vacant(owned) =
+                        self.plugin_tickets.owned.entry(ticket.ticket)
+                    {
+                        owned.insert(ticket);
+                        for key in holds(&ticket) {
+                            let count = self.plugin_tickets.columns.entry(key).or_default();
+                            affected.entry(key).or_insert(*count != 0);
+                            *count += 1;
+                        }
                     }
                 }
-                TicketChange::Acquire { .. } => {}
+                TicketChange::Acquire { .. } | TicketChange::Place(_) => {}
                 TicketChange::Release(ticket) => {
-                    if let Some(key) = self.plugin_tickets.owned.remove(&ticket) {
+                    let Some(ticket) = self.plugin_tickets.owned.remove(&ticket) else {
+                        continue;
+                    };
+                    for key in holds(&ticket) {
                         let count = self.plugin_tickets.columns.get_mut(&key).unwrap();
                         affected.entry(key).or_insert(true);
                         *count -= 1;
@@ -600,19 +682,10 @@ impl World {
                 }
             }
         }
-        use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
-        for (key @ (dim, pos), old) in affected {
+        for (key @ (dim, pos, ty, level), old) in affected {
             match (old, self.plugin_tickets.columns.contains_key(&key)) {
-                (false, true) => operations[dim.index()].push(TicketOp::Add {
-                    ty: TicketType::Plugin,
-                    pos,
-                    level: FULL_CHUNK_LEVEL,
-                }),
-                (true, false) => operations[dim.index()].push(TicketOp::Remove {
-                    ty: TicketType::Plugin,
-                    pos,
-                    level: FULL_CHUNK_LEVEL,
-                }),
+                (false, true) => operations[dim.index()].push(TicketOp::Add { ty, pos, level }),
+                (true, false) => operations[dim.index()].push(TicketOp::Remove { ty, pos, level }),
                 _ => {}
             }
         }
@@ -748,3 +821,7 @@ mod placing_tests;
 #[cfg(test)]
 #[path = "plugin/bulk_tests.rs"]
 mod bulk_tests;
+
+#[cfg(test)]
+#[path = "plugin/region_tests.rs"]
+mod region_tests;

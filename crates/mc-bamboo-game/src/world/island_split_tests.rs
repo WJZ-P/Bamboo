@@ -1632,7 +1632,9 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
         for k in 128..=256 {
             assert_eq!(
                 extended.contains(k),
+                // 进出区域等有了区域才听。 / Crossings are heard only once there is a region.
                 usize::from(k) < mc_bamboo_plugin::abi::EVENT_COUNT
+                    && k != mc_bamboo_plugin::abi::REGION_CROSS
             );
         }
         use mc_bamboo_plugin::{Context, abi::Status};

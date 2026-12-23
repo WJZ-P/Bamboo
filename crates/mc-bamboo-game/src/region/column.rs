@@ -1196,6 +1196,7 @@ impl Region {
             let _ = self.chunk_cache.insert_body(pos, revision, body);
         }
         self.profiler.end_sub();
+        crate::plugin::regions::chunk_arrived(self, pos);
     }
 
     /// Director 交付一个完整的区块束到 `pos`（已加载模式）。

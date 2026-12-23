@@ -566,6 +566,9 @@ impl Level for RegionLevel<'_> {
         let id = PlayerId(target);
         let side = self.player_side.as_mut()?;
         if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || self
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
             || !self
                 .chunks
                 .is_loaded(ChunkPos::containing(position.x, position.z))

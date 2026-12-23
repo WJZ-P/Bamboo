@@ -131,21 +131,22 @@ if matches!(event.data, EventData::Chat("quiet")) {
 | `ChunkDelivered` `ChunkReclaimed` | 全局 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_command` `Join` `Quit` `Chat` `Command` | 本岛 | `bamboo-world` |
 | `Break` `UseBlock` `ContainerOpen` `WindowClose` `PlayerRespawn` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
-| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `teleport` `place_structure` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
-| `run_exclusive` | 全世界 | `bamboo-world` |
-| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` `PlayerHurt` `PlayerDying` `PlayerExhaustionChange` `PlayerItemDamage` `PlayerItemBreak` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `teleport` `place_structure` `when_loaded` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_exclusive` `run_together` | 全世界 | `bamboo-world` |
+| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` `PlayerHurt` `PlayerDying` `PlayerExhaustionChange` `PlayerItemDamage` `PlayerItemBreak` `RegionCross` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
 | `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `EntityWaterChange` `EntityKnockback` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
 | `EntityDamaged` | 这个玩家或这个实体 | `bamboo-world` 或 `bamboo-island-*` |
 | `EntityDrops` `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
+| `on_islands_merged` | 都碰不到 | `bamboo-world` |
 | `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
 | `PreLogin` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
 | `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
 | `on_suggestion` | 都碰不到 | 每个插件自己一条 |
 
-- `run_…`、`schedule`、`request_teleport`、`teleport`、`place_structure`、`restore_player` 指它们排的 `on_task`。
+- `run_…`、`schedule`、`request_teleport`、`teleport`、`place_structure`、`when_loaded`、`restore_player` 指它们排的 `on_task`。
 - 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
-- 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。
+- 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。`run_together` 只合那几个人的岛，便宜得多，也只碰得到那几座。
 - 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。
 - `bamboo-world` 是主控线程。线程名在系统的调试器和采样工具里看得到；插件里的 `thread::current().name()` 是空的，因为动态库带着自己的一份标准库。
 
@@ -199,7 +200,7 @@ self.pets.lock().unwrap().insert(pet, player);
 
 ### 合岛、拆岛和区块卸载
 
-- **`IslandLocal` 是缓存，不是账本。** 两座岛碰到一起时只留接收方的那份，另一份直接丢掉；拆开以后新岛从缺省值开始。丢不起的数据用 `PersistentKey` 存在玩家、实体或区块上，或者放进 `self`。
+- **`IslandLocal` 是缓存，不是账本。** 两座岛碰到一起时只留接收方的那份，另一份直接丢掉；拆开以后新岛从缺省值开始。想两边都算进去，就用 `registrar.on_islands_merged` 登记这个槽，自己把两个值并成一个。丢不起的数据用 `PersistentKey` 存在玩家、实体或区块上，或者放进 `self`。
 - 跟着玩家的周期任务（`TASK_PLAYER`）随他换岛接着跑，下线才结束。
 - 留在一块地方的周期任务（`TASK_CHUNK`、`run_at`）等那个区块卸载就**永久结束**，收到一次 `on_retired`，区块再载入也不会恢复。要一直跑，就在 `ChunkDelivered` 里重新排。
 - 实体的句柄只在这次运行里有效，要记住一个实体就记 UUID，用 `entity_by_uuid` 换回来。

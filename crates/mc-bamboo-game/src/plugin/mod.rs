@@ -28,6 +28,7 @@ pub(crate) struct Session {
     pub commands: Option<Commands>,
     pub roster: Arc<Roster>,
     pub blocks: Arc<blocks::Shared>,
+    pub regions: regions::Shared,
 }
 
 impl Session {
@@ -89,7 +90,7 @@ mod entity_events;
 mod persistent;
 pub(crate) mod players;
 pub(crate) use players::{PlayerExtras, Roster};
-mod regions;
+pub(crate) mod regions;
 mod server;
 mod stacks;
 pub(crate) use entity_events::{
@@ -114,6 +115,12 @@ pub(crate) struct IslandPlugins {
     pub opening_chest: bool,
     /// 正在问 `WindowClose` 的窗口，最里层的在末尾。 / Windows inside `WindowClose`, innermost last.
     pub closing: Vec<crate::menu::window::Closing>,
+    /// 这座岛正按哪一份区域表办事。 / The region table this island goes by.
+    index: Arc<regions::Index>,
+    /// 有插件只听自己区域里的区块来去：岛还没碰到区域时也得先记着。
+    /// Some plugin hears chunk arrivals inside its regions only, so they are noted even before the
+    /// island touches one.
+    pub chunk_scopes: bool,
     changes: Option<Box<changes::Changes>>,
     cleaned: Vec<usize>,
     searches: (i64, u32),
@@ -122,7 +129,10 @@ pub(crate) struct IslandPlugins {
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
+        let chunks =
+            |scope: &mc_bamboo_plugin::ScopedHooks| scope.low & world_events::CHUNK_EVENTS != 0;
         Box::new(Self {
+            chunk_scopes: session.hooks.scoped_hooks().iter().any(chunks),
             changes: changes::Changes::new(&session.hooks),
             cleaned: Vec::new(),
             searches: Default::default(),
@@ -137,11 +147,15 @@ impl IslandPlugins {
             convoys: Vec::new(),
             opening_chest: false,
             closing: Vec::new(),
+            index: Arc::default(),
             window: 0,
         })
     }
     pub fn blank(&self) -> Box<Self> {
-        Self::new(self.session.clone())
+        let mut blank = Self::new(self.session.clone());
+        blank.index = self.index.clone();
+        blank.bridge.set_index(self.index.clone());
+        blank
     }
 }
 
@@ -214,33 +228,36 @@ pub(crate) mod permissions;
 
 #[derive(Default)]
 pub(crate) struct GlobalSnapshot {
-    /// 只有不在岛上的上下文带着：岛上的都从自己的会话里拿。
-    /// Only contexts away from an island carry it; those of an island have their session's.
-    roster: Option<Arc<Roster>>,
     scoreboard: Arc<crate::scoreboard::Scoreboard>,
     bosses: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     permissions: Option<permissions::View>,
-    blocks: Option<Arc<blocks::Shared>>,
+    facts: regions::Facts,
+    /// 不在岛上的上下文才带着，岛上的从岛桥拿。
+    /// Only contexts away from an island carry it; islands use their bridge.
+    session: Option<Arc<Session>>,
+    regions: Option<Arc<regions::Index>>,
 }
 
 impl GlobalSnapshot {
     pub(crate) fn from_global(global: &crate::global::Global) -> Self {
         Self {
-            roster: global.plugin_session.as_ref().map(|s| s.roster.clone()),
             scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
-            blocks: global.plugin_session.as_ref().map(|s| s.blocks.clone()),
+            facts: global.plugin_facts(),
+            session: global.plugin_session.clone(),
+            regions: global.plugin_regions.clone(),
         }
     }
 
     pub(crate) fn from_view(view: &crate::global::GlobalView) -> Self {
         Self {
-            roster: None,
             scoreboard: view.scoreboard.clone(),
             bosses: view.plugin_boss_bars.clone(),
             permissions: view.plugin_permissions.clone(),
-            blocks: None,
+            facts: regions::Facts::of(view),
+            session: None,
+            regions: view.plugin_regions.clone(),
         }
     }
 }
@@ -507,9 +524,21 @@ pub(crate) fn join(r: &mut Region, id: PlayerId) {
         },
     );
 }
+/// 玩家离开时有没有插件要知道。 / Whether any plugin wants to know about players leaving.
+pub(crate) fn hears_quits(r: &Region) -> bool {
+    r.hook_mask & (1 << abi::PLAYER_QUIT) != 0
+        || r.extended_hooks.contains(abi::PLAYER_KICK)
+        || r.extended_hooks.contains(abi::REGION_CROSS)
+}
 #[cold]
 #[inline(never)]
 pub(crate) fn quit(r: &mut Region, id: PlayerId) {
+    if r.extended_hooks.contains(abi::REGION_CROSS) {
+        regions::leave_regions(r, id);
+    }
+    if let Some(player) = r.players.get_mut(&id) {
+        player.presence.go();
+    }
     if r.extended_hooks.contains(abi::PLAYER_KICK)
         && let Some(body) = r.links.take_kick_reason(id)
     {
@@ -890,6 +919,9 @@ pub(crate) fn command(
 #[derive(Default)]
 pub(crate) struct Timers {
     pub queue: std::collections::BTreeMap<(i64, u64), Scheduled>,
+    /// 这一刻到点、还没分给各岛的；收包时关服也要给它们交代。
+    /// Due this tick and not yet given to islands; a shutdown during inbound settles these too.
+    pub due: Vec<((i64, u64), Scheduled)>,
     pub entity_searches:
         std::collections::BTreeMap<u64, Vec<(mc_bamboo_world::director::RegionId, u64)>>,
     serial: u64,

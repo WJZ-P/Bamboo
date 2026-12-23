@@ -908,6 +908,7 @@ impl Region {
         if let Some(local) = &mut self.plugins {
             local.bridge.set_tick(&self.global);
             local.count_tick(&mut self.profiler, self.dim);
+            crate::plugin::regions::refresh_regions(self);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。

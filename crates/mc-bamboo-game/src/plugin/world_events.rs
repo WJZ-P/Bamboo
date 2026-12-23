@@ -70,8 +70,7 @@ pub(crate) fn run_chunk_events(region: &mut Region) {
     let mut context = Call::global(
         region.tick.game_time(),
         super::GlobalSnapshot {
-            roster: Some(local.session.roster.clone()),
-            blocks: Some(local.session.blocks.clone()),
+            session: Some(local.session.clone()),
             ..super::GlobalSnapshot::from_view(&region.global)
         },
     );

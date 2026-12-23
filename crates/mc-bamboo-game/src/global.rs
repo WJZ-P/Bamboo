@@ -93,6 +93,12 @@ pub(crate) struct Global {
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
     pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
+    /// 插件交给主控、还没处理的区域和等待。 / Regions and waits plugins handed over, not handled yet.
+    pub(crate) plugin_requests: Vec<crate::plugin::regions::Request>,
+    /// 发给各岛的区域表。 / The region table islands get.
+    pub(crate) plugin_regions: Option<Arc<crate::plugin::regions::Index>>,
+    /// 这一刻该在什么时候跑完，没装插件时不记。 / When this tick should end, unset without plugins.
+    pub(crate) tick_deadline: Option<std::time::Instant>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -409,6 +415,9 @@ impl Default for Global {
             plugin_session: None,
             plugin_world_effects: Vec::new(),
             plugin_ticket_changes: Vec::new(),
+            plugin_requests: Vec::new(),
+            plugin_regions: None,
+            tick_deadline: None,
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
@@ -758,6 +767,8 @@ impl Global {
             scoreboard: Arc::clone(&self.scoreboard),
             plugin_boss_bars: self.boss_bars.plugin_snapshot(),
             plugin_permissions: self.permission_view(),
+            plugin_regions: self.plugin_regions.clone(),
+            tick_deadline: self.tick_deadline,
             maps: Arc::clone(&self.maps),
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
@@ -935,6 +946,15 @@ impl Global {
             .entities
             .track_score_removals(view.scoreboard.tracks_removals());
         region.global = view;
+    }
+
+    /// 主控自己的插件上下文读的那一份。 / What the master's own plugin context reads.
+    pub(crate) fn plugin_facts(&self) -> crate::plugin::regions::Facts {
+        crate::plugin::regions::Facts {
+            rules: Arc::clone(&self.rules),
+            spawn: self.state.spawn,
+            deadline: self.tick_deadline,
+        }
     }
 
     pub(crate) fn clock(&self) -> Clock {
@@ -1232,6 +1252,11 @@ impl Global {
         }))
     }
 
+    /// 在线人数，看片尾和换维度途中的也算。 / Players online, including those between islands.
+    pub(crate) fn online(&self) -> usize {
+        self.roster.len()
+    }
+
     /// 用实体引用中的 UUID 找在线玩家，供跨岛拾取使用。
     /// Resolve an entity reference's UUID against the online player roster.
     pub(crate) fn player_with_uuid(&self, uuid: uuid::Uuid) -> Option<PlayerId> {
@@ -1471,6 +1496,8 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     pub(crate) plugin_boss_bars: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     pub(crate) plugin_permissions: Option<crate::plugin::permissions::View>,
+    pub(crate) plugin_regions: Option<Arc<crate::plugin::regions::Index>>,
+    pub(crate) tick_deadline: Option<std::time::Instant>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
     pub(crate) lodestones: Arc<crate::lodestone::Facts>,

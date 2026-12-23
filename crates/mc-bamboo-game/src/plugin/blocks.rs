@@ -161,7 +161,11 @@ impl Call<'_, '_> {
     fn shared(&self) -> Result<Arc<Shared>, Status> {
         match (self.local, &self.access) {
             (Some(local), _) => Ok(local.session().blocks.clone()),
-            (None, Access::Global(snapshot)) => snapshot.blocks.clone().ok_or_else(no_blocks),
+            (None, Access::Global(snapshot)) => snapshot
+                .session
+                .as_ref()
+                .map(|session| session.blocks.clone())
+                .ok_or_else(no_blocks),
             _ => Err(no_blocks()),
         }
     }

@@ -442,6 +442,17 @@ impl Receipt {
         counted(|| work(receipt))
     }
 
+    /// 单元测试里直接造一张。 / Built directly by unit tests.
+    #[cfg(test)]
+    pub(super) fn bare(user: u64, call: abi::TaskFn) -> Self {
+        Self {
+            plugin: 0,
+            user,
+            done: call,
+            retired: call,
+        }
+    }
+
     /// 只要结果、没有「没办成」的那一种：在主控上调 `done(结果, user)`。放在 [`counted`] 里用。
     /// The kind that only wants a result and has no failure side: `done(result, user)` on the
     /// master. Used within [`counted`].
@@ -458,6 +469,7 @@ impl Receipt {
                 retired: None,
                 user,
             },
+            promised: false,
         }
     }
 
@@ -482,6 +494,7 @@ impl Receipt {
                 retired: Some(self.retired),
                 user: self.user,
             },
+            promised: true,
         }
     }
 }
