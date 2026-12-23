@@ -23,16 +23,23 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::{
     data_versions::{self, Checked, Chunks},
     level_dat::LevelData,
+    player_data::PlayerData,
     world_dir::{
-        LevelSource, LoadedLevel, SessionLock, WorldDir, encode_level_data, encode_saved_data,
-        load_level_data, read_saved_data, read_saved_data_at,
+        LevelSource, LoadedLevel, PlayerTextFile, SessionLock, WorldDir, encode_level_data,
+        encode_saved_data, load_level_data, read_saved_data, read_saved_data_at,
     },
 };
 use tracing::{info, warn};
 
 use mc_bamboo_core::DimId;
 
-use crate::{global::Global, inbound::PlayerId, save_data::StartupData};
+use crate::{
+    global::Global,
+    inbound::PlayerId,
+    player_files::{PlayerFile, PlayerFiles, Seen},
+    save_data::StartupData,
+    stats::StatsCounter,
+};
 
 /// 一份交给 IO 线程写的独立文件：世界线程只编出字节，不碰磁盘（R5）。
 /// A standalone file handed to the IO thread: the world thread only encodes
@@ -952,23 +959,84 @@ impl Drop for SaveSession {
     }
 }
 
-/// 连接层进服时调用：读玩家存档的原始 gzip 字节（连接任务负责做这一次 IO）。
-/// 没有存档 / 没启用存档时返回 `None`，按新玩家进服。
+/// 进服的玩家的三份存档，由连接任务读出并解析好。玩得久的玩家这三份加起来要解析好几毫秒，
+/// 几十人同一刻进服时不能都压在世界线程上。没有存档、没启用存档或者文件读不了的那份是空的，
+/// 按新玩家处理。
 ///
-/// Called by the connection layer on join: read the raw player-save bytes (the
-/// connection task does this IO). `None` means a new player.
-pub fn load_player_bytes(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<Vec<u8>> {
+/// A joining player's three save files, read and parsed by the connection task. For someone who
+/// has played for long that takes several milliseconds, too much to put on the world thread when
+/// dozens join in one tick. A file that is missing, unreadable or not in use is left empty and
+/// the player starts anew in that respect.
+#[derive(Debug, Default)]
+pub struct PlayerSaves {
+    /// `players/data/<uuid>.dat`
+    pub(crate) data: Option<Box<PlayerData>>,
+    /// `players/advancements/<uuid>.json`
+    pub(crate) advancements: Option<ProgressFile>,
+    /// `players/stats/<uuid>.json`
+    pub(crate) stats: Option<StatsCounter>,
+    /// 读的时候 [`PlayerFiles`] 里留着的是哪一次写的。
+    /// Which writes [`PlayerFiles`] held when these were read.
+    pub(crate) seen: Seen,
+}
+
+impl PlayerSaves {
+    /// 见 [`InboundSender::load_player`](crate::inbound::InboundSender::load_player)。
+    pub(crate) fn load(
+        root: &std::path::Path,
+        uuid_bytes: &[u8; 16],
+        world: &mc_bamboo_data::world_data::Shared,
+        files: &PlayerFiles,
+    ) -> Self {
+        let _bound = world.bind();
+        let uuid = mc_bamboo_storage::world_dir::player_uuid_string(uuid_bytes);
+        let mut saves = Self::default();
+        for file in files.read_unwritten(&uuid, &mut saves) {
+            match file {
+                PlayerFile::Save => {
+                    let dir = WorldDir::new(root);
+                    saves.data =
+                        mc_bamboo_storage::world_dir::read_player_data(&dir, &uuid).map(Box::new);
+                }
+                PlayerFile::Text(PlayerTextFile::Stats) => {
+                    saves.stats =
+                        load_player_stats(root, uuid_bytes).map(|text| StatsCounter::parse(&text));
+                }
+                PlayerFile::Text(PlayerTextFile::Advancements) => {
+                    saves.advancements = load_player_advancements(root, uuid_bytes);
+                }
+            }
+        }
+        saves
+    }
+}
+
+#[cfg(any(test, feature = "plugin-test"))]
+impl PlayerSaves {
+    /// 测试给出的存档字节和统计原文，当成从盘上读的。
+    /// Save bytes and statistics text given by a test, as if read from the disk.
+    pub(crate) fn for_test(data: Option<Vec<u8>>, stats: Option<String>) -> Self {
+        Self {
+            data: data.map(|bytes| Box::new(PlayerData::from_gzip(&bytes).expect("a valid save"))),
+            stats: stats.map(|text| StatsCounter::parse(&text)),
+            ..Self::default()
+        }
+    }
+}
+
+/// 玩家存档的原始 gzip 字节。
+#[cfg(test)]
+pub(crate) fn load_player_bytes(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<Vec<u8>> {
     let uuid = mc_bamboo_storage::world_dir::player_uuid_string(uuid_bytes);
     mc_bamboo_storage::world_dir::read_player_bytes(&WorldDir::new(root), &uuid)
 }
 
-/// 连接层进服时读官方 `players/advancements/<uuid>.json` 并解析好。没有这份文件或者解析不了时
+/// 读官方 `players/advancements/<uuid>.json` 并解析好。没有这份文件或者解析不了时
 /// 返回 `None`，从头开始。
 ///
-/// Called by the connection layer on join: read and parse official
-/// `players/advancements/<uuid>.json`. `None` without the file or when it does not parse:
-/// the player starts over.
-pub fn load_player_advancements(
+/// Read and parse official `players/advancements/<uuid>.json`. `None` without the file or when
+/// it does not parse: the player starts over.
+pub(crate) fn load_player_advancements(
     root: &std::path::Path,
     uuid_bytes: &[u8; 16],
 ) -> Option<ProgressFile> {
@@ -977,11 +1045,10 @@ pub fn load_player_advancements(
     ProgressFile::decode(&text).ok()
 }
 
-/// 连接层进服时读官方 `players/stats/<uuid>.json` 的原文。
+/// 官方 `players/stats/<uuid>.json` 的原文。
 ///
-/// Called by the connection layer on join: the text of official
-/// `players/stats/<uuid>.json`.
-pub fn load_player_stats(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<String> {
+/// The text of official `players/stats/<uuid>.json`.
+pub(crate) fn load_player_stats(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<String> {
     let uuid = mc_bamboo_storage::world_dir::player_uuid_string(uuid_bytes);
     mc_bamboo_storage::world_dir::read_player_stats(&WorldDir::new(root), &uuid)
 }

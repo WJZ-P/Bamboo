@@ -176,7 +176,6 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
                 .master
                 .host
                 .pending_player_text(&uuid_text, PlayerTextFile::Stats)
-                .map(str::to_owned)
         })
         .expect("还没落盘的统计留在世界线程手里");
     assert_eq!(

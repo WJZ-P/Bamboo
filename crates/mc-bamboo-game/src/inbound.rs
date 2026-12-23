@@ -6,7 +6,6 @@ use std::sync::{
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
-use mc_bamboo_advancements::progress_file::ProgressFile;
 use mc_bamboo_protocol::{
     packet::{
         play::{ClientInformation, PlayRequest, PlayerCommandKind},
@@ -16,7 +15,7 @@ use mc_bamboo_protocol::{
 };
 use uuid::Uuid;
 
-use crate::{bell::Bell, outgoing::Outgoing};
+use crate::{bell::Bell, outgoing::Outgoing, player_files::PlayerFiles, save_session::PlayerSaves};
 
 /// 一次登录对应的玩家 ID，同时也是这名玩家的实体 ID。
 ///
@@ -134,23 +133,9 @@ pub struct JoinRequest {
     pub address: String,
     /// 连接层判断满员时那一刻的在线人数，供世界线程按权威名单复查。
     pub online_at_login: usize,
-    /// 连接层从 `players/data/<uuid>.dat` 读到的原始 gzip 字节。
-    /// 没有存档或没启用存档时为 `None`，世界线程按新玩家处理。
-    ///
-    /// Raw gzip bytes the connection layer read from `players/data/<uuid>.dat`.
-    /// `None` means a new player (no save, or saving disabled).
-    pub player_data: Option<Vec<u8>>,
-    /// 连接层从 `players/advancements/<uuid>.json` 读到并解析好的进度。玩得久的玩家这份有几百
-    /// KB，解析要近一毫秒，所以不留给世界线程。
-    ///
-    /// The advancements the connection layer read and parsed from
-    /// `players/advancements/<uuid>.json`. It grows to hundreds of KB and takes the better
-    /// part of a millisecond to parse, so it is not left to the world thread.
-    pub player_advancements: Option<ProgressFile>,
-    /// 连接层从 `players/stats/<uuid>.json` 读到的原文。
-    ///
-    /// The text the connection layer read from `players/stats/<uuid>.json`.
-    pub player_stats: Option<String>,
+    /// 连接层读出并解析好的存档。
+    /// The save files, read and parsed by the connection layer.
+    pub saves: PlayerSaves,
     pub sink: Box<dyn PlayerSink>,
     /// 这名玩家自己的入站队列的收端，进服后挂在玩家上。发端由连接任务留着。
     ///
@@ -332,11 +317,13 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
     let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
     let registries = Arc::new(std::sync::OnceLock::new());
     let world_data = Arc::<mc_bamboo_data::world_data::Shared>::default();
+    let player_files = Arc::<PlayerFiles>::default();
     let bell = Arc::<Bell>::default();
     let sender = InboundSender {
         tags: tags.clone(),
         registries: Arc::clone(&registries),
         world_data: Arc::clone(&world_data),
+        player_files: Arc::clone(&player_files),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
         bell: Arc::clone(&bell),
         sender,
@@ -348,6 +335,7 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
             tags,
             registries,
             world_data,
+            player_files,
             bell,
             tags_ready: None,
             stopping: None,
@@ -386,6 +374,7 @@ pub struct InboundSender {
     tags: ConfigurationTags,
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     world_data: Arc<mc_bamboo_data::world_data::Shared>,
+    player_files: Arc<PlayerFiles>,
     stamp: Stamp,
     bell: Arc<Bell>,
     sender: Sender<Sequenced>,
@@ -429,6 +418,17 @@ impl InboundSender {
     /// threads.
     pub fn world_data(&self) -> &Arc<mc_bamboo_data::world_data::Shared> {
         &self.world_data
+    }
+
+    /// 读出并解析一名要进来的玩家的存档、统计和进度，连接任务进服时调用。上一次离开时写的
+    /// 还没落盘的话，用留在内存里的那份。物品里的附魔、纹饰这些按本世界的启动表解析。
+    ///
+    /// Read and parse the save, statistics and advancements of a player about to join, called
+    /// by the connection task. What the last leave wrote but has not reached the disk comes
+    /// from memory. Enchantments, trims and the like on items are looked up in this world's
+    /// startup registries.
+    pub fn load_player(&self, root: &std::path::Path, uuid: &[u8; 16]) -> PlayerSaves {
+        PlayerSaves::load(root, uuid, &self.world_data, &self.player_files)
     }
 
     /// 盖上序号发出。世界线程已经结束时失败。
@@ -479,6 +479,7 @@ pub struct InboundReceiver {
     tags: ConfigurationTags,
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     world_data: Arc<mc_bamboo_data::world_data::Shared>,
+    player_files: Arc<PlayerFiles>,
     bell: Arc<Bell>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
     stopping: Option<Box<dyn FnOnce() + Send>>,
@@ -539,6 +540,12 @@ impl InboundReceiver {
     /// opening the save and again on every swap.
     pub(crate) fn world_data(&self) -> &Arc<mc_bamboo_data::world_data::Shared> {
         &self.world_data
+    }
+
+    /// 交给 IO 线程写的玩家文件的账，和连接任务共用。
+    /// The books on player files handed to the IO thread, shared with the connection tasks.
+    pub(crate) fn player_files(&self) -> &Arc<PlayerFiles> {
+        &self.player_files
     }
 
     /// 发布本世界冻结的注册表帧，要在 [`publish_initial_tags`](Self::publish_initial_tags) 之前。

@@ -35,7 +35,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    encode_player_save, run_detached_island,
+    player_files_of, run_detached_island,
     tests::{Client, Harness},
 };
 use crate::{
@@ -660,8 +660,9 @@ pub(super) fn fingerprint(
         let _ = writeln!(out[group(*pos)], "dirty {pos:?}");
     }
     for (id, player) in &region.players {
-        let save = encode_player_save(player, crate::riding::root_vehicle_save(region, *id))
-            .map(|(uuid, bytes)| (uuid, hash_of(&bytes)));
+        let root_vehicle = crate::riding::root_vehicle_save(region, *id);
+        let [(_, save), ..] = player_files_of(player, root_vehicle);
+        let save = (player.uuid, hash_of(&save.get().unwrap()));
         let tracked: Vec<ChunkPos> = region
             .chunks
             .loaded_positions()

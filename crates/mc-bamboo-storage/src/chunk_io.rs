@@ -22,8 +22,10 @@
 //! the non-blocking `Barrier` ack to confirm its writes landed (F3).
 
 mod codec;
+mod file_bytes;
 
 use codec::{Codecs, Job, Pending};
+pub use file_bytes::FileBytes;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs, io,
@@ -172,7 +174,7 @@ enum Request {
     WriteFile {
         path: PathBuf,
         backup: Option<PathBuf>,
-        bytes: Vec<u8>,
+        bytes: FileBytes,
         player: Option<(String, u64)>,
     },
     /// 写一名玩家的统计或进度 JSON（官方 `ServerStatsCounter.save` /
@@ -190,7 +192,7 @@ enum Request {
         uuid: String,
         file: PlayerTextFile,
         seq: u64,
-        text: Arc<str>,
+        text: FileBytes,
     },
     CheckDiskSpace,
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
@@ -228,6 +230,21 @@ enum Request {
         release: Receiver<()>,
     },
     Shutdown,
+}
+
+impl Request {
+    /// 写一名玩家的一份文件时，要写的内容。 / What to write, for a write of a player's file.
+    fn player_file(&self) -> Option<&FileBytes> {
+        match self {
+            Self::WriteFile {
+                bytes,
+                player: Some(_),
+                ..
+            } => Some(bytes),
+            Self::WritePlayerText { text, .. } => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// 未到结构起点阶段，或已存区块上的可选结构标签。
@@ -545,13 +562,15 @@ impl ChunkIo {
             decoding: VecDeque::new(),
             zipping: VecDeque::new(),
             ops: VecDeque::new(),
+            unencoded: VecDeque::new(),
+            encoding: 0,
             zip_threads: ZIP_THREADS,
         };
         // IO 线程只读写已经编好的字节（区域文件、压缩），不解区块内容，不读标签也不读
-        // 启动表，所以不绑定。
+        // 启动表，所以不绑定。玩家文件编码时自己绑定（[`FileBytes`]）。
         // The IO thread only reads and writes bytes that are encoded already (region files,
         // compression) and never looks inside a chunk; it reads neither tags nor startup
-        // registries and binds nothing.
+        // registries and binds nothing. Encoding a player file binds on its own ([`FileBytes`]).
         let worker = thread::Builder::new()
             .name(
                 match dim {
@@ -858,7 +877,7 @@ impl ChunkIo {
         self.send_request(Request::WriteFile {
             path,
             backup,
-            bytes,
+            bytes: bytes.into(),
             player: None,
         });
     }
@@ -869,7 +888,10 @@ impl ChunkIo {
     /// Returns this write's seq. The IO thread replies `PlayerWritten` on
     /// completion; the world thread uses it to drop the in-flight in-memory
     /// copy so an immediate rejoin never reads stale disk bytes.
-    pub fn submit_player_write(&self, uuid: &str, bytes: Vec<u8>) -> u64 {
+    ///
+    /// 还没编码的内容由压缩线程提前编好。 / Bytes not encoded yet are encoded by the compression
+    /// threads ahead of the write.
+    pub fn submit_player_write(&self, uuid: &str, bytes: FileBytes) -> u64 {
         let seq = self.next_player_seq.fetch_add(1, Ordering::Relaxed);
         let (path, backup) = player_paths(&self.dir, uuid);
         self.send_request(Request::WriteFile {
@@ -882,16 +904,16 @@ impl ChunkIo {
     }
 
     /// 写一名玩家的统计 `players/stats/<uuid>.json` 或进度
-    /// `players/advancements/<uuid>.json`。世界线程只把编好的文本交过来，落盘在这条
-    /// 线程上做；和区域文件、玩家存档共用同一条队列和同一道栅栏，所以
+    /// `players/advancements/<uuid>.json`。还没编码的由压缩线程提前编好，落盘在这条线程上做；
+    /// 和区域文件、玩家存档共用同一条队列和同一道栅栏，所以
     /// `save-all flush` 和关服都会等它写完。返回这次写的序号。
     ///
     /// Write one player's `players/stats/<uuid>.json` or
-    /// `players/advancements/<uuid>.json`. The world thread only hands over the
-    /// encoded text; the write happens on this thread, sharing the queue and the
+    /// `players/advancements/<uuid>.json`. The compression threads encode it ahead
+    /// (unless done already) and this thread writes it, sharing the queue and the
     /// barriers with region files and player saves, so `save-all flush` and the
     /// shutdown both wait for it. Returns this write's seq.
-    pub fn submit_player_text(&self, uuid: &str, file: PlayerTextFile, text: Arc<str>) -> u64 {
+    pub fn submit_player_text(&self, uuid: &str, file: PlayerTextFile, text: FileBytes) -> u64 {
         let seq = self.next_player_text_seq.fetch_add(1, Ordering::Relaxed);
         self.send_request(Request::WritePlayerText {
             path: file.path(&self.dir, uuid),
@@ -1328,9 +1350,10 @@ fn panic_replies(request: &Request) -> Vec<Reply> {
     }
 }
 
-/// 运行中最多用几条线程并行压缩和解压，不和 tick 线程抢核。IO 线程自己只读写盘。
-/// Threads that compress and decompress while the game runs, leaving the tick
-/// threads their cores; the IO thread itself only touches the disk.
+/// 运行中最多用几条线程并行压缩、解压和编码玩家文件，不和 tick 线程抢核。IO 线程自己只读写盘。
+/// Threads that compress, decompress and encode player files while the game
+/// runs, leaving the tick threads their cores; the IO thread itself only
+/// touches the disk.
 const ZIP_THREADS: usize = 4;
 /// 每条压缩线程最多排几条写：压缩和落盘重叠着做，两边都不空等。
 /// Writes queued per compression thread, so compressing and writing overlap
@@ -1397,6 +1420,13 @@ struct Worker {
     /// 其余请求（写、栅栏、独立文件、测试接缝），严格按到达顺序。
     /// Everything else (writes, barriers, files, test seams) in arrival order.
     ops: VecDeque<Request>,
+    /// 还没交给帮手编码的玩家文件，按到达顺序。
+    /// Player files not handed to the helpers for encoding yet, in arrival order.
+    unencoded: VecDeque<FileBytes>,
+    /// 交给了帮手编码、还没写的玩家文件数；它们是 `ops` 里最前面的那几份。
+    /// Player files handed to the helpers for encoding and not written yet: the first ones in
+    /// `ops`.
+    encoding: usize,
     /// 压缩能用几条线程。平时是 [`ZIP_THREADS`]；收到关服栅栏后游戏已经停了，用满核。
     /// Compression threads allowed: [`ZIP_THREADS`] normally, every core once
     /// the shutdown barrier arrived and the game has stopped.
@@ -1425,6 +1455,10 @@ impl Worker {
     /// writes and snapshot drops note their seq. The pause test seam hand-shakes
     /// on the spot and waits for the release before taking more.
     fn accept(&mut self, request: Request) {
+        if let Some(bytes) = request.player_file() {
+            self.unencoded.push_back(bytes.clone());
+            self.encode_ahead();
+        }
         let mut note_latest = |pos: ChunkPos, kind: usize, seq: u64| {
             let current = self.latest.entry((pos, kind)).or_insert(seq);
             if seq > *current {
@@ -1469,12 +1503,30 @@ impl Worker {
         }
     }
 
+    /// 把排在前面的玩家文件交给帮手编码，直到排满。几十人一起离开时，光在这条线程上一份份编
+    /// 要比落盘还久，盘上就晚好几百毫秒才有他们的存档。写到时还没编好的，这条线程等它或者自己编。
+    ///
+    /// Hand the player files at the head of the queue to the helpers for encoding until the
+    /// window is full. When dozens leave together, encoding one after another on this thread takes
+    /// longer than the disk writes and their saves would reach the disk hundreds of milliseconds
+    /// later. Whatever is not encoded by its turn, this thread waits for or encodes itself.
+    fn encode_ahead(&mut self) {
+        while self.encoding < self.zip_threads * WRITES_PER_THREAD
+            && let Some(bytes) = self.unencoded.pop_front()
+        {
+            self.encoding += 1;
+            let width = self.encoding.min(self.zip_threads);
+            let _ = self.cache.codecs.submit(Job::Encode(bytes), width);
+        }
+    }
+
     /// 队列里所有还没处理的请求从在途计数里扣掉（线程要退出时）。
     fn drop_queued(&mut self) {
         let queued = self.reads.len() + self.zipping.len() + self.ops.len();
         self.reads.clear();
         self.zipping.clear();
         self.ops.clear();
+        self.unencoded.clear();
         self.in_flight.fetch_sub(queued, Ordering::SeqCst);
     }
 
@@ -1704,6 +1756,10 @@ impl Worker {
             self.drop_queued();
             return Flow::Stop;
         }
+        if request.player_file().is_some() {
+            self.encoding -= 1;
+            self.encode_ahead();
+        }
         let replies = panic_replies(&request);
         let mut outbox: Vec<Reply> = Vec::new();
         let mut flushed: Option<(Sender<io::Result<()>>, io::Result<()>)> = None;
@@ -1787,7 +1843,9 @@ impl Worker {
                 bytes,
                 player,
             } => {
-                let result = safe_replace(&path, &bytes, backup.as_deref());
+                let result = bytes
+                    .get()
+                    .and_then(|bytes| safe_replace(&path, bytes, backup.as_deref()));
                 if let Err(error) = result.as_ref()
                     && report_failures(
                         &mut outbox,
@@ -1821,7 +1879,9 @@ impl Worker {
                 // Vanilla only logs a failure and carries on; this stays out of
                 // `failed_since_barrier`, so neither `save-all`'s result nor the save
                 // backoff depends on these two JSON files.
-                let failure = write_player_text(&path, text.as_bytes())
+                let failure = text
+                    .get()
+                    .and_then(|text| write_player_text(&path, text))
                     .err()
                     .map(|error| (path.display().to_string(), error.to_string()));
                 outbox.push(Reply::PlayerTextWritten {
@@ -3074,6 +3134,56 @@ mod tests {
     /// 玩家写会回一条带 uuid/seq 的 `PlayerWritten`，世界线程据此结束待写。
     /// A player write replies `PlayerWritten` with its uuid/seq so the world
     /// thread can end the pending write.
+    /// 几份玩家文件同时编码，不是轮到写哪份才编哪份：这两份各要等到另一份也开始编了才编得完。
+    /// 还没写的比一次能排的多也一样，写出来的都对。
+    ///
+    /// Player files are encoded side by side, not each when its write comes up: either of these
+    /// two only finishes once the other has started. With more waiting than fit in the window at
+    /// once, everything written is still right.
+    #[test]
+    fn player_files_are_encoded_side_by_side_ahead_of_the_writes() {
+        let tmp = TempDir::new("encode-ahead");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let io = ChunkIo::open(&dir).unwrap();
+
+        let (ready, resume) = io.pause_for_test();
+        ready.recv().unwrap();
+        let started = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+        for uuid in ["aaaa", "bbbb"] {
+            let started = Arc::clone(&started);
+            let bytes = FileBytes::encoded_later(move || {
+                let (count, changed) = &*started;
+                *count.lock().unwrap() += 1;
+                changed.notify_all();
+                let count = count.lock().unwrap();
+                let limit = Duration::from_secs(20);
+                let (count, _) = changed
+                    .wait_timeout_while(count, limit, |n| *n < 2)
+                    .unwrap();
+                (*count == 2)
+                    .then(|| b"both".to_vec())
+                    .ok_or("编的时候只有自己")
+            });
+            io.submit_player_write(uuid, bytes);
+        }
+        let many = ZIP_THREADS * WRITES_PER_THREAD * 3;
+        for index in 0..many {
+            let text = move || io::Result::Ok(index.to_string().into_bytes());
+            let text = FileBytes::encoded_later(text);
+            io.submit_player_text(&index.to_string(), PlayerTextFile::Stats, text);
+        }
+        resume.send(()).unwrap();
+        io.flush().unwrap();
+        for uuid in ["aaaa", "bbbb"] {
+            assert_eq!(fs::read(player_paths(&dir, uuid).0).unwrap(), b"both");
+        }
+        for index in 0..many {
+            let path = PlayerTextFile::Stats.path(&dir, &index.to_string());
+            assert_eq!(fs::read_to_string(path).unwrap(), index.to_string());
+        }
+    }
+
     #[test]
     fn player_write_emits_a_completion_receipt() {
         let tmp = TempDir::new("player-receipt");
@@ -3081,8 +3191,8 @@ mod tests {
         dir.create_layout().unwrap();
         let mut io = ChunkIo::open(&dir).unwrap();
 
-        let first = io.submit_player_write("aaaa-bbbb", b"save one".to_vec());
-        let second = io.submit_player_write("cccc-dddd", b"save two".to_vec());
+        let first = io.submit_player_write("aaaa-bbbb", b"save one".to_vec().into());
+        let second = io.submit_player_write("cccc-dddd", b"save two".to_vec().into());
         io.flush().unwrap();
 
         let mut receipts = Vec::new();
@@ -3193,7 +3303,7 @@ mod tests {
             uuid: broken.to_owned(),
             file: PlayerTextFile::Stats,
             seq: 99,
-            text: "nowhere".into(),
+            text: "nowhere".to_owned().into(),
         });
         let barrier = io.submit_barrier();
         io.flush().unwrap();

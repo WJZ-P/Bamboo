@@ -2147,7 +2147,8 @@ fn reload_migrates_surviving_criteria_and_recipe_rewards_with_their_generation()
             .node("probe:craft")
             .is_none()
     );
-    assert!(!crate::advancements::encode_save(&world.region.players[&id]).contains("probe:craft"));
+    let file = crate::advancements::file_later(&world.region.players[&id])();
+    assert!(!file.contains("probe:craft"));
 }
 
 #[test]
@@ -2242,7 +2243,7 @@ fn a_player_that_missed_a_reload_moves_to_the_current_advancements() {
         crate::inventory_triggers::broadcast(region, id);
         region.players.get_mut(&id).unwrap().entity_ticks = 20;
         crate::advancements::tick(region);
-        crate::advancements::encode_save(&region.players[&id])
+        crate::advancements::file_later(&region.players[&id])()
     };
     assert!(craft(&mut world.region).contains("probe:craft"));
 

@@ -1,6 +1,6 @@
-//! 文件只交给 IO 线程，帮手只拿到拥有的字节。队列长度由读窗口和写窗口限制。
-//! Only the IO thread owns files. Helpers get owned bytes, bounded by the
-//! read and write windows.
+//! 文件只交给 IO 线程，帮手只拿到拥有的字节或者玩家的快照。队列长度由读窗口和写窗口限制。
+//! Only the IO thread owns files. Helpers get owned bytes or a player's
+//! snapshot, bounded by the read and write windows.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::READ_LIMIT;
+use super::{FileBytes, READ_LIMIT};
 use crate::anvil::{CompressedCell, RegionCompression};
 
 type Output = Result<Vec<u8>, String>;
@@ -19,6 +19,9 @@ type Output = Result<Vec<u8>, String>;
 pub(super) enum Job {
     Compress(Vec<u8>, RegionCompression),
     Decompress(CompressedCell),
+    /// 编好就行，字节留在 [`FileBytes`] 里，回执是空的。
+    /// Only to have it encoded: the bytes stay in the [`FileBytes`] and the reply is empty.
+    Encode(FileBytes),
 }
 
 impl Job {
@@ -26,6 +29,12 @@ impl Job {
         match self {
             Self::Compress(bytes, compression) => compression.compress(&bytes),
             Self::Decompress(cell) => cell.decompress(READ_LIMIT),
+            Self::Encode(bytes) => {
+                return bytes
+                    .get()
+                    .map(|_| Vec::new())
+                    .map_err(|error| error.to_string());
+            }
         }
         .map_err(|error| error.to_string())
     }

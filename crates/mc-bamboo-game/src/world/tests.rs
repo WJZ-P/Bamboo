@@ -565,12 +565,11 @@ impl Harness {
             .players
             .get_mut(&client.id)
             .expect("the player");
+        let progress = Arc::make_mut(&mut player.advancements.progress);
         for (index, node) in AdvancementTree::global().nodes.iter().enumerate() {
             for (name, criterion) in &node.advancement.criteria {
                 if criterion.trigger == "minecraft:inventory_changed" {
-                    player
-                        .advancements
-                        .progress
+                    progress
                         .entry(index)
                         .or_insert_with(|| AdvancementProgress::start(&node.advancement))
                         .grant(name, now);
@@ -2360,9 +2359,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
-        player_data: None,
-        player_advancements: None,
-        player_stats: None,
+        saves: Default::default(),
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
     };
@@ -2459,9 +2456,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
-        player_data: Some(stale),
-        player_advancements: None,
-        player_stats: None,
+        saves: crate::save_session::PlayerSaves::for_test(Some(stale), None),
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
     };

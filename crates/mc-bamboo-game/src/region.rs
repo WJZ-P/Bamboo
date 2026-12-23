@@ -1232,9 +1232,7 @@ impl Region {
             address,
             transferred: _,
             online_at_login: _,
-            player_data: _,
-            player_advancements: _,
-            player_stats: _,
+            saves: _,
             sink,
             inbox,
         } = request;

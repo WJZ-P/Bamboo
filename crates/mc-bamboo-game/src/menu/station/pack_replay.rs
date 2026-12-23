@@ -248,9 +248,7 @@ fn reward_recipients(
         );
     });
     let player = &mut region.players.get_mut(&owner).unwrap();
-    let progress = player
-        .advancements
-        .progress
+    let progress = std::sync::Arc::make_mut(&mut player.advancements.progress)
         .get_mut(&index)
         .ok_or("craft progress missing")?;
     if !progress.is_done() {
@@ -403,9 +401,7 @@ fn join(
         peer_ip: String::new(),
         address: String::new(),
         online_at_login: 0,
-        player_data: None,
-        player_advancements: None,
-        player_stats: None,
+        saves: Default::default(),
         sink: Box::new(sink.clone()),
         inbox: Default::default(),
     };

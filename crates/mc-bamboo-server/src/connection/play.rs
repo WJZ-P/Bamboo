@@ -438,20 +438,16 @@ impl RequestReader<'_> {
             peer_ip: self.peer_ip.clone(),
             address: self.address.clone(),
             online_at_login: session.online_at_login,
-            // 连接层做这一次文件 IO：读回玩家存档，世界线程再解析。
-            // The connection task does this file IO; the world thread parses it.
-            player_data: self.shared.config.world_dir.as_ref().and_then(|root| {
-                mc_bamboo_game::save_session::load_player_bytes(root, session.uuid.as_bytes())
-            }),
-            player_advancements: self.shared.config.world_dir.as_ref().and_then(|root| {
-                mc_bamboo_game::save_session::load_player_advancements(
-                    root,
-                    session.uuid.as_bytes(),
-                )
-            }),
-            player_stats: self.shared.config.world_dir.as_ref().and_then(|root| {
-                mc_bamboo_game::save_session::load_player_stats(root, session.uuid.as_bytes())
-            }),
+            // 三份存档在这条连接的任务上读和解析，世界线程只管用。
+            // The three save files are read and parsed on this connection's task; the world
+            // thread just uses them.
+            saves: self
+                .shared
+                .config
+                .world_dir
+                .as_ref()
+                .map(|root| self.shared.inbox.load_player(root, session.uuid.as_bytes()))
+                .unwrap_or_default(),
             sink: Box::new(outbound.clone()),
             inbox,
         };

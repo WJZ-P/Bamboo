@@ -18,10 +18,7 @@ use std::{
 };
 
 use mc_bamboo_core::{ChunkPos, scope_profile::scope};
-use mc_bamboo_storage::{
-    chunk_io::{CellWrite, ChunkIo, Reply},
-    world_dir::PlayerTextFile,
-};
+use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, FileBytes, Reply};
 use mc_bamboo_world::{
     director::{
         DemandSnapshot, Director, DirectorConfig, Effect, Event, Owner, RegionId, RegionMessage,
@@ -44,9 +41,11 @@ use crate::{
         SavePlan, SaveReport, distance_to_players,
     },
     island_partition::{ChunkDelta, IslandPartition, SectionPos, TopologyOp},
+    player_files::{PlayerFile, PlayerFiles},
     profiler::{Profiler, SubPhase},
     region::{RegionColumn, dirty::EntitySaves, parking::Parking},
     save_queue::{PendingWrite, SaveQueue},
+    save_session::PlayerSaves,
     worldgen::GeneratedChunk,
     worldgen_features::{FeatureWrites, GenerateOutput},
 };
@@ -71,13 +70,6 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<DirectorHost>();
 };
-
-/// 一名玩家那两份 JSON 各自「已交给 IO、还没落盘」的文本：`(写的序号, 文本)`，
-/// 下标是 [`PlayerTextFile::slot`]。
-///
-/// One player's in-flight text for each of the two JSON files: `(write seq, text)`,
-/// indexed by [`PlayerTextFile::slot`].
-type PendingPlayerTexts = [Option<(u64, Arc<str>)>; 2];
 
 /// 交付/收回每刻的个数上限。0 表示不限（只给剖析和回归对比用）。
 pub(crate) const DEFAULT_MAIL_BUDGET: usize = 64;
@@ -409,23 +401,10 @@ pub(crate) struct DirectorHost {
     /// 上次取走之后交给 IO 线程的区块写请求数和未压缩字节数（剖析指标）。
     /// Chunk write requests and uncompressed bytes handed to IO since last taken (metrics).
     write_counters: WriteCounters,
-    /// 已交给 IO 线程、还没收到写完回执的玩家存档：`uuid -> (seq, bytes)`。
-    /// 官方 `PlayerDataStorage.save` 是同步写，没有「写了但盘上还是旧的」窗口；
-    /// 这里写是异步的，重进时优先用这份内存副本，避免丢进度。
-    /// Player saves handed to the IO thread but not yet confirmed written.
-    /// Vanilla saves synchronously, so there is no stale-on-disk window; here the
-    /// write is async, and a rejoin prefers this in-memory copy to avoid losing progress.
-    pending_players: HashMap<String, (u64, Vec<u8>)>,
-    /// 已交给 IO 线程、还没收到写完回执的玩家统计 / 进度 JSON：
-    /// `uuid -> [统计, 进度]`，每项是 `(seq, 文本)`。
-    /// 官方这两份是同步写的，没有「写了但盘上还是旧的」窗口；这里的写是异步的，
-    /// 重进时优先用这份内存副本，免得读到盘上的旧统计或旧进度。
-    ///
-    /// The statistics / advancements JSON handed to the IO thread but not yet
-    /// confirmed written: `uuid -> [stats, advancements]`, each `(seq, text)`.
-    /// Vanilla writes both synchronously, so it has no stale-on-disk window; here
-    /// the write is async and a rejoin prefers this in-memory copy.
-    pending_player_texts: HashMap<String, PendingPlayerTexts>,
+    /// 交给 IO 线程写的玩家文件的账，和连接任务共用（见 [`PlayerFiles`]）。
+    /// The books on player files handed to the IO thread, shared with the connection tasks
+    /// (see [`PlayerFiles`]).
+    player_files: Arc<PlayerFiles>,
     /// 每个已加载区块上次「写盘成功」后的 `(版本号, 上层内容指纹)`（补 9）。
     /// 只在 `Written` 回执到达时记，失败写不记，下一次正常判脏会重试。
     /// `(revision, upper-content fingerprint)` at each chunk's last *successful*
@@ -649,8 +628,7 @@ impl DirectorHost {
             paced_writes_held: false,
             write_counters: WriteCounters::default(),
             entity_only_seqs: HashSet::new(),
-            pending_players: HashMap::new(),
-            pending_player_texts: HashMap::new(),
+            player_files: Arc::default(),
             saved_revisions: HashMap::new(),
             acked_revisions: HashMap::new(),
             loaded_save_tick: HashMap::new(),
@@ -1354,59 +1332,62 @@ impl DirectorHost {
         }
     }
 
-    /// 提交一名玩家的存档写，并在内存里记下"已交给 IO、还没落盘"的副本。
-    /// 收到 IO 线程的 `PlayerWritten` 回执（`poll_io`）再删掉。
-    /// Submit a player save and remember the in-flight copy in memory. The IO
-    /// thread's `PlayerWritten` receipt (`poll_io`) removes it.
-    pub(crate) fn submit_player_write(&mut self, uuid: &str, bytes: Vec<u8>) {
-        self.assert_real_host();
-        if let Some(io) = &self.io {
-            let seq = io.submit_player_write(uuid, bytes.clone());
-            self.pending_players.insert(uuid.to_owned(), (seq, bytes));
-        }
-    }
-
-    /// 把一名玩家的统计或进度 JSON 交给 IO 线程写，并在内存里记下「已交给 IO、还没
-    /// 落盘」的那份文本。没接磁盘（测试、无限超平坦）时把文本原样交回调用方，由它
-    /// 照旧在世界线程上写。
+    /// 把一名玩家的一份文件交给 IO 线程写，内容留到写完，`leaving` 时再多留一会儿（见
+    /// [`PlayerFiles`]）。没接磁盘（测试、无限超平坦）时把内容原样交回调用方。
     ///
-    /// Hand one player's statistics or advancements JSON to the IO thread and
-    /// remember the in-flight text. Without a disk (tests, infinite flat) the text
-    /// is handed back so the caller writes it on the world thread as before.
-    pub(crate) fn submit_player_text(
+    /// Hand one of a player's files to the IO thread. The contents are kept until written, and
+    /// for a while longer when `leaving` (see [`PlayerFiles`]). Without a disk (tests, infinite
+    /// flat) they are handed back to the caller.
+    pub(crate) fn submit_player_file(
         &mut self,
         uuid: &str,
-        file: PlayerTextFile,
-        text: Arc<str>,
-    ) -> Option<Arc<str>> {
+        file: PlayerFile,
+        bytes: FileBytes,
+        leaving: bool,
+    ) -> Option<FileBytes> {
         self.assert_real_host();
         let Some(io) = &self.io else {
-            return Some(text);
+            return Some(bytes);
         };
-        let seq = io.submit_player_text(uuid, file, Arc::clone(&text));
-        self.pending_player_texts
-            .entry(uuid.to_owned())
-            .or_default()[file.slot()] = Some((seq, text));
+        let seq = match file {
+            PlayerFile::Save => io.submit_player_write(uuid, bytes.clone()),
+            PlayerFile::Text(file) => io.submit_player_text(uuid, file, bytes.clone()),
+        };
+        self.player_files.hold(uuid, file, seq, bytes, leaving);
         None
     }
 
-    /// 重进时优先用这份内存副本，而不是连接层读到的盘上旧文本。
-    /// On rejoin prefer this in-memory copy over the (possibly stale) disk text.
-    pub(crate) fn pending_player_text(&self, uuid: &str, file: PlayerTextFile) -> Option<&str> {
+    /// 换成和连接任务共用的那份账。 / Use the books shared with the connection tasks.
+    pub(crate) fn set_player_files(&mut self, files: &Arc<PlayerFiles>) {
         self.assert_real_host();
-        self.pending_player_texts.get(uuid)?[file.slot()]
-            .as_ref()
-            .map(|(_, text)| &**text)
+        self.player_files = Arc::clone(files);
     }
 
-    /// 重进时优先用这份内存副本，而不是连接层读到的盘上旧字节。
-    /// On rejoin prefer this in-memory copy over the (possibly stale) disk bytes
-    /// read by the connection layer.
-    pub(crate) fn pending_player(&self, uuid: &str) -> Option<&[u8]> {
+    /// 玩家进服：连接任务读完之后又写了的那几份，换成新的。
+    /// A player joins: whatever was written since the connection task read is replaced.
+    pub(crate) fn refresh_player_saves(&mut self, uuid: &str, saves: &mut PlayerSaves) {
         self.assert_real_host();
-        self.pending_players
-            .get(uuid)
-            .map(|(_, bytes)| bytes.as_slice())
+        self.player_files.refresh(uuid, saves);
+    }
+
+    /// 还没落盘的统计或进度。 / The statistics or advancements not on disk yet.
+    #[cfg(test)]
+    pub(crate) fn pending_player_text(
+        &self,
+        uuid: &str,
+        file: mc_bamboo_storage::world_dir::PlayerTextFile,
+    ) -> Option<String> {
+        self.assert_real_host();
+        let bytes = self.player_files.pending(uuid, PlayerFile::Text(file))?;
+        Some(String::from_utf8(bytes.get().unwrap().to_vec()).expect("JSON 文本"))
+    }
+
+    /// 还没落盘的玩家存档。 / The player save not on disk yet.
+    #[cfg(test)]
+    pub(crate) fn pending_player(&self, uuid: &str) -> Option<Vec<u8>> {
+        self.assert_real_host();
+        let bytes = self.player_files.pending(uuid, PlayerFile::Save)?;
+        Some(bytes.get().unwrap().to_vec())
     }
 
     /// 测试/无限超平坦专用：只记账，不派任务也不碰 region。
@@ -2995,15 +2976,8 @@ impl DirectorHost {
     /// failed. Only called after the shutdown flush, when whatever is still
     /// unacknowledged has failed.
     fn resubmit_player_files(&mut self) {
-        for (uuid, (_, bytes)) in std::mem::take(&mut self.pending_players) {
-            self.submit_player_write(&uuid, bytes);
-        }
-        for (uuid, slots) in std::mem::take(&mut self.pending_player_texts) {
-            for file in PlayerTextFile::ALL {
-                if let Some((_, text)) = &slots[file.slot()] {
-                    let _ = self.submit_player_text(&uuid, file, Arc::clone(text));
-                }
-            }
+        for lost in self.player_files.to_rewrite() {
+            let _ = self.submit_player_file(&lost.uuid, lost.file, lost.bytes, lost.leaving);
         }
     }
 
@@ -3012,11 +2986,11 @@ impl DirectorHost {
     fn absorb_shutdown_replies(&mut self) {
         let mut replies = std::mem::take(&mut self.io_replies);
         // `level.dat`、`data/` 和刷盘的失败没有别的记账，失败就是没存下。玩家存档的失败
-        // 后面跟着自己的 `PlayerWritten`，还会再试，成败看 `pending_players`。
+        // 后面跟着自己的 `PlayerWritten`，还会再试，成败看 `player_files`。
         // Failed syncs and writes of `level.dat`, `data/` and the like have no
         // other bookkeeping: a failure means they were not saved. A failed
         // player save is followed by its `PlayerWritten` and tried again, so
-        // `pending_players` tells how it ended.
+        // `player_files` tells how it ended.
         let mut failed_files = 0_usize;
         while let Some(reply) = self.io.as_ref().and_then(ChunkIo::try_recv) {
             match reply {
@@ -3038,8 +3012,7 @@ impl DirectorHost {
     fn has_unwritten(&self) -> bool {
         !self.parking.is_empty()
             || !self.retry_dirty.is_empty()
-            || !self.pending_players.is_empty()
-            || !self.pending_player_texts.is_empty()
+            || !self.player_files.unwritten_players().is_empty()
     }
 
     /// 到关服还没写成的，明确列出来，再照常停下。
@@ -3054,11 +3027,7 @@ impl DirectorHost {
             .positions()
             .chain(self.retry_dirty.iter().copied())
             .collect();
-        let players: BTreeSet<&String> = self
-            .pending_players
-            .keys()
-            .chain(self.pending_player_texts.keys())
-            .collect();
+        let players = self.player_files.unwritten_players();
         tracing::error!(
             count = chunks.len(),
             ?chunks,
@@ -4292,6 +4261,7 @@ impl DirectorHost {
         // The world thread replays the Director-thread ledger first, so those
         // replies look like "all arrived at the start of this call".
         self.replay_outbound();
+        self.player_files.poll();
         let mut replies = std::mem::take(&mut self.io_replies);
         if let Some(io) = &self.io {
             while let Some(reply) = io.try_recv() {
@@ -4317,6 +4287,7 @@ impl DirectorHost {
     /// Process save acknowledgements while paused and retain reads for the first active tick.
     pub(crate) fn poll_paused_saves(&mut self) {
         self.assert_real_host();
+        self.player_files.poll();
         let mut writes = Vec::new();
         if let Some(io) = &self.io {
             while let Some(reply) = io.try_recv() {
@@ -4456,13 +4427,7 @@ impl DirectorHost {
                         }
                         continue;
                     }
-                    if self
-                        .pending_players
-                        .get(&uuid)
-                        .is_some_and(|(s, _)| *s == seq)
-                    {
-                        self.pending_players.remove(&uuid);
-                    }
+                    self.player_files.written(&uuid, PlayerFile::Save, seq);
                 }
                 Reply::PlayerTextWritten {
                     uuid,
@@ -4485,14 +4450,8 @@ impl DirectorHost {
                         );
                         continue;
                     }
-                    if let Some(slot) = self.pending_player_texts.get_mut(&uuid) {
-                        if slot[file.slot()].as_ref().is_some_and(|(at, _)| *at == seq) {
-                            slot[file.slot()] = None;
-                        }
-                        if slot.iter().all(Option::is_none) {
-                            self.pending_player_texts.remove(&uuid);
-                        }
-                    }
+                    self.player_files
+                        .written(&uuid, PlayerFile::Text(file), seq);
                 }
                 Reply::DiskSpace { available } => self.record_disk_space(available),
                 Reply::Flushed { seq, ok } => {
@@ -5605,7 +5564,9 @@ mod tests {
             host.set_io(io);
             host.parking
                 .park(pos, Box::new(RegionColumn::from_template()));
-            host.pending_players.insert(player.into(), (0, vec![1, 2]));
+            let bytes = vec![1, 2].into();
+            host.player_files
+                .hold(player, PlayerFile::Save, 0, bytes, true);
             host.shutdown(&mut crate::island::Islands::new(Box::new(bare_island())));
             assert_eq!(host.unsaved(), broken);
             assert_eq!(host.parking.contains(pos), broken);

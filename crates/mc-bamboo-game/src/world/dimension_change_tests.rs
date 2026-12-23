@@ -2688,7 +2688,7 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         let recorded = mc_bamboo_blocks::archive::field(&nbt, "saved").cloned();
         server.world.save_all_players();
         let auto = PlayerData::from_gzip(
-            server
+            &server
                 .world
                 .master
                 .host
@@ -2737,7 +2737,6 @@ fn remote_pearl_round_trips_through_logout_and_login() {
             .master
             .host
             .pending_player(&client.uuid.to_string())
-            .map(<[u8]>::to_vec)
             .unwrap_or_else(|| std::fs::read(dir.player_dat(&client.uuid.to_string())).unwrap());
         let saved = PlayerData::from_gzip(&bytes).unwrap();
         assert_eq!(saved.ender_pearls, auto.ender_pearls);

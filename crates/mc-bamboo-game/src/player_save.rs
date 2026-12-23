@@ -173,6 +173,20 @@ impl CarriedSave {
 
 /// 从一名在线玩家造出要存档的 `PlayerData`。
 pub fn runtime_player_data(player: &Player) -> PlayerData {
+    let mut data = snapshot_without_recipes(player);
+    // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
+    // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
+    data.recipe_book = Some(player.recipe_book.to_tag());
+    data
+}
+
+/// 同 [`runtime_player_data`]，只差 `recipe_book`。配方书列出全部解锁的配方名，玩得久的玩家
+/// 有一千多个，存盘时放到编码的线程上去列。
+///
+/// [`runtime_player_data`] without `recipe_book`. The book lists every unlocked recipe by name,
+/// over a thousand for someone who has played for long; a save leaves that to the thread that
+/// encodes it.
+pub(crate) fn snapshot_without_recipes(player: &Player) -> PlayerData {
     let position = player.position();
     let mut data = PlayerData::from_runtime_parts(&RuntimeParts {
         uuid: *player.uuid.as_bytes(),
@@ -208,9 +222,6 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     data.sleep_timer = player.sleep_timer() as i16;
     data.sleeping_pos = player.sleep.map(|bed| [bed.pos.x, bed.pos.y, bed.pos.z]);
     data.tags.clone_from(&player.tags);
-    // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
-    // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
-    data.recipe_book = Some(player.recipe_book.to_tag());
     data.fall_flying = player.sync.is_fall_flying();
     player.health.save(&mut data);
     player.environment.save(&mut data);

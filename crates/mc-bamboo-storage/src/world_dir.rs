@@ -663,30 +663,37 @@ pub fn player_paths(dir: &WorldDir, uuid: &str) -> (PathBuf, PathBuf) {
     (dir.player_dat(uuid), dir.player_dat_old(uuid))
 }
 
-/// 读玩家存档的原始 gzip 字节（连接层做 IO，世界线程再解析）。
+/// 读玩家存档并解析好（连接任务做）。
 /// 主文件坏了就另存 `<uuid>_corrupted_<本地日期和时间>.dat` 并退回 `<uuid>.dat_old`（官方 §8）。
 /// 文件不存在或都坏了返回 `None`，按新玩家进服。
-pub fn read_player_bytes(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
-    let primary = dir.player_dat(uuid);
-    match fs::read(&primary) {
-        Ok(bytes) => {
-            if PlayerData::from_gzip(&bytes).is_ok() {
-                return Some(bytes);
-            }
-            backup_corrupted_player(dir, uuid, &primary);
-            read_valid_player_old(dir, uuid)
-        }
-        Err(_) => read_valid_player_old(dir, uuid),
-    }
+///
+/// Read and parse a player save (done by the connection task). A damaged file is kept as
+/// `<uuid>_corrupted_<local date and time>.dat` and `<uuid>.dat_old` takes its place (vanilla
+/// §8). `None` when there is no readable file: the player joins as new.
+pub fn read_player_data(dir: &WorldDir, uuid: &str) -> Option<PlayerData> {
+    read_valid_player(dir, uuid).map(|(_, data)| data)
 }
 
-fn read_valid_player_old(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
-    let bytes = fs::read(dir.player_dat_old(uuid)).ok()?;
-    if PlayerData::from_gzip(&bytes).is_ok() {
-        Some(bytes)
-    } else {
-        None
+/// 同 [`read_player_data`]，返回文件的原始 gzip 字节。
+/// Like [`read_player_data`], returning the raw gzip bytes of the file.
+pub fn read_player_bytes(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
+    read_valid_player(dir, uuid).map(|(bytes, _)| bytes)
+}
+
+fn read_valid_player(dir: &WorldDir, uuid: &str) -> Option<(Vec<u8>, PlayerData)> {
+    let read = |path: &Path| {
+        let bytes = fs::read(path).ok()?;
+        let data = PlayerData::from_gzip(&bytes).ok();
+        Some((bytes, data))
+    };
+    let primary = dir.player_dat(uuid);
+    match read(&primary) {
+        Some((bytes, Some(data))) => return Some((bytes, data)),
+        Some((_, None)) => backup_corrupted_player(dir, uuid, &primary),
+        None => {}
     }
+    let (bytes, data) = read(&dir.player_dat_old(uuid))?;
+    Some((bytes, data?))
 }
 
 fn backup_corrupted_player(dir: &WorldDir, uuid: &str, primary: &Path) {

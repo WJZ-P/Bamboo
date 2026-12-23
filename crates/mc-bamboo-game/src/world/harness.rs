@@ -2,7 +2,7 @@
 //! In-memory connections and world driver shared by tests.
 
 use super::*;
-use crate::{InFlight, Outgoing, PlayerSink};
+use crate::{InFlight, Outgoing, PlayerSink, save_session::PlayerSaves};
 use mc_bamboo_blocks::LevelRandom;
 use mc_bamboo_protocol::{
     codec::Reader,
@@ -270,9 +270,7 @@ impl Harness {
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,
-            player_data: None,
-            player_advancements: None,
-            player_stats: None,
+            saves: Default::default(),
             sink: Box::new(sink.clone()),
             inbox: player_inbox,
         };
@@ -299,6 +297,13 @@ impl Harness {
         player_data: Option<Vec<u8>>,
         player_stats: Option<String>,
     ) -> Client {
+        let saves = PlayerSaves::for_test(player_data, player_stats);
+        self.join_with_saves(name, uuid, saves)
+    }
+
+    /// 用指定 UUID 和连接任务读好的存档进服。
+    /// Join with a given UUID and the saves a connection task has read.
+    pub(crate) fn join_with_saves(&mut self, name: &str, uuid: Uuid, saves: PlayerSaves) -> Client {
         let id = PlayerId(self.next_id);
         self.next_id += 1;
         let sink = FakeSink::default();
@@ -316,9 +321,7 @@ impl Harness {
             peer_ip: "127.0.0.1".to_owned(),
             address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,
-            player_data,
-            player_advancements: None,
-            player_stats,
+            saves,
             sink: Box::new(sink.clone()),
             inbox: player_inbox,
         };

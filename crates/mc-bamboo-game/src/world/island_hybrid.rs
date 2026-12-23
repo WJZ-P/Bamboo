@@ -92,6 +92,20 @@ pub(crate) enum Held {
     Work(Work),
 }
 
+impl Held {
+    /// 还没进来的玩家的进服请求。 / The request of a player who is not in yet.
+    fn join_request(&self) -> Option<&JoinRequest> {
+        match self {
+            Self::Join(pending) => Some(&pending.request),
+            Self::Message(message) => match &**message {
+                Inbound::Join(request) => Some(request),
+                _ => None,
+            },
+            Self::Work(_) => None,
+        }
+    }
+}
+
 /// 进服的前一半做完以后留下的东西（见 `World::begin_join`）。
 ///
 /// What the first half of a join leaves behind (see `World::begin_join`).
@@ -192,17 +206,18 @@ pub(crate) struct HybridState {
 }
 
 impl HybridState {
-    /// 取出正在进服（票已经挂上、还在等目标岛）的玩家的队列里已经到达的消息。他们的队列
-    /// 还没挂到任何岛上，不取的话他的离开永远到不了，等着的进服也就撤不掉。
+    /// 取出还没进来（在等目标岛，或者在等同一账号的上一次离开）的玩家的队列里已经到达的
+    /// 消息。他们的队列还没挂到任何岛上，不取的话他的离开永远到不了，等着的进服也就撤不掉。
     ///
-    /// Drain the queues of players still joining (ticket placed, waiting for
-    /// the target island). Their queues hang on no island yet; without this a
-    /// leave would never arrive and the waiting join could not be cancelled.
+    /// Drain the queues of players still joining (waiting for the target
+    /// island, or for the same account's previous leave). Their queues hang on
+    /// no island yet; without this a leave would never arrive and the waiting
+    /// join could not be cancelled.
     pub(super) fn drain_joining(&self, out: &mut Vec<Sequenced>) {
         for queue in self.held.values() {
             for (_, held) in queue {
-                if let Held::Join(pending) = held {
-                    pending.request.inbox.drain_into(out);
+                if let Some(request) = held.join_request() {
+                    request.inbox.drain_into(out);
                 }
             }
         }
@@ -399,10 +414,10 @@ impl World {
             .push_back((state.held_order, held));
     }
 
-    /// 这名玩家的进服还在等目标岛、他就离开了：撤票，整条队列作废。返回是不是这种情况。
+    /// 这名玩家的进服还在等、他就离开了：撤票，整条队列作废。返回是不是这种情况。
     ///
-    /// The player left while their join was still waiting for its island:
-    /// drop the ticket and the whole queue. Returns whether that was the case.
+    /// The player left while their join was still waiting: drop the ticket and
+    /// the whole queue. Returns whether that was the case.
     fn cancel_pending_join(&mut self, player: PlayerId) -> bool {
         let source = Source::Player(player);
         let waiting = self
@@ -411,7 +426,7 @@ impl World {
             .held
             .get(&source)
             .and_then(VecDeque::front)
-            .is_some_and(|(_, held)| matches!(held, Held::Join(_)));
+            .is_some_and(|(_, held)| held.join_request().is_some());
         if !waiting {
             return false;
         }
@@ -451,10 +466,22 @@ impl World {
     fn try_message(&mut self, message: Inbound) -> Result<(), Held> {
         let wait = |message: Inbound| Err(Held::Message(Box::new(message)));
         match message {
-            Inbound::Join(request) => match self.begin_join(*request) {
-                Some(pending) => self.finish_join(pending).map_err(Held::Join),
-                None => Ok(()),
-            },
+            Inbound::Join(request) => {
+                // 同一账号的上一个玩家还在：他的离开已经发出来了（连接层保证先离开再进），只是
+                // 他的岛没停放，还没轮到。等它做完、存好档再进，不然进来用的是旧存档。官方也是
+                // 先移走旧的再放新的进来。
+                // The same account's previous player is still here: their leave has been sent
+                // (the connection layer guarantees leave before join) but their island is away.
+                // Wait until it is done and saved, or this join would start from an old save.
+                // Vanilla too removes the old player before letting the new one in.
+                if self.master.global.player_with_uuid(request.uuid).is_some() {
+                    return wait(Inbound::Join(request));
+                }
+                match self.begin_join(*request) {
+                    Some(pending) => self.finish_join(pending).map_err(Held::Join),
+                    None => Ok(()),
+                }
+            }
             Inbound::Request {
                 player,
                 request,

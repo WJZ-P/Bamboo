@@ -167,6 +167,7 @@ mod player_equip;
 #[doc(hidden)]
 pub mod player_event_oracle;
 pub mod player_exhaustion;
+mod player_files;
 mod player_fishing;
 mod player_glide;
 mod player_grid;

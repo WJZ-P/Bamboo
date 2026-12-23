@@ -331,8 +331,8 @@ impl StatsCounter {
 /// The statistics on join: official `PlayerList.getPlayerStats` reads
 /// `players/stats/<uuid>.json` and `placeNewPlayer` then calls `markAllDirty`, so the
 /// first `REQUEST_STATS` gets every entry.
-pub(crate) fn join_state(text: Option<&str>) -> StatsCounter {
-    let mut counter = text.map(StatsCounter::parse).unwrap_or_default();
+pub(crate) fn join_state(saved: Option<StatsCounter>) -> StatsCounter {
+    let mut counter = saved.unwrap_or_default();
     counter.mark_all_dirty();
     counter
 }

@@ -1095,7 +1095,7 @@ fn disk_restart_keeps_chunks_players_and_level() {
     {
         let mut io = ChunkIo::open(&dir).unwrap();
         io.submit_write(CHUNK, 1, encoded.chunk.clone(), encoded.entities.clone());
-        io.submit_player_write(uuid, player_bytes.clone());
+        io.submit_player_write(uuid, player_bytes.clone().into());
         io.flush().unwrap();
         io.close();
     }
@@ -1233,7 +1233,8 @@ fn writes_a_world_dir_fixture_for_official_verification() {
             position: [1.5, -60.0, 2.5],
             ..PlayerData::default()
         };
-        io.submit_player_write("probe-player-uuid", encode_player_data(&player).unwrap());
+        let bytes = encode_player_data(&player).unwrap().into();
+        io.submit_player_write("probe-player-uuid", bytes);
         io.flush().unwrap();
         io.close();
     }

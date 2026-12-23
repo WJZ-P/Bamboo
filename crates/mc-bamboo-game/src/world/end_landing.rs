@@ -52,7 +52,6 @@ use mc_bamboo_world::{
     director::{HOME_REGION, RegionId, TicketOp},
     ticket::TicketType,
 };
-use tracing::warn;
 
 use super::{
     World,
@@ -915,7 +914,7 @@ impl World {
         let name = player.name.clone();
         let spawn = self.master.global.state().spawn;
         region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
-        self.save_credits_player(player, spawn);
+        self.save_credits_player(player, spawn, true);
         let island = self.islands.template().unwrap_or(HOME_REGION);
         self.with_players(island, Borrow::All, |port, region| {
             if tracked {
@@ -950,7 +949,7 @@ impl World {
                 continue;
             };
             if let Some(player) = entry.carrier.region.players.get(&id) {
-                self.save_credits_player(player, spawn);
+                self.save_credits_player(player, spawn, false);
             }
             self.master.dim_transits.credits.players.insert(id, entry);
         }
@@ -962,14 +961,19 @@ impl World {
     /// Save a player in the credits with the position at the bottom centre of
     /// the world spawn block and the world spawn's dimension, riding nothing
     /// and still. Advancements and statistics save as usual.
-    fn save_credits_player(&mut self, player: &crate::player::Player, spawn: RespawnData) {
-        let mut data = crate::player_save::runtime_player_data(player);
+    fn save_credits_player(
+        &mut self,
+        player: &crate::player::Player,
+        spawn: RespawnData,
+        leaving: bool,
+    ) {
+        let mut data = crate::player_save::snapshot_without_recipes(player);
         #[cfg(test)]
         if crate::dimension_change::broken(
             crate::dimension_change::TransitBreak::CreditsSavedInTheEnd,
         ) {
             let _ = spawn;
-            return self.write_credits_save(player, &data);
+            return self.write_credits_save(player, data, leaving);
         }
         data.position = [
             f64::from(spawn.pos.x) + 0.5,
@@ -980,7 +984,7 @@ impl World {
         data.motion = [0.0; 3];
         data.dimension = spawn.dim.key().to_owned();
         data.root_vehicle = None;
-        self.write_credits_save(player, &data);
+        self.write_credits_save(player, data, leaving);
     }
 
     /// 把一名片尾中的玩家的存档、统计和进度交出去。
@@ -989,19 +993,10 @@ impl World {
     fn write_credits_save(
         &mut self,
         player: &crate::player::Player,
-        data: &mc_bamboo_storage::player_data::PlayerData,
+        data: mc_bamboo_storage::player_data::PlayerData,
+        leaving: bool,
     ) {
-        match mc_bamboo_storage::world_dir::encode_player_data(data) {
-            Ok(bytes) => {
-                let uuid = mc_bamboo_storage::world_dir::player_uuid_string(player.uuid.as_bytes());
-                self.master.host.submit_player_write(&uuid, bytes);
-            }
-            Err(error) => {
-                warn!(%error, player = %player.name, "could not encode player data");
-            }
-        }
-        if self.master.world_dir.is_some() {
-            self.submit_player_texts(*player.uuid.as_bytes(), super::player_texts_of(player));
-        }
+        let files = super::encode_files_later(player, data);
+        self.submit_player_files(*player.uuid.as_bytes(), files, leaving);
     }
 }

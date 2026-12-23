@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
+    sync::Arc,
 };
 
 #[cfg(test)]
@@ -173,7 +174,11 @@ pub(crate) struct PlayerAdvancements {
     /// Vanilla creates an empty entry per advancement at join; here a missing entry
     /// means that no criterion is done, which is the same thing. The empty entries
     /// alone would take over a MB per player.
-    pub progress: BTreeMap<usize, AdvancementProgress>,
+    ///
+    /// 存盘的快照和它共用一份（[`file_later`]），编完之前有改动才复制。
+    /// Shared with the snapshot of a save ([`file_later`]) and copied only when it changes
+    /// before that is encoded.
+    pub progress: Arc<BTreeMap<usize, AdvancementProgress>>,
     source: crate::datapack::advancements::AdvancementSource,
     /// 当前客户端能看见的进度下标。
     pub visible: BTreeSet<usize>,
@@ -214,7 +219,7 @@ fn now() -> chrono::DateTime<chrono::Local> {
 impl Default for PlayerAdvancements {
     fn default() -> Self {
         Self {
-            progress: BTreeMap::new(),
+            progress: Default::default(),
             source: Default::default(),
             visible: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
@@ -233,7 +238,7 @@ impl PlayerAdvancements {
     ///
     /// Carry the progress over to another advancement tree by id, dropping what it lacks.
     fn move_to(&mut self, source: &crate::datapack::advancements::AdvancementSource) {
-        let file = self.progress_file(self.source.tree());
+        let file = progress_file(self.source.tree(), &self.progress);
         *self = Self::from_progress(source, file);
     }
 
@@ -250,16 +255,18 @@ impl PlayerAdvancements {
             source: source.clone(),
             ..Self::default()
         };
+        let mut progresses = BTreeMap::new();
         for (id, mut progress) in file.progress {
             let Some(index) = tree.index(id.as_str()) else {
                 // 官方打一条 warn 后跳过，这里同样略过。
                 continue;
             };
             progress.update(&tree.nodes[index].advancement.requirements);
-            state.progress.insert(index, progress);
+            progresses.insert(index, progress);
             state.progress_changed.insert(index);
             state.roots_to_update.insert(tree.root_of(index));
         }
+        state.progress = Arc::new(progresses);
         state.listeners = source.listeners().without_done(tree, &state.progress);
         // 首次包的可见性由 flush 里的 evaluateVisibility 从每个根算起。
         for &root in &tree.roots {
@@ -268,26 +275,9 @@ impl PlayerAdvancements {
         state
     }
 
-    /// 写回官方格式的进度档案。只含有过进度的条目；配方书集合也一起写进玩家数据
-    /// （第二期配方书包的接口），这里挂在存档会话上。
-    pub(crate) fn to_file(&self, tree: &AdvancementTree) -> String {
-        self.progress_file(tree).encode()
-    }
-
-    fn progress_file(&self, tree: &AdvancementTree) -> ProgressFile {
-        let mut file = ProgressFile::new();
-        for (&index, progress) in &self.progress {
-            if progress.has_progress() {
-                file.progress
-                    .insert(tree.nodes[index].id.to_string(), progress.clone());
-            }
-        }
-        file
-    }
-
     /// 取（或新建）一个进度的状态，照官方 `getOrStartProgress`。
     fn get_or_start(&mut self, tree: &AdvancementTree, index: usize) -> &mut AdvancementProgress {
-        self.progress
+        Arc::make_mut(&mut self.progress)
             .entry(index)
             .or_insert_with(|| AdvancementProgress::start(&tree.nodes[index].advancement))
     }
@@ -324,9 +314,12 @@ impl PlayerAdvancements {
     pub(crate) fn revoke(&mut self, tree: &AdvancementTree, index: usize, criterion: &str) -> bool {
         // 没有条目就没有完成的判据可撤。
         // Without an entry there is no done criterion to revoke.
-        let Some(progress) = self.progress.get_mut(&index) else {
+        if !self.progress.contains_key(&index) {
             return false;
-        };
+        }
+        let progress = Arc::make_mut(&mut self.progress)
+            .get_mut(&index)
+            .expect("刚看过有");
         let was_done = progress.is_done();
         let changed = progress.revoke(criterion);
         if changed {
@@ -792,11 +785,30 @@ pub(crate) fn catch_up(region: &mut Region, id: PlayerId) {
     }
 }
 
-/// 存盘 / 退出时写进度档案。世界线程只编码，磁盘 IO 在连接层 / 存档会话里做。
-pub(crate) fn encode_save(player: &Player) -> String {
-    player
-        .advancements
-        .to_file(player.advancements.source.tree())
+/// 存盘和离开时的进度档案。这里只拍快照，返回的那段在别的线程上编码。
+///
+/// The progress file of a save or a leave. Only the snapshot is taken here; what is returned
+/// encodes it on another thread.
+pub(crate) fn file_later(player: &Player) -> impl FnOnce() -> String + Send + 'static {
+    let progress = Arc::clone(&player.advancements.progress);
+    let source = player.advancements.source.clone();
+    move || progress_file(source.tree(), &progress).encode()
+}
+
+/// 官方格式的进度档案，只含有过进度的条目。
+/// The progress file in vanilla's format, holding only advancements with progress.
+fn progress_file(
+    tree: &AdvancementTree,
+    progresses: &BTreeMap<usize, AdvancementProgress>,
+) -> ProgressFile {
+    let mut file = ProgressFile::new();
+    for (&index, progress) in progresses {
+        if progress.has_progress() {
+            file.progress
+                .insert(tree.nodes[index].id.to_string(), progress.clone());
+        }
+    }
+    file
 }
 
 /// 官方 `Advancement.name(holder)`：聊天和命令反馈里指这个进度用的组件。有显示信息的是

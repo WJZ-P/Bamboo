@@ -1,20 +1,20 @@
 //! 世界线程的主循环：20 TPS，每 tick 先处理队列里的消息，再按固定顺序推进各个系统。
 
 use std::{
+    io,
     ops::ControlFlow,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use mc_bamboo_advancements::progress_file::ProgressFile;
 use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
     text::Component,
 };
 use mc_bamboo_storage::{
-    chunk_io::ChunkIo,
+    chunk_io::{ChunkIo, FileBytes},
     player_data::PlayerData,
     world_dir::{
         PlayerTextFile, WorldDir, encode_player_data, player_uuid_string, write_player_text,
@@ -45,9 +45,10 @@ use crate::{
     lectern, light_updates, menu, movement,
     pacing::{Pacer, WallTiming},
     player::shows_hat,
+    player_files::PlayerFile,
     player_save::{
         fill_unread_for_join, game_mode_from_id, restore_all_but_recipes, restore_experience_seed,
-        runtime_player_data,
+        snapshot_without_recipes,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
@@ -1275,6 +1276,10 @@ impl World {
             .master
             .host
             .set_world_data(world.master.inbox.world_data());
+        world
+            .master
+            .host
+            .set_player_files(world.master.inbox.player_files());
         // 实体算阶段的常驻池：启动时建好，按 `entity_threads` 派活。起不来就退回
         // 精确模式并拒绝启动，不让世界线程每刻临时起线程。
         let entity_threads = world.islands.entity_threads;
@@ -4160,34 +4165,21 @@ impl World {
 
         // 恢复玩家存档：位置取整到方块、朝向、游戏模式、物品栏。
         // 位置的小数部分丢掉（不额外补发位置包），见 README 已知限制。
-        // 离开时的写交给 IO 线程异步做，重进可能早于落盘：优先用世界线程
-        // 记下的那份"已交给 IO、还没写完"的内存副本，而不是连接层读到的盘上旧字节。
+        // 离开时的写交给 IO 线程异步做。还没落盘的，连接任务已经从内存里读了；它看过
+        // 之后又写了的那几份（存档、统计、进度），在这里换成新的。
         // Restore from the player save: block-rounded position, rotation, game
         // mode and inventory. The sub-block fraction is dropped (no extra
         // position packet); see README known limitations. A leave is written
-        // asynchronously, so a rejoin can beat the disk: prefer the world
-        // thread's in-flight in-memory copy over the connection-layer disk bytes.
+        // asynchronously and the connection task already took what was not on disk
+        // yet from memory; whichever of the save, statistics and advancements was
+        // written since it looked is replaced here.
         let uuid_string = player_uuid_string(request.uuid.as_bytes());
-        let player_bytes = self
-            .master
+        self.master
             .host
-            .pending_player(&uuid_string)
-            .map(<[u8]>::to_vec)
-            .or_else(|| request.player_data.take());
-        let restored = player_bytes.and_then(|bytes| match PlayerData::from_gzip(&bytes) {
-            Ok(mut data) => {
-                fill_unread_for_join(&mut data, view.spawn);
-                Some(data)
-            }
-            Err(error) => {
-                warn!(
-                    %error,
-                    player = %request.name,
-                    uuid = %uuid_string,
-                    "could not decode player data; treating as a new player"
-                );
-                None
-            }
+            .refresh_player_saves(&uuid_string, &mut request.saves);
+        let restored = request.saves.data.take().map(|mut data| {
+            fill_unread_for_join(&mut data, view.spawn);
+            *data
         });
         // 官方 `ServerPlayer.calculateGameModeForNewPlayer`：`force-gamemode` 打开时
         // 专用服务端一律用默认游戏模式，不看玩家存档；存档里的模式读不出来也用默认的。
@@ -4381,26 +4373,10 @@ impl World {
             spawn_chunk,
         } = *pending;
         let id = request.id;
-        // 离开时写的两份 JSON 交给了 IO 线程，重进可能早于落盘：优先用世界线程记下的
-        // 那份「已交给 IO、还没写完」的文本，而不是连接层读到的盘上旧文本（和玩家
-        // 存档同一个道理）。
-        // The two JSON files written on leave go to the IO thread, so a rejoin can
-        // beat the disk: prefer the world thread's in-flight text over the
-        // connection layer's disk read, exactly as for the player save.
-        let uuid_text = player_uuid_string(request.uuid.as_bytes());
-        let pending_text = |world: &Self, file: PlayerTextFile| {
-            world
-                .master
-                .host
-                .pending_player_text(&uuid_text, file)
-                .map(str::to_owned)
-        };
-        let request_advancements = match pending_text(self, PlayerTextFile::Advancements) {
-            Some(text) => ProgressFile::decode(&text).ok(),
-            None => request.player_advancements.take(),
-        };
-        let request_stats =
-            pending_text(self, PlayerTextFile::Stats).or_else(|| request.player_stats.take());
+        // 两份 JSON 在前一半里就定好了用哪份。 / Which copy of the two JSON files to use was
+        // settled in the first half.
+        let request_advancements = request.saves.advancements.take();
+        let request_stats = request.saves.stats.take();
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
         let entry = RosterEntry {
@@ -4596,7 +4572,7 @@ impl World {
             //
             // Official `PlayerList.getPlayerStats` loads the file, then `placeNewPlayer`
             // calls `markAllDirty`.
-            player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
+            player.item_use_stats.counter = crate::stats::join_state(request_stats);
         }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLUGIN_MESSAGE) != 0 {
             crate::plugin::advertise_channels(region, id);
@@ -5050,43 +5026,40 @@ impl World {
         let Some(player) = player else {
             return;
         };
-        let encoded = encode_player_save(player, root_vehicle);
-        // 两份 JSON 在世界线程上编好（内容是这一刻的快照），写盘交给 IO 线程。
-        // Both JSON files are encoded here (a snapshot of this moment); the IO
-        // thread writes them.
-        let texts = self
-            .master
-            .world_dir
-            .is_some()
-            .then(|| player_texts_of(player));
-        let uuid = *player.uuid.as_bytes();
-        if let Some((uuid, bytes)) = encoded {
-            self.master.host.submit_player_write(&uuid, bytes);
-        }
-        if let Some(texts) = texts {
-            self.submit_player_texts(uuid, texts);
-        }
+        let files = player_files_of(player, root_vehicle);
+        self.submit_player_files(*player.uuid.as_bytes(), files, true);
     }
 
-    /// 把一名玩家的统计和进度 JSON 交给 IO 线程写（官方 `PlayerList.save` 的后两步，
-    /// 统计在进度前面）。这一局没接磁盘时，照旧在世界线程上写。
+    /// 把一名玩家的三份文件交给 IO 线程写，顺序照官方 `PlayerList.save`：存档、统计、进度。
+    /// 这一局没接磁盘时，后两份照旧在世界线程上写。`leaving`：玩家正在离开。
     ///
-    /// Hand one player's statistics and advancements JSON to the IO thread (the last
-    /// two steps of vanilla `PlayerList.save`, statistics first). Without a disk this
-    /// session, they are written on the world thread as before.
-    fn submit_player_texts(&mut self, uuid: [u8; 16], texts: [Arc<str>; 2]) {
-        let uuid_text = player_uuid_string(&uuid);
-        for (file, text) in PlayerTextFile::ALL.into_iter().zip(texts) {
-            let Some(text) = self.master.host.submit_player_text(&uuid_text, file, text) else {
+    /// Hand a player's three files to the IO thread in the order of vanilla `PlayerList.save`:
+    /// save, statistics, advancements. Without a disk this session, the last two are written on
+    /// the world thread as before. `leaving`: the player is on the way out.
+    fn submit_player_files(
+        &mut self,
+        uuid: [u8; 16],
+        files: [(PlayerFile, FileBytes); 3],
+        leaving: bool,
+    ) {
+        let uuid = player_uuid_string(&uuid);
+        for (file, bytes) in files {
+            if matches!(file, PlayerFile::Text(_)) && self.master.world_dir.is_none() {
                 continue;
-            };
+            }
+            let left = self
+                .master
+                .host
+                .submit_player_file(&uuid, file, bytes, leaving);
             // 没有 IO 线程（测试、无限超平坦）：世界线程自己写。
             // No IO thread (tests, infinite flat): the world thread writes it.
-            let Some(root) = &self.master.world_dir else {
-                return;
+            let (Some(bytes), PlayerFile::Text(file), Some(root)) =
+                (left, file, &self.master.world_dir)
+            else {
+                continue;
             };
-            let path = file.path(&WorldDir::new(root), &uuid_text);
-            if let Err(error) = write_player_text(&path, text.as_bytes()) {
+            let path = file.path(&WorldDir::new(root), &uuid);
+            if let Err(error) = bytes.get().and_then(|text| write_player_text(&path, text)) {
                 error!(
                     %error,
                     path = %path.display(),
@@ -5109,8 +5082,8 @@ impl World {
         for id in owners {
             self.snapshot_owned_pearls(id);
         }
-        // 先把所有存档编出来，避免遍历 `region.players` 时又可变借 `host`。
-        // Encode every save first so we don't hold a borrow of `region.players`
+        // 先把所有快照拍出来，避免遍历 `region.players` 时又可变借 `host`。
+        // Take every snapshot first so we don't hold a borrow of `region.players`
         // while mutably borrowing `host`.
         // 所有岛的玩家按编号排，和只有一个岛时的顺序一样。
         // Every island's players by id, the same order as with one island.
@@ -5134,28 +5107,17 @@ impl World {
             })
             .collect();
         players.sort_unstable_by_key(|(player, _)| player.id);
-        // 统计和进度档案：官方 `PlayerList.save` 在玩家 NBT 之后 `stats.save()`，
-        // 再 `advancements.save()`。两份都是 UTF-8 文本，不做 `_old` 轮换。
-        //
-        // Statistics and advancements: vanilla `PlayerList.save` runs `stats.save()`
-        // after the player NBT and then `advancements.save()`. Both are UTF-8 text
-        // without an `_old` rotation.
-        let save_texts = self.master.world_dir.is_some();
-        let mut player_texts: Vec<([u8; 16], [Arc<str>; 2])> = Vec::new();
-        let mut encoded: Vec<([u8; 16], String, Vec<u8>)> = Vec::with_capacity(players.len());
-        for (player, root_vehicle) in players {
-            if save_texts {
-                player_texts.push((*player.uuid.as_bytes(), player_texts_of(player)));
-            }
-            if let Some((uuid, bytes)) = encode_player_save(player, root_vehicle) {
-                encoded.push((*player.uuid.as_bytes(), uuid, bytes));
-            }
-        }
-        for (_, uuid, bytes) in encoded {
-            self.master.host.submit_player_write(&uuid, bytes);
-        }
-        for (uuid, texts) in player_texts {
-            self.submit_player_texts(uuid, texts);
+        let files: Vec<_> = players
+            .into_iter()
+            .map(|(player, root_vehicle)| {
+                (
+                    *player.uuid.as_bytes(),
+                    player_files_of(player, root_vehicle),
+                )
+            })
+            .collect();
+        for (uuid, files) in files {
+            self.submit_player_files(uuid, files, false);
         }
         // 片尾中的玩家不在任何岛上，按「人在世界出生点」存（多维度设计稿 8.2）。
         // Players in the credits are on no island; saved as standing at the
@@ -6886,36 +6848,50 @@ fn island_access(drive: IslandDrive, islands: &mut Islands) -> IslandAccess<'_> 
     }
 }
 
-/// 编出一名玩家的统计和进度 JSON（顺序和 [`PlayerTextFile::ALL`] 一致）。
-/// 两份都在世界线程上编好，拿到的是这一刻的快照，写盘交给 IO 线程。
+/// 一名玩家要存的三份文件，内容是这一刻的快照。编码（几百 KB 的 JSON、gzip）留给第一个用到
+/// 它们的线程，平常是 IO 线程的压缩帮手：玩得久的玩家要三四毫秒，几十人一起离开或者自动存盘
+/// 时世界线程等不起。
 ///
-/// Encode one player's statistics and advancements JSON (in the order of
-/// [`PlayerTextFile::ALL`]). Both are encoded on the world thread, so they are
-/// a snapshot of this moment; the IO thread writes them.
-fn player_texts_of(player: &crate::player::Player) -> [Arc<str>; 2] {
-    [
-        player.item_use_stats.counter.to_json().into(),
-        crate::advancements::encode_save(player).into(),
-    ]
-}
-
-/// 编出一名在线玩家的存档字节（纯函数，不碰 `self`，避免和 `host` 的可变借用冲突）。
-/// 返回带连字符的 uuid 和 gzip 字节，交给 [`World::save_all_players`] 提交给 IO 线程。
-/// Encode one live player's save (pure, so it does not conflict with the mutable
-/// borrow of `host`). Returns the hyphenated uuid and gzip bytes for submission.
-fn encode_player_save(
+/// The three files to save for a player, a snapshot of this moment. Encoding them (hundreds of
+/// KB of JSON, gzip) is left to the first thread that needs them, normally a compression helper of
+/// the IO thread: it takes three or four milliseconds for someone who has played for long, more
+/// than the world thread can afford when dozens leave together or an autosave comes round.
+fn player_files_of(
     player: &crate::player::Player,
     root_vehicle: Option<mc_bamboo_nbt::Tag>,
-) -> Option<(String, Vec<u8>)> {
-    let mut data = runtime_player_data(player);
+) -> [(PlayerFile, FileBytes); 3] {
+    let mut data = snapshot_without_recipes(player);
     data.root_vehicle = root_vehicle;
-    match encode_player_data(&data) {
-        Ok(bytes) => Some((player_uuid_string(player.uuid.as_bytes()), bytes)),
-        Err(error) => {
-            warn!(%error, player = %player.name, uuid = %player.uuid, "could not encode player data");
-            None
-        }
-    }
+    encode_files_later(player, data)
+}
+
+/// 同 [`player_files_of`]，存档的内容由调用方给出（片尾中的玩家不按本人的位置存）。
+/// [`player_files_of`] with the save given by the caller (a player in the credits is not saved
+/// where they stand).
+fn encode_files_later(
+    player: &crate::player::Player,
+    mut data: PlayerData,
+) -> [(PlayerFile, FileBytes); 3] {
+    let recipes = player.recipe_book.clone();
+    let statistics = player.item_use_stats.counter.clone();
+    let advancements = crate::advancements::file_later(player);
+    [
+        (
+            PlayerFile::Save,
+            FileBytes::encoded_later(move || {
+                data.recipe_book = Some(recipes.to_tag());
+                encode_player_data(&data)
+            }),
+        ),
+        (
+            PlayerFile::Text(PlayerTextFile::Stats),
+            FileBytes::encoded_later(move || io::Result::Ok(statistics.to_json().into_bytes())),
+        ),
+        (
+            PlayerFile::Text(PlayerTextFile::Advancements),
+            FileBytes::encoded_later(move || io::Result::Ok(advancements().into_bytes())),
+        ),
+    ]
 }
 
 /// 按绝对时间排下一 tick，sleep 的误差和 tick 本身的耗时都不会累积。
@@ -7169,6 +7145,8 @@ mod player_feedback_tests;
 pub mod plugin_test;
 #[path = "world/profilers.rs"]
 mod profilers;
+#[cfg(test)]
+mod rejoin_tests;
 #[cfg(test)]
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;
