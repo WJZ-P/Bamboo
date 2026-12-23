@@ -16,7 +16,7 @@ fixture = runpy.run_path(str(ROOT / "tools/test_merge_plugins.py"))["fixture"]
 # Keep the release allowlist independent of the packager's discovery logic.
 NAME = "bamboo-windows-x86_64"
 PROGRAMS = ("bamboo.exe", "bamboo-panel.exe", "bamboo-desktop.exe")
-PLUGINS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome")
+PLUGINS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome", "wasm_host")
 LICENSES = ("ark-pixel-OFL.txt", "cubic-11-OFL.txt", "fusion-pixel-OFL.txt", "galmuri-LICENSE.txt")
 COMMIT = "0123456789" * 4
 
@@ -35,7 +35,8 @@ class WindowsPackageTests(unittest.TestCase):
 
     @staticmethod
     def manifest(key):
-        path = ROOT / "plugins" / key.replace("_", "-") / "plugin.toml"
+        folder = "wasm-host/host" if key == "wasm_host" else key.replace("_", "-")
+        path = ROOT / "plugins" / folder / "plugin.toml"
         return path.read_text(encoding="utf-8")
 
     def build(self, dirty=False):
