@@ -121,7 +121,7 @@ fn reduce_burning(api: Api) -> Result<(), Status> {
 }
 ```
 
-事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，为 1 时 `attacker_uuid` 一定有；没有攻击者时它是零。
+事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，为 1 时 `attacker_uuid` 一定有；没有攻击者时它是零。点了 TNT 就下线的玩家，炸的时候 `attacker` 句柄已经失效，UUID 还是他的。
 
 `event_damage` 返回本监听器暂存的值或前序监听器最后提交的值。只有普通监听器成功返回时提交，失败和 `MONITOR` 写入会丢弃。最终取消或将非零伤害改到 0 会拒绝这次命中。对可编辑的命中，修改在难度、格挡、护甲和吸收结算前生效。绕过无敌的来源和非生物受伤路径只能查询，尝试修改返回 `REFUSED`。在受伤事件之外调用这三个入口返回 `UNAVAILABLE`。观察最终血量请订阅[状态变化通知](plugin-api.md#状态变化通知)。
 
