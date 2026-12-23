@@ -10,8 +10,10 @@
 use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_protocol::{
     components::{
-        ComponentPatch, ComponentValue, defaults,
-        value::{ConsumeEffect, EffectDetails, MobEffectInstance},
+        ComponentPatch, ComponentValue,
+        cursor::Holder,
+        defaults,
+        value::{ConsumeEffect, EffectDetails, MobEffectInstance, SoundEvent},
     },
     item::ItemStack,
 };
@@ -29,14 +31,31 @@ pub(crate) struct UsingItem {
     pub total: i32,
     /// `BundleItem.onUseTick` 的倒出状态；其它物品是 `false`。
     pub bundle: bool,
-    pub consume_particles: bool,
+    /// 有 `consumable` 组件的物品怎么嚼、怎么喝；望远镜、号角这些是 `None`。
+    ///
+    /// How an item with a `consumable` component is chewed or drunk; `None` for spyglasses,
+    /// horns and the like.
+    pub bites: Option<Bites>,
+}
+
+/// `Consumable.emitParticlesAndSounds` 要的那部分组件。
+///
+/// What `Consumable.emitParticlesAndSounds` reads from the component.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Bites {
+    pub sound: Holder<SoundEvent>,
+    /// 动画是 `DRINK`：音量和音高的算法和吃不一样。
+    ///
+    /// The animation is `DRINK`, which picks its volume and pitch differently.
+    pub drink: bool,
+    pub particles: bool,
 }
 
 /// 一次使用能不能开始：`Consumable.canConsume` 的满饥饿判定，
 /// 以及 `canAlwaysEat` / 创造模式。
 ///
 /// `Consumable.canConsume`: full hunger, `canAlwaysEat`, creative mode.
-pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32, bool)> {
+pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32, Bites)> {
     if stack.is_empty() {
         return None;
     }
@@ -44,6 +63,8 @@ pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32,
     let kind = mc_bamboo_data::registries::data_component_type::CONSUMABLE;
     let ComponentValue::Consumable {
         consume_seconds,
+        animation,
+        sound,
         has_consume_particles,
         ..
     } = defaults::resolve(stack.item, &patch, kind)?
@@ -61,7 +82,12 @@ pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32,
     {
         return None;
     }
-    Some((stack.item, total, *has_consume_particles))
+    let bites = Bites {
+        sound: sound.clone(),
+        drink: *animation == ITEM_USE_ANIMATION_DRINK,
+        particles: *has_consume_particles,
+    };
+    Some((stack.item, total, bites))
 }
 
 /// `Consumable.startConsuming`：时长 > 0 时进「正在使用」状态；
@@ -73,7 +99,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         return false;
     };
     let stack = player.inventory.held(hand).clone();
-    let Some((item, total, consume_particles)) = can_start(player, &stack) else {
+    let Some((item, total, bites)) = can_start(player, &stack) else {
         return false;
     };
     if total <= 0 {
@@ -91,7 +117,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         remaining: total,
         total,
         bundle: false,
-        consume_particles,
+        bites: Some(bites),
     });
     // `LivingEntity` 的使用标志在实体元数据里，观察者要看得见。
     player.sync.metadata_dirty = true;
@@ -201,7 +227,7 @@ pub(crate) fn start_bundle(player: &mut Player, hand: mc_bamboo_core::Hand, item
         remaining: total,
         total,
         bundle: true,
-        consume_particles: false,
+        bites: None,
     });
     player.sync.metadata_dirty = true;
     true
@@ -234,7 +260,7 @@ pub(crate) fn start_brush(
             remaining: total,
             total,
             bundle: false,
-            consume_particles: false,
+            bites: None,
         });
         player.sync.metadata_dirty = true;
         let stack = player.inventory.held(hand).clone();
@@ -417,12 +443,94 @@ pub(crate) fn send_use_item_complete(region: &mut Region, id: PlayerId) {
     );
 }
 
-// 进食的音量、两种音高和粒子共用玩家随机源，随后紫颂果才取坐标。
-// Volume, both pitches and particles draw from the player's random before chorus fruit picks a spot.
-fn consume_draws(random: &mut mc_bamboo_blocks::entity::JavaRandom, particles: bool, count: usize) {
-    random.next_boolean();
-    for _ in 0..(3 + if particles { 4 * count } else { 0 }) {
-        random.next_float();
+/// `Consumable.emitParticlesAndSounds`：嚼 / 喝一口。吃的音量、吃的音高、喝的音高和 `count` 个
+/// 粒子依次取玩家随机源，随后紫颂果才取坐标。粒子由客户端自己放；声音是 `Player.playSound`，
+/// 也就是 `level.playSound(this, …)`：本人的客户端自己放，只发给别人。
+///
+/// `Consumable.emitParticlesAndSounds`: one bite or sip. The eating volume, the eating pitch, the
+/// drinking pitch and `count` particles draw from the player's random in that order, before
+/// chorus fruit picks a spot. Clients spawn the particles themselves; the sound is
+/// `Player.playSound`, that is `level.playSound(this, …)`: the player's own client plays it, so it
+/// only goes to others.
+fn bite(region: &mut Region, id: PlayerId, bites: &Bites, count: usize) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let random = &mut player.random;
+    let eat_volume = if random.next_boolean() { 0.5 } else { 1.0 };
+    let eat_pitch = triangle(random, 1.0, 0.2);
+    let drink_pitch = between(random, 0.9, 1.0);
+    if bites.particles {
+        for _ in 0..4 * count {
+            random.next_float();
+        }
+    }
+    let (volume, pitch) = if bites.drink {
+        (0.5, drink_pitch)
+    } else {
+        (eat_volume, eat_pitch)
+    };
+    play_at_player(
+        region,
+        id,
+        Some(id),
+        &bites.sound,
+        mc_bamboo_data::sounds::PLAYERS,
+        volume,
+        pitch,
+    );
+}
+
+/// `RandomSource.triangle(float, float)`。
+fn triangle(random: &mut mc_bamboo_blocks::entity::JavaRandom, mode: f32, deviation: f32) -> f32 {
+    let first = random.next_float();
+    mode + deviation * (first - random.next_float())
+}
+
+/// `Mth.randomBetween`。
+fn between(random: &mut mc_bamboo_blocks::entity::JavaRandom, min: f32, max: f32) -> f32 {
+    random.next_float() * (max - min) + min
+}
+
+/// `level.playSound(except, x, y, z, sound, source, volume, pitch)`，在玩家的精确坐标上；种子取
+/// 一次 `soundSeedGenerator`，内联音效带着自己的固定范围。
+///
+/// `level.playSound(except, x, y, z, sound, source, volume, pitch)` at the player's exact
+/// position; the seed is one `soundSeedGenerator` draw and inline sounds carry their fixed range.
+fn play_at_player(
+    region: &mut Region,
+    id: PlayerId,
+    except: Option<PlayerId>,
+    sound: &Holder<SoundEvent>,
+    source: mc_bamboo_data::sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(at) = region.players.get(&id).map(|player| player.position()) else {
+        return;
+    };
+    let (sound, inline, range) = wire_sound(sound);
+    let packet = mc_bamboo_protocol::packet::play::Sound {
+        sound,
+        inline,
+        source,
+        x: at.x,
+        y: at.y,
+        z: at.z,
+        volume,
+        pitch,
+        seed: region.sound_seed_generator.source().next_long(),
+    };
+    crate::interaction::send_sound_in_range(region, except, &packet, range);
+}
+
+/// `Sound` 包里的注册表 ID、内联名字和固定范围。
+///
+/// The registry id, inline name and fixed range for a `Sound` packet.
+fn wire_sound(sound: &Holder<SoundEvent>) -> (i32, Option<String>, Option<f32>) {
+    match sound {
+        Holder::Id(sound) => (*sound, None, None),
+        Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
     }
 }
 
@@ -505,7 +613,7 @@ pub(crate) fn tick(region: &mut Region) {
                     remaining: remaining - 1,
                     total: crate::menu::bundle::USE_DURATION,
                     bundle: true,
-                    consume_particles: false,
+                    bites: None,
                 });
                 player.sync.metadata_dirty = true;
             } else {
@@ -617,8 +725,17 @@ pub(crate) fn tick(region: &mut Region) {
         if using.remaining % 4 == 0
             && using.total - using.remaining > (using.total as f32 * 0.21875) as i32
         {
-            consume_draws(&mut player.random, using.consume_particles, 5);
+            let bites = using.bites.clone();
+            if let Some(bites) = bites {
+                bite(region, id, &bites, 5);
+            }
         }
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
+        let Some(using) = player.use_item.as_mut() else {
+            continue;
+        };
         if using.remaining > 0 {
             using.remaining -= 1;
         }
@@ -748,18 +865,25 @@ pub(crate) fn complete(
         crate::inventory::sync_after_consume(region, id);
         return false;
     }
-    let during_tick = if let Some(ComponentValue::Consumable {
+    let mut during_tick = false;
+    let mut bite_sound = None;
+    if let Some(ComponentValue::Consumable {
         consume_seconds,
+        animation,
+        sound,
         has_consume_particles,
         ..
     }) = defaults::resolve(item, &patch, kinds::CONSUMABLE)
-        && let Some(player) = region.players.get_mut(&id)
     {
-        consume_draws(&mut player.random, *has_consume_particles, 16);
-        *consume_seconds * 20.0 >= 1.0
-    } else {
-        false
-    };
+        let bites = Bites {
+            sound: sound.clone(),
+            drink: *animation == ITEM_USE_ANIMATION_DRINK,
+            particles: *has_consume_particles,
+        };
+        bite(region, id, &bites, 16);
+        during_tick = *consume_seconds * 20.0 >= 1.0;
+        bite_sound = Some(bites.sound);
+    }
     // `FoodData.eat(nutrition, saturation)`。
     if let Some(ComponentValue::Food {
         nutrition,
@@ -767,14 +891,40 @@ pub(crate) fn complete(
         ..
     }) = defaults::resolve(item, &patch, kinds::FOOD)
     {
-        // FoodProperties.onConsume 的进食和打嗝音高。
-        // The eating and burping pitches in FoodProperties.onConsume.
-        if let Some(player) = region.players.get_mut(&id) {
-            for _ in 0..3 {
-                player.random.next_float();
-            }
+        // `FoodProperties.onConsume`：进食声、`FoodData.eat`、打嗝。两声都是
+        // `level.playSound(null, …)`，客户端不放，本人也要发。
+        // `FoodProperties.onConsume`: the eating sound, `FoodData.eat` and the burp. Both are
+        // `level.playSound(null, …)`, which clients skip, so the eater gets them too.
+        if let Some(sound) = &bite_sound
+            && let Some(player) = region.players.get_mut(&id)
+        {
+            let pitch = triangle(&mut player.random, 1.0, 0.4);
+            play_at_player(
+                region,
+                id,
+                None,
+                sound,
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0,
+                pitch,
+            );
         }
         crate::player_effects::eat_food(region, id, *nutrition, *saturation);
+        if bite_sound.is_some()
+            && let Some(player) = region.players.get_mut(&id)
+        {
+            let pitch = between(&mut player.random, 0.9, 1.0);
+            let burp = mc_bamboo_data::sounds::sound_event("minecraft:entity.player.burp");
+            play_at_player(
+                region,
+                id,
+                None,
+                &Holder::Id(i32::from(burp)),
+                mc_bamboo_data::sounds::PLAYERS,
+                0.5,
+                pitch,
+            );
+        }
     }
     // 物品的 `potion_contents` / `suspicious_stew_effects` 自定义效果。
     apply_item_effects(region, id, item, &patch);
@@ -986,19 +1136,13 @@ pub(crate) fn play_consume_sound(
     links: &mut crate::links::Links,
     sound_seeds: &mc_bamboo_blocks::LevelRandom,
     id: PlayerId,
-    sound: &mc_bamboo_protocol::components::cursor::Holder<
-        mc_bamboo_protocol::components::value::SoundEvent,
-    >,
+    sound: &Holder<SoundEvent>,
 ) {
-    use mc_bamboo_protocol::components::cursor::Holder;
     let Some(player) = players.get(&id) else {
         return;
     };
     let block = mc_bamboo_core::BlockPos::containing(player.position());
-    let (sound, inline, range) = match sound {
-        Holder::Id(sound) => (*sound, None, None),
-        Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
-    };
+    let (sound, inline, range) = wire_sound(sound);
     let packet = mc_bamboo_protocol::packet::play::Sound {
         sound,
         inline,

@@ -47162,9 +47162,11 @@ public final class MobOracle {
         setRule(official, GameRules.NATURAL_HEALTH_REGENERATION, false);
         List<List<String>> steps = new ArrayList<>();
         List<List<String>> packets = new ArrayList<>();
+        List<List<String>> playerPackets = new ArrayList<>();
         for (int tick = 0; tick <= scene.ticks; tick++) {
             steps.add(new ArrayList<>());
             packets.add(new ArrayList<>());
+            playerPackets.add(new ArrayList<>());
         }
                 GameProfile profile = new GameProfile(new UUID(1L, 2L), "Oracle0");
         LifePlayer player = new LifePlayer(official.server, level, profile,
@@ -47179,6 +47181,9 @@ public final class MobOracle {
                 new ItemStack(Item.byId(scene.consumeItem)));
         Bytes self = new Bytes(official.registries);
         self.mirror = all;
+        Bytes ownSounds = new Bytes(official.registries);
+        level.bundlePlayer = player;
+        level.bundlePlayerSoundSink = ownSounds;
         RecordingListener connection = allocate(RecordingListener.class);
         put(ServerGamePacketListenerImpl.class, connection, "player", player);
         put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
@@ -47197,7 +47202,7 @@ public final class MobOracle {
         detect.invoke(player);
 
         steps.get(0).add(consumeStepJson(player, official));
-        all.take(); self.take();
+        all.take(); self.take(); ownSounds.take();
         // `startUsingItem` 只登记使用状态；物品是否可消耗由 `use` 判定，
         // 这里直接调官方 `Item.use` 的等价入口（`startUsingItem` 之后
         // `updateUsingItem` 会用同一堆物品）。
@@ -47218,17 +47223,24 @@ public final class MobOracle {
                         player.getFoodData().getSaturationLevel()));
             }
             steps.get(tick).add(consumeStepJson(player, official));
-            // 吃 / 喝音效粒子、`startUsingItem` 的装备 / 元数据动画包由客户端
-            // 动画驱动；假世界只有一名玩家、没有观察者，Bamboo 也不发这几包。
-            // 它们的字节由 Bamboo 的单测覆盖，这里比效果 / 物品栏 / 状态包和
-            // `completeUsingItem` 给本人的实体事件 9。
-            // Eating sounds and particles and the use-animation equipment / metadata packets
-            // are skipped; effects, inventory, state and the entity event 9 that
-            // `completeUsingItem` sends to the user are compared.
+            // `packets` 是旁人听到的声音，`playerPackets` 是本人收到的包：效果、物品栏、状态、
+            // `completeUsingItem` 的实体事件 9 和不排除本人的声音。使用动作的装备 / 元数据
+            // 动画包由 Bamboo 的单测覆盖，这里不比。
+            // `packets` are the sounds others hear, `playerPackets` what the user receives:
+            // effects, inventory, state, entity event 9 from `completeUsingItem` and the sounds
+            // that do not exclude the user. The use-animation equipment / metadata packets are
+            // covered by Bamboo's unit tests and skipped.
+            List<byte[]> own = ownSounds.takeRaw();
             for (byte[] body : all.takeRaw()) {
                 int id = bodyId(body);
-                if (id == 119 || id == 24 || id == 104 || id == 101) continue;
-                packets.get(tick).add(Base64.getEncoder().encodeToString(body));
+                if (id == 24 || id == 104 || id == 101) continue;
+                String text = Base64.getEncoder().encodeToString(body);
+                if (id == 119) {
+                    packets.get(tick).add(text);
+                    if (own.isEmpty() || !Arrays.equals(own.get(0), body)) continue;
+                    own.remove(0);
+                }
+                playerPackets.get(tick).add(text);
             }
             self.take();
         }
@@ -47252,7 +47264,9 @@ public final class MobOracle {
         line.append(",\"playerEquipment\":[],\"playerProtection\":[],\"playerActions\":[]");
         line.append(",\"playerSteps\":");
         appendPackets(line, steps);
-        line.append(",\"playerPackets\":null,\"keyPackets\":null");
+        line.append(",\"playerPackets\":");
+        appendPackets(line, playerPackets);
+        line.append(",\"keyPackets\":null");
         line.append(",\"consumeScene\":{\"item\":").append(scene.consumeItem);
         line.append(",\"food\":").append(scene.startFood).append("}}\n");
         out.write(line.toString());

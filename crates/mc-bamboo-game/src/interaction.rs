@@ -2234,13 +2234,25 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
+    send_sound_in_range(region, except, sound, None);
+}
+
+/// 同 [`send_sound`]，内联音效可以带着自己的固定范围。
+///
+/// Like [`send_sound`]; an inline sound may carry its own fixed range.
+pub(crate) fn send_sound_in_range(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    sound: &Sound,
+    inline_range: Option<f32>,
+) {
     let origin = Vec3::new(sound.x, sound.y, sound.z);
     send_nearby(
         region,
         except,
         origin,
-        sound_range(sound, None),
-        &sound.at_range(None),
+        sound_range(sound, inline_range),
+        &sound.at_range(inline_range),
     );
 }
 

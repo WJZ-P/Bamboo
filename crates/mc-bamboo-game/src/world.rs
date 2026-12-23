@@ -7099,6 +7099,8 @@ mod played_map_bench;
 #[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;
+#[cfg(test)]
+mod player_feedback_tests;
 #[cfg(feature = "plugin-test")]
 #[doc(hidden)]
 pub mod plugin_test;

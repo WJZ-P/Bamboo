@@ -165,7 +165,7 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack,
         remaining: ticks,
         total: ticks,
         bundle: false,
-        consume_particles: false,
+        bites: None,
     });
     player.sync.metadata_dirty = true;
     crate::player_consume::announce_start(region, id, hand, stack);

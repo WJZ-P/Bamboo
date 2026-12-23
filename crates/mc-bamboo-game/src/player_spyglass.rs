@@ -47,7 +47,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
         remaining: USE_DURATION,
         total: USE_DURATION,
         bundle: false,
-        consume_particles: false,
+        bites: None,
     });
     player.sync.metadata_dirty = true;
     crate::player_consume::announce_start(region, id, hand, &stack);

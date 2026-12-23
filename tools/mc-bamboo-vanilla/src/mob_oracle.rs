@@ -6914,19 +6914,29 @@ impl Report {
                 ));
             }
             if tick > 0 {
-                let expected_packets = case.packets.as_ref().and_then(|p| p.get(tick));
-                let Some(expected_packets) = expected_packets else {
-                    self.mismatch(format!("{} tick {tick}: no official packets", case.name));
-                    continue;
-                };
-                compare_packet_list(
-                    &mut self.mismatches,
-                    &self.show,
-                    &case.name,
-                    tick,
-                    &packets[tick],
-                    expected_packets,
-                );
+                for (index, (recipient, expected_packets)) in [
+                    ("player", &case.player_packets),
+                    ("observer", &case.packets),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let name = format!("{} {recipient}", case.name);
+                    let Some(expected_packets) =
+                        expected_packets.as_ref().and_then(|p| p.get(tick))
+                    else {
+                        self.mismatch(format!("{name} tick {tick}: no official packets"));
+                        continue;
+                    };
+                    compare_packet_list(
+                        &mut self.mismatches,
+                        &self.show,
+                        &name,
+                        tick,
+                        &packets[tick][index],
+                        expected_packets,
+                    );
+                }
             }
             if self.mismatches.len() >= self.show {
                 return;

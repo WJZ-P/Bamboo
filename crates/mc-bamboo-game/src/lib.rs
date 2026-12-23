@@ -3717,11 +3717,17 @@ pub struct PlayerConsumeStep {
     pub effects: Vec<[i32; 3]>,
 }
 
+/// 每刻的包：本人收到的，和旁边的人听到的声音。
+///
+/// Packets per tick: what the player receives, and the sounds a bystander hears.
+#[cfg(feature = "oracle-samples")]
+pub type ConsumePackets = [Vec<Vec<u8>>; 2];
+
 /// S4 吃东西场景的正式重放。
 #[cfg(feature = "oracle-samples")]
 pub fn replay_player_consume(
     scene: &ReplayPlayerConsume,
-) -> (Vec<PlayerConsumeStep>, Vec<Vec<Vec<u8>>>) {
+) -> (Vec<PlayerConsumeStep>, Vec<ConsumePackets>) {
     use mc_bamboo_core::{Hand, Vec3};
     use mc_bamboo_protocol::{
         item::ItemStack,
@@ -3762,6 +3768,9 @@ pub fn replay_player_consume(
         out
     };
     let mut region = region::Region::new(2, 20, false);
+    // 官方假世界的 `soundSeedGenerator` 是 `RandomSource.create(12345)`。
+    // The official fake world's `soundSeedGenerator` is `RandomSource.create(12345)`.
+    region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(12345);
     let id = inbound::PlayerId(1 << 24);
     let mut player = player::Player::new(
         id,
@@ -3782,6 +3791,17 @@ pub fn replay_player_consume(
     let capture = Capture::default();
     region.links.add(id, Box::new(capture.clone()));
     region.insert_player(player);
+    let observer = Capture::default();
+    let observer_id = inbound::PlayerId(1);
+    region.links.add(observer_id, Box::new(observer.clone()));
+    region.insert_player(player::Player::new(
+        observer_id,
+        Uuid::from_u128(2),
+        "Observer".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(1.5, 64.0, 0.5),
+    ));
     region.links.send(
         id,
         &SetHealth {
@@ -3792,6 +3812,7 @@ pub fn replay_player_consume(
     );
     region.links.flush();
     let _ = take(&capture);
+    let _ = take(&observer);
     if let Some(p) = region.players.get_mut(&id) {
         p.health_sync = player_hurt::HealthSync::of(p);
     }
@@ -3814,7 +3835,7 @@ pub fn replay_player_consume(
         }
     };
     let mut steps = vec![step_of(&region.players[&id])];
-    let mut packets: Vec<Vec<Vec<u8>>> = vec![Vec::new()];
+    let mut packets: Vec<ConsumePackets> = vec![Default::default()];
     // `startUsingItem` 在 tick 1 开始（官方 `handleUseItem` 之后）。
     player_consume::start(&mut region, id, Hand::Main);
     if scene.break_remainder {
@@ -3866,16 +3887,23 @@ pub fn replay_player_consume(
         }
         steps.push(step_of(&region.players[&id]));
         region.links.flush();
-        // 假世界没有物品栏容器桩，`container_set_slot` 两边都不比。
-        let filtered: Vec<Vec<u8>> = take(&capture)
-            .into_iter()
-            .filter(|body| {
-                mc_bamboo_protocol::codec::decode_varint(body).is_ok_and(|(packet, _)| {
-                    packet != mc_bamboo_data::packets::play::clientbound::CONTAINER_SET_SLOT
+        // 假世界没有物品栏容器桩，`container_set_slot` 两边都不比；旁人只比声音。
+        // The fake world has no inventory menu, so `container_set_slot` is not compared; for the
+        // observer only sounds are.
+        let keep = |capture: &Capture, wanted: fn(i32) -> bool| -> Vec<Vec<u8>> {
+            take(capture)
+                .into_iter()
+                .filter(|body| {
+                    mc_bamboo_protocol::codec::decode_varint(body)
+                        .is_ok_and(|(packet, _)| wanted(packet))
                 })
-            })
-            .collect();
-        packets.push(filtered);
+                .collect()
+        };
+        use mc_bamboo_data::packets::play::clientbound;
+        packets.push([
+            keep(&capture, |packet| packet != clientbound::CONTAINER_SET_SLOT),
+            keep(&observer, |packet| packet == clientbound::SOUND),
+        ]);
     }
     (steps, packets)
 }
