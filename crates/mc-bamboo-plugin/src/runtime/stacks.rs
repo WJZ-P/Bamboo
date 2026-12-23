@@ -127,6 +127,7 @@ pub(super) const fn edits(kind: u16) -> bool {
             | abi::PLAYER_SHEAR_ENTITY
             | abi::PLAYER_FISH
             | abi::ENTITY_DROPS
+            | abi::WINDOW_CLOSE
     )
 }
 

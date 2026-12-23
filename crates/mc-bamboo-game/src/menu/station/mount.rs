@@ -150,7 +150,7 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, entity: i32) -> bool {
         return false;
     };
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, -1)
+        && crate::menu::ask_open(region, id, -1, crate::plugin::Place::Entity(entity))
     {
         return false;
     }

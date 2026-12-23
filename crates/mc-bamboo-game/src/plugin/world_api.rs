@@ -21,7 +21,7 @@ impl Call<'_, '_> {
         }
     }
 
-    fn world_cell(
+    pub(super) fn world_cell(
         &mut self,
         dim: Handle,
         pos: abi::BlockPos,
@@ -380,6 +380,7 @@ mod slot_tests {
                 now: 0,
                 chat: None,
                 damage: None,
+                stacks: None,
                 effects: Vec::new(),
             }
             .compare_and_set(target, edits)

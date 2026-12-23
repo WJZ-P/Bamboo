@@ -5130,6 +5130,17 @@ impl World {
     /// reachable and what is written reaches the final save. Plugins that load on join and
     /// store on quit would otherwise lose whoever was online.
     fn report_everyone_leaving(&mut self) {
+        let islands: Vec<_> = self
+            .islands
+            .parked_mut()
+            .map(|island| {
+                menu::window::leave_all(&mut island.region);
+                island.id
+            })
+            .collect();
+        for island in islands {
+            self.finish_plugin_borrow(island);
+        }
         let mut online: Vec<_> = self
             .islands
             .parked_mut()
@@ -5174,7 +5185,12 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+        // 插件的窗口先关，`WindowClose` 比 `PlayerQuit` 早到，东西还回得了背包。
+        // Plugin windows close first: `WindowClose` arrives before `PlayerQuit` and the items
+        // still fit back into the inventory.
+        let closed = menu::window::leave(region, id);
+        if closed
+            || region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
             || region
                 .extended_hooks
                 .contains(mc_bamboo_plugin::abi::PLAYER_KICK)

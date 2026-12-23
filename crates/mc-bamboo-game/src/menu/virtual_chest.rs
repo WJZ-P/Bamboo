@@ -17,6 +17,34 @@ pub(crate) struct Chest {
     response: Option<String>,
 }
 
+/// 插件窗口共用的编号。 / Numbers shared by all plugin windows.
+pub(super) fn next_id() -> Result<i32, Status> {
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| Status::UNAVAILABLE)
+}
+
+/// 开插件窗口之前问 `ContainerOpen`；这个事件里再开窗口一律拒绝，免得套个没完。
+/// Ask `ContainerOpen` before a plugin window; opening another inside it is refused.
+pub(super) fn ask_open(
+    r: &mut Region,
+    id: PlayerId,
+    menu_type: i32,
+    container: i32,
+) -> Result<(), Status> {
+    if r.hook_mask & (1 << abi::CONTAINER_OPEN) == 0 {
+        return Ok(());
+    }
+    let local = r.plugins.as_mut().ok_or(Status::UNAVAILABLE)?;
+    if local.opening_chest {
+        return Err(Status::REFUSED);
+    }
+    local.opening_chest = true;
+    let nowhere = crate::plugin::Place::Nowhere;
+    let veto = crate::plugin::container_open(r, id, menu_type, container, nowhere);
+    r.plugins.as_mut().ok_or(Status::UNAVAILABLE)?.opening_chest = false;
+    if veto { Err(Status::REFUSED) } else { Ok(()) }
+}
+
 impl Chest {
     pub(super) fn valid(&self, r: &Region, id: PlayerId) -> bool {
         r.players
@@ -35,8 +63,18 @@ pub(crate) fn active(r: &Region, id: PlayerId) -> bool {
         .is_some_and(|m| matches!(m.target, Target::Virtual(_)))
 }
 
+/// 开着插件的窗口，三种都算。 / Any of the three plugin windows is open.
+pub(crate) fn plugin_menu(r: &Region, id: PlayerId) -> bool {
+    r.menus.get(&id).is_some_and(|m| {
+        matches!(
+            m.target,
+            Target::Virtual(_) | Target::Window(_) | Target::Merchant(_)
+        )
+    })
+}
+
 pub(crate) fn stale_close(r: &Region, id: PlayerId, container: i32) -> bool {
-    (container >= FIRST || active(r, id))
+    (container >= FIRST || plugin_menu(r, id))
         && !r
             .menus
             .get(&id)
@@ -68,6 +106,7 @@ pub(crate) fn open(
     if r.players[&id].health.is_dead_or_dying()
         || !r.players[&id].inventory_cursor.carried().is_empty()
         || crate::lectern::menu_open(r, id)
+        || window::closing(r, id)
         || r.menus.get(&id).is_some_and(|m| {
             !matches!(&m.target, Target::Virtual(c) if c.owner == owner && !c.clicking)
                 || !m.carried().is_empty()
@@ -75,22 +114,13 @@ pub(crate) fn open(
     {
         return Err(Status::REFUSED);
     }
-    if r.hook_mask & (1 << abi::CONTAINER_OPEN) != 0 {
-        let local = r.plugins.as_mut().ok_or(Status::UNAVAILABLE)?;
-        if local.opening_chest {
-            return Err(Status::REFUSED);
-        }
-        local.opening_chest = true;
-        let veto = crate::plugin::container_open(r, id, kind);
-        r.plugins.as_mut().ok_or(Status::UNAVAILABLE)?.opening_chest = false;
-        if veto {
-            return Err(Status::REFUSED);
-        }
+    let container_id = next_id()?;
+    ask_open(r, id, kind, container_id)?;
+    // 回调里可能关过窗，也可能开了别的。 / The callback may have closed or opened something.
+    if window::closing(r, id) || r.menus.get(&id).is_some_and(|m| m.clicking) {
+        return Err(Status::REFUSED);
     }
-    close_menu(r, id);
-    let container_id = NEXT
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| Status::UNAVAILABLE)?;
+    window::replace(r, id);
     let target = Target::Virtual(Box::new(Chest {
         owner,
         user,
@@ -163,8 +193,10 @@ pub(crate) fn click(r: &mut Region, id: PlayerId, packet: &ClickPacket) -> Optio
     let Target::Virtual(chest) = &mut menu.target else {
         return None;
     };
-    if packet.state_id != menu.state_id
-        || packet.input != ContainerInput::Pickup
+    // 版本号对不上照样算：连点两下时第二下带的就是旧的，每次点完反正都整屏重发。
+    // A stale state id still counts: the second of two quick clicks carries one, and every click
+    // ends in a full resend anyway.
+    if packet.input != ContainerInput::Pickup
         || !matches!(packet.button, 0 | 1)
         || chest
             .icons
