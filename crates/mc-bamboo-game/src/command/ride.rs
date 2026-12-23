@@ -239,6 +239,9 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
             {
                 return false;
             }
+            if crate::riding::refuses_seat(region, id, vehicle) {
+                return false;
+            }
             let Some(player) = region.players.get_mut(&id) else {
                 return false;
             };

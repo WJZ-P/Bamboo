@@ -460,6 +460,11 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
+/// 按格子跟着玩家走的两个事件，见 [`crossing`]。
+/// The two events that follow players cell by cell; see [`crossing`].
+pub(crate) const STEPS: mc_bamboo_plugin::HookMask =
+    (1 << abi::MOVE_BLOCK) | (1 << abi::MOVE_CHUNK);
+
 pub(crate) const USE_CHECKS: mc_bamboo_plugin::HookMask =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 

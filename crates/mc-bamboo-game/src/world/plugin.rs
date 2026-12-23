@@ -669,3 +669,7 @@ mod change_tests;
 #[cfg(test)]
 #[path = "plugin/visibility_tests.rs"]
 mod visibility_tests;
+
+#[cfg(test)]
+#[path = "plugin/mount_move_tests.rs"]
+mod mount_move_tests;
