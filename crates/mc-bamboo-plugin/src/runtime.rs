@@ -508,14 +508,6 @@ pub trait Context {
     fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
         Err(Status::UNAVAILABLE)
     }
-    /// 解析完整方块状态。 / Parse block state properties.
-    fn parse_state(&self, _: &str) -> Result<Handle, Status> {
-        Err(Status::UNAVAILABLE)
-    }
-    /// 方块及全部属性。 / Canonical state name.
-    fn format_state(&self, _: Handle) -> Result<String, Status> {
-        Err(Status::UNAVAILABLE)
-    }
     /// 比较全部前值后一次写入。 / Compare all slots before applying any edit.
     fn commit_slots(&mut self, _: abi::DataTarget, _: &[SlotChange]) -> Result<i32, Status> {
         Err(Status::UNAVAILABLE)
@@ -915,14 +907,6 @@ pub trait Context {
     /// 修改方块 / Set an owned block.
     fn write_block(&mut self, _: Handle, _: abi::BlockPos, _: Handle) -> Status {
         Status::NOT_OWNED
-    }
-    /// 按名字取默认状态 / Resolve a default state.
-    fn find_block(&self, _: &str) -> Result<Handle, Status> {
-        Err(Status::NOT_FOUND)
-    }
-    /// 状态的注册名 / Registry name of a state.
-    fn block_name(&self, _: Handle) -> Result<&str, Status> {
-        Err(Status::NOT_FOUND)
     }
     /// 主控刻或其快照 / Master tick or its snapshot.
     fn tick(&self) -> i64 {
@@ -2053,14 +2037,17 @@ pub(super) unsafe extern "C" fn read_block(d: Handle, p: abi::BlockPos, o: *mut 
 pub(super) unsafe extern "C" fn write_block(d: Handle, p: abi::BlockPos, v: Handle) -> Status {
     context(|c, _| c.write_block(d, p, v))
 }
+// 方块编在程序里，查它们不要上下文，装载时、任何线程上都行。
+// Blocks are compiled in. Looking them up needs no context and works while loading and on any
+// thread.
 pub(super) unsafe extern "C" fn find_block(n: abi::Str, o: *mut Handle) -> Status {
-    context(|c, _| match unsafe { n.as_str() } {
-        Some(n) => unsafe { output(o, c.find_block(n)) },
+    match unsafe { n.as_str() } {
+        Some(n) => unsafe { output(o, super::states::find(n)) },
         None => Status::INVALID,
-    })
+    }
 }
 pub(super) unsafe extern "C" fn block_name(v: Handle, o: *mut abi::TextBuffer) -> Status {
-    context(|c, _| unsafe { text(o, c.block_name(v)) })
+    unsafe { text(o, super::states::name(v)) }
 }
 pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
     context(|c, _| unsafe { output(o, Ok(c.tick())) })

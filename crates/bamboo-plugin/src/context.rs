@@ -531,7 +531,13 @@ impl Api {
         let f = self.0.write_block.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(dim, pos, state) })
     }
-    /// 按注册名查默认状态 / Resolve a default block state.
+    /// 按注册名查默认状态，`stone` 就是 `minecraft:stone`。`find_block`、`block_name`、
+    /// `parse_state`、`format_state`、`registry_id`、`registry_key` 查的是编在程序里的表，
+    /// `on_load` 里、任何线程上都能用。
+    ///
+    /// Resolve a default block state; `stone` means `minecraft:stone`. `find_block`,
+    /// `block_name`, `parse_state`, `format_state`, `registry_id` and `registry_key` look into
+    /// compiled-in tables, so they also work in `on_load` and on any thread.
     pub fn find_block(self, s: &str) -> Result<Handle, Status> {
         let f = self.0.find_block.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(abi::Str::borrowed(s), out) })
@@ -1992,27 +1998,40 @@ impl Api {
         let f = self.0.owns_chunk.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(dim, x, z, out) }).map(|v| v != 0)
     }
-    /// Resolve a qualified key in a REGISTRY_* table.
+    /// 名字在 `REGISTRY_*` 表里的编号，`diamond` 就是 `minecraft:diamond`。群系和伤害类型
+    /// 随数据包，`on_load` 里还没有（`UNAVAILABLE`），留到 `on_enable` 查。
+    ///
+    /// The id of a key in a `REGISTRY_*` table; `diamond` means `minecraft:diamond`. Biomes and
+    /// damage types come from data packs, which `on_load` does not have yet (`UNAVAILABLE`):
+    /// look those up in `on_enable`.
     pub fn registry_id(self, kind: u8, key: &str) -> Result<i32, Status> {
         let f = self.0.registry_id.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(kind, abi::Str::borrowed(key), out) })
     }
-    /// Reverse registry lookup, returning the namespace as well.
+    /// 反过来由编号查名字，带命名空间。能用的地方同 [`Api::registry_id`]。
+    ///
+    /// The reverse: the key of an id, with its namespace. Works where [`Api::registry_id`] does.
     pub fn registry_key(self, kind: u8, id: i32) -> Result<String, Status> {
         let f = self.0.registry_key.ok_or(Status::TOO_OLD)?;
         name(|out| unsafe { f(kind, id, out) })
     }
-    /// Test a registry ID against a qualified tag in the active world.
+    /// 编号在不在标签里，标签名不带 `#`，`planks` 就是 `minecraft:planks`。标签随数据包，
+    /// `on_load`、后台任务这些没有世界的地方返回 `UNAVAILABLE`。
+    ///
+    /// Whether an id is in a tag, named without `#`; `planks` means `minecraft:planks`. Tags come
+    /// from data packs: `UNAVAILABLE` where there is no world, as in `on_load` or a background task.
     pub fn in_tag(self, kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
         let f = self.0.in_tag.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(kind, id, abi::Str::borrowed(tag), out) }).map(|v| v != 0)
     }
-    /// Parse a full block state. Missing properties retain their defaults.
+    /// 读方块状态，如 `oak_log[axis=x]`，没写的属性是默认值。
+    /// Parse a block state such as `oak_log[axis=x]`; properties left out keep their default.
     pub fn parse_state(self, input: &str) -> Result<Handle, Status> {
         let f = self.0.parse_state.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(abi::Str::borrowed(input), out) })
     }
-    /// Canonical state name with all properties.
+    /// 方块名和全部属性，[`Api::parse_state`] 读得回来。
+    /// The block with all of its properties, readable by [`Api::parse_state`].
     pub fn format_state(self, state: Handle) -> Result<String, Status> {
         let f = self.0.format_state.ok_or(Status::TOO_OLD)?;
         name(|out| unsafe { f(state, out) })

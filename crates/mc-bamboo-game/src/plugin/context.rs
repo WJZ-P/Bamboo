@@ -1928,12 +1928,6 @@ impl Context for Call<'_, '_> {
     ) -> Result<abi::EntityHit, Status> {
         self.trace_entity(from, to, exclude)
     }
-    fn parse_state(&self, input: &str) -> Result<Handle, Status> {
-        queries::parse(input)
-    }
-    fn format_state(&self, state: Handle) -> Result<String, Status> {
-        queries::format(state)
-    }
     fn commit_slots(
         &mut self,
         target: abi::DataTarget,
@@ -2023,18 +2017,6 @@ impl Context for Call<'_, '_> {
             _ => return Status::NOT_OWNED,
         }
         Status::OK
-    }
-    fn find_block(&self, name: &str) -> Result<Handle, Status> {
-        mc_bamboo_data::block_by_name(name)
-            .map(|b| u64::from(b.default_state))
-            .ok_or(Status::NOT_FOUND)
-    }
-    fn block_name(&self, state: Handle) -> Result<&str, Status> {
-        let id = u32::try_from(state)
-            .ok()
-            .and_then(mc_bamboo_data::block_id_of_state)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(mc_bamboo_data::blocks::BLOCKS[id].name)
     }
     fn tick(&self) -> i64 {
         self.now

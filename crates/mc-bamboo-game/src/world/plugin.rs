@@ -687,6 +687,11 @@ mod hanging_tests;
 #[cfg(test)]
 #[path = "plugin/command_name_tests.rs"]
 mod command_name_tests;
+
 #[cfg(test)]
 #[path = "plugin/display_tests.rs"]
 mod display_tests;
+
+#[cfg(test)]
+#[path = "plugin/lookup_tests.rs"]
+mod lookup_tests;

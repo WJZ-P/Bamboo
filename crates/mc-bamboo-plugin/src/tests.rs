@@ -287,15 +287,6 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
     let mut loader = Loader::default();
     unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
     let table = loader.freeze().unwrap();
-    struct Registry;
-    impl Context for Registry {
-        fn find_block(&self, name: &str) -> Result<abi::Handle, Status> {
-            match name {
-                "minecraft:gold_block" => Ok(17),
-                _ => Err(Status::NOT_FOUND),
-            }
-        }
-    }
     assert_eq!(
         table
             .commands()
@@ -304,7 +295,7 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
             .collect::<Vec<_>>(),
         ["hello", "guard"]
     );
-    table.enable_with(&mut Registry);
+    table.enable_with(&mut ());
     table.disable();
     assert!(!table.plugins()[0].disabled());
 }

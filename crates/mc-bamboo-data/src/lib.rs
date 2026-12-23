@@ -913,6 +913,27 @@ pub fn state_count(block_id: usize) -> u32 {
     next - blocks::BLOCKS[block_id].first_state
 }
 
+/// 把一个属性改成给定值以后的状态 ID；属性名或者值不存在时返回 `None`。状态 ID 是属性值的
+/// 笛卡尔积，按官方 `StateDefinition` 的属性顺序，最后一个变化最快。
+///
+/// The state id with one property set to the given value, or `None` when the property or value does
+/// not exist. State ids are the Cartesian product of the property values in the order of vanilla
+/// `StateDefinition`, the last one changing fastest.
+pub fn state_with_property(state: u32, name: &str, value: &str) -> Option<u32> {
+    let block = block_of_state(state)?;
+    let mut stride = 1;
+    for property in block.properties.iter().rev() {
+        let count = property.values.len() as u32;
+        if property.name == name {
+            let index = property.values.iter().position(|&v| v == value)? as u32;
+            let current = (state - block.first_state) / stride % count;
+            return Some(state - current * stride + index * stride);
+        }
+        stride *= count;
+    }
+    None
+}
+
 /// 状态的事实，位的含义见 [`facts`]。状态 ID 不存在时 panic。
 pub fn state_facts(state: u32) -> u64 {
     states::STATE_FACTS[state as usize]

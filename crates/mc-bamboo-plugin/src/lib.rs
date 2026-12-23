@@ -11,6 +11,7 @@ mod noop;
 mod report;
 mod runtime;
 mod slow;
+mod states;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
@@ -369,6 +370,11 @@ struct Frame {
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
+
+/// 本线程正在装载插件。 / Whether this thread is loading a plugin.
+fn loading() -> bool {
+    CURRENT.with(|current| current.try_borrow().map_or(true, |frame| frame.is_some()))
+}
 
 /// 崩溃报告可读取本线程的插件和回调。 / Current plugin and callback for thread diagnostics.
 pub fn current_callback() -> Option<(String, &'static str)> {
