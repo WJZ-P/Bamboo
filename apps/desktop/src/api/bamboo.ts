@@ -22,6 +22,8 @@ export interface ServerSnapshot {
   players: PlayerView[];
   /** 上一次停得不正常：没存完，或者出错自己停了。下次启动时清掉。 */
   problem: "unsaved" | "failed" | null;
+  /** Bamboo 自己的版本，和命令行 `--version` 一样。 */
+  bambooVersion: string;
   gameVersion: string;
   protocolVersion: number;
 }

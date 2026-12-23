@@ -146,7 +146,9 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   second.stderr.setEncoding("utf8").on("data", text => complaint += text);
   assert.equal((await once(second, "close"))[0], 1);
   assert.ok(complaint.includes(`面板端口 ${panelPort} 已被占用`) && complaint.includes("--port"), complaint);
-  assert.equal((await rpc("start_server", { settings })).running, true);
+  const started = await rpc("start_server", { settings });
+  assert.equal(started.running, true);
+  assert.match(started.bambooVersion, /^\d+\.\d+\.\d+/);
   await rejected("create_backup", { world: settings.levelName });
   assert.deepEqual(await rpc("list_backups"), []);
   const waitForSample = async (matches) => {

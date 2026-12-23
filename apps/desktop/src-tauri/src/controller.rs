@@ -89,6 +89,8 @@ pub struct ServerSnapshot {
     /// 上一次停下得不正常：没存完，或者出错自己停了。下次启动时清掉。
     /// The last run ended badly; cleared by the next start.
     problem: Option<Problem>,
+    /// Bamboo 自己的版本，和 `--version` 打印的一样。
+    bamboo_version: &'static str,
     game_version: &'static str,
     protocol_version: i32,
 }
@@ -751,6 +753,7 @@ fn snapshot_of(running: Option<&RunningServer>, problem: Option<Problem>) -> Ser
             })
             .unwrap_or_default(),
         problem,
+        bamboo_version: env!("CARGO_PKG_VERSION"),
         game_version: GAME_VERSION,
         protocol_version: PROTOCOL_VERSION,
     }

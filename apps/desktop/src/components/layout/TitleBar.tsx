@@ -54,7 +54,7 @@ const Brand = styled.div`
   ${textShadow()}
 `;
 
-/** 总览页的字标旁边已经写了游戏版本，这里只在其他页面显示。 */
+/** 总览页的字标旁边已经写了游戏版本，这里写 Bamboo 自己的；其他页面写游戏版本。 */
 const Sub = styled.span`
   pointer-events: auto;
   color: ${({ theme }) => theme.color.textFaint};
@@ -216,8 +216,13 @@ export function TitleBar({ staticSky }: { staticSky: boolean }) {
       <Brand>
         <Item name="bamboo" />
         <span>Bamboo{isPanel ? " · Web" : ""}</span>
-        {page !== "overview" && snapshot && (
-          <Sub data-tauri-drag-region title={`协议版本 ${snapshot.protocolVersion}`}>MC {snapshot.gameVersion}</Sub>
+        {snapshot && (
+          <Sub
+            data-tauri-drag-region
+            title={`Bamboo ${snapshot.bambooVersion} · Minecraft Java ${snapshot.gameVersion}（协议版本 ${snapshot.protocolVersion}）`}
+          >
+            {page === "overview" ? snapshot.bambooVersion : `MC ${snapshot.gameVersion}`}
+          </Sub>
         )}
       </Brand>
       <Grow data-tauri-drag-region />

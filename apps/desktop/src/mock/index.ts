@@ -36,6 +36,7 @@ import type {
 import { demoLag } from "./lag";
 import { pluginsView, tickPlugins } from "./plugins";
 
+const BAMBOO_VERSION = "0.1.0-beta.2";
 const GAME_VERSION = "26.3";
 const PROTOCOL_VERSION = 777;
 const RECENT_LOGS = 10_000;
@@ -215,6 +216,7 @@ const snapshot = (): ServerSnapshot => ({
   maxPlayers: running ? settings.maxPlayers : null,
   players,
   problem,
+  bambooVersion: BAMBOO_VERSION,
   gameVersion: GAME_VERSION,
   protocolVersion: PROTOCOL_VERSION,
 });
