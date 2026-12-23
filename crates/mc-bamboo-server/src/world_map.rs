@@ -26,7 +26,7 @@ mod paint;
 mod tests;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -267,7 +267,15 @@ impl WorldMap {
             return Ok(nothing);
         }
         let dims = dimensions(place.world_dir);
-        if dims.iter().any(|known| known == dim) {
+        // 看过的维度区块全没了也要看，不然旧图一直在。
+        // Also look at a known dimension whose chunks are all gone, or its old pictures stay.
+        let open = |state: &State| {
+            state
+                .open
+                .as_ref()
+                .is_some_and(|open| open.dims.contains_key(dim))
+        };
+        if dims.iter().any(|known| known == dim) || open(&lock(&shared.state)) {
             shared.look(dim)?;
         }
         drop(looking);
@@ -461,11 +469,8 @@ impl Shared {
             // 上次看过以后没了的区域，和写到一半留下的。
             // Regions gone since the last visit, and what was left half written.
             for (path, _) in files(&region_cache_folder(&cache, dim), 0) {
-                let at = path.file_stem().and_then(|stem| stem.to_str());
-                let at = at.and_then(|stem| RegionPos::from_file_name(&format!("{stem}.mca")));
-                let current = at.is_some_and(|at| {
-                    found.contains_key(&(at.x, at.z))
-                        && path == region_cache(&cache, dim, (at.x, at.z))
+                let current = drawing_at(&path).is_some_and(|at| {
+                    found.contains_key(&at) && path == region_cache(&cache, dim, at)
                 });
                 if !current {
                     freed += remove(&path);
@@ -484,8 +489,15 @@ impl Shared {
         for (at, region) in came {
             known.regions.entry(at).or_insert(region);
         }
+        let now = Instant::now();
         for (at, region) in &mut known.regions {
             region.now = found[at];
+            // 图被挤掉以后又变了：缓存满时不会自己重画，旧版本号会让窗口一直留着旧图。
+            // Changed after its drawing was pushed out. With the cache full it is not redrawn
+            // unasked, and the old version would have windows keep the old picture for good.
+            if !region.stored && region.version != 0 && region.stale(now) {
+                (region.seen, region.version) = (None, 0);
+            }
         }
         Ok(())
     }
@@ -626,18 +638,27 @@ impl Shared {
             &region_cache(&cache, &task.dim, task.at),
             roomy(self.limit),
         );
+        let freed: u64 = removed.iter().map(|(_, size)| size).sum();
+        let mut gone: HashMap<PathBuf, HashSet<(i32, i32)>> = HashMap::new();
+        for (path, _) in removed {
+            if let (Some(folder), Some(at)) = (path.parent(), drawing_at(&path)) {
+                gone.entry(folder.to_owned()).or_default().insert(at);
+            }
+        }
         let mut state = lock(&self.state);
         let Some(open) = state.open.as_mut().filter(|open| open.id == task.world) else {
             return;
         };
-        for (path, size) in removed {
-            open.used = open.used.saturating_sub(size);
-            for (dim, known) in &mut open.dims {
-                for (&at, region) in &mut known.regions {
-                    if region_cache(&cache, dim, at) == path {
-                        // 版本留着：看过它的窗口手里还有。 / Keep the version: windows still have it.
-                        region.stored = false;
-                    }
+        open.used = open.used.saturating_sub(freed);
+        for (dim, known) in &mut open.dims {
+            for at in gone
+                .get(&region_cache_folder(&cache, dim))
+                .into_iter()
+                .flatten()
+            {
+                if let Some(region) = known.regions.get_mut(at) {
+                    // 版本留着：看过它的窗口手里还有。 / Keep the version: windows still have it.
+                    region.stored = false;
                 }
             }
         }
@@ -743,7 +764,11 @@ fn region_folder(world_dir: &Path, dim: &str) -> PathBuf {
 /// The region files of a dimension: only names vanilla writes, and none beyond the world border.
 fn regions(folder: &Path) -> io::Result<BTreeMap<(i32, i32), FileState>> {
     let mut found = BTreeMap::new();
-    for entry in fs::read_dir(folder)?.flatten() {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        entries => entries?,
+    };
+    for entry in entries.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -805,13 +830,26 @@ fn region_cache(cache: &Path, dim: &str, (x, z): (i32, i32)) -> PathBuf {
     region_cache_folder(cache, dim).join(format!("r.{x}.{z}.map"))
 }
 
+/// 画好的或者写到一半的一个区域是哪个；`None` 是别人的文件，不算也不删。
+/// Which region a finished or half-written drawing shows. `None` is somebody else's file, neither
+/// counted nor deleted.
+fn drawing_at(path: &Path) -> Option<(i32, i32)> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".map")
+        .or_else(|| name.strip_suffix(".part"))?;
+    let at = RegionPos::from_file_name(&format!("{stem}.mca"))?;
+    Some((at.x, at.z))
+}
+
 /// 删掉已经没有的世界的，返回剩下的一共多大。 / Drop what is left of deleted worlds and return
 /// the size of the rest.
 fn tidy(root: &Path, current: &str, server_dir: &Path) -> u64 {
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        if name != current && !server_dir.join(&name).is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
+        let linked = entry.file_type().map_or(true, |kind| !kind.is_dir());
+        if name != current && !linked && !server_dir.join(&name).is_dir() {
+            clear(&entry.path());
         }
     }
     files(root, usize::MAX)
@@ -820,13 +858,37 @@ fn tidy(root: &Path, current: &str, server_dir: &Path) -> u64 {
         .sum()
 }
 
-/// 一个目录里的文件，往下最多看 `deep` 层。 / The files of a folder, up to `deep` levels down.
+/// 删掉一个目录里画好的图和空下来的目录。别的都留着：`level-name` 写成 `cache/map` 时，这里面还有
+/// 世界本身。
+///
+/// Delete the drawings in a folder and the folders this empties. Everything else stays: with a
+/// `level-name` of `cache/map` the world itself is in here too.
+fn clear(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            clear(&entry.path());
+        } else if kind.is_file() && drawing_at(&entry.path()).is_some() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::remove_dir(folder);
+}
+
+/// 一个目录里画好的图，往下最多看 `deep` 层。
+/// The drawings in a folder, up to `deep` levels down.
 fn files(folder: &Path, deep: usize) -> Vec<(PathBuf, fs::Metadata)> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         // 不跟着链接走。 / Links are not followed.
         match entry.metadata() {
-            Ok(meta) if meta.is_file() => found.push((entry.path(), meta)),
+            Ok(meta) if meta.is_file() => {
+                if drawing_at(&entry.path()).is_some() {
+                    found.push((entry.path(), meta));
+                }
+            }
             Ok(meta) if meta.is_dir() && deep != 0 => found.extend(files(&entry.path(), deep - 1)),
             _ => {}
         }

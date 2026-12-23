@@ -621,4 +621,125 @@ fn the_cache_stays_within_its_limit() {
     let regions = server.drawn().regions;
     assert!(regions.iter().all(|region| region.2 != 0));
     assert!(used(&server) <= limit);
+
+    // 被挤掉以后又变了的，不能还报旧版本，不然手里有旧图的窗口不会再来要。
+    // One that changed after it was pushed out must not go by its old version, or a window with
+    // the old picture never asks again.
+    let cached = server.cached();
+    let gone = |x: i32| {
+        let name = format!("r.{x}.0.map");
+        !cached.iter().any(|path| path.ends_with(&name))
+    };
+    let gone: Vec<_> = regions.iter().filter(|region| gone(region.0)).collect();
+    assert!(gone.len() > 4);
+    for (x, ..) in &gone {
+        let at = ChunkPos::new(x * 32, 0);
+        server.write(at, &paved(at, blocks::WATER), LONG_AGO + 60);
+    }
+    let now = server.drawn().regions;
+    assert!(
+        gone.iter().all(|old| !now.contains(old)),
+        "{gone:?} {now:?}"
+    );
+}
+
+/// 一个维度的区块全被删掉（重置下界就是这么做的），开着的地图跟着变空。
+/// With every chunk of a dimension deleted, as when resetting the Nether, an open map empties.
+#[test]
+fn a_deleted_dimension_goes_away() {
+    let server = Server::new("world");
+    let at = ChunkPos::new(0, 0);
+    for whole in [false, true] {
+        server.write(at, &paved(at, blocks::STONE), LONG_AGO);
+        assert_eq!(server.drawn().regions.len(), 1);
+        let folder = region_folder(&server.world, OVERWORLD);
+        if whole {
+            fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+        } else {
+            fs::remove_file(folder.join("r.0.0.mca")).unwrap();
+        }
+        let index = server.index();
+        assert_eq!((index.dims, index.regions), (Vec::new(), Vec::new()));
+        assert_eq!(server.tile(0, 0, 0), None);
+        assert_eq!(server.cached(), [] as [PathBuf; 0]);
+    }
+}
+
+/// 收拾缓存只动自己画的：别人放进来的、链接指着的、连世界本身都在缓存目录里时，一样都不少。
+/// Tidying only touches its own drawings: files others put there, whatever links point to, and
+/// even a world inside the cache folder all stay.
+#[test]
+fn tidying_never_deletes_what_is_not_a_drawing() {
+    for name in ["world", "cache/map", "cache/map/inner"] {
+        let server = Server::new(name);
+        let at = ChunkPos::new(0, 0);
+        server.write(at, &paved(at, blocks::STONE), LONG_AGO);
+        let root = cache_root(server.dir.path());
+        let outside = server.dir.path().join("outside");
+        for folder in [&outside, &root.join("gone/minecraft/overworld")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("r.0.0.map"), b"x").unwrap();
+            fs::write(folder.join("notes.txt"), b"mine").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        server.drawn();
+        assert_eq!(origin(server.tile(0, 0, 0)), Some(STONE), "{name}");
+        assert!(
+            region_folder(&server.world, OVERWORLD)
+                .join("r.0.0.mca")
+                .is_file()
+        );
+        assert!(outside.join("r.0.0.map").is_file());
+        #[cfg(unix)]
+        assert!(root.join("linked").is_dir());
+        let gone = root.join("gone/minecraft/overworld");
+        assert!(gone.join("notes.txt").is_file());
+        assert!(!gone.join("r.0.0.map").exists(), "{name}");
+        make_room(&root, Path::new(""), 0);
+        assert!(gone.join("notes.txt").is_file());
+        assert!(
+            region_folder(&server.world, OVERWORLD)
+                .join("r.0.0.mca")
+                .is_file()
+        );
+    }
+}
+
+/// 超大的区块先换头、后换 `.mcc`，头里的时间还可能是好几秒前排队时记的：这时读到的旧内容不能算数。
+/// An oversized chunk gets its header first and its `.mcc` after, and the time in the header may be
+/// from when it was queued seconds before. Old content read in between must not count.
+#[test]
+fn an_oversized_chunk_waits_for_its_other_half() {
+    let server = Server::new("world");
+    let at = ChunkPos::new(0, 0);
+    let folder = region_folder(&server.world, OVERWORLD);
+    let write = |state, written| {
+        let mut bytes = paved(at, state);
+        // 根标签结束之前塞一大串，不压缩，就放不进区域文件。
+        // A large array before the end of the root, stored uncompressed, does not fit the region.
+        assert_eq!(bytes.pop(), Some(0));
+        bytes.extend_from_slice(b"\x07\x00\x03pad");
+        bytes.extend_from_slice(&(2i32 << 20).to_be_bytes());
+        bytes.resize(bytes.len() + (2 << 20) + 1, 0);
+        let path = folder.join("r.0.0.mca");
+        let mut region = RegionFile::open(path, &folder, RegionCompression::None).unwrap();
+        region.write(at, Some(&bytes), written).unwrap();
+    };
+    let other = folder.join("c.0.0.mcc");
+    write(blocks::STONE, LONG_AGO);
+    server.settled(OVERWORLD, at);
+    server.drawn();
+    assert_eq!(origin(server.tile(0, 0, 0)), Some(STONE));
+
+    let old = fs::read(&other).unwrap();
+    write(blocks::WATER, LONG_AGO + 60);
+    let new = fs::read(&other).unwrap();
+    fs::write(&other, old).unwrap();
+    server.drawn();
+    assert_eq!(origin(server.tile(0, 0, 0)), Some(STONE));
+    fs::write(&other, new).unwrap();
+    server.settled(OVERWORLD, at);
+    server.drawn();
+    assert_eq!(origin(server.tile(0, 0, 0)), Some(WATER));
 }

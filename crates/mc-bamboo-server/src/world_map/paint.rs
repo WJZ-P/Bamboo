@@ -110,6 +110,14 @@ impl Painter {
         let mut region = RegionReader::open(&task.folder, at)?;
         let stamps = region.stamps();
         let fresh = |stamp: &Stamp| just_now(Duration::from_secs(stamp.written as u32 as u64));
+        // 头里的时间是排队等写时记的，存一大批时可能早就过了几秒。超大的区块不能只看它：文件刚动过，
+        // `.mcc` 就可能还是旧的，而头不会再变，读错了就一直错下去。
+        // The times in the header are from when the writes were queued, which can be long before
+        // they happen in a large save. That is not enough for an oversized chunk: with the file
+        // just touched its `.mcc` may still be the old one, and since the header will not change
+        // again a wrong read would stay.
+        let touched = fs::metadata(task.folder.join(at.file_name())).map_err(|_| Failed::Region)?;
+        let touched = just_now(Duration::from_nanos(file_state(&touched).modified));
 
         let mut last = task.region.stored.then(|| Last::open(task)).flatten();
         let unchanged = last.as_ref().is_some_and(|last| {
@@ -152,7 +160,7 @@ impl Painter {
             }
             match &stamps[i] {
                 None => plane.put(i, None),
-                Some(stamp) if fresh(stamp) => {
+                Some(stamp) if fresh(stamp) || touched && region.is_external(at.chunk(i)) => {
                     again = true;
                     continue;
                 }
