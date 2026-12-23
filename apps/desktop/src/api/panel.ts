@@ -1,5 +1,6 @@
 import type { LogLine } from "./logs";
 import type { LagReport, MetricsSample } from "./performance";
+import type { PlayersFrame } from "./players";
 import type { ServerSnapshot } from "./server";
 import { ApiError, isText } from "./text";
 
@@ -182,14 +183,17 @@ export interface Resync {
 
 /** 断线期间错过的状态、日志和采样一次补上。 / Replace whatever was missed while offline. */
 async function resync() {
-  const [snapshot, logs, metrics, lag] = await Promise.all([
+  const [snapshot, logs, metrics, lag, players] = await Promise.all([
     request<ServerSnapshot>("get_snapshot"),
     request<LogLine[]>("recent_logs"),
     request<MetricsSample[]>("recent_metrics"),
     request<LagReport | null>("lag_report"),
+    request<PlayersFrame>("players"),
   ]);
   dispatch("bamboo://state", snapshot);
   dispatch("bamboo://lag", lag);
+  // 名单只在变了时推，断线时变的不会再来一遍。 / The list is only pushed as it changes.
+  dispatch("bamboo://players", players);
   dispatch("bamboo://resync", { logs, metrics } satisfies Resync);
 }
 
