@@ -489,13 +489,23 @@ fn open_screen(
     let level = villager.level;
     let xp = villager.xp;
     let trader = kind == MobType::WanderingTrader;
-    let title = if trader {
-        // `WanderingTrader.mobInteract` 传 `getDisplayName()`，翻译键是实体名。
-        // `WanderingTrader.mobInteract` passes `getDisplayName()`, the entity name.
+    // 两种村民都传 `getDisplayName()`：有自定义名（命名牌）就用它，否则村民用职业名、
+    // 流浪商人用实体名。
+    // Both pass `getDisplayName()`: the custom name (a name tag) when there is one, else the
+    // profession for villagers and the entity name for wandering traders.
+    let custom_name = match region.entities.public_at(villager_id).map(|e| &e.kind) {
+        Some(mc_bamboo_blocks::entity::KindPublic::Mob(mob)) => mob.custom_name.clone(),
+        _ => None,
+    };
+    let title = if let Some(name) = custom_name {
+        Component::trusted(name)
+    } else if trader {
         Component::translate("entity.minecraft.wandering_trader", [])
     } else {
+        // `VillagerProfession.name` 是 `entity.<命名空间>.villager.<路径>`。
+        // `VillagerProfession.name` is `entity.<namespace>.villager.<path>`.
         let name = data::profession(villager.profession)
-            .map(|p| p.name)
+            .and_then(|p| p.name.strip_prefix("minecraft:"))
             .unwrap_or("none");
         Component::translate(format!("entity.minecraft.villager.{name}"), [])
     };
@@ -1718,5 +1728,44 @@ mod e2e_tests {
             })
             .unwrap();
         assert_eq!(unhappy, 0, "睡觉的村民不应该摇头");
+    }
+
+    /// `Villager.startTrading` 传给 `openTradingScreen` 的是 `getDisplayName()`：用命名牌起过名
+    /// 的村民，交易界面的标题就是那个名字，没起名的是职业名（`VillagerProfession.register` 拼的
+    /// `entity.minecraft.villager.armorer`，客户端语言文件里的键）。
+    ///
+    /// `Villager.startTrading` hands `getDisplayName()` to `openTradingScreen`: a villager named
+    /// with a name tag titles its screen with that name, others with their profession
+    /// (`entity.minecraft.villager.armorer` as built by `VillagerProfession.register`, a key in
+    /// the client's language file).
+    #[test]
+    fn a_named_villager_titles_the_trading_screen() {
+        for name in [None, Some("Gordon")] {
+            let (mut region, id, villager_id, sink) = fixture();
+            region.entities.with_mut(villager_id, |entity| {
+                if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                    mob.custom_name = name.map(|name| mc_bamboo_nbt::Tag::String(name.into()));
+                }
+            });
+            crate::interaction::on_interact_entity(
+                &mut region,
+                id,
+                villager_id,
+                mc_bamboo_core::Hand::Main,
+                false,
+            );
+            region.links.flush();
+            let bytes = std::mem::take(&mut sink.0.lock().unwrap().bytes);
+            let contains = |text: &str| {
+                bytes
+                    .windows(text.len())
+                    .any(|window| window == text.as_bytes())
+            };
+            assert_eq!(contains("Gordon"), name.is_some());
+            assert_eq!(
+                contains("entity.minecraft.villager.armorer"),
+                name.is_none()
+            );
+        }
     }
 }
