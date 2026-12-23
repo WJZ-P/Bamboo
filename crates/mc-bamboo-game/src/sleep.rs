@@ -41,45 +41,72 @@ pub(crate) struct Sleeping {
     pub(crate) counter: i32,
 }
 
-/// 官方 `SleepStatus`：`activePlayers`（不算旁观者）和 `sleepingPlayers`。
+/// 官方 `SleepStatus`：`activePlayers`（不算旁观者）和 `sleepingPlayers`，加上
+/// `isSleepingLongEnough` 的人数。官方每个维度一份；这里每个岛数自己的玩家（[`SleepTally`]），
+/// 主控加成一个维度的，决定提示和跳早。
+///
+/// Official `SleepStatus`: `activePlayers` (spectators excluded) and `sleepingPlayers`, plus the
+/// number of `isSleepingLongEnough` players. Vanilla keeps one per level; here each island counts
+/// its own players ([`SleepTally`]) and the master sums a dimension for the notice and the skip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct SleepStatus {
-    active: i32,
-    sleeping: i32,
-    previous_active: i32,
-    previous_sleeping: i32,
+pub(crate) struct SleepCounts {
+    pub(crate) active: i32,
+    pub(crate) sleeping: i32,
+    pub(crate) deep: i32,
 }
 
-impl SleepStatus {
-    /// 对拍用：直接按官方计数构造一份 `SleepStatus`。
-    ///
-    /// For the oracle: build a `SleepStatus` with the official counters.
-    pub(crate) fn of_counts(active: i32, sleeping: i32) -> Self {
-        Self {
-            active,
-            sleeping,
-            previous_active: active,
-            previous_sleeping: sleeping,
+impl SleepCounts {
+    fn count(&mut self, player: &crate::player::Player) {
+        if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
+            return;
+        }
+        self.active += 1;
+        if let Some(sleep) = player.sleep {
+            self.sleeping += 1;
+            self.deep += i32::from(sleep.counter >= DEEP_SLEEP_TICKS);
         }
     }
 
     /// `SleepStatus.sleepersNeeded(percentage)`：
     /// `max(1, ceil(activePlayers * percentage / 100))`。
-    pub(crate) fn sleepers_needed(&self, percentage: i32) -> i32 {
+    pub(crate) fn sleepers_needed(self, percentage: i32) -> i32 {
         let scaled = (self.active as f32 * percentage as f32 / 100.0).ceil() as i32;
         scaled.max(1)
     }
 
-    pub(crate) fn enough_sleeping(&self, percentage: i32) -> bool {
+    pub(crate) fn enough_sleeping(self, percentage: i32) -> bool {
         self.sleeping >= self.sleepers_needed(percentage)
     }
 
-    /// `announceSleepStatus` 的文字：睡够了是「正在跳过夜晚」，否则是「N/M 人在睡觉」。
+    /// 官方 `ServerLevel.tick`：`areEnoughSleeping(percentage)` 和
+    /// `areEnoughDeepSleeping(percentage, players)` 都成立才跳早。
     ///
-    /// The text of `announceSleepStatus`: the night being skipped once enough sleep, otherwise
-    /// how many of how many are sleeping.
-    pub(crate) fn notice(&self, percentage: i32) -> Component {
-        if self.enough_sleeping(percentage) {
+    /// Official `ServerLevel.tick`: skip only when both
+    /// `areEnoughSleeping` and `areEnoughDeepSleeping` hold.
+    pub(crate) fn should_skip(self, percentage: i32) -> bool {
+        self.enough_sleeping(percentage) && self.deep >= self.sleepers_needed(percentage)
+    }
+
+    /// `SleepStatus.update` 的返回值：从 `previous` 变成现在这样要不要提示。没人睡过就不提示。
+    ///
+    /// What `SleepStatus.update` returns: whether going from `previous` to this is announced.
+    /// Nothing is when nobody slept before or after.
+    pub(crate) fn announced_after(self, previous: Self) -> bool {
+        (previous.sleeping > 0 || self.sleeping > 0)
+            && (previous.active != self.active || previous.sleeping != self.sleeping)
+    }
+
+    /// `ServerLevel.announceSleepStatus` 的文字：睡够了是「正在跳过夜晚」，否则是「N/M 人在
+    /// 睡觉」。比例超过 100（`canSleepThroughNights` 不成立）时没有。
+    ///
+    /// The text of `ServerLevel.announceSleepStatus`: the night being skipped once enough sleep,
+    /// otherwise how many of how many are sleeping. None when the percentage is above 100
+    /// (`canSleepThroughNights` is false).
+    pub(crate) fn notice(self, percentage: i32) -> Option<Component> {
+        if percentage > 100 {
+            return None;
+        }
+        Some(if self.enough_sleeping(percentage) {
             Component::translate("sleep.skipping_night", [])
         } else {
             Component::translate(
@@ -89,77 +116,64 @@ impl SleepStatus {
                     self.sleepers_needed(percentage).into(),
                 ],
             )
-        }
+        })
     }
 
-    /// `SleepStatus.update(players)`：重数活跃 / 睡觉的人数，返回名单有没有变。
-    /// 单独传玩家表，免得和 `Region.sleep` 的可变借用撞上。
-    ///
-    /// Takes the player table separately so it does not clash with the
-    /// mutable borrow of `Region.sleep`.
-    pub(crate) fn update(&mut self, players: &crate::player::PlayerMap) -> bool {
-        self.previous_active = self.active;
-        self.previous_sleeping = self.sleeping;
-        self.active = 0;
+    /// `SleepStatus.removeAllSleepers`。
+    pub(crate) fn remove_all_sleepers(&mut self) {
         self.sleeping = 0;
-        for player in players.values() {
-            if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
-                continue;
-            }
-            self.active += 1;
-            if player.sleep.is_some() {
-                self.sleeping += 1;
-            }
-        }
-        (self.previous_sleeping > 0 || self.sleeping > 0)
-            && (self.previous_active != self.active || self.previous_sleeping != self.sleeping)
-    }
-
-    pub(crate) fn active(&self) -> i32 {
-        self.active
-    }
-
-    pub(crate) fn sleeping(&self) -> i32 {
-        self.sleeping
-    }
-
-    /// `wakeUpAllPlayers` 开头把计数器清零。
-    pub(crate) fn clear(&mut self) {
-        self.sleeping = 0;
-        self.previous_sleeping = 0;
-    }
-}
-
-/// 一个岛在上一刻末尾交给主控的睡眠计数（官方 `SleepStatus` 的
-/// `activePlayers` / `sleepingPlayers` 加上 `isSleepingLongEnough` 的人数）。
-/// 主控把它们加起来，在下一刻开头、天气推进之后决定要不要跳早。
-///
-/// One island's sleep counts handed to the master at the end of the previous
-/// tick (`SleepStatus.activePlayers` / `sleepingPlayers` plus the number of
-/// `isSleepingLongEnough` players). The master sums them at the start of the
-/// next tick, right after the weather step, to decide the morning skip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct SleepCounts {
-    pub(crate) active: i32,
-    pub(crate) sleeping: i32,
-    pub(crate) deep: i32,
-}
-
-impl SleepCounts {
-    /// 官方 `ServerLevel.tick`：`areEnoughSleeping(percentage)` 和
-    /// `areEnoughDeepSleeping(percentage, players)` 都成立才跳早。
-    ///
-    /// Official `ServerLevel.tick`: skip only when both
-    /// `areEnoughSleeping` and `areEnoughDeepSleeping` hold.
-    pub(crate) fn should_skip(self, percentage: i32) -> bool {
-        let status = SleepStatus::of_counts(self.active, self.sleeping);
-        status.enough_sleeping(percentage) && self.deep >= status.sleepers_needed(percentage)
+        self.deep = 0;
     }
 
     pub(crate) fn add(&mut self, other: Self) {
         self.active += other.active;
         self.sleeping += other.sleeping;
         self.deep += other.deep;
+    }
+}
+
+/// 一个岛上的 [`SleepCounts`]。岛每刻推进睡眠计时时顺路数好；之后有人入睡、起床、进出这个岛
+/// 就标成过期，主控要用时才重数。平时主控每岛只读三个数，不碰玩家。
+///
+/// One island's [`SleepCounts`]. The island counts while it advances the sleep timers each tick;
+/// anyone falling asleep, waking, entering or leaving afterwards marks it stale, and it is only
+/// recounted when the master needs it. Normally the master reads three numbers per island and
+/// touches no player.
+#[derive(Debug)]
+pub(crate) struct SleepTally {
+    counts: SleepCounts,
+    stale: bool,
+}
+
+impl Default for SleepTally {
+    fn default() -> Self {
+        Self {
+            counts: SleepCounts::default(),
+            stale: true,
+        }
+    }
+}
+
+impl SleepTally {
+    pub(crate) fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// 现在的人数，过期了就先重数。
+    ///
+    /// The current counts, recounted first if stale.
+    pub(crate) fn read(&mut self, players: &crate::player::PlayerMap) -> SleepCounts {
+        if self.stale {
+            let mut counts = SleepCounts::default();
+            for player in players.values() {
+                counts.count(player);
+            }
+            *self = Self {
+                counts,
+                stale: false,
+            };
+        }
+        self.counts
     }
 }
 
@@ -347,50 +361,27 @@ pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos
     crate::chat::send_system_message(region, id, &message, false);
 }
 
-/// `ServerLevel.updateSleepingPlayerList`：人数变了才发 `sleep.players_sleeping`。
+/// `ServerLevel.updateSleepingPlayerList`：岛只记下「名单可能变了」，主控这一刻末尾按整个维度
+/// 汇总，变了才提示（`World::aggregate_sleep`）。
+///
+/// `ServerLevel.updateSleepingPlayerList`: the island only notes that the list may have changed;
+/// the master sums the dimension at the end of the tick and announces a change
+/// (`World::aggregate_sleep`).
 pub(crate) fn update_sleeping_player_list(region: &mut Region) {
-    if region.players.is_empty() {
-        return;
-    }
-    let changed = {
-        let status = &mut region.sleep;
-        status.update(&region.players)
-    };
-    if !changed {
-        return;
-    }
-    announce_sleep_status(region);
+    region.sleep.mark_stale();
 }
 
-/// `ServerLevel.announceSleepStatus`：多人服（非单人）广播 [`SleepStatus::notice`]。
-fn announce_sleep_status(region: &mut Region) {
-    let percentage = region
-        .global
-        .rules
-        .int(gamerules::PLAYERS_SLEEPING_PERCENTAGE);
-    if percentage > 100 {
-        return;
-    }
-    let content = region.sleep.notice(percentage);
-    let ids: Vec<_> = region.players.keys().copied().collect();
-    for id in ids {
-        crate::chat::send_system_message(region, id, &content, true);
-    }
-}
-
-/// 官方 `ServerPlayer.doTick` 每刻把 `sleepCounter` 加到 100，并刷新
-/// `SleepStatus`。岛在这一刻末尾把计数交给主控；跳早的判断在下一刻开头
+/// 官方 `ServerPlayer.doTick` 每刻把 `sleepCounter` 加到 100，这里顺路数好
+/// [`SleepTally`]。岛在这一刻末尾把计数交给主控；跳早的判断在下一刻开头
 /// （`World::advance_world_clock` 的天气之后、时间推进之前）用这份计数做，
 /// 和官方 `ServerLevel.tick` 同一刻。
 ///
-/// Official `ServerPlayer.doTick` increments `sleepCounter` and refreshes
-/// `SleepStatus` each tick. The island hands the counts to the master at the
+/// Official `ServerPlayer.doTick` increments `sleepCounter` each tick; the
+/// [`SleepTally`] is counted on the way. The island hands the counts to the master at the
 /// end of the tick; the master decides the skip at the start of the next tick
 /// (after weather, before time), the same point as `ServerLevel.tick`.
 pub(crate) fn tick_sleep_counters(region: &mut Region) {
-    // `SleepStatus.update` 由 `updateSleepingPlayerList` 在每次名单变化时调用，
-    // 这里每刻也重算一次，人数变了才广播。
-    update_sleeping_player_list(region);
+    let mut counts = SleepCounts::default();
     let mut sleepers = Vec::new();
     for (&id, player) in &mut region.players {
         if let Some(sleep) = player.sleep.as_mut() {
@@ -411,7 +402,12 @@ pub(crate) fn tick_sleep_counters(region: &mut Region) {
                 player.awake_sleep_counter = 0;
             }
         }
+        counts.count(player);
     }
+    region.sleep = SleepTally {
+        counts,
+        stale: false,
+    };
     if !sleepers.is_empty() {
         let (mut level, ticks) = region.block_level();
         let world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -436,22 +432,6 @@ pub(crate) fn tick_sleep_counters(region: &mut Region) {
     }
 }
 
-/// 主控在岛交回、停放之后读它上一刻的睡眠计数（不改状态）。
-///
-/// The master reads an island's sleep counts after hand-back, without
-/// modifying any state.
-pub(crate) fn counts_of(region: &Region) -> SleepCounts {
-    SleepCounts {
-        active: region.sleep.active(),
-        sleeping: region.sleep.sleeping(),
-        deep: region
-            .players
-            .values()
-            .filter(|player| player.sleep.is_some_and(|s| s.counter >= DEEP_SLEEP_TICKS))
-            .count() as i32,
-    }
-}
-
 /// 岛在这一刻开头看到主控发布的跳早标志后叫醒自己的玩家。
 ///
 /// An island wakes its players at the start of its tick when the master has
@@ -459,13 +439,12 @@ pub(crate) fn counts_of(region: &Region) -> SleepCounts {
 pub(crate) fn wake_from_skip(region: &mut Region) {
     if region.global.sleep_skip {
         wake_all(region);
-        update_sleeping_player_list(region);
     }
 }
 
 /// `ServerLevel.wakeUpAllPlayers`：清掉 `occupied`、改回站姿、补发位置包。
 pub(crate) fn wake_all(region: &mut Region) {
-    region.sleep.clear();
+    region.sleep.mark_stale();
     let sleeping: Vec<_> = region
         .players
         .iter()
@@ -809,12 +788,12 @@ mod tests {
                 .unwrap()
                 .counter = 100;
         }
-        assert!(counts_of(&region).should_skip(100));
+        assert!(region.sleep.read(&region.players).should_skip(100));
         stop_sleeping(&mut region, ID);
         assert_eq!(region.players[&ID].sleep_timer(), 100);
         assert!(region.players[&other].sleep.is_some());
-        assert!(!counts_of(&region).should_skip(100));
-        assert!(counts_of(&region).should_skip(50));
+        assert!(!region.sleep.read(&region.players).should_skip(100));
+        assert!(region.sleep.read(&region.players).should_skip(50));
         region.global.sleep_skip = true;
         wake_from_skip(&mut region);
         assert!(region.players[&other].sleep.is_none());

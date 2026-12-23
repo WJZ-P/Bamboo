@@ -1716,8 +1716,9 @@
   26.3 的游戏规则由生成器导出，权威副本在世界线程的全局状态里，全世界共用。`/gamerule` 要等级 2。改完立刻给方块逻辑用的那份快照，并按官方 `GameRuleMap.CODEC` 写进 `data/minecraft/game_rules.dat`，启动时读回。默认特性集下 `max_minecart_speed` 不启用，命令和客户端界面里都没有它。`send_command_feedback` 和 `log_admin_commands` 管命令成功消息和管理员日志。`/fill` 的上限读 `max_block_modifications`（默认 32768）。`block_drops` 会挡住 `Block.popResource` / `popResourceFromFace` 生成物品实体（位置和速度的随机数照取），`entity_drops` 会挡住下落方块 `spawnAtLocation`，`tnt_explodes` 会挡住 TNT 点燃，掉落按战利品表生成物品实体。`respawn_radius`（缺省 10）按官方 `PlayerSpawnFinder.findSpawn` 用：新玩家进服和无床 / 锚重生都在世界出生点周围散布、找能站的列；冒险模式直接走 `fixupSpawnHeight`，超平坦世界也散布。`/spawnpoint` 设的强制个人点在两格都能重生时直接落在 `pos + (0.5, 0.1, 0.5)`，否则回退到世界出生点并发 `NO_RESPAWN_BLOCK_AVAILABLE`。世界出生点由 `/setworldspawn` 改；老玩家进服照官方 `SavedPosition` 用存档里的位置。主世界里对充能的重生锚空手右键会照 `RespawnAnchorBlock.explode` 真的爆炸：强度 5、带火、伤害类型 `bad_respawn_point`、`BLOCK` 交互（`block_explosion_drop_decay`），近水时按 `RespawnAnchorBlock$1` 把被移除那格的爆炸抗性换成水的抗性，放火逐格按 1/3 概率取 `level.random`。`player_event_use_on_anchor_dry` 和 `player_event_use_on_anchor_water` 各观察 351 格，每刻比方块状态、世界随机源、冲量和玩家着火计时。干地炸掉 31 格玻璃并点燃 36 格，近水时 33 格玻璃全部保留，没有点火。在下界可以设置锚重生点；死亡后会寻找安全落点并扣一格充能，跨维度重生也走此路径。`/weather` 只写天气状态和回成功提示。世界每 tick 按官方 `ServerLevel.advanceWeatherCycle` 倒计时、自然开始/结束下雨和打雷（`advance_weather` 规则为假时冻结）、每刻把雨和雷暴强度渐变 0.01，并在强度变化、`isRaining()` 翻转时广播 `RAIN_LEVEL_CHANGE` / `THUNDER_LEVEL_CHANGE` / `START_RAINING` / `STOP_RAINING`；进服时按 `PlayerList.sendLevelInfo` 补发当前的渐变强度。战利品表的 `weather_check` 条件也读这份天气。夜里或雷暴天右键完整的床会按官方 `ServerPlayer.startSleepInBed` 检查天色、距离、遮挡和
   附近怪物，成功后置 `occupied`、设重生点、换成睡姿并发位置 / 元数据包；失败发对应的快捷栏提示。
   `ServerLevel` 的 `SleepStatus` 按 `players_sleeping_percentage` 统计熟睡人数，人数变了在快捷栏提示「N/M」，
-  够了换成「正在跳过夜晚」；主控在每刻开头、
-  天气之后、岛开跑之前用上一刻全部岛交回的计数决定跳到 `minecraft:wake_up_from_sleep` 时间标记、
+  够了换成「正在跳过夜晚」。人数按整个维度算、提示发给整个维度，玩家分在几个岛上都一样；同一刻里的几次变化
+  合成一条。各岛数好自己的人数，主控每刻末尾只把这些数加起来，落后没回来的岛按它派出时的算。主控在每刻开头、
+  天气之后、岛开跑之前用这份计数决定跳到 `minecraft:wake_up_from_sleep` 时间标记、
   清掉雨和雷、叫醒所有人，和官方 `ServerLevel.tick` 同一刻。躺下和醒来都走和 `/tp` / 进服
   同一条传送路径（递增的 teleport id 和等待客户端确认），`StopSleeping` 也会起床。
   天色按官方 `Level.updateSkyBrightness` 算：主世界时钟的 `minecraft:day` 时间线、

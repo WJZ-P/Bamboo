@@ -7,12 +7,15 @@
 
 use mc_bamboo_blocks::{
     BlockState,
-    state::{BED_PART, BedPart, HORIZONTAL_FACING},
+    state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED},
 };
-use mc_bamboo_core::{BlockPos, Direction, Hand};
+use mc_bamboo_core::{BlockPos, DimId, Direction, Hand};
 use mc_bamboo_data::{blocks, gamerules, packets::play::clientbound};
 use mc_bamboo_protocol::{
-    packet::{ClientboundPacket, play::SystemChat},
+    packet::{
+        ClientboundPacket,
+        play::{PlayRequest, SystemChat},
+    },
     text::Component,
 };
 
@@ -206,4 +209,223 @@ fn everybody_hears_the_whole_dimension(threads: usize, apart: bool) {
 #[test]
 fn enough_sleepers_on_one_island_are_told_the_night_is_skipped() {
     bounded(|| everybody_hears_the_whole_dimension(0, false));
+}
+
+#[test]
+fn sleepers_on_two_islands_count_together_in_lockstep() {
+    bounded(|| everybody_hears_the_whole_dimension(0, true));
+}
+
+#[test]
+fn sleepers_on_two_islands_count_together_on_tick_threads() {
+    bounded(|| everybody_hears_the_whole_dimension(2, true));
+}
+
+/// 用命令去另一个维度，到了再过两刻。
+///
+/// Travel to another dimension by command, then two more ticks.
+fn send_to(server: &mut Harness, client: &Client, dim: DimId, at: &str) {
+    region_of_player(&mut server.world, client.id)
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .permission_level = 4;
+    let command = format!("execute in {} run tp @s {at}", dim.key());
+    server.request(client, PlayRequest::unsigned_command(command));
+    let arrived = |server: &Harness| {
+        server
+            .world
+            .islands
+            .island_of_player(client.id)
+            .is_some_and(|id| crate::island::dim_of(id) == dim)
+    };
+    for _ in 0..20 {
+        server.tick();
+        if arrived(server) {
+            break;
+        }
+    }
+    assert!(arrived(server), "never reached {dim}");
+    server.tick();
+    server.tick();
+}
+
+/// 醒着的人离开服务器或去了别的维度，剩下的人就够了；进来一个人又不够。比例按规则算。
+///
+/// When the one awake leaves the server or the dimension, those left are enough; someone coming
+/// in changes that. The percentage rule applies.
+fn coming_and_going_changes_the_count(threads: usize) {
+    let (mut server, clients) = night(threads, true, &["Alice", "Bob", "Carol"]);
+    let (alice, bob, carol) = (&clients[0], &clients[1], &clients[2]);
+    lie_down(&mut server, alice);
+    server.tick();
+    server.tick();
+    for client in &clients {
+        assert_eq!(notices(client), ["1/3"]);
+    }
+
+    server.leave(carol);
+    server.tick();
+    server.tick();
+    assert_eq!(notices(alice), ["1/2"]);
+    assert_eq!(notices(bob), ["1/2"]);
+
+    let home = region_of_player(&mut server.world, bob.id).players[&bob.id].position();
+    send_to(&mut server, bob, DimId::Nether, "8.5 70 8.5");
+    assert_eq!(notices(alice), [SKIPPING], "the only one left sleeps");
+    assert_eq!(notices(bob), [""; 0], "another dimension hears nothing");
+    let home = format!("{} {} {}", home.x, home.y, home.z);
+    send_to(&mut server, bob, DimId::Overworld, &home);
+    assert_eq!(notices(alice), ["1/2"]);
+    assert_eq!(notices(bob), ["1/2"]);
+
+    region_of_player(&mut server.world, bob.id)
+        .players
+        .get_mut(&bob.id)
+        .unwrap()
+        .game_mode = mc_bamboo_protocol::packet::play::GameMode::Spectator;
+    server.tick();
+    server.tick();
+    assert_eq!(notices(alice), [SKIPPING], "spectators do not count");
+    assert_eq!(notices(bob), [SKIPPING], "but they are told");
+
+    let _ = server
+        .world
+        .master
+        .global
+        .rules_mut()
+        .assign(gamerules::PLAYERS_SLEEPING_PERCENTAGE, "101");
+    server.world.publish_global();
+    region_of_player(&mut server.world, bob.id)
+        .players
+        .get_mut(&bob.id)
+        .unwrap()
+        .game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+    server.tick();
+    server.tick();
+    assert_eq!(notices(alice), [""; 0], "no notices above 100 percent");
+}
+
+#[test]
+fn leaving_and_spectating_change_the_count_in_lockstep() {
+    bounded(|| coming_and_going_changes_the_count(0));
+}
+
+#[test]
+fn leaving_and_spectating_change_the_count_on_tick_threads() {
+    bounded(|| coming_and_going_changes_the_count(2));
+}
+
+/// 一个岛迟迟不回来：上面醒着的人照样算，夜不会提前跳过；提示等岛回来补上，一条不多。
+///
+/// An island that is late still counts with its players awake, so the night is not skipped
+/// early; its players get the notices when it lands, none twice.
+#[test]
+fn a_late_island_still_counts() {
+    bounded(|| {
+        let (mut server, clients) = night(2, true, &["Alice", "Bob"]);
+        let (alice, bob) = (&clients[0], &clients[1]);
+        lie_down(&mut server, alice);
+        let late = server.world.islands.island_of_player(bob.id).unwrap();
+        for _ in 0..90 {
+            server.tick();
+        }
+        assert_eq!(notices(alice), ["1/2"]);
+        assert_eq!(notices(bob), ["1/2"]);
+
+        server.world.stall_island(late, 1, 30);
+        for tick in 0..30 {
+            server.tick();
+            assert!(!server.world.islands.is_parked(late));
+            assert!(day_time(&server) > 18_000, "tick {tick}: skipped too early");
+            if tick == 20 {
+                let region = region_of_player(&mut server.world, alice.id);
+                crate::sleep::stop_sleeping(region, alice.id);
+            }
+        }
+        assert_eq!(notices(alice), ["0/2"]);
+        assert_eq!(notices(bob), [""; 0], "nothing reaches a late island");
+        for _ in 0..5 {
+            server.tick();
+        }
+        assert!(server.world.islands.is_parked(late));
+        assert_eq!(notices(bob), ["0/2"]);
+        assert_eq!(notices(alice), [""; 0]);
+    });
+}
+
+/// 跳过夜晚时睡着的人所在的岛正好没回来：岛回来时补上叫醒，不再冒出人数提示。
+///
+/// The night is skipped while an island with a sleeper is late: the wake-up is made up when it
+/// lands, and no further count is announced.
+///
+/// 时间在走时天亮了人自己也会醒；`advance_time` 关掉时夜还在，全靠补的这一下。
+///
+/// With time running, daylight wakes them anyway; with `advance_time` off the night stays and
+/// only the made-up wake-up does it.
+fn a_late_sleeper_is_woken(advance_time: bool) {
+    bounded(move || {
+        let (mut server, clients) = night(2, true, &["Alice", "Bob"]);
+        let (alice, bob) = (&clients[0], &clients[1]);
+        let value = if advance_time { "true" } else { "false" };
+        let rules = server.world.master.global.rules_mut();
+        let _ = rules.assign(gamerules::ADVANCE_TIME, value);
+        server.world.publish_global();
+        // Bob 先睡满 100 刻，他的岛才不回来；Alice 后睡满，跳夜时 Bob 的岛还在外面。
+        // Bob is done first and his island is held; Alice finishes while it is still away.
+        lie_down(&mut server, bob);
+        for _ in 0..20 {
+            server.tick();
+        }
+        lie_down(&mut server, alice);
+        for _ in 0..85 {
+            server.tick();
+        }
+        for client in [alice, bob] {
+            assert_eq!(notices(client), ["1/2", SKIPPING]);
+        }
+        let slept = region_of_player(&mut server.world, bob.id).players[&bob.id].sleep;
+        assert_eq!(slept.map(|sleep| sleep.counter), Some(100));
+        let late = server.world.islands.island_of_player(bob.id).unwrap();
+        server.world.stall_island(late, 1, 30);
+        for _ in 0..30 {
+            server.tick();
+            assert!(!server.world.islands.is_parked(late));
+        }
+        assert_eq!(day_time(&server) < 1000, advance_time);
+        assert!(!asleep(&mut server, alice));
+        for _ in 0..5 {
+            server.tick();
+        }
+        assert!(server.world.islands.is_parked(late));
+        assert!(!asleep(&mut server, bob));
+        assert_eq!(notices(alice), [""; 0]);
+        assert_eq!(notices(bob), [""; 0]);
+        // 两张床都空出来了。
+        // Both beds are free again.
+        for client in [alice, bob] {
+            let region = region_of_player(&mut server.world, client.id);
+            let at = BlockPos::containing(region.players[&client.id].position());
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    for dy in -1..=1 {
+                        let state = region.chunks.block(at.offset(dx, dy, dz));
+                        assert!(!state.is_some_and(|state| {
+                            BlockState(state).is(blocks::RED_BED) && BlockState(state).get(OCCUPIED)
+                        }));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_late_island_wakes_its_sleepers_after_the_skip() {
+    a_late_sleeper_is_woken(true);
+}
+
+#[test]
+fn a_late_island_wakes_its_sleepers_while_the_night_stays() {
+    a_late_sleeper_is_woken(false);
 }

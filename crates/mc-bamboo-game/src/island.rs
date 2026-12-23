@@ -34,7 +34,7 @@ use std::{
     sync::Arc,
 };
 
-use mc_bamboo_core::{ChunkPos, DimId, scope_profile::scope};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_world::{
     director::{DemandSnapshot, Desired, Event, HOME_REGION, RegionId},
     store::ChunkRevision,
@@ -510,6 +510,11 @@ pub(crate) struct IslandSlot {
     /// [`Island::tick_key`]). Under the hybrid drive function writes land only for ticks
     /// every island has handed back.
     pub(crate) done: u64,
+    /// 派出时岛上的睡觉人数，不在的时候主控拿它汇总（[`Islands::sleep_counts`]）。
+    ///
+    /// The island's sleep counts at dispatch, what the master sums while it is away
+    /// ([`Islands::sleep_counts`]).
+    sleep: crate::sleep::SleepCounts,
 }
 
 /// 一次派出时主控记下的东西（岛的实施计划 5.6）。岛要是再也不回来，主控靠它知道丢了
@@ -563,6 +568,7 @@ impl IslandSlot {
             debt: 0,
             held: Vec::new(),
             done: 0,
+            sleep: Default::default(),
         }
     }
 
@@ -583,7 +589,13 @@ impl IslandSlot {
     /// Take the island for a tick thread, remembering its player ids and this
     /// dispatch's details ([`Away`]).
     pub(crate) fn take(&mut self, ticket: u64) -> Box<Island> {
-        let island = self.island.take().expect("岛已经交出去了");
+        let mut island = self.island.take().expect("岛已经交出去了");
+        self.sleep = island.region.sleep.read(&island.region.players);
+        if island.region.global.sleep_skip {
+            // 它这一刻开头就叫醒所有人（`sleep::wake_from_skip`）。
+            // It wakes everyone as this tick starts (`sleep::wake_from_skip`).
+            self.sleep.remove_all_sleepers();
+        }
         self.away_players = island.region.players.keys().copied().collect();
         let mut unacked = island.mailbox.positions();
         unacked.extend(
@@ -1178,6 +1190,37 @@ impl Islands {
             .filter(|(_, slot)| !slot.is_home())
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// 每个维度的睡觉人数：停放着的岛读它自己数好的，不在的岛按派出时的算。
+    ///
+    /// The sleep counts per dimension: parked islands' own tallies, and for islands that are
+    /// away the counts at dispatch.
+    pub(crate) fn sleep_counts(&mut self) -> PerDim<crate::sleep::SleepCounts> {
+        let mut total: PerDim<crate::sleep::SleepCounts> = PerDim::default();
+        for (&id, slot) in &mut self.slots {
+            let counts = match &mut slot.island {
+                Some(island) => island.region.sleep.read(&island.region.players),
+                None => slot.sleep,
+            };
+            total[dim_of(id)].add(counts);
+        }
+        total
+    }
+
+    /// 跳过夜晚时，这个维度里不在的岛不再算有人睡着；返回这些岛。
+    ///
+    /// On a night skip the islands of `dim` that are away no longer count anyone as asleep;
+    /// returns those islands.
+    pub(crate) fn remove_away_sleepers(&mut self, dim: DimId) -> Vec<RegionId> {
+        let mut away = Vec::new();
+        for (&id, slot) in &mut self.slots {
+            if slot.island.is_none() && dim_of(id) == dim {
+                slot.sleep.remove_all_sleepers();
+                away.push(id);
+            }
+        }
+        away
     }
 
     /// 全部在线玩家的编号（含不在主控手里的岛上的），升序。

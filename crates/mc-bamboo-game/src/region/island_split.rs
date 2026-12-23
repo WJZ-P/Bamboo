@@ -762,7 +762,7 @@ impl Region {
             profiler: self.profiler.fresh_like(),
             partitioning: self.partitioning.fresh_like(),
             dirty,
-            sleep: crate::sleep::SleepStatus::default(),
+            sleep: crate::sleep::SleepTally::default(),
             // 多岛从主控快照取刷新时机，本地倒数只供单岛驱动使用。
             // Multiple islands read the master's plan. Only a single island runs local timers.
             phantom_spawner: self.phantom_spawner,
@@ -1119,6 +1119,7 @@ impl Region {
         self.light_changes.extend(light_changes);
         self.block_changes.changed.extend(block_changes.changed);
         lap("merge Dirty/Light/BlockChanges");
+        self.sleep.mark_stale();
         for (id, player) in players {
             let previous = self.players.insert(id, player);
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
@@ -1245,6 +1246,7 @@ impl Region {
         players: &BTreeSet<PlayerId>,
         views: LentViews,
     ) -> PlayerTables {
+        self.sleep.mark_stale();
         PlayerTables {
             players: moved,
             player_grid: self.player_grid.split_off(players),
@@ -1366,6 +1368,7 @@ impl Region {
                 player.motion.rebase_piston(delta);
             }
         }
+        self.sleep.mark_stale();
         for (id, player) in players {
             let previous = self.players.insert(id, player);
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");

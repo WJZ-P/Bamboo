@@ -597,8 +597,9 @@ pub(crate) struct Master {
     /// uses them at the start of this tick, after weather and before time,
     /// exactly where `ServerLevel.tick` reads the previous tick's players.
     ///
-    /// 每个维度一份（多维度设计稿 2.3），按岛的维度汇总。
-    /// One per dimension (dimension design 2.3), summed by island dimension.
+    /// 每个维度一份（多维度设计稿 2.3），按岛的维度汇总，不在的岛按派出时的算。
+    /// One per dimension (dimension design 2.3), summed by island dimension; islands that are
+    /// away count as they were at dispatch.
     pub(crate) sleep: PerDim<crate::sleep::SleepCounts>,
     /// 主控队列（岛的实施计划第 6 节第 4 步）。玩家自己的队列挂在玩家上。
     inbox: InboundReceiver,
@@ -3104,6 +3105,17 @@ impl World {
             should_skip
         };
         if should_skip {
+            // `wakeUpAllPlayers` 先 `removeAllSleepers`，叫醒之后不再报人数。停放着的岛这一刻
+            // 开头看到标志自己叫醒；不在的岛看不到，落地时补上。
+            // `wakeUpAllPlayers` starts with `removeAllSleepers`, so waking announces nothing.
+            // Parked islands see the flag and wake their players as they start this tick; those
+            // away never see it and do so when they land.
+            self.master.sleep[DimId::Overworld].remove_all_sleepers();
+            let away = self.islands.remove_away_sleepers(DimId::Overworld);
+            if !away.is_empty() {
+                let wake = std::sync::Arc::new(crate::sleep::wake_all);
+                self.post_fan_out(&away, vec![crate::links::FanOut::Run(wake)]);
+            }
             let clock_moved =
                 crate::sleep::skip_night(&mut self.master.global, advance_time, advance_weather);
             if clock_moved {
@@ -3714,16 +3726,49 @@ impl World {
         }
     }
 
-    /// 汇总全部已停放岛的睡眠计数，供主控在下一刻开头决定跳早。
+    /// 按维度汇总各岛的睡觉人数：人数变了就告诉整个维度（官方 `updateSleepingPlayerList` 里的
+    /// `announceSleepStatus`），主控在下一刻开头用它决定跳早。
     ///
-    /// Sum the sleep counts of every parked island for the master's decision
-    /// at the start of the next tick.
+    /// Sum the islands' sleep counts per dimension: a change is told to the whole dimension
+    /// (`announceSleepStatus` in official `updateSleepingPlayerList`), and the master decides
+    /// the skip with it at the start of the next tick.
     pub(super) fn aggregate_sleep(&mut self) {
-        let mut sleep: PerDim<crate::sleep::SleepCounts> = PerDim::default();
-        for island in self.islands.parked() {
-            sleep[island.region.dim].add(crate::sleep::counts_of(&island.region));
+        let sleep = self.islands.sleep_counts();
+        let previous = std::mem::replace(&mut self.master.sleep, sleep);
+        for dim in DimId::ALL {
+            if sleep[dim].announced_after(previous[dim]) {
+                self.announce_sleep(dim);
+            }
         }
-        self.master.sleep = sleep;
+    }
+
+    /// `ServerLevel.announceSleepStatus`：快捷栏提示发给这个维度的所有人，只编一次。
+    ///
+    /// `ServerLevel.announceSleepStatus`: the action-bar notice for everyone in the dimension,
+    /// encoded once.
+    fn announce_sleep(&mut self, dim: DimId) {
+        let percentage = self
+            .master
+            .global
+            .rules()
+            .int(mc_bamboo_data::gamerules::PLAYERS_SLEEPING_PERCENTAGE);
+        let Some(content) = self.master.sleep[dim].notice(percentage) else {
+            return;
+        };
+        let frames = crate::links::encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
+            content: &content,
+            overlay: true,
+        });
+        for island in self.islands.parked_mut() {
+            if island.region.dim == dim {
+                island.region.links.broadcast(&frames);
+            }
+        }
+        let mut away = self.islands.away_ids();
+        away.retain(|&id| crate::island::dim_of(id) == dim);
+        if !away.is_empty() {
+            self.post_fan_out(&away, vec![crate::links::FanOut::All(frames.into())]);
+        }
     }
 
     /// 第 3 段（两种驱动共用）：交回、刷出站缓冲、自动保存和匀速存盘、`/save-all`、

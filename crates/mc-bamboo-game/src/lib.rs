@@ -3073,7 +3073,11 @@ pub struct ClockReplayStep {
 /// the production code. Gated behind the `oracle-samples` feature.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_sleep_facts(scene: &SleepReplayFacts) -> SleepReplayAnswer {
-    let status = sleep::SleepStatus::of_counts(scene.active, scene.sleeping);
+    let status = sleep::SleepCounts {
+        active: scene.active,
+        sleeping: scene.sleeping,
+        deep: 0,
+    };
     // 和正式游戏同一份 `sky` 公式：主世界时间线 + 雨 / 雷暴层。
     let sky_darken =
         mc_bamboo_blocks::sky::sky_darken(scene.clock_ticks, scene.rain, scene.thunder);

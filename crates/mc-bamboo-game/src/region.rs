@@ -520,8 +520,10 @@ pub(crate) struct Region {
     pub(crate) partitioning: crate::region::partition::Partitioning,
     /// 「上次保存之后改过没有」的标记，见 [`dirty`]。
     pub(crate) dirty: dirty::Dirty,
-    /// 官方 `ServerLevel.sleepStatus`：多少活跃玩家、多少人在睡觉。
-    pub(crate) sleep: crate::sleep::SleepStatus,
+    /// 官方 `ServerLevel.sleepStatus` 里属于这个岛的一份：多少活跃玩家、多少人在睡觉。
+    ///
+    /// This island's share of official `ServerLevel.sleepStatus`.
+    pub(crate) sleep: crate::sleep::SleepTally,
     /// `PhantomSpawner.nextTick`：自定义刷怪器每刻的倒数，跨刻保留。
     ///
     /// `PhantomSpawner.nextTick`: the custom spawner's countdown, kept across ticks.
@@ -649,6 +651,7 @@ impl Region {
         // coming back within one tick is invisible to the pairing records).
         player.sync.invalidate_pairing();
         self.players.insert(player.id, Box::new(player));
+        self.sleep.mark_stale();
     }
 
     /// 让玩家离开这个岛：从玩家表、网格和区块观察者索引移除，失去最后观察者的区块立刻清缓存。
@@ -657,6 +660,7 @@ impl Region {
     /// evicting any chunk cache entries that lost their last observer.
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Player> {
         let player = self.players.remove(&id)?;
+        self.sleep.mark_stale();
         self.player_grid.remove(id);
         if let Some(view) = player.chunks.view() {
             self.chunk_observers
@@ -810,7 +814,7 @@ impl Region {
             profiler: Profiler::default(),
             partitioning: crate::region::partition::Partitioning::default(),
             dirty: dirty::Dirty::default(),
-            sleep: crate::sleep::SleepStatus::default(),
+            sleep: crate::sleep::SleepTally::default(),
             phantom_spawner: Default::default(),
             wandering_trader_spawner: WanderingTraderSpawnerState::default(),
             cat_spawner: Default::default(),
