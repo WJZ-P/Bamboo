@@ -4311,8 +4311,11 @@ impl<'a> World<'a> {
             | KindPublic::ItemFrame(_)
             | KindPublic::LeashKnot { .. } => self.hurt_hanging(
                 uid,
-                crate::entity::hanging::HangingHurt::from_damage_kind(source.kind, false, true)
-                    .with_source(source.attacker),
+                crate::entity::hanging::HangingHurt {
+                    creative_player: false,
+                    attacker_is_mob: true,
+                    ..crate::entity::hanging::HangingHurt::new(&source, amount)
+                },
             ),
             KindPublic::EndCrystal(_) => self.hurt_mob(uid, source, amount),
             // 载具走和爆炸、投射物同一个 `VehicleEntity.hurtServer`。
@@ -7247,8 +7250,8 @@ impl<'a> World<'a> {
     /// `BlockAttachedEntity.push` 的一次非零推动，见 [`crate::entity::hanging::push`]。
     ///
     /// One nonzero `BlockAttachedEntity.push`; see [`crate::entity::hanging::push`].
-    pub fn push_attached(&mut self, id: i32) {
-        crate::entity::hanging::push(self, id);
+    pub fn push_attached(&mut self, id: i32, by: &crate::entity::mob::DamageSource) {
+        crate::entity::hanging::push(self, id, by);
     }
 
     /// 对悬挂实体（画 / 物品展示框）施加一次伤害（玩家左键、爆炸、命令等）。

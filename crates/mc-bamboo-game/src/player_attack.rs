@@ -3578,16 +3578,13 @@ fn stab_attached(
     if !may_interact {
         return false;
     }
-    let broken = !cushion_denied
-        && world.hurt_hanging(
-            target.id,
-            mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
-                .with_source(Some(attacker.0)),
-        );
+    let hit = mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
+        .with_source(Some(attacker.0));
+    let broken = !cushion_denied && world.hurt_hanging(target.id, hit);
     if broken || !knockback {
         return false;
     }
-    world.push_attached(target.id);
+    world.push_attached(target.id, &hit.told);
     true
 }
 

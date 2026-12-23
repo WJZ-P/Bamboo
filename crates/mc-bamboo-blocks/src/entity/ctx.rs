@@ -4984,6 +4984,11 @@ impl<'w, 'a> PreciseCtx<'w, 'a> {
     pub fn into_world(self) -> &'w mut World<'a> {
         self.world
     }
+
+    /// 只读地看一眼世界。 / A shared look at the world.
+    pub(crate) fn world(&self) -> &World<'a> {
+        self.world
+    }
 }
 
 impl EntityCtx for PreciseCtx<'_, '_> {

@@ -935,27 +935,11 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
             {
                 return;
             }
-            world.hurt_hanging(
-                uid,
-                super::hanging::HangingHurt::from_damage_kind(
-                    DamageKind::Thrown,
-                    source.creative_player,
-                    source.scale_when_non_player,
-                )
-                .with_source(source.attacker),
-            );
+            world.hurt_hanging(uid, super::hanging::HangingHurt::new(&source, 0.0));
         }
         EggTarget::Hanging(uid) => {
             let source = damage_source(me, world);
-            world.hurt_hanging(
-                uid,
-                super::hanging::HangingHurt::from_damage_kind(
-                    DamageKind::Thrown,
-                    source.creative_player,
-                    source.scale_when_non_player,
-                )
-                .with_source(source.attacker),
-            );
+            world.hurt_hanging(uid, super::hanging::HangingHurt::new(&source, 0.0));
         }
         EggTarget::Vehicle(uid) => {
             let source = damage_source(me, world);

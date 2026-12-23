@@ -1658,12 +1658,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         let ok = if is_hanging {
             world.hurt_hanging(
                 hit.uid,
-                super::hanging::HangingHurt::from_damage_kind(
-                    DamageKind::Arrow,
-                    source.creative_player,
-                    source.scale_when_non_player,
-                )
-                .with_source(source.attacker),
+                super::hanging::HangingHurt::new(&source, damage as f32),
             )
         } else {
             let projectile = crate::world::VehicleHitProjectile {
@@ -1907,15 +1902,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage, owner.as_ref())
     } else if hanging_position.is_some() {
-        world.hurt_hanging(
-            hit.uid,
-            super::hanging::HangingHurt::from_damage_kind(
-                DamageKind::Trident,
-                source.creative_player,
-                source.scale_when_non_player,
-            )
-            .with_source(source.attacker),
-        )
+        world.hurt_hanging(hit.uid, super::hanging::HangingHurt::new(&source, damage))
     } else if vehicle_position.is_some() {
         let projectile = crate::world::VehicleHitProjectile {
             on_fire: me.remaining_fire_ticks > 0,

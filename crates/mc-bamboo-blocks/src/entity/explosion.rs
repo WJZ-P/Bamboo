@@ -1279,7 +1279,9 @@ fn tnt_blast_source(source: &EntityPublic, owner: Option<EntityUid>) -> DamageSo
     damage.direct = Some(source.uid);
     if let Some(owner) = owner {
         damage.attacker = Some(owner);
-        damage.attacker_is_player = true;
+        // 主人也可能是生物：骷髅的火箭、苦力怕连着引爆的。
+        // The owner may be a mob too: a skeleton's burning arrow or a creeper's chain.
+        damage.attacker_is_player = owner < super::FIRST_ENTITY_ID;
     }
     damage
 }
@@ -1907,9 +1909,12 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, sight: &mut Sight, target
                 super::hanging::hurt(
                     world,
                     uid,
-                    super::hanging::HangingHurt::explosion(facts.attacker_is_mob)
-                        .with_source(facts.damage.attacker)
-                        .with_creative(facts.creative),
+                    super::hanging::HangingHurt {
+                        creative_player: facts.creative,
+                        attacker_is_mob: facts.attacker_is_mob,
+                        is_explosion: true,
+                        ..super::hanging::HangingHurt::new(&facts.damage, amount)
+                    },
                 );
             }
             BlastTargetKind::Vehicle => {
@@ -1974,7 +1979,7 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, sight: &mut Sight, target
             // `BlockAttachedEntity.push`: a live entity with a nonzero push is killed and
             // drops with no source.
             if pushable && finite && knock.length_sqr() > 0.0 {
-                super::hanging::push(world, uid);
+                super::hanging::push(world, uid, &facts.damage);
             }
         }
         BlastTargetKind::Decor => {
@@ -2340,6 +2345,9 @@ mod tnt_tests {
         assert_eq!(owned.direct, Some(7));
         assert_eq!(owned.attacker, Some(3));
         assert!(owned.attacker_is_player);
+        let creeper = tnt_blast_source(&tnt, Some(crate::entity::FIRST_ENTITY_ID + 3));
+        assert_eq!(creeper.kind, DamageKind::PlayerExplosion);
+        assert!(!creeper.attacker_is_player);
     }
 
     #[test]

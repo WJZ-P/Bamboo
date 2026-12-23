@@ -731,15 +731,7 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
                     | KindPublic::ItemFrame(_)
                     | KindPublic::Cushion(_)
                     | KindPublic::LeashKnot { .. },
-                ) => world.hurt_hanging(
-                    target,
-                    super::hanging::HangingHurt::from_damage_kind(
-                        source.kind,
-                        source.creative_player,
-                        source.scale_when_non_player,
-                    )
-                    .with_source(source.attacker),
-                ),
+                ) => world.hurt_hanging(target, super::hanging::HangingHurt::new(&source, DAMAGE)),
                 _ => world.hurt_mob(target, source, DAMAGE),
             }
         };

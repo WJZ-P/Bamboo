@@ -2891,6 +2891,13 @@ pub enum DamageKind {
 }
 
 impl DamageKind {
+    /// 依附实体被推掉（`BlockAttachedEntity.push` / `move`）不是伤害，注册表里没有对应的类型：
+    /// 只用在报给插件的来源上，编号是 -1。
+    ///
+    /// An attached entity being pushed off (`BlockAttachedEntity.push` / `move`) is no damage
+    /// and has no registry entry: used only in the source told to plugins, with the id -1.
+    pub const PUSH: Self = Self::Pack(-1);
+
     /// `damage_type` 注册表里的全部 51 种，按注册名排序（下标就是核心 ID）。
     ///
     /// All 51 kinds of the `damage_type` registry, sorted by registry name (the index is the core

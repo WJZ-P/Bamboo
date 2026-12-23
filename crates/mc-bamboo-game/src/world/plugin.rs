@@ -676,3 +676,7 @@ mod attack_tests;
 #[cfg(test)]
 #[path = "plugin/mount_move_tests.rs"]
 mod mount_move_tests;
+
+#[cfg(test)]
+#[path = "plugin/hanging_tests.rs"]
+mod hanging_tests;
