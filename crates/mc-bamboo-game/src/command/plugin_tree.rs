@@ -3,7 +3,7 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_plugin::{Argument, ArgumentValue, CommandNode, HookTable, abi};
 
 use super::{
-    Action, CommandWorld, Commands, catalog,
+    Action, CommandWorld, Commands, PluginRoot, catalog,
     command_world::Dims,
     feedback::{CommandFail, fail},
     region_commands, select, source,
@@ -12,21 +12,23 @@ use crate::inbound::PlayerId;
 
 pub(super) fn build(hooks: &HookTable) -> Commands {
     let mut commands = catalog::build();
-    if let Some(root) = root(&mut commands, "plugins", 0, false) {
+    if let Some(root) = root(&mut commands, "plugins", 0, PluginRoot::default()) {
         action(&mut commands, root, Action::Plugin(None));
     }
-    for (plugin, descriptor) in hooks.plugins().iter().enumerate() {
-        for (index, legacy) in hooks
-            .commands()
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.plugin == plugin)
-        {
-            for name in [
-                format!("{}:{}", descriptor.id(), legacy.name),
-                legacy.name.clone(),
-            ] {
-                let Some(root) = root(&mut commands, &name, legacy.level, false) else {
+    // 带插件名的写法先全部登记，再轮到短名。短名里也能有冒号，叫 `a:b` 的抢不走插件 `a` 的 `b`。
+    // Every `plugin:command` goes in before the short names. Those may hold a colon too, and one
+    // called `a:b` must not take the place of `b` from plugin `a`.
+    for short in [false, true] {
+        for plugin in 0..hooks.plugins().len() {
+            for (index, legacy) in hooks
+                .commands()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.plugin == plugin)
+            {
+                let need = (legacy.level, false);
+                let Some(root) = add_root(&mut commands, hooks, plugin, &legacy.name, short, need)
+                else {
                     continue;
                 };
                 let arg = commands.graph.argument(
@@ -38,24 +40,21 @@ pub(super) fn build(hooks: &HookTable) -> Commands {
                 action(&mut commands, root, Action::Plugin(Some(index)));
                 action(&mut commands, arg, Action::Plugin(Some(index)));
             }
-        }
-        for (tree_index, tree) in hooks
-            .command_trees()
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.plugin == plugin)
-        {
-            let head = &tree.nodes[0];
-            let numeric = |node: &CommandNode| {
-                node.permission.as_deref().map_or(node.level, |key| {
-                    hooks.permission_level(key).unwrap_or(u8::MAX)
-                })
-            };
-            for name in [
-                format!("{}:{}", descriptor.id(), head.name),
-                head.name.clone(),
-            ] {
-                let Some(root) = root(&mut commands, &name, numeric(head), tree.world) else {
+            for (tree_index, tree) in hooks
+                .command_trees()
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.plugin == plugin)
+            {
+                let head = &tree.nodes[0];
+                let numeric = |node: &CommandNode| {
+                    node.permission.as_deref().map_or(node.level, |key| {
+                        hooks.permission_level(key).unwrap_or(u8::MAX)
+                    })
+                };
+                let need = (numeric(head), tree.world);
+                let Some(root) = add_root(&mut commands, hooks, plugin, &head.name, short, need)
+                else {
                     continue;
                 };
                 let mut ids = Vec::with_capacity(tree.nodes.len());
@@ -90,12 +89,50 @@ pub(super) fn build(hooks: &HookTable) -> Commands {
     commands
 }
 
-fn root(commands: &mut Commands, name: &str, level: u8, world: bool) -> Option<usize> {
+/// 登记插件命令的一种写法：短名，或者 `插件:命令`。短名先到先得，官方的命令最先；被占时写明
+/// 谁占着、该怎么叫。
+///
+/// Register one form of a plugin command: its short name or `plugin:command`. Short names go to
+/// whoever comes first, vanilla before any plugin; when one is taken the log names its owner and
+/// the form that works.
+fn add_root(
+    commands: &mut Commands,
+    hooks: &HookTable,
+    plugin: usize,
+    name: &str,
+    short: bool,
+    (level, world): (u8, bool),
+) -> Option<usize> {
+    let id = |plugin: usize| hooks.plugins()[plugin].id();
+    let qualified = format!("{}:{name}", id(plugin));
+    let entry = PluginRoot {
+        plugin: Some(plugin),
+        world,
+    };
+    if !short {
+        return root(commands, &qualified, level, entry);
+    }
+    let added = root(commands, name, level, entry);
+    if added.is_none() {
+        let owner = commands
+            .plugin_roots
+            .get(name)
+            .map_or("minecraft", |root| root.plugin.map_or("bamboo", id));
+        tracing::warn!(
+            plugin = id(plugin),
+            command = name,
+            owner,
+            "another command already has this name; use /{qualified} instead"
+        );
+    }
+    added
+}
+
+fn root(commands: &mut Commands, name: &str, level: u8, entry: PluginRoot) -> Option<usize> {
     if commands.graph.root_literal(name).is_some() {
-        tracing::warn!(command = name, "plugin command root already registered");
         return None;
     }
-    commands.plugin_roots.insert(name.to_owned(), world);
+    commands.plugin_roots.insert(name.to_owned(), entry);
     Some(commands.graph.literal(0, name, level))
 }
 
@@ -294,7 +331,7 @@ pub(super) fn scope(
 ) -> Option<bool> {
     let commands = region_commands(region);
     let name = line.split_whitespace().next()?;
-    let &whole = commands.plugin_roots.get(name)?;
+    let whole = commands.plugin_roots.get(name)?.world;
     Some(
         whole
             && region

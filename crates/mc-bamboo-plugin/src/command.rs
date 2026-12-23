@@ -188,26 +188,30 @@ unsafe fn register_tree_impl(
         let Some(frame) = frame else {
             return Status::NO_CONTEXT;
         };
+        let refused = |node, name: &str, problem| refused(&frame.plugin.id, node, name, problem);
         if scope > abi::COMMAND_WORLD || nodes.is_null() || !(1..=4096).contains(&count) {
-            return Status::INVALID;
+            return refused(0, "", "the scope is unknown or there are not 1-4096 nodes");
         }
-        let nodes = unsafe { std::slice::from_raw_parts(nodes, count) };
-        let Some(mut nodes) = validate(nodes) else {
-            return Status::INVALID;
+        let raw = unsafe { std::slice::from_raw_parts(nodes, count) };
+        let mut nodes = match validate(raw) {
+            Ok(nodes) => nodes,
+            Err((node, problem)) => {
+                let name = unsafe { raw[node].name.as_str() }.unwrap_or("(not UTF-8)");
+                return refused(node, name, problem);
+            }
         };
         if !permissions.is_null() {
-            for (entry, key) in nodes
-                .iter_mut()
-                .zip(unsafe { std::slice::from_raw_parts(permissions, count) })
-            {
-                let Some(key) = (unsafe { key.as_str() }) else {
-                    return Status::INVALID;
-                };
-                if !key.is_empty() {
-                    if entry.level != 0 || !super::valid_permission_key(key) {
-                        return Status::INVALID;
+            let keys = unsafe { std::slice::from_raw_parts(permissions, count) };
+            for (node, (entry, key)) in nodes.iter_mut().zip(keys).enumerate() {
+                match unsafe { key.as_str() } {
+                    Some("") => {}
+                    Some(key) if entry.level == 0 && super::valid_permission_key(key) => {
+                        entry.permission = Some(key.to_owned());
                     }
-                    entry.permission = Some(key.to_owned());
+                    _ => {
+                        let problem = "a permission node takes no spaces, 255 bytes at most, and goes with level 0";
+                        return refused(node, &entry.name, problem);
+                    }
                 }
             }
         }
@@ -215,7 +219,7 @@ unsafe fn register_tree_impl(
         if frame.commands.iter().any(|command| &command.name == name)
             || frame.trees.iter().any(|tree| &tree.nodes[0].name == name)
         {
-            return Status::INVALID;
+            return refused(0, name, TAKEN);
         }
         frame.trees.push(CommandTree {
             plugin: frame.index,
@@ -226,52 +230,76 @@ unsafe fn register_tree_impl(
     })
 }
 
-/// 命令名和参数名：官方接受任何不含空格的文字，中文也行。冒号留给 `/插件:命令` 的写法。
-/// Command and argument names: anything without spaces, Chinese included, as in the official
-/// server. The colon is reserved for `/plugin:command`.
-pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && !name.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, ':' | '/'))
+pub(super) const TAKEN: &str = "this plugin already registered a command with this name";
+
+/// 写明哪个插件的哪个名字没登记上、为什么。 / Say whose command was refused, and why.
+#[cold]
+pub(super) fn refused(plugin: &str, node: usize, name: &str, problem: &str) -> Status {
+    tracing::error!(plugin, node, name, problem, "command refused");
+    Status::INVALID
 }
 
-fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
+/// 命令里的词哪里不合规。官方只按空格分词，所以 `//set`、`warp-set` 和中文都行；控制字符和
+/// `§` 客户端发不出来，登记了也没人打得出。
+///
+/// What is wrong with a command word. Vanilla splits on spaces only, so `//set`, `warp-set` and
+/// Chinese all work. Clients cannot send control characters or `§`, so nobody could type those.
+pub(super) fn word_problem(name: &str) -> Option<&'static str> {
+    if !(1..=64).contains(&name.chars().count()) {
+        Some("a command word has 1-64 characters")
+    } else if name.contains(|c: char| c.is_whitespace() || c.is_control() || c == '§') {
+        Some("a command word takes no spaces, control characters or '§'")
+    } else {
+        None
+    }
+}
+
+/// 参数名只显示给人看，非空就行；上限是协议里一个字符串的长度。
+/// Argument names are only displayed and may be anything; the limit is one protocol string.
+fn argument_problem(name: &str) -> Option<&'static str> {
+    (!(1..=32767).contains(&name.len())).then_some("an argument name has 1-32767 bytes")
+}
+
+fn validate(raw: &[abi::CommandTreeNode]) -> Result<Vec<CommandNode>, (usize, &'static str)> {
     let mut nodes = Vec::with_capacity(raw.len());
     let mut depths = Vec::with_capacity(raw.len());
     let mut names = HashSet::with_capacity(raw.len());
     for (index, node) in raw.iter().enumerate() {
-        let name = unsafe { node.name.as_str() }?;
-        let problem = if !valid_name(name) {
-            "names are 1-64 bytes without spaces, ':' or '/'"
-        } else if node.level > 4 {
-            "the permission level is 0-4"
-        } else if !valid_kind(node) {
-            "the argument kind, bounds or flags are invalid"
-        } else if node.kind == abi::ARG_LITERAL && node.suggest.is_some() {
-            "literals take no suggestions"
+        let literal = node.kind == abi::ARG_LITERAL;
+        let name = unsafe { node.name.as_str() }.ok_or((index, "the name is not UTF-8"))?;
+        let problem = if literal {
+            word_problem(name)
         } else {
-            ""
+            argument_problem(name)
         };
-        if !problem.is_empty() {
-            tracing::error!(node = index, name, problem, "command tree refused");
-            return None;
+        let first = index == 0;
+        let shape = [
+            (node.level > 4, "the permission level is 0-4"),
+            (
+                !valid_kind(node),
+                "the argument kind, bounds or flags are invalid",
+            ),
+            (
+                literal && node.suggest.is_some(),
+                "literals take no suggestions",
+            ),
+            (
+                first && (!literal || node.parent != abi::COMMAND_ROOT),
+                "the first node must be a literal without a parent",
+            ),
+            (
+                !first && node.parent as usize >= index,
+                "a parent must come before its children",
+            ),
+        ];
+        let shape = shape.into_iter().find(|(wrong, _)| *wrong);
+        if let Some(problem) = problem.or(shape.map(|(_, problem)| problem)) {
+            return Err((index, problem));
         }
-        let parent = if index == 0 {
-            if node.parent != abi::COMMAND_ROOT || node.kind != abi::ARG_LITERAL {
-                return None;
-            }
-            None
-        } else {
-            Some((node.parent as usize).min(index))
-        };
-        let depth = match parent {
-            Some(parent) => *depths.get(parent)? + 1,
-            None => 0,
-        };
-        if depth >= 64 || !names.insert((parent, node.kind == abi::ARG_LITERAL, name)) {
-            let problem = "the tree is too deep or repeats a sibling";
-            tracing::error!(node = index, name, problem, "command tree refused");
-            return None;
+        let parent = (!first).then_some(node.parent as usize);
+        let depth = parent.map_or(0, |parent| depths[parent] + 1);
+        if depth >= 64 || !names.insert((parent, literal, name)) {
+            return Err((index, "the tree is too deep or repeats a sibling"));
         }
         depths.push(depth);
         nodes.push(CommandNode {
@@ -289,7 +317,7 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
             suggest_user: node.suggest_user,
         });
     }
-    Some(nodes)
+    Ok(nodes)
 }
 
 fn valid_kind(node: &abi::CommandTreeNode) -> bool {
@@ -312,5 +340,154 @@ fn valid_kind(node: &abi::CommandTreeNode) -> bool {
                     || lo >= -f64::from(f32::MAX) && hi <= f64::from(f32::MAX))
         }
         kind => kind <= abi::ARG_IDENTIFIER,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(parent: u32, name: &'static str, kind: u8) -> abi::CommandTreeNode {
+        abi::CommandTreeNode {
+            parent,
+            name: abi::Str::borrowed(name),
+            kind,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_command_word_is_anything_a_player_can_type() {
+        let long = "长".repeat(64);
+        for name in ["/set", "warp-set", "创建:圆形", "+1", "\"quoted\"", &long] {
+            assert_eq!(word_problem(name), None, "{name:?}");
+        }
+        let longer = "x".repeat(65);
+        for name in [
+            "",
+            "two words",
+            "全角　空格",
+            "a\tb",
+            "\n",
+            "\u{7f}",
+            "§a",
+            &longer,
+        ] {
+            assert!(word_problem(name).is_some(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_tree_says_which_node_and_why() {
+        use abi::{ARG_LITERAL as LITERAL, ARG_WORD as WORD, COMMAND_ROOT as ROOT};
+        let root = node(ROOT, "home", LITERAL);
+        let high = abi::CommandTreeNode { level: 5, ..root };
+        for (nodes, refused) in [
+            (vec![root, node(0, "家的 名字", WORD)], None),
+            (
+                vec![root, node(0, "two words", LITERAL)],
+                Some((1, "spaces")),
+            ),
+            (vec![root, node(0, "", WORD)], Some((1, "argument name"))),
+            (vec![high], Some((0, "level"))),
+            (vec![node(ROOT, "x", WORD)], Some((0, "first node"))),
+            (vec![node(0, "x", LITERAL)], Some((0, "first node"))),
+            (vec![root, node(1, "x", LITERAL)], Some((1, "before"))),
+            (vec![root, node(ROOT, "x", LITERAL)], Some((1, "before"))),
+            (
+                vec![root, node(0, "x", LITERAL), node(0, "x", LITERAL)],
+                Some((2, "sibling")),
+            ),
+        ] {
+            match (validate(&nodes), refused) {
+                (Ok(kept), None) => assert_eq!(kept.len(), nodes.len()),
+                (Err((node, problem)), Some((expected, word))) => {
+                    assert!(
+                        node == expected && problem.contains(word),
+                        "{node} {problem}"
+                    );
+                }
+                (result, _) => panic!("{refused:?}: {:?}", result.map(|nodes| nodes.len())),
+            }
+        }
+    }
+
+    /// 登记没成的命令写进日志：哪个插件、哪个名字、为什么。别的命令和插件本身照常。
+    /// A refused command is logged with its plugin, name and reason; the plugin itself still loads.
+    #[test]
+    fn refusals_are_logged_with_plugin_name_and_reason() {
+        unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+            unsafe extern "C" fn run(_: abi::Handle, _: abi::Str, _: u64) -> Status {
+                Status::OK
+            }
+            let host = unsafe { &*host };
+            let command = |name, level| unsafe {
+                host.command.unwrap()(abi::Str::borrowed(name), level, Some(run), 0)
+            };
+            assert_eq!(command("two words", 0), Status::INVALID);
+            assert_eq!(command("steep", 5), Status::INVALID);
+            assert_eq!(command("home", 0), Status::OK);
+            let tree = [node(abi::COMMAND_ROOT, "home", abi::ARG_LITERAL)];
+            let nodes = tree.as_ptr();
+            let refused = unsafe { host.command_tree.unwrap()(abi::COMMAND_SENDER, nodes, 1) };
+            assert_eq!(refused, Status::INVALID);
+            let bad = abi::Str::borrowed("bad node");
+            let tree = [node(abi::COMMAND_ROOT, "other", abi::ARG_LITERAL)];
+            let refused = unsafe {
+                host.permission_tree.unwrap()(abi::COMMAND_SENDER, tree.as_ptr(), &bad, 1)
+            };
+            assert_eq!(refused, Status::INVALID);
+            Status::OK
+        }
+        extern "C" fn idle() -> Status {
+            Status::OK
+        }
+        static LINES: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        struct Lines;
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                LINES.lock().unwrap().extend(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(|| Lines)
+            .finish();
+        let descriptor = abi::PluginDescriptor {
+            size: size_of::<abi::PluginDescriptor>() as u32,
+            abi_major: abi::ABI_MAJOR,
+            abi_minor: abi::ABI_MINOR,
+            on_load: Some(load),
+            on_enable: Some(idle),
+            on_disable: Some(idle),
+        };
+        // 别的测试线程先碰到这行日志、又没有订阅者时会把它关掉，多登记一个就不会。
+        // A second dispatcher keeps other tests' threads from switching these lines off.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let table = tracing::subscriber::with_default(subscriber, || {
+            let mut loader = crate::Loader::default();
+            let here = std::path::Path::new(".");
+            unsafe { loader.register("demo", here, &descriptor).unwrap() };
+            loader.freeze().unwrap()
+        });
+        assert_eq!(table.commands().len(), 1);
+        let log = String::from_utf8(LINES.lock().unwrap().clone()).unwrap();
+        for (name, problem) in [
+            ("two words", "takes no spaces"),
+            ("steep", "level is 0-4"),
+            ("home", "already registered"),
+            ("other", "permission node"),
+        ] {
+            let found = log.lines().any(|line| {
+                line.contains(r#"plugin="demo""#)
+                    && line.contains(&format!("name={name:?}"))
+                    && line.contains(problem)
+            });
+            assert!(found, "{name} {problem}\n{log}");
+        }
     }
 }

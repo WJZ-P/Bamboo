@@ -70,15 +70,19 @@ struct Planner<'a> {
     fallback: bool,
 }
 
-/// 这条命令要借多少（计划 4.5.1）。`into` 是发起人的岛，控制台是家岛。
+/// 这条命令（开头的 `/` 已经去掉）要借多少（计划 4.5.1）。`into` 是发起人的岛，控制台是家岛。
 ///
-/// How much this command borrows (plan 4.5.1). `into` is the sender's island,
-/// the home island for the console.
-pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line: &str) -> Borrow {
+/// How much this command, already without its leading `/`, borrows (plan 4.5.1). `into` is the
+/// sender's island, the home island for the console.
+pub(crate) fn plan_borrow(
+    islands: &Islands,
+    into: RegionId,
+    id: PlayerId,
+    command: &str,
+) -> Borrow {
     if !islands.several() {
         return Borrow::All;
     }
-    let command = line.strip_prefix('/').unwrap_or(line);
     let root = command.split_whitespace().next().unwrap_or("");
     // `into` 一定停放着（混合驱动下玩家自己的岛不在时请求排队），只查停放着的岛，
     // 免得 `iter()` / `get()` 碰到不在主控手里的槽位。

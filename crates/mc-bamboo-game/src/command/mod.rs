@@ -10,12 +10,12 @@
 
 pub(crate) use players::{change_own_mode, set_mode};
 
-/// 权限等级 `level` 够不够用这一行命令的顶层字面量（另见 [`borrow::plan_borrow`]）。
+/// 权限等级 `level` 够不够用这条命令（开头的 `/` 已经去掉）的顶层字面量，另见
+/// [`borrow::plan_borrow`]。
 ///
-/// Whether `level` may use this line's root literal (see also
-/// [`borrow::plan_borrow`]).
+/// Whether `level` may use the root literal of this command, already without its leading `/`
+/// (see also [`borrow::plan_borrow`]).
 pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
-    let line = line.strip_prefix('/').unwrap_or(line);
     let root = line.split_whitespace().next().unwrap_or("");
     let graph = &commands().graph;
     graph.node(graph.root()).children.iter().any(|&child| {
@@ -210,9 +210,18 @@ pub(crate) struct Commands {
     ///
     /// Parallel to `actions`. `/gamerule` nodes store the rule index; other commands are `None`.
     pub(crate) rules: Vec<Option<u16>>,
-    plugin_roots: std::collections::BTreeMap<String, bool>,
+    plugin_roots: std::collections::BTreeMap<String, PluginRoot>,
     node_permissions: std::collections::BTreeMap<usize, String>,
     trees: TreeFrames,
+}
+
+/// 装了插件以后多出来的一个顶层命令。 / A top-level command added when plugins are installed.
+#[derive(Default)]
+struct PluginRoot {
+    /// 谁登记的；服务端自己的 `/plugins` 是空的。 / Who added it; none for the server's `/plugins`.
+    plugin: Option<usize>,
+    /// 执行时要不要整个世界。 / Whether running it borrows the whole world.
+    world: bool,
 }
 
 /// 编好的命令树包，权限相同的人共用一份。包的内容只由这棵树、权限等级和插件逐节点的决定
