@@ -282,7 +282,7 @@ export const FIELDS: readonly SettingField[] = [
     fileKey: "white-list",
     label: "白名单",
     control: "toggle",
-    hint: "打开后只有名单里的玩家和管理员（OP）能进。在控制台输入 whitelist add 玩家名 加人，输入 whitelist on 可以不重启直接打开。",
+    hint: "打开后只有名单里的玩家和管理员（OP）能进。加人和看名单在「玩家」页的「白名单」里，那里也能不重启直接开关。",
   },
   {
     key: "spawnProtection",

@@ -9,6 +9,7 @@ import { settingsSearch } from "../settings/settingsSearch";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import {
   Button,
+  ConfirmDialog,
   Panel,
   Rule,
   SearchBox,
@@ -226,8 +227,8 @@ const Directory = styled.button`
     color: ${({ theme }) => theme.color.gold};
   }
   @media (max-width: 720px) {
-    span { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
-    code { min-width: 0; }
+    /* 这么窄只看得到路径的最后一两个字，不如不写；悬停和读屏都还有全的。 */
+    code { display: none; }
   }
 `;
 
@@ -275,8 +276,7 @@ const GroupTitle = styled.h2`
   ${textShadow()}
 `;
 
-const GroupSection = styled.span`
-  margin-left: auto;
+const ResultCount = styled.span`
   color: ${({ theme }) => theme.color.textFaint};
   white-space: nowrap;
 `;
@@ -399,9 +399,10 @@ const ErrorText = styled.p`
   ${textShadow()}
 `;
 
-const Control = styled.div`
+/** 独占一行的控件跟着说明靠左，放在右边那一列的靠右对齐。 */
+const Control = styled.div<{ $stack: boolean }>`
   display: flex;
-  justify-content: flex-end;
+  justify-content: ${({ $stack }) => ($stack ? "flex-start" : "flex-end")};
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -419,7 +420,7 @@ const SwitchState = styled.span<{ $on: boolean }>`
 `;
 
 const ResultTitle = styled.h3`
-  margin: 14px 0 0;
+  margin: 14px 0 6px;
   color: ${({ theme }) => theme.color.gold};
   line-height: 24px;
   ${textShadow()}
@@ -466,6 +467,7 @@ const SaveStatus = styled.div<{ $tone: "idle" | "dirty" | "error" | "done" }>`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    @media (max-width: 650px) { white-space: normal; }
   }
 `;
 
@@ -507,6 +509,7 @@ export function SettingsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [locate, setLocate] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const query = search.trim().toLowerCase();
@@ -594,7 +597,9 @@ export function SettingsPage() {
     setMessage(null);
   };
 
+  const custom = FIELDS.filter((field) => draft[field.key] !== defaults[field.key]);
   const restoreDefaults = () => {
+    setResetting(false);
     replace({ ...defaults, serverDirectory: draft.serverDirectory });
     setMessage("已填入默认值");
   };
@@ -609,7 +614,9 @@ export function SettingsPage() {
     try {
       const latest = await loadSettings();
       if (!compareSettings(settings, draft, latest).changed.length) {
-        toastStore.push({ kind: "success", title: "设置已经是最新的了", body: "保留当前草稿。", icon: "gear" });
+        // 有草稿时状态栏写着「几项未保存」，这句话得另外弹出来。
+        if (changed) toastStore.push({ kind: "success", title: "服务器上没有别的改动", body: "你的草稿还在。", icon: "gear" });
+        else setMessage("已经是最新的设置");
       } else if (changed) {
         setIncoming(latest);
       } else {
@@ -827,7 +834,7 @@ export function SettingsPage() {
           </FieldLabel>
           {!stack && error ? error : <Hint>{field.hint}</Hint>}
         </Info>
-        <Control>{control(field)}</Control>
+        <Control $stack={stack}>{control(field)}</Control>
         {stack && error}
       </Row>
     );
@@ -936,7 +943,7 @@ export function SettingsPage() {
               <>
                 <GroupHeader>
                   <GroupTitle title={search.trim()}>{query ? `搜索「${search.trim()}」` : "未保存的修改"}</GroupTitle>
-                  <GroupSection>{changesOnly ? results.filter(f => dirtyKeys.has(f.key)).length : results.length} 项</GroupSection>
+                  <ResultCount>{changesOnly ? results.filter(f => dirtyKeys.has(f.key)).length : results.length} 项</ResultCount>
                   {reloadButton}
                 </GroupHeader>
                 <Rule />
@@ -1000,7 +1007,8 @@ export function SettingsPage() {
           <Glyph name="undo" />
           放弃修改
         </Button>
-        <Button type="button" disabled={saving} title="将全部设置恢复为默认值（只修改草稿）" onClick={restoreDefaults}>
+        <Button type="button" disabled={saving || custom.length === 0} aria-haspopup="dialog"
+          title={custom.length === 0 ? "现在全部是默认值" : "把全部设置换成默认值（只修改草稿）"} onClick={() => setResetting(true)}>
           恢复默认值
         </Button>
         <Button type="submit" $variant="bamboo" title="保存设置（Ctrl / ⌘ + S）" disabled={saving || !changed || errors.size > 0}>
@@ -1010,6 +1018,15 @@ export function SettingsPage() {
       </SaveBar>
       {restart.dialog}
       {repairDialog}
+      {resetting && (
+        <ConfirmDialog title="全部恢复成默认值？" confirm="恢复默认值" onConfirm={restoreDefaults} onCancel={() => setResetting(false)}>
+          <p>这 {custom.length} 项会变回默认值：{custom.map((field) => field.label).join("、")}。</p>
+          {draft.levelName !== defaults.levelName && (
+            <p>世界名字会从「{draft.levelName}」变回「{defaults.levelName}」，保存后下次启动打开的是另一个世界，原来的世界留着不动。</p>
+          )}
+          <p>先只改页面上的草稿，点「保存设置」才写进文件。</p>
+        </ConfirmDialog>
+      )}
       {incoming && (
         <ReviewChanges
           base={settings}

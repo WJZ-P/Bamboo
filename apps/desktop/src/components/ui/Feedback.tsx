@@ -71,6 +71,13 @@ const Message = styled.div`
   }
 `;
 
+const Choices = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gap);
+`;
+
 /** 列表和页面的状态说明及后续操作。 / A view state with its next action. */
 export function StateMessage({ icon, title, hint, children }: {
   icon: ItemName | "head" | "grass";
@@ -83,7 +90,7 @@ export function StateMessage({ icon, title, hint, children }: {
       <Item name={icon} scale={3} />
       <h3>{title}</h3>
       {hint && <p>{hint}</p>}
-      {children}
+      {children && <Choices>{children}</Choices>}
     </Message>
   );
 }
