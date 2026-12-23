@@ -86,6 +86,8 @@ pub mod ocelot;
 pub mod panda;
 pub mod parched;
 pub mod parrot;
+#[cfg(test)]
+mod particle_tests;
 pub mod path;
 pub mod pathfinding;
 pub mod patrol;

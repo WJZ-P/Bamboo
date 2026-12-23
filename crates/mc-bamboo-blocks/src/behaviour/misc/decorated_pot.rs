@@ -3,8 +3,8 @@
 //! `DecoratedPotBlock`. The single slot is shared with hoppers. A player's right click inserts
 //! only when the item stacks, and wobbles; a hopper insert does not wobble.
 
-use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{Block, sounds::sound_event, tags::item_tags};
+use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_data::{Block, registries::particle_type, sounds::sound_event, tags::item_tags};
 
 use crate::{
     behaviour::{
@@ -123,11 +123,11 @@ impl Behaviour for DecoratedPot {
             return InteractionResult::TryEmptyHandInteraction;
         }
         // `wobble(POSITIVE)` 在 `setTheItem` 之前。漏斗不走这个方法。
-        // 音高是放进去之后的 `count / maxStackSize`。`DUST_PLUME` 是 `sendParticles`，这里没有粒子包。
+        // 音高是放进去之后的 `count / maxStackSize`，罐口上方再扬 7 团灰。
         //
         // `wobble(POSITIVE)` runs before `setTheItem`. Hoppers do not use this method.
-        // Pitch is `count / maxStackSize` after the insert. `DUST_PLUME` is `sendParticles`;
-        // there is no particle packet here.
+        // Pitch is `count / maxStackSize` after the insert, and 7 dust plumes rise above the
+        // rim.
         world.block_event(pos, state.block(), 1, 0);
         insert_pot_item(world, pos, ctx.item);
         world.play_block_sound(
@@ -136,6 +136,17 @@ impl Behaviour for DecoratedPot {
             1.0,
             pot_insert_pitch(world, pos),
         );
+        world.push_effect(crate::Effect::Particles {
+            particle: particle_type::DUST_PLUME,
+            position: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 1.2,
+                f64::from(pos.z) + 0.5,
+            ),
+            offset: Vec3::default(),
+            speed: 0.0,
+            count: 7,
+        });
         world.update_neighbour_for_output_signal(pos, state.block());
         // `setChanged` 之后 `level.gameEvent(player, BLOCK_CHANGE, pos)`。
         world.game_event_at_block(
@@ -197,5 +208,57 @@ impl Behaviour for DecoratedPot {
         param_b: i32,
     ) -> bool {
         param_a == 1 && (param_b == 0 || param_b == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BlockHit, Effect,
+        testing::{TestLevel, actor_holding, use_item},
+    };
+    use mc_bamboo_data::{blocks, items};
+
+    /// `DecoratedPotBlock.useItemOn`：放进去东西时罐口上方扬 7 团灰，放不进去时没有。
+    ///
+    /// `DecoratedPotBlock.useItemOn`: 7 dust plumes above the rim when an item goes in, none when
+    /// it does not.
+    #[test]
+    fn inserting_into_a_pot_raises_dust() {
+        let pos = BlockPos::new(3, 64, -2);
+        let mut level = TestLevel::new();
+        level.set(pos, crate::BlockState(blocks::DECORATED_POT));
+        let hit = BlockHit {
+            pos,
+            face: Direction::Up,
+            location: Vec3::new(3.5, 65.0, -1.5),
+            inside: false,
+        };
+        let plumes = |level: &mut TestLevel, item: i32| -> Vec<_> {
+            use_item(level, &actor_holding(item), hit)
+                .effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Particles {
+                        particle,
+                        position,
+                        offset,
+                        speed,
+                        count,
+                    } => Some((particle, position, offset, speed, count)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let dust = (
+            particle_type::DUST_PLUME,
+            Vec3::new(3.5, 65.2, -1.5),
+            Vec3::default(),
+            0.0,
+            7,
+        );
+        assert_eq!(plumes(&mut level, items::STONE), [dust]);
+        assert!(plumes(&mut level, items::DIRT).is_empty());
     }
 }

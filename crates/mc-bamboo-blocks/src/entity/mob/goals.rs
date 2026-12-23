@@ -8,7 +8,7 @@
 //! family, with identical scheduling and random draw order.
 
 use mc_bamboo_core::{Aabb, BlockPos, Vec3, mth};
-use mc_bamboo_data::{blocks, tags::fluid_tags};
+use mc_bamboo_data::{blocks, registries::particle_type, tags::fluid_tags};
 
 use super::{Mob, leash, living, navigation::Navigation, path::static_path_type};
 use crate::{
@@ -5232,8 +5232,10 @@ pub(super) fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &m
                 mob.turtle_egg_try_ticks -= 1;
             }
             // `RemoveBlockGoal.tick`：到达目标且脚边找得到蛋时，先往上一跳、撒蛋壳，
-            // 隔刻往下压并每 6 刻响一次啄蛋声，超过 60 刻把蛋移除。
-            // 粒子包这一期不发，只按官方顺序取生物随机数。
+            // 隔刻往下压并每 6 刻响一次啄蛋声，超过 60 刻把蛋移除、冒烟。
+            // `RemoveBlockGoal.tick`: once arrived with an egg at its feet, hop up and scatter
+            // egg shells, press down every other tick with a sound every 6, and past 60 ticks
+            // remove the egg in a puff of smoke.
             let found = turtle_egg_at(ctx.blocks(), me.block_position());
             if !mob.turtle_egg_reached {
                 return;
@@ -5244,9 +5246,20 @@ pub(super) fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &m
             let since = mob.turtle_egg_ticks_since_reached;
             if since > 0 {
                 me.delta = Vec3::new(me.delta.x, 0.3, me.delta.z);
-                for _ in 0..3 {
-                    me.random.next_float();
-                }
+                let mut spread = || (f64::from(me.random.next_float()) - 0.5) * 0.08;
+                let offset = Vec3::new(spread(), spread(), spread());
+                mob.events.push(super::MobEvent::Particles {
+                    particle: particle_type::ITEM,
+                    item: Some(mc_bamboo_data::items::EGG),
+                    position: Vec3::new(
+                        f64::from(pos.x) + 0.5,
+                        f64::from(pos.y) + 0.7,
+                        f64::from(pos.z) + 0.5,
+                    ),
+                    offset,
+                    speed: 0.15,
+                    count: 3,
+                });
             }
             if since % 2 == 0 {
                 me.delta = Vec3::new(me.delta.x, -0.3, me.delta.z);
@@ -5270,8 +5283,21 @@ pub(super) fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &m
                 // `level.removeBlock(pos, false)`：只换成流体或空气，没有 2001 事件。
                 ctx.emit(crate::entity::ctx::Command::RemoveMobBlock { pos }, me);
                 // 20 团烟雾，每团三个生物随机数的高斯偏移。
-                for _ in 0..60 {
-                    me.random.next_gaussian();
+                for _ in 0..20 {
+                    let mut drift = || me.random.next_gaussian() * 0.02;
+                    let offset = Vec3::new(drift(), drift(), drift());
+                    mob.events.push(super::MobEvent::Particles {
+                        particle: particle_type::POOF,
+                        item: None,
+                        position: Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y),
+                            f64::from(pos.z) + 0.5,
+                        ),
+                        offset,
+                        speed: 0.15,
+                        count: 1,
+                    });
                 }
                 // `playBreakSound`：音高取世界随机数，落地时取。
                 ctx.emit(crate::entity::ctx::Command::TurtleEggBreakSound { pos }, me);

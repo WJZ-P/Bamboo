@@ -10,7 +10,7 @@
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
     FluidTag,
-    registries::{attribute, mob_effect},
+    registries::{attribute, mob_effect, particle_type},
     tags::{block_tags, fluid_tags},
 };
 
@@ -2616,11 +2616,15 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         }
     }
     // `AgeableMob.aiStep`：僵尸和鱼都不在这一层，年龄/求爱都不动。
+    // 喂过的幼崽每 4 刻冒一颗绿色星星（`sendParticles(HAPPY_VILLAGER, ...)`）。
+    // `AgeableMob.aiStep`: a fed baby shows a `HAPPY_VILLAGER` particle every 4 ticks.
     if mob.mob_type.is_ageable() && mob.forced_age_timer > 0 {
         if mob.forced_age_timer % 4 == 0 {
-            for _ in 0..3 {
-                me.random.next_double();
-            }
+            let x = random_x(me);
+            let scale = me.random.next_double();
+            let y = me.y_at(scale) + 0.5;
+            let z = random_z(me);
+            single_particle(mob, particle_type::HAPPY_VILLAGER, Vec3::new(x, y, z));
         }
         mob.forced_age_timer -= 1;
     }
@@ -2664,11 +2668,23 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if mob.mob_type == super::MobType::Tadpole {
         super::tadpole::ai_step(me, mob, ctx);
     }
+    // `AgeableMob.makeAgeLockedParticle`（蝌蚪也调它）：金蒲公英用过后的 40 刻里每 2 刻一颗，
+    // 锁住和解开各是一种，锁住的那种高 0.2 格。
+    // `AgeableMob.makeAgeLockedParticle`, which tadpoles call too: one particle every 2 ticks
+    // for 40 ticks after a golden dandelion, a different kind for locking (0.2 higher) and
+    // unlocking.
     if mob.age_lock_particle_timer > 0 {
         if mob.age_lock_particle_timer % 2 == 0 {
-            for _ in 0..3 {
-                me.random.next_double();
-            }
+            let (particle, lift) = if mob.age_locked {
+                (particle_type::PAUSE_MOB_GROWTH, 0.2_f32)
+            } else {
+                (particle_type::RESET_MOB_GROWTH, 0.0)
+            };
+            let x = random_x(me);
+            let scale = (2.0 * me.random.next_double() - 1.0) * 0.2;
+            let y = me.y_at(scale) + f64::from(me.dimensions.1) + f64::from(lift);
+            let z = random_z(me);
+            single_particle(mob, particle, Vec3::new(x, y, z));
         }
         mob.age_lock_particle_timer -= 1;
     }
@@ -2705,6 +2721,28 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Pufferfish.aiStep` 的尾部：膨胀时蜇附近的生物。
     // The tail of `Pufferfish.aiStep`: sting nearby mobs while puffed up.
     super::fish::puffer_touch(me, mob, ctx);
+}
+
+/// `Entity.getRandomX(1.0)`。
+fn random_x(me: &mut Entity) -> f64 {
+    me.position.x + f64::from(me.dimensions.0) * (2.0 * me.random.next_double() - 1.0)
+}
+
+/// `Entity.getRandomZ(1.0)`。
+fn random_z(me: &mut Entity) -> f64 {
+    me.position.z + f64::from(me.dimensions.0) * (2.0 * me.random.next_double() - 1.0)
+}
+
+/// `ServerLevel.sendParticles(particle, x, y, z, 1, 0.0, 0.0, 0.0, 0.0)`。
+fn single_particle(mob: &mut Mob, particle: i32, position: Vec3) {
+    mob.events.push(MobEvent::Particles {
+        particle,
+        item: None,
+        position,
+        offset: Vec3::default(),
+        speed: 0.0,
+        count: 1,
+    });
 }
 
 /// `LivingEntity.canFreeze()`：盔甲槽里有 `#freeze_immune_wearables` 就不会冻，否则看类型
