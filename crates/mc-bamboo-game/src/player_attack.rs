@@ -2268,21 +2268,17 @@ fn finish_hit(
     if target.enemy.is_some() && weapon_component(&plan.held) {
         item_use_stats::award(region, id, plan.held.item);
     }
-    // `itemAttackInteraction`：主手武器 `hurtEnemy` 扣 1 点耐久（打龙的分体时对象是龙本体，
+    // `itemAttackInteraction`：`postHurtEnemy` 扣武器的耐久（打龙的分体时对象是龙本体，
     // 照样扣）。
     //
-    // `itemAttackInteraction`: `hurtEnemy` spends one durability point (on the dragon itself
-    // for a dragon part, so it still costs).
+    // `itemAttackInteraction`: `postHurtEnemy` wears the weapon (on the dragon itself for a
+    // dragon part, so it still costs).
     // 自旋时是松手那把三叉戟所在的手（见 [`crate::player_auto_spin::weapon`]）。
     // While spinning it is the hand holding the released trident.
     if target.enemy.is_some()
         && let Some(hand) = plan.weapon_hand
     {
-        durability::run(region, id, hand, |region| {
-            let (mut level, ticks) = region.block_level();
-            let world = World::new(&mut level, ticks);
-            mc_bamboo_blocks::durability::hurt_hand(&world, hand, 1);
-        });
+        wear_weapon(region, id, hand, &plan.held);
     }
     // 打中之后记 `lastHurtMob`，加 0.1 饥饿消耗（pending，tick 末尾 flush），挥手。
     //
@@ -2335,7 +2331,41 @@ fn finish_hit(
 /// `ItemStack.has(DataComponents.WEAPON)`: vanilla `hurtEnemy` awards
 /// `ITEM_USED` only for stacks with this component.
 fn weapon_component(held: &ItemStack) -> bool {
-    !held.is_empty() && defaults::resolve(held.item, &held.patch(), kinds::WEAPON).is_some()
+    weapon_damage_per_attack(held).is_some()
+}
+
+/// `Weapon.itemDamagePerAttack`：剑、矛、三叉戟和重锤 1 点，斧、镐、锹、锄 2 点；钓鱼竿、
+/// 弓、剪刀和打火石这些没有 `WEAPON` 组件的物品是 `None`。
+///
+/// `Weapon.itemDamagePerAttack`: one point for swords, spears, tridents and maces, two for axes,
+/// pickaxes, shovels and hoes, and `None` for items without the `WEAPON` component such as
+/// fishing rods, bows, shears and flint and steel.
+fn weapon_damage_per_attack(held: &ItemStack) -> Option<i32> {
+    if held.is_empty() {
+        return None;
+    }
+    match defaults::resolve(held.item, &held.patch(), kinds::WEAPON) {
+        Some(ComponentValue::Weapon {
+            item_damage_per_attack,
+            ..
+        }) => Some(*item_damage_per_attack),
+        _ => None,
+    }
+}
+
+/// `ItemStack.postHurtEnemy`：打中生物之后扣 `hand` 里武器的耐久。没有 `WEAPON` 组件的不扣。
+///
+/// `ItemStack.postHurtEnemy`: wear the weapon in `hand` after it hit a living entity. Nothing
+/// without the `WEAPON` component.
+fn wear_weapon(region: &mut Region, id: PlayerId, hand: Hand, held: &ItemStack) {
+    let Some(amount) = weapon_damage_per_attack(held).filter(|amount| *amount > 0) else {
+        return;
+    };
+    durability::run(region, id, hand, |region| {
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        mc_bamboo_blocks::durability::hurt_hand(&world, hand, amount);
+    });
 }
 
 fn player_is_creative(region: &Region, id: PlayerId) -> bool {
@@ -3587,11 +3617,7 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
         if weapon_component(&setup.held) {
             item_use_stats::award(region, id, setup.held.item);
         }
-        durability::run(region, id, Hand::Main, |region| {
-            let (mut level, ticks) = region.block_level();
-            let world = World::new(&mut level, ticks);
-            mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-        });
+        wear_weapon(region, id, Hand::Main, &setup.held);
         // `damageStatsAndHearts` 的另一半：`actualDamage > 2` 时在目标半高处发伤害指示粒子，
         // 和左键、蓄力冲刺一样。
         // The other half of `damageStatsAndHearts`: damage-indicator particles at half the
@@ -3625,19 +3651,15 @@ fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[Spe
 }
 
 /// 矛刺到末影龙分体时 `itemAttackInteraction` 的 `hurtEnemy`：对象换成龙本体，带 `WEAPON`
-/// 组件的武器记一次 `ITEM_USED`，主手扣 1 点耐久。
+/// 组件的武器记一次 `ITEM_USED`，主手扣武器自己的耐久。
 ///
 /// `itemAttackInteraction`'s `hurtEnemy` when a spear meets a dragon part: the dragon itself is
-/// the enemy, so a `WEAPON` item awards `ITEM_USED` and the main hand spends one durability.
+/// the enemy, so a `WEAPON` item awards `ITEM_USED` and wears by its own amount.
 fn dragon_part_hurt_enemy(region: &mut Region, id: PlayerId, held: &ItemStack) {
     if weapon_component(held) {
         item_use_stats::award(region, id, held.item);
     }
-    durability::run(region, id, Hand::Main, |region| {
-        let (mut level, ticks) = region.block_level();
-        let world = World::new(&mut level, ticks);
-        mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-    });
+    wear_weapon(region, id, Hand::Main, held);
 }
 
 /// `LivingEntity.postPiercingAttack` → `EnchantmentHelper.doPostPiercingAttackEffects`：
@@ -4207,11 +4229,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         if weapon_component(&setup.held) {
             item_use_stats::award(region, id, setup.held.item);
         }
-        durability::run(region, id, Hand::Main, |region| {
-            let (mut level, ticks) = region.block_level();
-            let world = World::new(&mut level, ticks);
-            mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-        });
+        wear_weapon(region, id, Hand::Main, &setup.held);
         if let Some(player) = region.players.get_mut(&id) {
             let now = player.entity_ticks;
             player.combat_memory.record_attack(target.id, now);
@@ -4763,6 +4781,54 @@ mod tests {
         p.inventory.slots[slot] = held;
         crate::player_attributes::rebuild_player(&mut p, false);
         p
+    }
+
+    /// `ItemStack.postHurtEnemy` 扣 `Weapon.itemDamagePerAttack`：剑 1 点，斧、镐、锹、锄 2 点
+    /// （`Item.Properties.axe` / `tool` 里的 `new Weapon(2, …)`）；没有 `WEAPON` 组件的钓鱼竿、
+    /// 弓、剪刀不扣。
+    ///
+    /// `ItemStack.postHurtEnemy` spends `Weapon.itemDamagePerAttack`: 1 for swords, 2 for axes,
+    /// pickaxes, shovels and hoes (`new Weapon(2, …)` in `Item.Properties.axe` / `tool`), and
+    /// nothing for fishing rods, bows and shears, which have no `WEAPON` component.
+    #[test]
+    fn hitting_a_mob_wears_each_tool_by_its_own_amount() {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        use mc_bamboo_data::items;
+        for (item, wear) in [
+            (items::DIAMOND_SWORD, 1),
+            (items::TRIDENT, 1),
+            (items::MACE, 1),
+            (items::IRON_AXE, 2),
+            (items::DIAMOND_PICKAXE, 2),
+            (items::STONE_SHOVEL, 2),
+            (items::IRON_HOE, 2),
+            (items::FISHING_ROD, 0),
+            (items::BOW, 0),
+            (items::SHEARS, 0),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let mut player = player_holding(GameMode::Survival, stack(item));
+            player.attack_strength_ticker = 100;
+            region.insert_player(player);
+            let id = PlayerId(1);
+            let mut cow = Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 2.0));
+            cow.with_mob(|_, mob| mob.no_ai = true);
+            let cow = region.entities.spawn(cow);
+
+            on_attack(&mut region, id, cow);
+
+            let hurt = region
+                .entities
+                .get(cow)
+                .and_then(|entity| entity.kind.mob().map(|mob| mob.health < 10.0));
+            assert_eq!(hurt, Some(true), "{item}");
+            let held = region.players[&id].inventory.held(Hand::Main);
+            assert_eq!(
+                mc_bamboo_blocks::durability::damage_of(held).unwrap_or(0),
+                wear,
+                "{item}"
+            );
+        }
     }
 
     /// 副手激流、主手拿着别的东西时撞上一头牛：`Player.getWeaponItem` 给的是松手的那把
