@@ -263,9 +263,9 @@ pub(crate) struct Edits {
 pub(crate) struct Meter {
     budget_ms: u64,
     start_tick: u64,
-    cpu_mark: Option<(u64, Instant)>,
-    /// 在宿主函数里度过的时钟周期，不算 guest 的。 / Ticks spent inside host functions.
-    pub import_ticks: u64,
+    cpu: Option<clock::CpuTime>,
+    /// 在宿主函数里度过的时间，不算 guest 的。 / Time spent inside host functions.
+    pub import_nanos: u64,
     /// 打断那一刻的用时，写进停用原因。 / Times at the interruption, for the reason text.
     pub interrupted: Option<Interrupted>,
 }
@@ -283,9 +283,15 @@ impl Meter {
     pub(crate) fn begin(&mut self, budget_ms: u64) {
         self.budget_ms = budget_ms;
         self.start_tick = clock::ticks();
-        self.cpu_mark = None;
-        self.import_ticks = 0;
+        self.cpu = None;
+        self.import_nanos = 0;
         self.interrupted = None;
+    }
+
+    /// 打断它的是总时长的上限，不是预算。 / Interrupted by the limit on the whole call, not its budget.
+    pub(crate) fn stalled(&self) -> bool {
+        self.interrupted
+            .is_some_and(|at| !over_limit(self.budget_ms, at.cpu_ms * 1_000_000, 0))
     }
 
     /// 时钟每走一个周期、guest 还在跑时调用一次。第一次只记下线程 CPU 时间；之后本线程
@@ -297,19 +303,12 @@ impl Meter {
     /// reaches the budget minus one millisecond, so a spinning guest stops within a tick
     /// of its budget while preemption is not charged. A loose wall-clock cap also applies.
     pub(crate) fn tick(&mut self) -> UpdateDeadline {
-        let cpu = clock::thread_cpu_nanos();
-        let Some((mark, since)) = self.cpu_mark else {
-            self.cpu_mark = Some((cpu, Instant::now()));
-            self.import_ticks = 0;
+        let Some(cpu) = &self.cpu else {
+            self.cpu = Some(clock::CpuTime::start());
+            self.import_nanos = 0;
             return UpdateDeadline::Continue(1);
         };
-        let tick = clock::TICK.as_nanos() as u64;
-        // 一条线程用掉的 CPU 时间不会比过去的时间多；Windows 上换算偏大时由这里压住。
-        // A thread cannot use more CPU time than has passed; this bounds an overestimate on Windows.
-        let used = cpu
-            .saturating_sub(mark)
-            .min(since.elapsed().as_nanos() as u64)
-            .saturating_sub(self.import_ticks.saturating_mul(tick));
+        let used = cpu.nanos().saturating_sub(self.import_nanos);
         let wall = clock::ticks().saturating_sub(self.start_tick);
         if over_limit(self.budget_ms, used, wall) {
             self.interrupted = Some(Interrupted {
@@ -428,7 +427,7 @@ mod tests {
 
 #[cfg(test)]
 mod meter_tests {
-    use super::over_limit;
+    use super::{Interrupted, Meter, over_limit};
 
     #[test]
     fn waiting_for_a_cpu_is_not_the_guests_fault() {
@@ -437,5 +436,17 @@ mod meter_tests {
         assert!(!over_limit(5, 100_000, 500));
         assert!(over_limit(5, 4_000_000, 4));
         assert!(over_limit(5, 100_000, 2000));
+    }
+
+    #[test]
+    fn the_reason_tells_the_budget_from_the_overall_limit() {
+        let stopped = |cpu_ms, wall_ms| Meter {
+            budget_ms: 5,
+            interrupted: Some(Interrupted { cpu_ms, wall_ms }),
+            ..Meter::default()
+        };
+        assert!(!stopped(4, 2010).stalled());
+        assert!(stopped(0, 2000).stalled());
+        assert!(!Meter::default().stalled());
     }
 }

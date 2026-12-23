@@ -278,6 +278,10 @@ impl State {
             )
         })
     }
+    /// 把存过的数据读进来。 / Read the saved data in.
+    pub(crate) fn warm(&mut self) -> Done {
+        self.store(false, |_| Ok(()))
+    }
     fn area_query(
         &mut self,
         bounds: wit::Area,
@@ -323,12 +327,12 @@ impl State {
         }
     }
 
-    /// 调一次原生宿主，把花在里面的时钟周期从 guest 的预算里扣掉。
-    /// Call the native host once, keeping the ticks spent there out of the guest's budget.
+    /// 调一次原生宿主，把花在里面的时间从 guest 的预算里扣掉。
+    /// Call the native host once, keeping the time spent there out of the guest's budget.
     fn native<R>(&mut self, call: impl FnOnce() -> R) -> R {
-        let before = clock::ticks();
+        let before = clock::nanos();
         let result = call();
-        self.meter.import_ticks += clock::ticks().saturating_sub(before);
+        self.meter.import_nanos += clock::nanos().saturating_sub(before);
         result
     }
 
@@ -1156,20 +1160,23 @@ impl wit::PluginImports for State {
         // 重启前留下的票没有记，问原生宿主；别的插件的和交回过的都是「没有」。
         // Tickets kept over a restart are not recorded, so ask the native host. One of another
         // plugin and one already released are both "not found".
-        let mut held = self.shared.tickets.lock();
-        let known = held.iter().position(|&(id, _)| id == ticket);
-        if let Some(at) = known {
-            held.swap_remove(at);
-        }
-        drop(held);
-        if known.is_none()
+        let known = self
+            .shared
+            .tickets
+            .lock()
+            .iter()
+            .any(|&(id, _)| id == ticket);
+        if !known
             && !self
                 .chunk_tickets()
                 .is_ok_and(|own| own.iter().any(|own| own.ticket == ticket))
         {
             return Err(Status::NOT_FOUND.0);
         }
-        done(self.native(|| unsafe { release(ticket) }))
+        done(self.native(|| unsafe { release(ticket) }))?;
+        // 没放成的还占着名额。 / One that could not be released still counts.
+        self.shared.tickets.lock().retain(|&(id, _)| id != ticket);
+        Ok(())
     }
 
     fn island_value(&mut self, slot: u64) -> Done<String> {
