@@ -312,7 +312,8 @@ fn hanging_entities_stay_on_their_wall_in_every_orientation() {
     use mc_bamboo_blocks::entity::{EntityKind, hanging};
     let mut source = flat();
     let (lo, hi) = ([2, -50, 3], [15, -40, 12]);
-    // 每种朝向一堵墙，墙前面挂东西。 / One wall per direction with something hanging before it.
+    // 每种朝向一堵墙，只有两格宽，挪一格就挂不住。
+    // One wall per direction, only two wide, so that anything shifted by one falls off.
     let walls = [
         (0, [3, -49, 4], [0, 0, -1]),
         (1, [9, -49, 5], [1, 0, 0]),
@@ -320,7 +321,7 @@ fn hanging_entities_stay_on_their_wall_in_every_orientation() {
         (3, [12, -49, 5], [-1, 0, 0]),
     ];
     for (side, [x, y, z], back) in walls {
-        for (up, along) in (0..8).flat_map(|up| (-1..3).map(move |along| (up, along))) {
+        for (up, along) in (0..8).flat_map(|up| (0..2).map(move |along| (up, along))) {
             let along = if side % 2 == 0 {
                 [along, 0]
             } else {
