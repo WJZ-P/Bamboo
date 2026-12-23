@@ -50,8 +50,21 @@ pub(crate) async fn attend(
     }
 }
 
+/// 解析器报错时爱把出错的那一行原样附上（`3 | password = …`），那是文件里的内容，不留在大事记里。
+/// Parsers like to quote the line at fault (`3 | password = …`). That is the content of a file and
+/// has no place in the timeline.
 fn brief(reason: &str) -> String {
-    let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quoted = |line: &&str| {
+        let line = line.trim_start();
+        line.trim_start_matches(|c: char| c.is_ascii_digit())
+            .trim_start()
+            .starts_with('|')
+    };
+    let lines = reason.lines().filter(|line| !quoted(line));
+    let line = lines
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
     match line.char_indices().nth(MAX_DETAIL) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
@@ -64,7 +77,8 @@ mod tests {
 
     #[test]
     fn long_reasons_fit_on_one_line() {
-        assert_eq!(brief("at line 3\n  |\n3 | x"), "at line 3 | 3 | x");
+        let quoting = "config: at line 3\n  |\n3 | password = hunter2\n  |            ^\nno quotes";
+        assert_eq!(brief(quoting), "config: at line 3 no quotes");
         let long = brief(&"错".repeat(MAX_DETAIL + 1));
         assert_eq!(long.chars().count(), MAX_DETAIL + 1);
     }

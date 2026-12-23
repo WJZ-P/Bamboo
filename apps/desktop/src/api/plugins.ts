@@ -189,13 +189,18 @@ export interface PluginFile {
   bytes: number;
   /** 能在界面里改的配置（toml、json、yml、properties，256 KB 以内）。 */
   editable: boolean;
+  /**
+   * 保存前会不会检查写没写错。yml 是 false：能改，但是照原样存，编辑时要写明「这种文件不检查，写错了
+   * 插件会读不出来」。 / Whether saving looks for mistakes. Say so in the editor when it does not.
+   */
+  checked: boolean;
 }
 
 export const pluginFiles = (id: string) => invoke<PluginFile[]>("plugin_files", { id });
 export const readPluginFile = (id: string, name: string) =>
   invoke<{ text: string; hash: string }>("read_plugin_file", { id, name });
 /**
- * `hash` 是读到时的，别处改过就不覆盖；写之前会解析一遍，解析不了不写，报错里有行号（yml 不检查）。
+ * `hash` 是读到时的，别处改过就不覆盖；写之前会解析一遍，解析不了不写，报错里有行号（`checked` 是 false 的不检查）。
  * 换行、BOM 和文件权限照原来的。
  */
 export const writePluginFile = (id: string, name: string, text: string, hash: string) =>

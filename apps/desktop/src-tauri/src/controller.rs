@@ -325,6 +325,10 @@ impl ServerController {
     /// Held while the plugin folder is changed: the server neither starts nor stops meanwhile.
     pub async fn hold_plugins(&self, host: &AppHandle) -> Answer<HeldPlugins<'_>> {
         let running = self.running.lock().await;
+        // 退出时服务端在存盘，这里却看不到它了。 / On exit the server is saving but no longer seen here.
+        if self.exiting.load(Ordering::Acquire) {
+            return Err(text!("应用正在退出", "The app is closing"));
+        }
         let server = alive(&running);
         // 正在停的也算在跑：插件关服时还要往自己的目录里写。
         // One that is stopping counts as running, since plugins still write as they stop.

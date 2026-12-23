@@ -63,7 +63,7 @@ pub struct Registration {
 pub struct Plugin {
     component: Option<abi::component::Instance>,
     pack_folder: std::path::PathBuf,
-    extracted_pack: Option<Arc<tempfile::TempDir>>,
+    extracted_pack: Option<Arc<manifest::package::Pack>>,
     id: String,
     disabled: AtomicBool,
     /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
@@ -314,7 +314,7 @@ fn load_frame(
     minor: u16,
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
-    extracted_pack: Option<Arc<tempfile::TempDir>>,
+    extracted_pack: Option<Arc<manifest::package::Pack>>,
     index: usize,
     provider_taken: bool,
     component: Option<abi::component::Instance>,
@@ -787,7 +787,7 @@ impl Loader {
         id: &str,
         dir: &Path,
         ptr: *const abi::PluginDescriptor,
-        extracted_pack: Option<Arc<tempfile::TempDir>>,
+        extracted_pack: Option<Arc<manifest::package::Pack>>,
     ) -> Result<Registered, Refusal> {
         if !manifest::valid_id(id) || self.plugins.iter().any(|p| p.id == id) {
             return Err(format!("invalid or duplicate plugin id: {id}").into());

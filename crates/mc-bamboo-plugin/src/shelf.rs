@@ -6,7 +6,8 @@
 //!   shop.zip                 插件包，文件名随便，认里面的 id
 //!   shop/                    它的配置和数据（散装的还有 plugin.toml、lib/、datapack/）
 //!   shop.off                 有这个文件就是关掉了，下次开服不装
-//!   old.remove               下次开服前删掉 old：空文件或一行 code 删程序，一行 data 删数据
+//!   old.remove               下次开服前删掉 old：空文件或一行 code 删程序，一行 data 删数据；
+//!                            一行 folder 只删散装的程序，之后放进来的 zip 留着
 //!   .incoming/               收到了、还没说要装的包，半小时后删
 //!   .trash/<id>-<版本>-<毫秒>/  换下来的包、删掉的东西，留 30 天
 //! ```
@@ -148,6 +149,10 @@ pub enum Pending {
 pub(crate) struct Mark {
     pub off: bool,
     pub code: bool,
+    /// 程序只删散装的那份：删的时候断过电，再来一次也不会删到顶上来的 zip。
+    /// Only the loose program goes. Should the power fail while it does, doing it over never takes
+    /// the zip that came to replace it.
+    pub folder: bool,
     pub data: bool,
 }
 
@@ -163,12 +168,15 @@ impl Mark {
         let path = plugins.join(format!("{id}.remove"));
         if is_file(&path) {
             let text = fs::read_to_string(path).unwrap_or_default();
-            let mut words = text.split_whitespace().peekable();
-            mark.code = words.peek().is_none();
-            for word in words {
-                mark.code |= word == "code";
+            // 一个词也没有就是删程序；既说了 `code` 又说了 `folder`，按 `code`。
+            // No word at all means the program. With both `code` and `folder`, `code` it is.
+            mark.code = text.trim().is_empty();
+            for word in text.split_whitespace() {
+                mark.code |= word == "code" || word == "folder";
+                mark.folder |= word == "folder";
                 mark.data |= word == "data";
             }
+            mark.folder &= !text.split_whitespace().any(|word| word == "code");
         }
         mark
     }
@@ -181,6 +189,9 @@ fn is_file(path: &Path) -> bool {
 fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
+
+/// 一个 zip 和它的版本。 / A zip and its version.
+type Package = (PathBuf, Option<Version>);
 
 /// 一个 `plugins/` 目录。 / A `plugins/` directory.
 #[derive(Clone, Debug)]
@@ -230,7 +241,7 @@ impl Shelf {
     /// See whether a package can be installed, without loading it or changing anything.
     pub fn inspect(&self, package: &Path) -> Outcome<Draft> {
         let mut seen = examine::Seen::default();
-        let sha256 = package::file_digest(package)?;
+        let sha256 = package::fresh_digest(package)?;
         let bytes = package.metadata()?.len();
         let fault = examine::examine(package, &mut seen).err();
         let mut draft = Draft {
@@ -323,92 +334,78 @@ impl Shelf {
     /// 装上或换掉。`package` 要在 [`Self::incoming`] 里，`draft` 是看它时给的那份；装好以后包已经
     /// 不在原处。
     ///
-    /// 随时断电，盘上都至少有一份完整的：旧包先留一份在 `.trash/`，新包再一步换到它的位置上。旧包
-    /// 是别的文件名时，中间会有两份，开服时用版本高的那份。
+    /// 随时断电、哪一步失败，下次开服用的都是完整的旧包或者完整的新包：多余的几份先收走，旧包在
+    /// `.trash/` 里留一份、改成要用的名字，最后一步才换上新的，那以后不会再失败。
     ///
     /// Install or replace. `package` must be in [`Self::incoming`] and `draft` is what looking at
     /// it gave. The package is moved away.
     ///
-    /// Whenever the power goes out, at least one whole package is there: the old one is first kept
-    /// in `.trash/`, then the new one takes its place in a single step. If the old one has another
-    /// file name both exist for a moment, and a start would use the higher version.
+    /// Whenever the power goes out or a step fails, the next start uses either the whole old
+    /// package or the whole new one. Spare copies are cleared away first, the old package is kept in
+    /// `.trash/` and takes the final name, and the new one replaces it as the last step, after which
+    /// nothing can fail.
     pub fn install(&self, package: &Path, draft: &Draft) -> Outcome<Installed> {
         let id = &draft.id;
-        if package::file_digest(package)? != draft.sha256 || !draft.installable() {
-            return Err(ShelfError::PackageChanged);
+        match package::fresh_digest(package) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            Ok(digest) if digest == draft.sha256 && draft.installable() => {}
+            // 放太久被清掉的也算。 / So does one that was cleared away for its age.
+            _ => return Err(ShelfError::PackageChanged),
         }
         if self.is_loose(id) {
             return Err(ShelfError::Loose);
         }
-        let listed = self.list()?;
-        let old: Vec<_> = listed
-            .iter()
-            .filter(|info| info.id == *id && matches!(info.source, PluginSource::Archive { .. }))
-            .collect();
-        let replaced = current(&listed, id).map(|info| info.version.clone());
-        let target = self.place(id, &draft.version, &old)?;
-        // 只是大小写不同的旧名字先改过来：有的系统上它们是同一个文件，换完再去收旧的，收走的就是
-        // 新的。
-        // An old name that only differs in case is changed first. On some systems both are one file,
-        // and clearing away the old one afterwards would take the new one.
-        let mut rest: Vec<PathBuf> = old
-            .iter()
-            .map(|info| info.source.path().to_owned())
-            .collect();
-        let named = |path: &PathBuf| file_name(path) == file_name(&target);
-        if !rest.iter().any(named)
-            && let Some(same) = rest
-                .iter_mut()
-                .find(|path| file_name(path).eq_ignore_ascii_case(&file_name(&target)))
-        {
-            fs::rename(&*same, &target)?;
-            same.clone_from(&target);
-        }
-        let version = replaced.as_deref().unwrap_or_default();
-        let trash = if rest.is_empty() {
-            None
-        } else {
-            Some(self.trash(id, version)?)
-        };
-        for path in &rest {
-            if let Some(trash) = &trash
-                && named(path)
-            {
-                let kept = trash.join(file_name(path));
-                if fs::hard_link(path, &kept).is_err() {
-                    fs::copy(path, &kept)?;
-                    sync_file(&kept)?;
-                }
-            }
-        }
+        let mut spare = self.packages_of(id)?;
+        let target = self.place(id, &draft.version, &spare)?;
         sync_file(package)?;
-        fs::rename(package, &target)?;
-        sync_folder(&self.plugins);
-        for path in rest.iter().filter(|path| !named(path)) {
-            if let Some(trash) = &trash {
+        let old = spare.pop();
+        let new = old.is_none() && !exists(&self.plugins.join(id).join("plugin.toml"));
+        let mut replaced = None;
+        if let Some((path, version)) = old {
+            replaced = version.map(|version| version.to_string());
+            let trash = self.trash(id, replaced.as_deref().unwrap_or_default())?;
+            for (path, _) in &spare {
                 fs::rename(path, trash.join(file_name(path)))?;
             }
+            let kept = trash.join(file_name(&path));
+            if fs::hard_link(&path, &kept).is_err() {
+                fs::copy(&path, &kept)?;
+                sync_file(&kept)?;
+            }
+            if path != target {
+                fs::rename(&path, &target)?;
+            }
         }
-        self.settle_marks(
-            id,
-            old.is_empty() && !listed.iter().any(|info| info.id == *id),
-        )?;
+        self.settle_marks(id, new)?;
+        sync_folder(&self.plugins);
+        fs::rename(package, &target)?;
         sync_folder(&self.plugins);
         Ok(Installed {
             id: id.clone(),
             version: draft.version.clone(),
-            replaced: replaced.filter(|version| !version.is_empty()),
+            replaced,
         })
     }
 
     /// 装到哪个文件名上：`<id>.zip`，被别的插件占着就带上版本。
     /// The file name to install to: `<id>.zip`, with the version when another plugin has that.
-    fn place(&self, id: &str, version: &str, old: &[&PluginInfo]) -> Outcome<PathBuf> {
+    fn place(&self, id: &str, version: &str, ours: &[Package]) -> Outcome<PathBuf> {
         let names = [format!("{id}.zip"), format!("{id}-{version}.zip")];
+        let mut all = Vec::new();
+        for entry in fs::read_dir(&self.plugins)? {
+            all.push(entry?.path());
+        }
         for name in &names {
             let path = self.plugins.join(name);
-            let ours = |info: &&PluginInfo| info.file().eq_ignore_ascii_case(name);
-            if !exists(&path) || old.iter().any(ours) {
+            // 有的系统不分大小写，占着的可能写成别的样子。先找一模一样的：分大小写时 `SHOP.zip` 是
+            // 自己的，不等于 `shop.zip` 也是。
+            // Where case does not count, what is there may be spelled differently. An exact match
+            // comes first: where case counts, owning `SHOP.zip` says nothing about `shop.zip`.
+            let alike = |other: &&PathBuf| file_name(other).eq_ignore_ascii_case(name);
+            let holder = all.iter().find(|other| **other == path);
+            let holder = holder.or_else(|| all.iter().find(alike));
+            let own = holder.is_some_and(|holder| ours.iter().any(|(path, _)| path == holder));
+            if own || !exists(&path) {
                 return Ok(path);
             }
         }
@@ -416,9 +413,10 @@ impl Shelf {
         Err(ShelfError::NameTaken(name))
     }
 
-    /// 装好以后收拾开关：原来没装的，剩下的 `.off` 不算数；说过要删程序的不删了，数据照删。
-    /// Put the switches right after an install: a leftover `.off` of a plugin that was not there
-    /// does not count, and the program is no longer to be removed, though its data still is.
+    /// 换上新的之前收拾开关：原来没装的，剩下的 `.off` 不算数；说过要删程序的不删了，数据照删。
+    /// Put the switches right before the new package is in place: a leftover `.off` of a plugin that
+    /// was not there does not count, and the program is no longer to be removed, though its data
+    /// still is.
     fn settle_marks(&self, id: &str, new: bool) -> io::Result<()> {
         if new {
             remove_file(&self.plugins.join(format!("{id}.off")))?;
@@ -426,8 +424,9 @@ impl Shelf {
         let mark = Mark::read(&self.plugins, id);
         // 散装的那份还等着下次开服删，那时这个包就顶上了。
         // The loose one still waits for the next start, when this package takes over.
-        if mark.code && !exists(&self.plugins.join(id).join("plugin.toml")) {
-            self.write_removal(id, false, mark.data)?;
+        if mark.code {
+            let loose = exists(&self.plugins.join(id).join("plugin.toml"));
+            self.write_removal(id, loose.then_some("folder"), mark.data)?;
         }
         Ok(())
     }
@@ -469,13 +468,23 @@ impl Shelf {
             _ => return Err(ShelfError::NotFound),
         };
         let id = &info.id;
+        // 不是在用的那份：旧版本，几份一样的，还有名字相同的坏包。数据和开关是在用的那份的。
+        // Not the one in use: an older version, one of several equals, or a broken package that
+        // merely has the name. Data and switches belong to the one in use.
         let spare = info.state.skipped() == Some(SkipReason::DuplicateId)
-            && current(&listed, id).is_some_and(|used| used.file() != file);
+            || current(&listed, id).is_some_and(|used| used.file() != file);
         let loose = matches!(info.source, PluginSource::Directory { .. });
         let home = file == id && valid_id(id);
         let data = !keep_data && !spare && valid_id(id);
+        // 先前说过要删的还算数。 / What was asked for before still counts.
+        let mark = Mark::read(&self.plugins, id);
+        let asked = match &mark {
+            Mark { folder: true, .. } => Some("folder"),
+            Mark { code: true, .. } => Some("code"),
+            _ => None,
+        };
         if running && loose && home && !spare && !info.version.is_empty() {
-            self.write_removal(id, true, data)?;
+            self.write_removal(id, asked.or(Some("folder")), data || mark.data)?;
         } else {
             let trash = self.trash(id, &info.version)?;
             let path = info.source.path();
@@ -485,7 +494,7 @@ impl Shelf {
                 fs::rename(path, trash.join(file))?;
             }
             if data && running {
-                self.write_removal(id, false, true)?;
+                self.write_removal(id, asked, true)?;
             } else if data {
                 self.move_data(id, &trash)?;
             }
@@ -494,7 +503,12 @@ impl Shelf {
                 fs::rename(path, trash.join(file))?;
             }
         }
-        if !spare && valid_id(id) {
+        // 还剩别的几份时开关留着，不然关掉的插件换成旧版又开了。
+        // The switch stays while other copies do, or an older one would come up in its place.
+        let last = !listed
+            .iter()
+            .any(|other| other.id == *id && other.file() != file);
+        if last && valid_id(id) {
             remove_file(&self.plugins.join(format!("{id}.off")))?;
         }
         sync_folder(&self.plugins);
@@ -532,13 +546,13 @@ impl Shelf {
     /// 写下次开服前要删什么；都不删就把它去掉。写好再换上去，断电也不会剩下半个。
     /// Write what to remove before the next start, or nothing to call it off. It is swapped in
     /// whole.
-    fn write_removal(&self, id: &str, code: bool, data: bool) -> io::Result<()> {
+    fn write_removal(&self, id: &str, code: Option<&str>, data: bool) -> io::Result<()> {
         let path = self.plugins.join(format!("{id}.remove"));
         let text = match (code, data) {
-            (true, true) => "code\ndata\n",
-            (true, false) => "code\n",
-            (false, true) => "data\n",
-            (false, false) => return remove_file(&path),
+            (Some(code), true) => format!("{code}\ndata\n"),
+            (Some(code), false) => format!("{code}\n"),
+            (None, true) => "data\n".to_owned(),
+            (None, false) => return remove_file(&path),
         };
         let mut file = tempfile::NamedTempFile::new_in(self.own_folder(INCOMING)?)?;
         io::Write::write_all(&mut file, text.as_bytes())?;
@@ -579,13 +593,13 @@ impl Shelf {
         let home = self.plugins.join(id);
         // 标记还在，扫描时就看不到要删的那份，所以先问清单里写的。
         // While marked, a scan leaves out what is to go, so the packages are asked directly.
-        let packages = if !mark.code || exists(&home.join("plugin.toml")) {
+        let packages = if !mark.code || mark.folder || exists(&home.join("plugin.toml")) {
             Vec::new()
         } else {
             self.packages_of(id)?
         };
-        let version = packages.first().map_or("", |(_, version)| version.as_str());
-        let trash = self.trash(id, version)?;
+        let version = packages.last().and_then(|(_, version)| version.as_ref());
+        let trash = self.trash(id, &version.map(Version::to_string).unwrap_or_default())?;
         if mark.code {
             for (path, _) in &packages {
                 fs::rename(path, trash.join(file_name(path)))?;
@@ -602,8 +616,10 @@ impl Shelf {
         Ok(())
     }
 
-    /// 这个 id 的全部 zip 和版本。 / Every zip of this id with its version.
-    fn packages_of(&self, id: &str) -> io::Result<Vec<(PathBuf, String)>> {
+    /// 这个 id 的全部 zip，在用的那份在最后。读不出来的看文件名，版本是空的。
+    /// Every zip of this id, the one in use last. Unreadable ones go by their file name and have no
+    /// version.
+    fn packages_of(&self, id: &str) -> io::Result<Vec<Package>> {
         let mut found = Vec::new();
         for entry in fs::read_dir(&self.plugins)? {
             let path = entry?.path();
@@ -613,12 +629,17 @@ impl Shelf {
             if !zip || !path.is_file() {
                 continue;
             }
-            if let Ok((_, manifest)) = package::Archive::open(&path)
-                && manifest.id == id
-            {
-                found.push((path, manifest.version.to_string()));
+            match package::Archive::open(&path) {
+                Ok((_, manifest)) if manifest.id == id => {
+                    found.push((path, Some(manifest.version)));
+                }
+                Err(_) if path.file_stem().is_some_and(|stem| stem == id) => {
+                    found.push((path, None));
+                }
+                _ => {}
             }
         }
+        found.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
         Ok(found)
     }
 
@@ -725,15 +746,27 @@ fn current<'a>(listed: &'a [PluginInfo], id: &str) -> Option<&'a PluginInfo> {
 /// How the plugins as loaded differ from what is on disk: one entry per running plugin, then those
 /// only on disk. Nothing is recorded anywhere, so changes made by hand count as well.
 pub fn pending(running: Vec<PluginInfo>, disk: Vec<PluginInfo>) -> Vec<Compared> {
+    // 同一个 id 里不是在用的那份：旧版本，或者名字相同的坏包。它们各看各的文件。
+    // Not the one in use of its id: an older version, or a broken package that merely has the name.
+    // Each of those is followed by its own file.
+    let is_spare = |all: &[PluginInfo], info: &PluginInfo| {
+        current(all, &info.id).is_some_and(|used| used.file() != info.file())
+    };
     let mut compared: Vec<_> = running
         .iter()
-        .map(|info| {
-            let spare = info.state.skipped() == Some(SkipReason::DuplicateId);
+        .filter_map(|info| {
+            let used = current(&disk, &info.id);
+            let spare = is_spare(&running, info);
             let now = if spare {
                 disk.iter().find(|other| other.file() == info.file())
             } else {
-                current(&disk, &info.id)
+                used
             };
+            // 在用的那份删掉以后轮到它了，已经写在那一项上。
+            // It takes over from the one in use, whose entry says so already.
+            if spare && now.is_some_and(|now| used.is_some_and(|used| used.file() == now.file())) {
+                return None;
+            }
             let was_off = info.state.skipped() == Some(SkipReason::TurnedOff);
             let is_off = |now: &PluginInfo| now.state.skipped() == Some(SkipReason::TurnedOff);
             let pending = match now {
@@ -744,18 +777,18 @@ pub fn pending(running: Vec<PluginInfo>, disk: Vec<PluginInfo>) -> Vec<Compared>
                 Some(now) if now.digest != info.digest => Some(Pending::Update),
                 Some(_) => None,
             };
-            Compared {
+            Some(Compared {
                 info: info.clone(),
                 pending,
                 file: now.map_or_else(|| info.file(), PluginInfo::file),
                 next: now
                     .filter(|_| pending == Some(Pending::Update))
                     .map(|now| now.version.clone()),
-            }
+            })
         })
         .collect();
-    for info in disk {
-        let spare = info.state.skipped() == Some(SkipReason::DuplicateId);
+    let spares: Vec<bool> = disk.iter().map(|info| is_spare(&disk, info)).collect();
+    for (info, spare) in disk.into_iter().zip(spares) {
         let known = if spare {
             compared.iter().any(|other| other.file == info.file())
         } else {

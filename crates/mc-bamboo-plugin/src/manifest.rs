@@ -60,7 +60,7 @@ pub(crate) struct Candidate {
     pub dir: PathBuf,
     pub library: PathBuf,
     pub source: PluginSource,
-    pub extracted_pack: Option<std::sync::Arc<tempfile::TempDir>>,
+    pub extracted_pack: Option<std::sync::Arc<package::Pack>>,
     /// 包里带 `datapack/`。 / The package bundles a `datapack/`.
     pub has_pack: bool,
     /// 见 [`PluginInfo::digest`]。 / See [`PluginInfo::digest`].
@@ -262,7 +262,7 @@ fn candidate_in(source: Source, manifest: Manifest, scan: bool) -> Result<Candid
             None
         } else {
             package::cache_loose(&dir, &library)
-                .inspect_err(|e| warn!(plugin = %manifest.id, %e, "cannot copy the library to the cache; opening it in place"))
+                .inspect_err(|e| warn!(plugin = %manifest.id, %e, "cannot open the library from the cache; opening it in place, so a new version of it needs the whole program restarted"))
                 .ok()
         };
         (cached.unwrap_or(library), digest)
@@ -378,13 +378,16 @@ pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
             // Gone at the next start, so it no longer shows. With both kinds present the loose one
             // goes first, as when it is really removed.
             let loose = entries.iter().any(|(source, _)| source.is_home_of(&id));
-            entries.retain(|(source, _)| loose && !source.is_home_of(&id));
+            entries.retain(|(source, _)| (loose || mark.folder) && !source.is_home_of(&id));
         }
         let Some((source, manifest)) = choose(&id, entries, &mut skipped) else {
             continue;
         };
         let report = source.report();
-        if mark.off || mark.code {
+        // 真要装的时候标记还在，就是没删成。数据没清掉也不装，不然它写了新的，下次开服又被清掉。
+        // A mark that is still there when loading could not be carried out. That goes for data as
+        // well, or the plugin would write new data only to lose it at the next start.
+        if mark.off || mark.code || (mark.data && !scan) {
             let detail = if mark.off {
                 format!("turned off by {id}.off")
             } else {

@@ -268,8 +268,8 @@ fn a_failed_install_leaves_the_old_plugin_working() {
         place.listed()["shop"],
         ("shop.zip".into(), "1.0.0".into(), None)
     );
-    // 旧文件名不同、新的已经到位时断电：两份都在，用新的。
-    // Under another name, with the new one in place already: both are there, the new one is used.
+    // 自己拷进来新的、忘了删旧的：两份都在，用新的。
+    // A new one copied in by hand without deleting the old one: the new one is used.
     fs::rename(place.at("shop.zip"), place.at("shop-1.0.0.zip")).unwrap();
     fs::rename(&gone, place.at("shop.zip")).unwrap();
     let all = place.shelf.list().unwrap();
@@ -280,12 +280,79 @@ fn a_failed_install_leaves_the_old_plugin_working() {
     assert_eq!(all[1].state.skipped(), Some(SkipReason::DuplicateId));
 }
 
+/// 旧包是别的文件名、又装同一个版本或者更旧的：不能有哪一刻两份并排，那时断电就会都不装，或者
+/// 还用旧的。最后一步之前失败，旧的照用。
+/// With the old package under another name and an equal or older version coming, the two must never
+/// sit side by side: a start would then use neither, or the old one. Failing before the last step
+/// leaves the old one in use.
+#[test]
+fn a_package_under_another_name_takes_the_final_name_before_it_is_replaced() {
+    let place = Place::new();
+    for version in ["1.0.0", "2.0.0"] {
+        let name = format!("shop-{version}.zip");
+        fs::write(place.at(&name), simple("shop", version)).unwrap();
+    }
+    fs::write(place.at("shop.zip"), "half a download").unwrap();
+    let path = place.root.path().join("new.zip");
+    let bytes = simple("shop", "2.0.0");
+    fs::write(&path, &bytes).unwrap();
+    let draft = place.shelf.inspect(&path).unwrap();
+    // 标记写不了，最后一步之前失败。 / The mark cannot be written, so it fails before the last step.
+    let before = fs::read(place.at("shop-2.0.0.zip")).unwrap();
+    fs::write(place.at("shop.remove"), "code data").unwrap();
+    fs::write(place.at(INCOMING), "in the way").unwrap();
+    assert!(place.shelf.install(&path, &draft).is_err());
+    assert_eq!(place.names(), ["shop.remove", "shop.zip"]);
+    assert_eq!(fs::read(place.at("shop.zip")).unwrap(), before);
+    fs::remove_file(place.at("shop.remove")).unwrap();
+    assert_eq!(place.listed()["shop"].2, None);
+    let kept = place.at(TRASH).join(&place.trash()[0]);
+    assert_eq!(
+        names(&kept),
+        ["shop-1.0.0.zip", "shop-2.0.0.zip", "shop.zip"]
+    );
+    place.shelf.install(&path, &draft).unwrap();
+    assert_eq!(place.names(), ["shop.zip"]);
+}
+
+/// 分大小写的系统上，`Shop.zip` 是自己的不等于 `shop.zip` 也是。
+/// Where case counts, owning `Shop.zip` says nothing about `shop.zip`.
+#[test]
+fn owning_a_name_in_other_case_does_not_give_away_anothers_file() {
+    let place = Place::new();
+    fs::write(place.at("SHOP.zip"), simple("shop", "1.0.0")).unwrap();
+    if place.at("shop.zip").exists() {
+        return; // 不分大小写，摆不出这种情况。 / Case does not count here, so it cannot happen.
+    }
+    fs::write(place.at("shop.zip"), simple("economy", "1.0.0")).unwrap();
+    place.install(&simple("shop", "1.1.0")).unwrap();
+    let listed = place.listed();
+    assert_eq!(listed["economy"].0, "shop.zip");
+    assert_eq!(listed["shop"].0, "shop-1.1.0.zip");
+}
+
 #[test]
 fn a_package_swapped_after_the_look_is_refused() {
     let place = Place::new();
     let path = place.receive(&simple("shop", "1.0.0"));
+    let old = SystemTime::now() - Duration::from_secs(60);
+    let age = || {
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    age();
     let draft = place.shelf.inspect(&path).unwrap();
+    // 大小和时间都做成一样的也认得出。 / Size and time made to match do not hide it.
+    file_digest(&path).unwrap();
+    let size = path.metadata().unwrap().len();
     fs::write(&path, simple("shop", "6.6.6")).unwrap();
+    age();
+    assert_eq!(path.metadata().unwrap().len(), size);
+    assert!(matches!(
+        place.shelf.install(&path, &draft),
+        Err(ShelfError::PackageChanged)
+    ));
+    fs::remove_file(&path).unwrap();
     assert!(matches!(
         place.shelf.install(&path, &draft),
         Err(ShelfError::PackageChanged)
@@ -592,6 +659,106 @@ fn removing_a_spare_copy_leaves_the_plugin_and_its_data() {
     assert_eq!(place.names(), ["shop", "shop-2.0.0.zip", "shop.off"]);
 }
 
+/// 坏包只是名字相同：删它不碰好的那份的数据和开关，列表上也各是各的。
+/// A broken package merely has the name. Removing it leaves the data and switch of the good one, and
+/// the listing keeps them apart.
+#[test]
+fn a_broken_package_of_the_same_name_is_not_taken_for_the_plugin() {
+    let place = Place::new();
+    fs::write(place.at("shop-2.0.0.zip"), simple("shop", "2.0.0")).unwrap();
+    fs::write(place.at("shop.zip"), "half a download").unwrap();
+    fs::create_dir(place.at("shop")).unwrap();
+    let all = place.shelf.list().unwrap();
+    let compared = pending(all.clone(), all);
+    let mut files: Vec<_> = compared
+        .iter()
+        .map(|one| (one.file.as_str(), one.info.version.as_str(), one.pending))
+        .collect();
+    files.sort_by_key(|one| one.0);
+    assert_eq!(
+        files,
+        [("shop-2.0.0.zip", "2.0.0", None), ("shop.zip", "", None)]
+    );
+    fs::write(place.at("shop.off"), "").unwrap();
+    place.shelf.remove("shop.zip", false, false).unwrap();
+    assert_eq!(place.names(), ["shop", "shop-2.0.0.zip", "shop.off"]);
+}
+
+/// 关着的插件删掉一份，剩下的旧版不会自己开起来；列表上是一项，写着会换成它。
+/// Removing one copy of a plugin that is off does not turn on the older one left. The listing has
+/// one entry, which says that the older one comes next.
+#[test]
+fn the_copy_left_behind_takes_over_without_being_turned_on() {
+    let place = Place::new();
+    for version in ["1.0.0", "2.0.0"] {
+        let name = format!("shop-{version}.zip");
+        fs::write(place.at(&name), simple("shop", version)).unwrap();
+    }
+    let running = place.shelf.list().unwrap();
+    place.shelf.set_on("shop", false).unwrap();
+    place.shelf.remove("shop-2.0.0.zip", true, true).unwrap();
+    assert_eq!(place.names(), ["shop-1.0.0.zip", "shop.off"]);
+    place.shelf.set_on("shop", true).unwrap();
+    let compared = pending(running, place.shelf.list().unwrap());
+    assert_eq!(compared.len(), 1);
+    assert_eq!(compared[0].pending, Some(Pending::Update));
+    assert_eq!(compared[0].next.as_deref(), Some("1.0.0"));
+}
+
+/// 散装的等着删、zip 已经放进来：删到一半断电再来一次，zip 还在；这时删 zip，散装的也还是会删。
+/// A loose plugin waiting to go with its zip already there: doing the removal over after a power cut
+/// keeps the zip, and removing the zip does not bring the loose one back.
+#[test]
+fn a_loose_removal_can_be_done_over_and_is_not_forgotten() {
+    let place = Place::new();
+    place.loose("shop", "1.0.0");
+    place.shelf.remove("shop", true, true).unwrap();
+    place.install(&simple("shop", "2.0.0")).unwrap();
+    // 清单已经拿走，标记还没来得及去掉。 / The manifest is gone and the mark not yet.
+    fs::remove_file(place.at("shop/plugin.toml")).unwrap();
+    assert_eq!(place.listed()["shop"].1, "2.0.0");
+    place.shelf.settle();
+    assert_eq!(place.names(), ["shop", "shop.zip"]);
+
+    let place = Place::new();
+    place.loose("shop", "1.0.0");
+    place.shelf.remove("shop", true, true).unwrap();
+    place.install(&simple("shop", "2.0.0")).unwrap();
+    place.shelf.remove("shop.zip", false, true).unwrap();
+    assert!(place.listed().is_empty());
+    place.shelf.settle();
+    assert!(place.names().is_empty(), "{:?}", place.names());
+}
+
+/// 自己写了 `.remove`、没重启又装：旧的一份不会留下来和新的并排。
+/// A `.remove` made by hand and then an install before a restart: the old copy does not stay next to
+/// the new one.
+#[test]
+fn installing_over_a_plugin_marked_for_removal_replaces_it() {
+    let place = Place::new();
+    fs::write(place.at("shop.zip"), simple("shop", "1.0.0")).unwrap();
+    fs::write(place.at("shop.remove"), "").unwrap();
+    place.install(&simple("shop", "1.0.0")).unwrap();
+    assert_eq!(place.names(), ["shop.zip"]);
+}
+
+/// 数据没清掉就不装：装了会写新的，下次开服又被清掉。
+/// While its data could not be cleared a plugin is not loaded: it would write new data only to lose
+/// it at the next start.
+#[test]
+fn a_plugin_waits_until_its_data_could_be_cleared() {
+    let place = Place::new();
+    place.install(&simple("shop", "1.0.0")).unwrap();
+    fs::create_dir(place.at("shop")).unwrap();
+    fs::write(place.at("shop.remove"), "data").unwrap();
+    assert_eq!(place.listed()["shop"].2, None);
+    fs::write(place.at(TRASH), "in the way").unwrap();
+    let loaded = crate::discover_all(&place.shelf.plugins).report.unwrap();
+    let state = loaded.snapshot()[0].state.skipped();
+    assert_eq!(state, Some(SkipReason::TurnedOff));
+    assert!(place.at("shop").exists() && place.at("shop.remove").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_project_is_let_go_of_and_not_emptied() {
@@ -762,6 +929,126 @@ fn loose_libraries_are_opened_from_the_cache() {
     assert!(!first.exists() && second.exists() && cache.join("someone-elses").exists());
 }
 
+/// 库旁边的动态库一起进缓存，还在它旁边；换了哪个都是新的一份。
+/// Dynamic libraries next to the library come along and stay beside it; changing any makes a new
+/// copy.
+#[test]
+fn libraries_beside_a_loose_one_come_along() {
+    let place = Place::new();
+    place.loose("shop", "1.0.0");
+    let lib = place.at("shop/lib").join(crate::TARGET);
+    let digest = || place.shelf.list().unwrap()[0].digest.clone();
+    let alone = digest();
+    for name in ["libhelper.so.1", "helper.dll", "notes.txt", ".incoming.so"] {
+        fs::write(lib.join(name), "1").unwrap();
+    }
+    let candidate = || {
+        crate::manifest::find(&place.shelf.plugins, false)
+            .candidates
+            .remove(0)
+    };
+    let first = candidate();
+    let folder = first.library.parent().unwrap();
+    let cache = place.root.path().join(CACHE_DIR);
+    assert_eq!(folder.parent(), Some(cache.as_path()));
+    let library = libloading::library_filename("shop").into_string().unwrap();
+    let mut expected = vec!["helper.dll", "libhelper.so.1", library.as_str()];
+    expected.sort_unstable();
+    assert_eq!(names(folder), expected);
+    assert_eq!(candidate().library, first.library);
+    // 列表认得出旁边的换过。 / The listing notices a change beside it.
+    let with = digest();
+    assert_ne!(alone, with);
+    fs::write(lib.join("helper.dll"), "22").unwrap();
+    assert_ne!(digest(), with);
+    let second = candidate().library;
+    assert_ne!(second, first.library);
+    // 开发重启的那份也带着。 / So does the copy for a development restart.
+    let copy = crate::dev::Copies::new(&place.shelf.plugins)
+        .copy(&first)
+        .unwrap();
+    assert_eq!(names(copy.parent().unwrap()), expected);
+    crate::dev::Copies::new(&place.shelf.plugins);
+    assert!(!copy.exists());
+    // 缓存里坏了一个就重放。 / A damaged one is put right.
+    fs::write(second.with_file_name("helper.dll"), "x").unwrap();
+    assert_eq!(candidate().library, second);
+    assert_eq!(
+        fs::read(second.with_file_name("helper.dll")).unwrap(),
+        b"22"
+    );
+
+    // 在下面一层文件夹里的搬不动，就在原处打开。
+    // Those a folder further down cannot be moved, so the library opens where it is.
+    fs::create_dir(lib.join("deps")).unwrap();
+    fs::write(lib.join("deps/libfar.dylib"), "").unwrap();
+    assert_eq!(candidate().library, lib.join(&library));
+}
+
+/// 被杀掉的进程留下的隔天清掉，还有进程在用的不动。
+/// What a killed process left goes after a day, unless a process still uses it.
+#[cfg(unix)]
+#[test]
+fn leftovers_in_the_cache_are_cleared_unless_in_use() {
+    let place = Place::new();
+    let bytes = plugin("shop", "1.0.0", "", vec![("datapack/pack.mcmeta", vec![])]);
+    fs::write(place.at("shop.zip"), bytes).unwrap();
+    let running = crate::manifest::find(&place.shelf.plugins, false);
+    let used = running.candidates[0].extracted_pack.clone().unwrap();
+    let cache = place.root.path().join(CACHE_DIR);
+    let (left, half) = (cache.join("datapack-left"), cache.join(".tmpHalf"));
+    fs::create_dir(&left).unwrap();
+    fs::write(left.join("pack.mcmeta"), "").unwrap();
+    fs::write(&half, "").unwrap();
+    let tidy = || crate::manifest::package::tidy_cache(&place.shelf.plugins, &[]);
+    tidy();
+    assert!(left.exists() && half.exists());
+    for path in [used.path(), &left, &half] {
+        let past = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        File::open(path).unwrap().set_modified(past).unwrap();
+    }
+    tidy();
+    assert!(used.path().exists() && !left.exists() && !half.exists());
+    // 正常结束的自己收走，连锁一起。 / A normal end takes it away along with its lock.
+    drop((running, used));
+    let left = fs::read_dir(&cache).unwrap().flatten();
+    let left = left.filter(|entry| entry.file_name().to_string_lossy().contains("datapack"));
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn names_windows_cannot_create_are_known() {
+    use crate::manifest::package::fits_windows;
+    for name in [
+        "nul",
+        "NUL.json",
+        "con",
+        "aux.tar.gz",
+        "com1",
+        "LPT9.txt",
+        "a.",
+        "a ",
+        "a?",
+        "a*b",
+        "a:b",
+        "nul .txt",
+    ] {
+        assert!(!fits_windows(name), "{name}");
+    }
+    for name in [
+        "null",
+        "console",
+        "com",
+        "com10",
+        "lpt",
+        "a.json",
+        "a b",
+        "商店.json",
+    ] {
+        assert!(fits_windows(name), "{name}");
+    }
+}
+
 struct Config(Place);
 
 impl Config {
@@ -805,16 +1092,16 @@ fn only_a_plugins_own_config_is_listed_and_editable() {
     let files = place.shelf.files("shop").unwrap();
     let files: Vec<_> = files
         .iter()
-        .map(|f| (f.name.as_str(), f.editable))
+        .map(|f| (f.name.as_str(), f.editable, f.checked))
         .collect();
     assert_eq!(
         files,
         [
-            ("config.toml", true),
-            ("lang/zh.json", true),
-            ("lang/deep/a.yml", true),
-            ("big.json", false),
-            ("players.db", false),
+            ("config.toml", true, true),
+            ("lang/zh.json", true, true),
+            ("lang/deep/a.yml", true, false),
+            ("big.json", false, false),
+            ("players.db", false, false),
         ]
     );
     let read = |id: &str, name: &str| place.shelf.read(id, name);

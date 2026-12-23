@@ -35,6 +35,10 @@ pub struct ConfigFile {
     pub name: String,
     pub bytes: u64,
     pub editable: bool,
+    /// 存之前会看写没写错。YAML 手边没有解析器，照原样存，界面要说一声。
+    /// Saving looks for mistakes first. There is no parser at hand for YAML, which is saved as it
+    /// is; a front end should say so.
+    pub checked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -248,8 +252,10 @@ fn walk(
                 walk(&inner, &format!("{path}/"), depth + 1, seen, found)?;
             }
         } else if meta.is_file() {
+            let format = Format::of(&name).filter(|_| meta.len() <= MAX_CONFIG_BYTES);
             found.push(ConfigFile {
-                editable: Format::of(&name).is_some() && meta.len() <= MAX_CONFIG_BYTES,
+                editable: format.is_some(),
+                checked: format.is_some_and(|format| !matches!(format, Format::Yaml)),
                 name: path,
                 bytes: meta.len(),
             });

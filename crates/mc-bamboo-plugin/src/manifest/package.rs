@@ -58,7 +58,7 @@ impl Archive {
         self,
         path: &Path,
         library: &OsStr,
-    ) -> Result<(PathBuf, Option<TempDir>, String), String> {
+    ) -> Result<(PathBuf, Option<Pack>, String), String> {
         self.cache_library(path, library).map_err(|e| e.to_string())
     }
 
@@ -66,7 +66,7 @@ impl Archive {
         mut self,
         path: &Path,
         library: &OsStr,
-    ) -> io::Result<(PathBuf, Option<TempDir>, String)> {
+    ) -> io::Result<(PathBuf, Option<Pack>, String)> {
         let library = library
             .to_str()
             .ok_or_else(|| io::Error::other("invalid library name"))?;
@@ -104,7 +104,7 @@ impl Archive {
         Ok((cached, self.extract_datapack(&root)?, format!("{digest:x}")))
     }
 
-    fn extract_datapack(&mut self, cache: &Path) -> io::Result<Option<TempDir>> {
+    fn extract_datapack(&mut self, cache: &Path) -> io::Result<Option<Pack>> {
         const PREFIX: &str = "datapack/";
         let entries: Vec<_> = (0..self.0.len())
             .filter(|&i| {
@@ -116,9 +116,7 @@ impl Archive {
         if entries.is_empty() {
             return Ok(None);
         }
-        let pack = tempfile::Builder::new()
-            .prefix("datapack-")
-            .tempdir_in(cache)?;
+        let pack = Pack::new(cache)?;
         for index in entries {
             let mut entry = self.0.by_index(index)?;
             let name = &entry.name()[PREFIX.len()..];
@@ -134,7 +132,9 @@ impl Archive {
             if entry.enclosed_name().is_none()
                 || entry.is_symlink()
                 || relative.contains(['\\', ':'])
-                || relative.split('/').any(|s| matches!(s, "" | "." | ".."))
+                || relative.split('/').any(|part| {
+                    matches!(part, "" | "." | "..") || (cfg!(windows) && !fits_windows(part))
+                })
             {
                 return Err(io::Error::other("invalid bundled data pack entry"));
             }
@@ -169,12 +169,140 @@ fn cache_root(plugins: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
+/// 解出来的数据包，不用了就删。旁边的 `.lock` 在用着时一直锁着：进程被杀掉、没来得及删的，下次开服
+/// 锁得上，就知道没人用了。
+/// An unpacked data pack, deleted when done. The `.lock` next to it stays locked while in use, so a
+/// later start can tell one left by a killed process: that one can be locked.
+pub(crate) struct Pack {
+    folder: TempDir,
+    _lock: File,
+}
+
+impl Pack {
+    const PREFIX: &str = "datapack-";
+
+    fn new(cache: &Path) -> io::Result<Self> {
+        let folder = tempfile::Builder::new()
+            .prefix(Self::PREFIX)
+            .tempdir_in(cache)?;
+        let lock = File::create(Self::lock_of(folder.path()))?;
+        // 有的网络盘不支持锁，那就只是不自动清理。 / Some network disks cannot lock; carry on.
+        let _ = lock.try_lock();
+        Ok(Self {
+            folder,
+            _lock: lock,
+        })
+    }
+
+    fn lock_of(folder: &Path) -> PathBuf {
+        folder.with_extension("lock")
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    /// 没人用了就删掉。 / Delete it unless someone uses it.
+    fn clear(folder: &Path) {
+        let path = Self::lock_of(folder);
+        let Ok(lock) = File::create(&path) else {
+            return;
+        };
+        if lock.try_lock().is_ok() && fs::remove_dir_all(folder).is_ok() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl Drop for Pack {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(Self::lock_of(self.folder.path()));
+    }
+}
+
+/// Windows 上能不能照原样建这个名字：设备名、结尾的点和空格、几个符号都不行。
+/// Whether Windows can create this name as it is: no device names, trailing dots or spaces, or
+/// reserved characters.
+pub(crate) fn fits_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_lowercase();
+    let port = |prefix: &str| {
+        let number = stem.strip_prefix(prefix);
+        number.is_some_and(|number| {
+            matches!(number, "¹" | "²" | "³")
+                || (number.len() == 1 && number.as_bytes()[0].is_ascii_digit())
+        })
+    };
+    let device = matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || port("com")
+        || port("lpt");
+    !device
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['<', '>', ':', '"', '|', '?', '*', '\\'])
+}
+
+/// 是不是动态库，`libx.so.1` 也算。 / Whether it is a dynamic library, `libx.so.1` included.
+fn is_library(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !name.starts_with('.')
+        && ([".so", ".dylib", ".dll"]
+            .iter()
+            .any(|end| name.ends_with(end))
+            || name.contains(".so."))
+}
+
+/// 散装插件的库，和放在同一个文件夹里给它用的其他动态库，按名字排好。
+/// A loose plugin's library and the other dynamic libraries in the same folder, by name.
+fn loose_libraries(library: &Path) -> io::Result<Vec<PathBuf>> {
+    let folder = library
+        .parent()
+        .ok_or_else(|| io::Error::other("missing library directory"))?;
+    let mut all = vec![library.to_owned()];
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let named = path.file_name().and_then(OsStr::to_str);
+        if path != library && named.is_some_and(is_library) && path.is_file() {
+            all.push(path);
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// 库的文件夹里还有放着库的文件夹。 / Whether folders next to the library hold libraries, too.
+fn nested_libraries(folder: &Path) -> bool {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| {
+            // macOS 的调试信息，名字和库一样，不是库。 / Debug info on macOS, named like libraries.
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            !name.starts_with('.') && !name.ends_with(".dsym") && entry.path().is_dir()
+        })
+        .flat_map(|entry| fs::read_dir(entry.path()).into_iter().flatten().flatten())
+        .any(|entry| entry.file_name().to_str().is_some_and(is_library))
+}
+
 /// 把散装插件的库按内容拷进缓存，内容没变就还是原来那份。`home` 是插件的目录。
+///
+/// 旁边还有别的动态库时一起放进一个文件夹，库照样在自己旁边找得到它们。
+///
 /// Copy a loose plugin's library into the cache by content; unchanged content keeps its copy.
-/// `home` is the plugin's directory.
+/// `home` is the plugin's directory. Other dynamic libraries next to it come along into one
+/// folder, where it finds them beside itself as before.
 pub(super) fn cache_loose(home: &Path, library: &Path) -> io::Result<PathBuf> {
     let missing = || io::Error::other("missing plugin directory");
+    if library.parent().is_some_and(nested_libraries) {
+        return Err(io::Error::other(
+            "there are more libraries in folders next to it, which must stay where they are",
+        ));
+    }
     let root = cache_root(home.parent().ok_or_else(missing)?)?;
+    let all = loose_libraries(library)?;
+    if all.len() > 1 {
+        return cache_together(&root, library, &all);
+    }
     let name = library
         .file_name()
         .and_then(OsStr::to_str)
@@ -182,19 +310,65 @@ pub(super) fn cache_loose(home: &Path, library: &Path) -> io::Result<PathBuf> {
     let mut copy = NamedTempFile::new_in(&root)?;
     let digest = hash(&mut File::open(library)?, &mut copy)?;
     let cached = root.join(format!("{digest}-{}-{name}", crate::TARGET));
-    let same = cached.symlink_metadata().is_ok_and(|meta| meta.is_file())
-        && File::open(&cached)
-            .and_then(|mut file| hash(&mut file, &mut io::sink()))
-            .is_ok_and(|other| other == digest);
-    if !same {
+    if !has_content(&cached, &digest) {
         copy.persist(&cached)?;
     }
     Ok(cached)
 }
 
-/// 删掉这次开服没用到的旧库。一天以内的留着：开发时正在来回换的，别的服务器刚放进来的。
-/// Delete cached libraries this start did not use. Those of the last day stay: they may be going
-/// back and forth in development, or another server may just have put them there.
+fn cache_together(root: &Path, library: &Path, all: &[PathBuf]) -> io::Result<PathBuf> {
+    let copy = tempfile::Builder::new().prefix(".tmp").tempdir_in(root)?;
+    let mut hasher = Sha256::new();
+    let mut parts = Vec::with_capacity(all.len());
+    for path in all {
+        let name = path.file_name().unwrap_or_default();
+        let mut file = File::create_new(copy.path().join(name))?;
+        let digest = hash(&mut File::open(path)?, &mut file)?;
+        hasher.update(name.as_encoded_bytes());
+        hasher.update([0]);
+        hasher.update(&digest);
+        parts.push((name, digest));
+    }
+    let name = library.file_name().unwrap_or_default();
+    let digest = hasher.finalize();
+    let folder = root.join(format!(
+        "{digest:x}-{}-{}",
+        crate::TARGET,
+        name.to_string_lossy()
+    ));
+    let whole = folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        && parts
+            .iter()
+            .all(|(name, digest)| has_content(&folder.join(name), digest));
+    if !whole {
+        if folder.symlink_metadata().is_ok() {
+            fs::remove_dir_all(&folder)?;
+        }
+        fs::rename(copy.path(), &folder)?;
+    }
+    Ok(folder.join(name))
+}
+
+/// 缓存里的库和别的库放在一起时，是哪个文件夹。
+/// The folder of a cached library that has other libraries along.
+pub(crate) fn shared_folder(library: &Path) -> Option<&Path> {
+    let folder = library.parent()?;
+    let cache = folder.parent()?;
+    (cache.file_name() == Some(OsStr::new(CACHE_DIR))).then_some(folder)
+}
+
+fn has_content(path: &Path, digest: &str) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && File::open(path)
+            .and_then(|mut file| hash(&mut file, &mut io::sink()))
+            .is_ok_and(|other| other == digest)
+}
+
+/// 删掉这次开服没用到的旧库，和被杀掉的进程留下的东西。一天以内的留着：开发时正在来回换的，别的
+/// 服务器刚放进来的。
+/// Delete cached libraries this start did not use and what killed processes left. Those of the last
+/// day stay: they may be going back and forth in development, or another server may just have put
+/// them there.
 pub(crate) fn tidy_cache(plugins: &Path, used: &[PathBuf]) {
     const KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let Some(root) = plugins.parent().map(|parent| parent.join(CACHE_DIR)) else {
@@ -205,18 +379,34 @@ pub(crate) fn tidy_cache(plugins: &Path, used: &[PathBuf]) {
     }
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        // 只认自己放的：`<sha256>-<平台>-<库名>`。 / Only our own `<sha256>-<target>-<library>`.
-        let ours = name.to_str().and_then(|name| name.split_once('-'));
-        let ours = ours.is_some_and(|(hash, _)| {
+        let Ok(meta) = entry.metadata() else { continue };
+        let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+        if age.is_none_or(|age| age <= KEEP) {
+            continue;
+        }
+        let path = entry.path();
+        let text = name.to_str().unwrap_or_default();
+        if text.starts_with(Pack::PREFIX) && meta.is_dir() {
+            Pack::clear(&path);
+            continue;
+        }
+        // 只认自己放的：`<sha256>-<平台>-<库名>`，和拷到一半的 `.tmp`。
+        // Only our own `<sha256>-<target>-<library>`, and `.tmp` for copies never finished.
+        let ours = text.split_once('-').is_some_and(|(hash, _)| {
             hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         });
-        let old = entry.metadata().is_ok_and(|meta| {
-            let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
-            meta.is_file() && age.is_some_and(|age| age > KEEP)
+        // 带着别的库的，在用的是文件夹里面那个。 / With others along, the used one is in a folder.
+        let in_use = used.iter().any(|path| {
+            let folder = path.parent().and_then(Path::file_name);
+            path.file_name() == Some(&name) || folder == Some(&name)
         });
-        if ours && old && !used.iter().any(|path| path.file_name() == Some(&name)) {
+        if (ours && !in_use) || text.starts_with(".tmp") {
             // Windows 上还在内存里的删不掉，下次再说。 / Windows keeps mapped ones for later.
-            let _ = fs::remove_file(entry.path());
+            let _ = if meta.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
         }
     }
 }
@@ -266,6 +456,12 @@ pub(crate) fn file_digest(path: &Path) -> io::Result<String> {
     Ok(digest)
 }
 
+/// 现读现算，不用记着的：装之前要确认就是看过的那一份。
+/// Read anew instead of remembered, to make sure before installing that it is what was looked at.
+pub(crate) fn fresh_digest(path: &Path) -> io::Result<String> {
+    hash(&mut File::open(path)?, &mut io::sink())
+}
+
 /// 见 [`crate::PluginInfo::digest`]。 / See [`crate::PluginInfo::digest`].
 pub(crate) fn digest(source: &PluginSource) -> String {
     let digest = match source {
@@ -276,7 +472,12 @@ pub(crate) fn digest(source: &PluginSource) -> String {
             fs::read(path.join("plugin.toml")).map(|manifest| {
                 let mut hasher = Sha256::new();
                 hasher.update(manifest);
-                hasher.update(file_digest(&library).unwrap_or_default());
+                for path in loose_libraries(&library).unwrap_or_default() {
+                    if path != library {
+                        hasher.update(path.file_name().unwrap_or_default().as_encoded_bytes());
+                    }
+                    hasher.update(file_digest(&path).unwrap_or_default());
+                }
                 format!("{:x}", hasher.finalize())
             })
         }

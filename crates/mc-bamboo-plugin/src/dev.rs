@@ -13,7 +13,10 @@ use std::{
 
 use tracing::warn;
 
-use crate::{HookTable, manifest::Candidate};
+use crate::{
+    HookTable,
+    manifest::{Candidate, package},
+};
 
 /// `plugins/` 下放搬运状态的目录。 / Directory under `plugins/` holding carried state.
 pub const DEV_STATE_DIR: &str = ".dev-state";
@@ -98,7 +101,12 @@ impl Copies {
         // Earlier copies: removable on Unix while mapped; Windows keeps the mapped ones.
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
-                let _ = fs::remove_file(entry.path());
+                let path = entry.path();
+                let _ = if path.is_dir() {
+                    fs::remove_dir_all(path)
+                } else {
+                    fs::remove_file(path)
+                };
             }
         }
         Self(dir)
@@ -113,6 +121,18 @@ impl Copies {
             candidate.manifest.id,
             std::process::id()
         );
+        // 带着别的动态库的整个文件夹都拷，它们要在旁边才找得到。
+        // With other libraries along the whole folder is copied, for it finds them beside itself.
+        if let Some(folder) = package::shared_folder(&candidate.library) {
+            let target = self.0.join(name);
+            fs::create_dir(&target).map_err(|e| e.to_string())?;
+            for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                fs::copy(entry.path(), target.join(entry.file_name()))
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(target.join(candidate.library.file_name().unwrap_or_default()));
+        }
         if let Some(ext) = candidate.library.extension().and_then(|e| e.to_str()) {
             name.push('.');
             name.push_str(ext);

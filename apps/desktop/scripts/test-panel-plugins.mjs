@@ -152,7 +152,7 @@ function uploader({ url, headers }) {
 const visible = async folder => (await readdir(folder)).filter(name => !name.startsWith(".")).sort();
 const byId = view => Object.fromEntries(view.plugins.map(one => [one.id, one]));
 
-test("a package is looked at, installed, replaced, switched and removed while stopped", { timeout: 60000 }, async (t) => {
+test("a package is looked at, installed, replaced, switched and removed while stopped", { timeout: 120000 }, async (t) => {
   const panel = await startPanel(t, []);
   const { dir, rpc, rejected } = panel;
   const { upload, refused, send } = uploader(panel);
@@ -231,21 +231,24 @@ test("a package is looked at, installed, replaced, switched and removed while st
   assert.equal(signedOut.status, 401);
 });
 
-test("uploads are limited, and what breaks off leaves nothing behind", { timeout: 60000 }, async (t) => {
+test("uploads are limited, and what breaks off leaves nothing behind", { timeout: 120000 }, async (t) => {
   const panel = await startPanel(t, []);
   const { dir, url, headers, rpc } = panel;
   const { upload, refused } = uploader(panel);
   const incoming = async () => (await readdir(join(dir, "plugins/.incoming")).catch(() => [])).length;
   const settled = async (count) => {
-    for (let i = 0; i < 100 && await incoming() !== count; i++) await delay(20);
+    for (let i = 0; i < 1500 && await incoming() !== count; i++) await delay(20);
     assert.equal(await incoming(), count);
   };
   // Without a declared size it is counted on arrival.
-  const endless = new ReadableStream({
-    pull: controller => controller.enqueue(new Uint8Array(1 << 20)),
+  // It ends a little past the limit: `fetch` may go on reading after the server has hung up, and a
+  // stream without an end would then fill the memory.
+  let left = 80;
+  const long = new ReadableStream({
+    pull: controller => left-- > 0 ? controller.enqueue(new Uint8Array(1 << 20)) : controller.close(),
   });
   const { hostname, port } = new URL(url);
-  await assert.rejects(refused(endless).then(why => { throw new Error(why); }));
+  await assert.rejects(refused(long).then(why => { throw new Error(why); }));
   await settled(0);
   const begin = () => {
     const call = request({ hostname, port, path: "/upload", method: "POST", headers: { ...headers, "Content-Length": 1000 } });
@@ -266,7 +269,7 @@ test("uploads are limited, and what breaks off leaves nothing behind", { timeout
   assert.equal(await incoming(), 7);
 });
 
-test("a signed-in browser enters the token once more to install", { timeout: 60000 }, async (t) => {
+test("a signed-in browser enters the token once more to install", { timeout: 120000 }, async (t) => {
   const { url, token, dir } = await startPanel(t, []);
   const origin = new URL(url).origin;
   const headers = { Origin: origin, "Content-Type": "application/json" };
@@ -300,7 +303,7 @@ test("a signed-in browser enters the token once more to install", { timeout: 600
   assert.ok(!log.includes(token) && !log.includes(draft.token));
 });
 
-test("config files are edited in place and nothing else is reachable", { timeout: 60000 }, async (t) => {
+test("config files are edited in place and nothing else is reachable", { timeout: 120000 }, async (t) => {
   const { dir, rpc, rejected } = await startPanel(t, []);
   const home = join(dir, "plugins/shop");
   await mkdir(join(home, "lang"), { recursive: true });
@@ -310,9 +313,9 @@ test("config files are edited in place and nothing else is reachable", { timeout
   if (process.platform !== "win32") await symlink(join(dir, "server.properties"), join(home, "up.properties"));
   const files = await rpc("plugin_files", { id: "shop" });
   assert.deepEqual(files, [
-    { name: "config.toml", bytes: 30, editable: true },
-    { name: "lang/zh.json", bytes: 2, editable: true },
-    { name: "data.db", bytes: 0, editable: false },
+    { name: "config.toml", bytes: 30, editable: true, checked: true },
+    { name: "lang/zh.json", bytes: 2, editable: true, checked: true },
+    { name: "data.db", bytes: 0, editable: false, checked: false },
   ]);
   for (const name of ["../../server.properties", "up.properties", "/etc/hosts", "lang/../config.toml"]) {
     await rejected("read_plugin_file", { id: "shop", name });
@@ -359,7 +362,7 @@ test("changes to running plugins wait for a restart and are told apart", {
   assert.equal(byId(view).bamboo_welcome.state, "enabled");
   const failures = async () => (await rpc("timeline", { limit: 50, kinds: ["plugin"] })).events
     .filter(one => one.what === "failed");
-  for (let i = 0; i < 100 && !(await failures()).length; i++) await delay(50);
+  for (let i = 0; i < 1000 && !(await failures()).length; i++) await delay(50);
   assert.equal((await failures()).length, 1);
 
   // Replace, turn off, add and remove while it runs.

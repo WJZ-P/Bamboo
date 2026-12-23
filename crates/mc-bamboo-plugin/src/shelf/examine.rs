@@ -120,10 +120,7 @@ pub(super) fn examine(path: &Path, seen: &mut Seen) -> Result<(), Fault> {
 /// 能拿来装的 id。Windows 上有几个名字是设备，建不了文件。
 /// Ids that can be installed. On Windows some names are devices and cannot be files.
 fn usable_id(id: &str) -> bool {
-    let device = matches!(id, "con" | "prn" | "aux" | "nul")
-        || id.strip_prefix("com").is_some_and(|rest| rest.len() == 1)
-        || id.strip_prefix("lpt").is_some_and(|rest| rest.len() == 1);
-    valid_id(id) && id.len() <= 100 && !(cfg!(windows) && device)
+    valid_id(id) && id.len() <= 100 && (!cfg!(windows) || package::fits_windows(id))
 }
 
 fn check_names<R: Read + io::Seek>(archive: &mut ZipArchive<R>) -> Result<(), Fault> {
@@ -140,7 +137,11 @@ fn check_names<R: Read + io::Seek>(archive: &mut ZipArchive<R>) -> Result<(), Fa
         let path = name.strip_suffix('/').unwrap_or(name);
         let plain = path.split('/').all(|part| !matches!(part, "" | "." | ".."))
             && !name.contains(|c: char| matches!(c, '\\' | ':') || c.is_control());
-        if !plain || entry.is_symlink() {
+        // 只有数据包会照着名字解到盘上。 / Only the data pack is unpacked under its own names.
+        let fits = !cfg!(windows)
+            || !path.starts_with("datapack/")
+            || path.split('/').all(package::fits_windows);
+        if !plain || !fits || entry.is_symlink() {
             return bad(name);
         }
         // 有的系统不分大小写，`A` 和 `a` 会互相盖掉。 / `A` and `a` are one file on some systems.
