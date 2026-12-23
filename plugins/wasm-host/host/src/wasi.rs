@@ -44,7 +44,10 @@ enum StreamError {
     Closed,
 }
 
-/// 一次写入收多少字节。 / Bytes accepted by one write.
+/// 一次写入收多少字节，`check-write` 也这么答。超过的按 WASI 的规定 trap：宿主函数跑着的时候打断不了，
+/// 一次塞几十兆会一直占着岛的线程。
+/// Bytes accepted by one write, as `check-write` answers. More traps, as WASI prescribes: nothing
+/// interrupts a host function, and tens of megabytes at once would hold the island's thread.
 const WRITE: u64 = 4096;
 
 /// 标准输出按行写进日志，和 `log` 共用每秒的行数上限。标准输出是 INFO，标准错误是 WARN。
@@ -223,6 +226,9 @@ fn streams(instance: &mut LinkerInstance<'_, State>) -> Result<()> {
             write,
             |mut store: StoreContextMut<'_, State>,
              (stream, bytes): (Resource<Output>, Vec<u8>)| {
+                if bytes.len() as u64 > WRITE {
+                    return Err(wasmtime::Error::msg("more than 4096 bytes in one write"));
+                }
                 print(store.data_mut(), (stream.rep() & 1) as usize, &bytes);
                 Ok((Ok::<(), StreamError>(()),))
             },
