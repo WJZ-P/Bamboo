@@ -4919,39 +4919,37 @@ impl EntityStore {
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
 
-    /// 按 `tick_rows()` 的顺序，每个实体属于哪一棵骑乘树的根（给的是根在名单里的
-    /// 下标）。没有载具、载具已离表、或链条成环时自己是根。精确驱动的降频计划和
-    /// 并行驱动的分组都用这一份，保证两种驱动对同一棵树给同一个计划、同一份活。
+    /// `tick_rows()` 名单里坐在载具上的实体和它那棵骑乘树的根，给的都是名单里的下标，
+    /// 按乘客升序。没有载具、载具已离表、或链条绕回自己的不在里面。降频计划用它让一棵树
+    /// 用同一档。
     ///
-    /// For each entity in `tick_rows()` order, the index of the root of its
-    /// riding tree. An entity with no vehicle, a missing vehicle or a cyclic
-    /// chain is its own root. Both drivers use this to give one tree one plan
-    /// and one unit of work.
-    pub fn riding_roots(&self) -> Vec<usize> {
-        let (uids, rows) = self.tick_rows();
-        let mut by_uid = std::collections::BTreeMap::new();
-        for (index, &uid) in uids.iter().enumerate() {
-            by_uid.insert(uid, index);
-        }
-        let mut out = Vec::with_capacity(uids.len());
+    /// The riders in a `tick_rows()` list with the root of their riding tree, both as list
+    /// indices, ascending by rider. An entity with no vehicle, a missing vehicle or a chain
+    /// back to itself is not listed. The throttle plans use it to give one tree one tier.
+    pub fn riding_roots(&self, uids: &[EntityUid], rows: &[usize]) -> Vec<(usize, usize)> {
+        debug_assert!(uids.is_sorted());
+        let vehicle_of = |index: usize| {
+            let entry = self.slots.get(rows[index])?.as_ref()?;
+            uids.binary_search(&entry.public.vehicle?).ok()
+        };
+        let mut out = Vec::new();
         for index in 0..uids.len() {
-            let mut current = index;
-            let mut seen = std::collections::BTreeSet::new();
-            while let Some(&next) = self
-                .slots
-                .get(rows[current])
-                .and_then(Option::as_ref)
-                .and_then(|entry| entry.public.vehicle)
-                .and_then(|vehicle| by_uid.get(&vehicle))
+            let Some(mut current) = vehicle_of(index) else {
+                continue;
+            };
+            let mut seen = BTreeSet::from([current]);
+            while current != index
+                && let Some(next) = vehicle_of(current)
             {
-                if next == index || !seen.insert(next) {
-                    // 链条绕回自己：坏数据不 panic，整棵树按当前节点算根。
-                    current = next;
+                current = next;
+                // 链条绕回自己：坏数据不 panic，整棵树按当前节点算根。
+                if !seen.insert(next) {
                     break;
                 }
-                current = next;
             }
-            out.push(current);
+            if current != index {
+                out.push((index, current));
+            }
         }
         out
     }
