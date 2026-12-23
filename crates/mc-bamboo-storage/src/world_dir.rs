@@ -1243,7 +1243,10 @@ mod tests {
         assert_eq!(load_level_data(&dir).data.time, 200);
         // 旧的 level.dat 应该轮换到 level.dat_old。
         assert!(dir.level_dat_old().exists());
-        assert_eq!(read_level_file(&dir.level_dat_old()).unwrap().time, 100);
+        assert_eq!(
+            read_level_file(&dir.level_dat_old()).unwrap().unwrap().time,
+            100
+        );
     }
 
     #[test]
