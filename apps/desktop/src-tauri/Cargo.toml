@@ -48,6 +48,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
-# 查有没有托盘的库。 / Looks for the tray library.
-[target.'cfg(target_os = "linux")'.dependencies]
+# 查有没有托盘的库、哪些信号本来就不理会。 / Looks for the tray library and for ignored signals.
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

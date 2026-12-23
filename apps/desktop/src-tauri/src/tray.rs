@@ -118,13 +118,23 @@ fn leave(app: &AppHandle) {
     app.exit(0);
 }
 
-/// Linux 注销、关机时发来的信号。窗口收起来以后服务器常常还开着，要先存盘。
-/// The signal a Linux session sends when it ends. With the window put away the server is often still
-/// running then, and has to be saved.
+/// Linux 注销、关机时发来的信号，和终端里的 Ctrl+C。窗口收起来以后服务器常常还开着，要先存盘。
+/// `nohup` 打开的本来就不理会某个信号，那就照旧。
+///
+/// The signals a Linux session sends when it ends, and Ctrl+C in a terminal. With the window put
+/// away the server is often still running then, and has to be saved. A signal that was ignored from
+/// the start, as `nohup` does, stays ignored.
 #[cfg(unix)]
 pub fn leave_when_told(app: &AppHandle) {
     use tokio::signal::unix::{SignalKind, signal};
-    for kind in [SignalKind::terminate(), SignalKind::hangup()] {
+    for kind in [
+        SignalKind::terminate(),
+        SignalKind::hangup(),
+        SignalKind::interrupt(),
+    ] {
+        if is_ignored(kind.as_raw_value()) {
+            continue;
+        }
         let app = app.clone();
         host::spawn(async move {
             if let Ok(mut told) = signal(kind) {
@@ -132,6 +142,17 @@ pub fn leave_when_told(app: &AppHandle) {
                 leave(&app);
             }
         });
+    }
+}
+
+#[cfg(unix)]
+fn is_ignored(signal: i32) -> bool {
+    let mut now = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: without a new action this only writes the current one to `now`, which is read only
+    // after it succeeded.
+    unsafe {
+        libc::sigaction(signal, std::ptr::null(), now.as_mut_ptr()) == 0
+            && now.assume_init().sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -292,10 +313,14 @@ async fn players_can_go(app: &AppHandle) -> bool {
 /// 服务器状态、在线人数或语言变了。会在拿着状态锁的地方被调用，所以放到后台去看。
 /// The server's state, who is online or the language changed. Callers may hold the lock on that
 /// state, so look at it in the background.
+///
+/// 改菜单要等主线程，不能占着跑服务器的线程等：注销时主线程反过来在等存盘，等不到头。
+/// Changing the menu waits for the main thread, so it must not hold a thread the server runs on: at
+/// logout the main thread in turn waits for the save, and neither would end.
 pub fn changed(app: &AppHandle) {
     if app.try_state::<Tray>().is_some() {
         let app = app.clone();
-        host::spawn(async move { refresh(&app) });
+        tauri::async_runtime::spawn_blocking(move || refresh(&app));
     }
 }
 

@@ -80,11 +80,14 @@ fn main() {
             let opened = early_guard.unwrap_or_else(|| log_or_leave(&directory, &logs));
             app.manage(opened);
             app.manage(Desk::new(directory, config, web_data));
-            let _ = APP.set(app.handle().clone());
             tray::build(app.handle());
             #[cfg(unix)]
             tray::leave_when_told(app.handle());
             window::open(app.handle())?;
+            // 窗口建好才让第二份来叫：它在别的线程上建窗口要等主线程，主线程这时也在等它，就都卡死了。
+            // Only now may a second copy call. It would build the window on another thread, waiting
+            // for this one while this one waits for it.
+            let _ = APP.set(app.handle().clone());
             backend::spawn_background(app.handle(), app.state::<Arc<Backend>>().inner());
             Ok(())
         })
@@ -191,6 +194,11 @@ fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
             // Logging out, shutting down or quitting from the Dock on a Mac comes straight here;
             // this is the only place left to wait for the save.
             if !drained.load(Ordering::Acquire) {
+                // 这时再打开一份，要告诉它正在存盘。 / A second copy opened now is told about the save.
+                handle
+                    .state::<Desk>()
+                    .leaving
+                    .store(true, Ordering::Release);
                 let backend = Arc::clone(&handle.state::<Arc<Backend>>());
                 tauri::async_runtime::block_on(backend.server.shutdown());
             }
