@@ -330,6 +330,7 @@ async fn shutdown(panel: Arc<Panel>) {
     panel.closing.send_replace(true);
     let _ = panel.host.events.send(Bytes::new());
     let _guard = panel.action.lock().await;
+    panel.backend.jobs.stop_checks();
     panel.backend.server.shutdown().await;
 }
 
@@ -529,6 +530,20 @@ mod tests {
             events(State(panel)).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    /// 退出时检查马上停，备份和恢复照旧做完。 / Closing stops checks; backups and restores go on.
+    #[test]
+    fn closing_stops_checks_but_not_backups() {
+        use jobs::{JobKind, JobStep};
+        let panel = test_panel();
+        let jobs = &panel.backend.jobs;
+        let begin = |kind| jobs.begin(&panel.host, kind, JobStep::Checking);
+        let check = begin(JobKind::Verify);
+        let others = [begin(JobKind::Backup), begin(JobKind::Restore)];
+        jobs.stop_checks();
+        assert!(check.cancelled());
+        assert!(others.iter().all(|job| !job.cancelled()));
     }
 
     #[test]

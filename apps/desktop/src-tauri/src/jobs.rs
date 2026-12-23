@@ -132,6 +132,21 @@ impl Jobs {
         Ok(())
     }
 
+    /// 面板要退出了：检查备份只是读，不值得等，几十 GB 的要读好几分钟，这期间目录还占着，重新
+    /// 打开的面板会以为有别人在用。备份和恢复照旧等它做完。
+    ///
+    /// The panel is closing. A check only reads and is not worth waiting for: a large backup takes
+    /// minutes, with the directory still claimed and a new panel turned away. Backups and restores
+    /// are waited for as ever.
+    #[cfg_attr(not(feature = "panel"), allow(dead_code))]
+    pub fn stop_checks(&self) {
+        for entry in self.lock().iter() {
+            if entry.job.kind == JobKind::Verify {
+                entry.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, VecDeque<Entry>> {
         self.list.lock().unwrap_or_else(PoisonError::into_inner)
     }
