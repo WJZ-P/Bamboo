@@ -302,11 +302,17 @@ fn load_server_icon(config: &ServerConfig) -> Option<Arc<[u8]>> {
     match png_size(&bytes) {
         Some((64, 64)) => Some(bytes.into()),
         Some((width, height)) => {
-            error!(width, height, path = %path.display(), "Couldn't load server icon: must be 64x64");
+            error!(
+                "Couldn't load server icon {}: it is {width}x{height} pixels but must be exactly 64x64. Resize it and restart; until then the server list shows no icon",
+                path.display()
+            );
             None
         }
         None => {
-            error!(path = %path.display(), "Couldn't load server icon: not a valid PNG");
+            error!(
+                "Couldn't load server icon {}: it is not a PNG image. Renaming a JPG or WebP to .png is not enough: export it as PNG at 64x64 pixels and restart",
+                path.display()
+            );
             None
         }
     }

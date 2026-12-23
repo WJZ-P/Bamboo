@@ -42,6 +42,12 @@ RestartPreventExitStatus=74
 
 存盘要多久看世界大小和磁盘速度，`TimeoutStopSec` 要给够，到点 systemd 会强杀，没写完的就丢了。
 
+### 服务器图标
+
+把一张 **64×64 像素的 PNG** 命名为 `server-icon.png`，放进服务器目录（和 `server.properties` 同一处），重启后就会出现在
+玩家的服务器列表里。尺寸不对，或者只是把 JPG、WebP 改了扩展名，都不会显示：日志里会有一条 `Couldn't load server icon`，
+写着实际尺寸和该怎么改。没有这个文件时，会用世界目录里的 `icon.png`，要求一样。
+
 ### 缺省是性能优先
 
 `bamboo.toml` 默认使用性能模式。常用设置包括实体并行线程数（缺省自动，
