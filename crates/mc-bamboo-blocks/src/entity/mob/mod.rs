@@ -7532,4 +7532,40 @@ mod tests {
             0.8 * 0.7
         );
     }
+
+    /// `LivingEntity.resolveMobResponsibleForDamage`：`#no_anger_from_wind_charge` 里的生物挨了风弹
+    /// 不记仇（玩家归属照记），挨别的照记；名单外的生物挨风弹也照记。
+    ///
+    /// `LivingEntity.resolveMobResponsibleForDamage`: a `#no_anger_from_wind_charge` mob keeps no
+    /// grudge for a wind charge (the player credit stays) but does for anything else, and mobs
+    /// outside the tag keep it for wind charges too.
+    #[test]
+    fn a_wind_charge_leaves_no_grudge_on_tagged_mobs() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        for (kind, damage, grudge) in [
+            (MobType::Zombie, DamageKind::WindCharge, None),
+            (MobType::Breeze, DamageKind::WindCharge, None),
+            (MobType::CaveSpider, DamageKind::WindCharge, None),
+            (MobType::Zombie, DamageKind::PlayerAttack, Some(7)),
+            (MobType::Drowned, DamageKind::WindCharge, Some(7)),
+            (MobType::Wolf, DamageKind::WindCharge, Some(7)),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut victim = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let source = DamageSource {
+                attacker: Some(7),
+                attacker_is_player: true,
+                attacker_uuid: Some([7; 16]),
+                ..DamageSource::environment(damage)
+            };
+            let kept = victim.with_mob(|me, mob| {
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                living::blame_source_for_damage(me, mob, &mut ctx, &source);
+                (mob.last_hurt_by_mob, mob.last_hurt_by_player)
+            });
+            assert_eq!(kept, Some((grudge, Some(7))), "{kind:?}");
+        }
+    }
 }

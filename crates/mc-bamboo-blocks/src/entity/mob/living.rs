@@ -6114,9 +6114,17 @@ pub(super) fn blame_source_for_damage(
     // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：下落方块不记仇。
     // `resolveMobResponsibleForDamage` only takes a `LivingEntity`: no grudge on a falling block.
     if let Some(attacker) = source.living_attacker() {
-        // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇。
-        // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge.
-        if !source.kind.no_anger() {
+        // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇，
+        // `#no_anger_from_wind_charge` 里的生物（僵尸、骷髅、蜘蛛、史莱姆、旋风人等）挨了风弹也不记。
+        // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge, and
+        // neither does a wind charge on a `#no_anger_from_wind_charge` mob (zombies, skeletons,
+        // spiders, slimes, breezes, ...).
+        if !source.kind.no_anger()
+            && !(source.kind == super::DamageKind::WindCharge
+                && mob
+                    .mob_type
+                    .in_entity_tag("minecraft:no_anger_from_wind_charge"))
+        {
             // `Villager.setLastHurtByMob`：攻击者记一条 `VILLAGER_HURT` 八卦；还活着且是玩家
             // 打的，冒愤怒粒子（实体事件 13）。
             // `Villager.setLastHurtByMob`: the attacker gets a `VILLAGER_HURT` gossip, and a
