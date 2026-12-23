@@ -5,6 +5,7 @@ mod blocks;
 mod boss_bar;
 mod combat;
 mod context;
+mod currency;
 mod dev_state;
 mod entities;
 mod extensions;
@@ -28,6 +29,7 @@ pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
 pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
+pub use currency::{AmountError, Currency, PayError, Payment, format_amount, parse_amount};
 #[doc(hidden)]
 pub use instance::Instance;
 pub use island_local::IslandLocal;
@@ -160,9 +162,18 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     fn on_islands_merged(&self, _: u64, kept: &str, _: &str, _: u64) -> Result<String, Status> {
         Ok(kept.to_owned())
     }
-    /// 别的插件用 [`Api::call_service`] 直接调过来，返回回信。在对方的线程上、借着对方的岛。
-    /// Another plugin called through [`Api::call_service`]; return the answer. Runs on the caller's
-    /// thread with the caller's island.
+    /// 别的插件用 [`Api::call_service`] 直接调过来，返回回信。参数是调用方的插件 ID、请求和
+    /// [`Api::provide_call`] 时给的数。
+    ///
+    /// 在对方的线程上、借着对方的岛，好几座岛会同时进来；对方在后台任务里调的话，世界碰不到。
+    /// 「不行」是正常的回答，写进回信；返回错误表示这次没做成，会记进日志，对方收到同一个错误。
+    ///
+    /// Another plugin called through [`Api::call_service`]; return the answer. The arguments are the
+    /// caller's plugin ID, the request and the number given to [`Api::provide_call`].
+    ///
+    /// Runs on the caller's thread with the caller's island, possibly from several islands at once;
+    /// a caller in a background task has no world to lend. A plain "no" belongs in the answer. An
+    /// error means the call failed: it is logged and the caller receives the same error.
     fn on_service_call(&self, _: &str, _: &str, _: u64) -> Result<String, Status> {
         Err(Status::UNAVAILABLE)
     }
