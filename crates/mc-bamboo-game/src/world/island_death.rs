@@ -396,7 +396,7 @@ impl World {
         let ticks_owed = buried.debt;
         let player_count = buried.players.len();
         let chunk_count = chunks.len();
-        crate::diagnostics::write_island_dead_report(&format!(
+        let report = crate::diagnostics::write_island_dead_report(&format!(
             "an island stopped responding and was declared dead\n\
              island = {id:?}\n\
              cause = {cause:?}\n\
@@ -409,6 +409,9 @@ impl World {
              chunk_count = {chunk_count:?}\n\
              chunks = {chunks:?}"
         ));
+        if let Some(lag) = &mut self.master.lag {
+            lag.island_dead(crate::island::dim_of(id), &chunks, names, report);
+        }
         let deaths = &mut self.master.hybrid.death.deaths;
         if deaths.len() >= DEATHS_KEPT {
             deaths.remove(0);

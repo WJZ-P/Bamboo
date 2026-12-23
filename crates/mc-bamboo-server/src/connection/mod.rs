@@ -48,12 +48,18 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use crate::{config::ForwardingMode, players::PlayerSession, server::Shared};
+use crate::{
+    config::ForwardingMode,
+    journal::Journal,
+    players::PlayerSession,
+    server::Shared,
+    timeline::{LeaveReason, RefuseReason},
+};
 
 #[cfg(test)]
 pub(crate) use outbound::MAX_QUEUED_BYTES;
 use report::Visitor;
-pub(crate) use report::{ReportLimit, turned_away};
+pub(crate) use report::{ReportLimit, source_key, turned_away};
 
 /// 登录之前的帧都很小：最大的合法握手包只有 780 字节。
 /// 把上限压到远低于协议允许的 2 MiB，未认证的连接就占不了多少内存。
@@ -179,6 +185,37 @@ impl ConnectionError {
             error => error.to_string(),
         }
     }
+
+    /// 大事记里算哪一种离开。客户端退出时常常还有没读完的数据，系统发的是 reset 而不是正常
+    /// 关闭，所以那也算自己走的；真的断了网的连 reset 都没有，等到心跳超时。
+    ///
+    /// Which kind of leaving this is in the timeline. A client that quits often has unread data,
+    /// and the system then sends a reset instead of a clean close, so a reset counts as leaving
+    /// by choice. With the network really gone not even that arrives, and the keep-alive times
+    /// out.
+    fn parting(&self) -> (LeaveReason, Option<String>) {
+        use io::ErrorKind::{HostUnreachable, NetworkDown, NetworkUnreachable, TimedOut};
+        match self {
+            Self::Kicked(reason) => (LeaveReason::Kicked, Some(reason.clone())),
+            Self::DuplicateLogin | Self::ResourcePackDeclined => {
+                (LeaveReason::Kicked, Some(self.log_reason()))
+            }
+            Self::ServerStopped => (LeaveReason::Shutdown, None),
+            Self::KeepAliveTimeout | Self::WriteTimeout => (LeaveReason::Timeout, None),
+            Self::Io(error)
+                if matches!(
+                    error.kind(),
+                    TimedOut | HostUnreachable | NetworkUnreachable | NetworkDown
+                ) =>
+            {
+                (LeaveReason::Timeout, None)
+            }
+            Self::Io(_) | Self::ClosedBeforeJoining | Self::TruncatedFrame => {
+                (LeaveReason::Quit, None)
+            }
+            _ => (LeaveReason::Error, Some(self.log_reason())),
+        }
+    }
 }
 
 /// `multiplayer.disconnect.generic` 的英文。 / The English of `multiplayer.disconnect.generic`.
@@ -290,6 +327,7 @@ pub(crate) async fn handle(
         pre_login_frame_len(shared.config.forwarding),
         visitor,
         Arc::clone(&shared.report_limit),
+        Arc::clone(&shared.journal),
     );
     connection.rate = shared
         .rate_registrations
@@ -323,19 +361,25 @@ pub(crate) async fn handle(
                 }
                 Phase::Configuration if !reason.is_empty() => {
                     connection.log_loss(&error.log_reason());
+                    connection.missed(&error);
                     let goodbye = configuration::disconnect(&mut connection, reason);
                     let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
                 }
-                _ => connection.log_loss(&error.log_reason()),
+                _ => {
+                    connection.log_loss(&error.log_reason());
+                    connection.missed(&error);
+                }
             }
             return;
         }
         Err(TimedOut) => {
             if connection.phase != Phase::Login {
-                connection.log_loss(&format!(
+                let reason = format!(
                     "did not finish joining within {} seconds (pre_play_timeout_seconds in bamboo.toml)",
                     shared.config.pre_play_timeout.as_secs()
-                ));
+                );
+                connection.log_loss(&reason);
+                connection.missed_because(RefuseReason::Other, Some(reason));
             }
             say_goodbye_to_a_slow_login(&mut connection).await;
             return;
@@ -354,7 +398,19 @@ pub(crate) async fn handle(
     };
 
     session.entered = true;
-    let _ = play::serve(connection, &session, client, &shared, cancel).await;
+    let (outcome, turned_away) = play::serve(connection, &session, client, &shared, cancel).await;
+    if session.was_inside() {
+        session.parting = Some(match &outcome {
+            Ok(()) => (LeaveReason::Quit, None),
+            Err(error) => error.parting(),
+        });
+    } else if let Some(refusal) = turned_away {
+        // 世界线程又查了一遍名单、没放他进去的，日志里也不能写成离开了游戏。
+        // Whoever the world thread turned away after checking the lists once more did not leave
+        // the game either.
+        session.entered = !matches!(outcome, Err(ConnectionError::Kicked(_)));
+        shared.journal.refused(refusal);
+    }
 }
 
 /// 时限到点时告别。只有 Login 阶段有话要说，和官方 `ServerLoginPacketListenerImpl.tick` 一样。
@@ -387,6 +443,7 @@ async fn pre_play(
         _ => MAX_SERVER_ADDRESS_CHARS,
     };
     let handshake = Handshake::decode_with_address_limit(&payload, max_address_chars)?;
+    connection.visitor.speaks(handshake.protocol_version);
     debug!(intent = ?handshake.intent, protocol = handshake.protocol_version, "received handshake");
 
     match handshake.intent {
@@ -539,12 +596,15 @@ struct Connection {
     /// 日志里怎么称呼这条连接。 / What the log calls this connection.
     visitor: Visitor,
     report_limit: Arc<ReportLimit>,
+    journal: Arc<Journal>,
     /// 压缩启用后是服务端声明的阈值，两个方向都换成压缩帧。
     compression: Option<i32>,
     /// 正版验证交换出密钥之后两个方向的 AES 流。
     encryption: Option<Encryption>,
     /// 连接走到哪个阶段了。时限到点时要看它。
     phase: Phase,
+    /// 正等他拿出正版登录。 / Waiting for them to prove their account.
+    proving: bool,
     /// 登录成功包到客户端确认之间的往返，客户端在网络线程上立刻回。
     ///
     /// From login success to its acknowledgement, which the client sends at once from its
@@ -558,6 +618,7 @@ impl Connection {
         max_frame_len: usize,
         visitor: Visitor,
         report_limit: Arc<ReportLimit>,
+        journal: Arc<Journal>,
     ) -> Self {
         let peer_ip = stream
             .peer_addr()
@@ -571,9 +632,11 @@ impl Connection {
             peer_ip,
             visitor,
             report_limit,
+            journal,
             compression: None,
             encryption: None,
             phase: Phase::Handshake,
+            proving: false,
             round_trip: None,
             rate: None,
         }
@@ -608,6 +671,38 @@ impl Connection {
             debug!(peer = %self.visitor, reason, "connection finished");
         } else {
             self.visitor.lost(&self.report_limit, reason);
+        }
+    }
+
+    /// 没进来，记进大事记。自己断开的看断在哪：正要他拿出正版登录时断开，多半是没有正版账号，
+    /// 客户端在自己那边就拦下了；登录成功之后断开，多半是加载时出错或者按了取消；更早的到处都
+    /// 是，不记。
+    ///
+    /// Record that they did not get in. For those who went away by themselves it depends on when:
+    /// while being asked to prove their account they mostly have none, and their own client gave
+    /// up; after logging in it was an error while loading or they cancelled. Leaving earlier is
+    /// too common to record.
+    fn missed(&self, error: &ConnectionError) {
+        match error {
+            ConnectionError::ClosedBeforeJoining
+            | ConnectionError::TruncatedFrame
+            | ConnectionError::Io(_) => {
+                if self.proving {
+                    self.missed_because(RefuseReason::Auth, None);
+                } else if self.visitor.is_identified() {
+                    self.missed_because(RefuseReason::Other, None);
+                }
+            }
+            ConnectionError::DuplicateLogin => self.missed_because(RefuseReason::Duplicate, None),
+            _ => self.missed_because(RefuseReason::Other, Some(error.log_reason())),
+        }
+    }
+
+    fn missed_because(&self, reason: RefuseReason, detail: Option<String>) {
+        if matches!(self.phase, Phase::Login | Phase::Configuration)
+            && let Some(refusal) = self.visitor.turned_away(reason, detail)
+        {
+            self.journal.refused(refusal);
         }
     }
 
@@ -729,8 +824,12 @@ impl Connection {
         detail: &str,
     ) -> Result<(), ConnectionError> {
         self.phase = Phase::Refused;
-        let text = report::english(mc_bamboo_loot::json_to_tag(reason));
-        self.visitor.refused(&self.report_limit, &text, detail);
+        let shown = mc_bamboo_loot::json_to_tag(reason);
+        if let Some(refusal) = self.visitor.turned_away_with(&shown) {
+            self.journal.refused(refusal);
+        }
+        self.visitor
+            .refused(&self.report_limit, &report::english(shown), detail);
         let mut frame = Vec::new();
         append_frame(
             &mut frame,

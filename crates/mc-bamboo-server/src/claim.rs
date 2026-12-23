@@ -1,0 +1,88 @@
+//! 占住一个服务器目录：大事记、运行标记这些整个目录只有一份的文件，同一时刻只让一个进程写。
+//!
+//! 占的是 `bamboo.lock` 上的文件锁。进程一没（被杀、断电也算），系统自己就放开了，所以占得到
+//! 就说明上一个用它的进程已经不在。文件本身是空的，用完留着。
+//!
+//! Claims a server directory, so that the files it has one of (the timeline, the run marker) are
+//! written by one process at a time.
+//!
+//! The claim is a file lock on `bamboo.lock`. The system lets go of it once the process is gone,
+//! even killed or powered off, so getting it proves that the previous owner no longer runs. The
+//! file itself is empty and stays behind.
+
+use std::{
+    fs::{File, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
+
+const LOCK_FILE: &str = "bamboo.lock";
+
+/// 占着的目录，最后一份丢掉时放开。 / A claimed directory, let go with the last copy.
+#[derive(Clone)]
+pub(crate) struct Claim {
+    _lock: Arc<File>,
+}
+
+/// 占住 `directory`。同一个进程里可以占好几次，是同一把锁；别的进程占着时返回 `None`，写不了
+/// 这个目录时报错。
+///
+/// Claim `directory`. The same process may do so repeatedly and shares one lock. `None` means
+/// another process has it; an error, that the directory cannot be written.
+pub(crate) fn claim(directory: &Path) -> io::Result<Option<Claim>> {
+    static HELD: Mutex<Vec<(PathBuf, Weak<File>)>> = Mutex::new(Vec::new());
+
+    // 有的盘（Windows 上的内存盘）给不出真实路径，照样能用。
+    // Some drives, such as RAM disks on Windows, have no real path to give; they still work.
+    let path = directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.to_path_buf())
+        .join(LOCK_FILE);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    held.retain(|(_, lock)| lock.strong_count() > 0);
+    let ours = held.iter().find(|(claimed, _)| *claimed == path);
+    if let Some(lock) = ours.and_then(|(_, lock)| lock.upgrade()) {
+        return Ok(Some(Claim { _lock: lock }));
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        // 有的网络盘没有文件锁。当成没有别人在用，总比什么都不记好。
+        // Some network drives have no file locks. Taking the directory for ours beats keeping no
+        // records at all.
+        Err(TryLockError::Error(error)) => {
+            tracing::debug!(%error, path = %path.display(), "file locks are not available");
+        }
+    }
+    let lock = Arc::new(file);
+    held.push((path, Arc::downgrade(&lock)));
+    Ok(Some(Claim { _lock: lock }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_is_shared_within_the_process_and_closed_to_others() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = claim(directory.path()).unwrap().expect("没人占着");
+        let again = claim(&directory.path().join(".")).unwrap();
+        assert!(again.is_some(), "同一个进程可以再占一次");
+        // 别的进程手里是另一个文件句柄。 / Another process would have its own handle.
+        let other = File::open(directory.path().join(LOCK_FILE)).unwrap();
+        assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(first);
+        assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(again);
+        other.try_lock().expect("最后一份丢掉就放开");
+        assert!(claim(directory.path()).unwrap().is_none());
+        assert!(claim(&directory.path().join("missing")).is_err());
+    }
+}

@@ -15,7 +15,10 @@ use std::{
 
 use mc_bamboo_game::{Outgoing, PlayerSink, Waking};
 use mc_bamboo_protocol::text::Component;
-use tokio::{runtime::Handle, sync::mpsc};
+use tokio::{
+    runtime::Handle,
+    sync::{Notify, mpsc},
+};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 
 use super::{ConnectionError, report::english};
@@ -45,6 +48,10 @@ struct Queue {
     ///
     /// Why the world thread kicked this player; the connection task puts it into English.
     kicked: OnceLock<Component>,
+    /// 世界线程放他进了世界；是不是头一回来。
+    /// The world thread let this player in, for the first time ever or not.
+    joined: OnceLock<bool>,
+    joining: Notify,
 }
 
 struct State {
@@ -108,6 +115,8 @@ pub(super) fn channel(limit: usize) -> (Outbound, OutboundQueue) {
         queued_bytes: AtomicUsize::new(0),
         hidden_chat: AtomicBool::new(false),
         kicked: OnceLock::new(),
+        joined: OnceLock::new(),
+        joining: Notify::new(),
     });
     let outbound = Outbound {
         queue: Arc::clone(&queue),
@@ -210,8 +219,27 @@ impl Outbound {
     ///
     /// [`ConnectionError::Kicked`] when the world thread kicked this player.
     pub(super) fn kick_reason(&self) -> Option<ConnectionError> {
-        let reason = self.queue.kicked.get()?.clone();
+        let reason = self.kicked_with()?;
         Some(ConnectionError::Kicked(english(reason.into_tag())))
+    }
+
+    /// 踢他时给他看的那句话。 / What the player was shown when kicked.
+    pub(super) fn kicked_with(&self) -> Option<Component> {
+        self.queue.kicked.get().cloned()
+    }
+
+    /// 世界线程放他进世界时完成。 / Completes when the world thread lets the player in.
+    pub(super) async fn joined(&self) -> bool {
+        loop {
+            if let Some(first) = self.has_joined() {
+                return first;
+            }
+            self.queue.joining.notified().await;
+        }
+    }
+
+    pub(super) fn has_joined(&self) -> Option<bool> {
+        self.queue.joined.get().copied()
     }
 
     /// 积压超过上限时完成，这时要立刻中止连接。
@@ -227,6 +255,12 @@ impl PlayerSink for Outbound {
 
     fn close(&mut self) {
         self.finish();
+    }
+
+    fn joined(&mut self, first: bool) {
+        if self.queue.joined.set(first).is_ok() {
+            self.queue.joining.notify_one();
+        }
     }
 
     fn kicked(&mut self, reason: &Component) {

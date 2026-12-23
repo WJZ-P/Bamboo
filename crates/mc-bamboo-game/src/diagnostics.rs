@@ -189,12 +189,13 @@ fn gzip_file(source: &Path, destination: &Path) -> io::Result<()> {
 
 /// 岛判死时写一份 `crash-reports/island-dead-*.txt`：`log_body` 是判死日志的内容，
 /// 后面附上所有 tick 线程的信标和在线玩家位置。文本在调用线程上拼好，落盘交给后台。
+/// 返回报告的文件名。
 ///
 /// Write a `crash-reports/island-dead-*.txt` when an island is declared dead:
 /// `log_body` is the death log's content, followed by every tick thread's
 /// beacon and the online player positions. The text is built on the calling
-/// thread; the disk write goes to the background.
-pub fn write_island_dead_report(log_body: &str) {
+/// thread; the disk write goes to the background. Returns the report's file name.
+pub fn write_island_dead_report(log_body: &str) -> Option<String> {
     let mut body = String::from("---- Bamboo Island Death Report ----\n\n");
     body.push_str(&format!("Time: {}\n", timestamp()));
     body.push_str(&format!("Build: {}\n\n", build_info()));
@@ -203,9 +204,8 @@ pub fn write_island_dead_report(log_body: &str) {
     push_beacons(&mut body);
     body.push_str("\n-- Online player positions --\n");
     push_players(&mut body);
-    let Some(path) = report_path("island-dead") else {
-        return;
-    };
+    let path = report_path("island-dead")?;
+    let name = path.file_name()?.to_str()?.to_owned();
     let body = match BACKGROUND.get() {
         Some(background) => {
             // 文件名先占住（空文件），同一秒里的下一份报告才会换序号。
@@ -216,13 +216,13 @@ pub fn write_island_dead_report(log_body: &str) {
                 .create_new(true)
                 .open(&path);
             if (background.write_report)(path.clone(), body.clone()) {
-                return;
+                return Some(name);
             }
             body
         }
         None => body,
     };
-    let _ = fs::write(path, body);
+    fs::write(path, body).ok().map(|()| name)
 }
 
 /// 区块错误保留诊断信息，世界线程只投递到已有的报告写线程。

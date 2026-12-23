@@ -21,6 +21,8 @@ use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tracing::{info, warn};
 
+use crate::journal::Journal;
+
 /// 一直卡着的时候隔这么久再写一行。 / While lag goes on, how often to log again.
 const REPEAT: Duration = Duration::from_secs(60);
 /// 主要原因变了（插件和函数要攒够了次数才点得出名）就提前再写，但也隔这么久。
@@ -159,15 +161,24 @@ impl Latest {
     }
 }
 
-/// 起一条听证据的线程，返回给世界线程用的发送口。发送口丢掉之后线程自己结束。
+/// 起一条听证据的线程，返回给世界线程用的发送口。发送口丢掉之后线程自己结束，另一个返回值
+/// 那时断开：最后几件事已经记进大事记了。
+///
 /// Start the thread that listens for evidence and return the sender for the world thread. The
-/// thread ends once the sender is dropped.
-pub(crate) fn listen(latest: Latest) -> impl FnMut(LagEvent) + Send + 'static {
+/// thread ends once the sender is dropped, and the receiver disconnects then: the last events are
+/// in the timeline.
+pub(crate) fn listen(
+    latest: Latest,
+    journal: Arc<Journal>,
+) -> (impl FnMut(LagEvent) + Send + 'static, mpsc::Receiver<()>) {
     let (sender, receiver) = mpsc::channel();
+    let (working, done) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("lag".to_owned())
         .spawn(move || {
+            let _working = working;
             let mut desk = Desk::new(latest);
+            desk.journal = Some(journal);
             while let Ok(event) = receiver.recv() {
                 desk.take(event, Instant::now());
             }
@@ -175,9 +186,10 @@ pub(crate) fn listen(latest: Latest) -> impl FnMut(LagEvent) + Send + 'static {
     if let Err(error) = spawned {
         warn!(%error, "cannot start the thread that explains lag");
     }
-    move |event| {
+    let send = move |event| {
         let _ = sender.send(event);
-    }
+    };
+    (send, done)
 }
 
 struct Desk {
@@ -191,6 +203,8 @@ struct Desk {
     /// The last line about lag across spells, so that flickering does not flood the log.
     quiet_until: Option<Instant>,
     hitch_logged: Option<Instant>,
+    /// 大事记也要。 / The timeline wants it too.
+    journal: Option<Arc<Journal>>,
 }
 
 impl Desk {
@@ -202,6 +216,7 @@ impl Desk {
             logged: None,
             quiet_until: None,
             hitch_logged: None,
+            journal: None,
         }
     }
 
@@ -222,12 +237,29 @@ impl Desk {
             LagEvent::Slow(evidence) => {
                 let machine = self.meter.as_mut().map(Meter::read);
                 self.slow(*evidence, machine, now);
+                if let (Some(journal), Some(detail)) = (&self.journal, &self.report.now) {
+                    journal.lagging(detail);
+                }
             }
-            LagEvent::Hitch(hitch) => self.hitch(*hitch, now),
+            LagEvent::Hitch(hitch) => {
+                self.hitch(*hitch, now);
+                if let (Some(journal), Some(hitch)) = (&self.journal, &self.report.hitch) {
+                    journal.hitch(hitch);
+                }
+            }
             LagEvent::Calm(health) => {
                 self.meter = None;
                 self.calm(now);
                 self.health(health);
+                if let Some(journal) = &self.journal {
+                    journal.caught_up();
+                }
+            }
+            LagEvent::IslandDead(island) => {
+                if let Some(journal) = &self.journal {
+                    journal.island_dead(*island);
+                }
+                return;
             }
         }
         self.latest.publish(&self.report);
@@ -258,7 +290,7 @@ impl Desk {
         };
         self.health(evidence.health);
         let changed = self.logged.as_ref().is_some_and(|(last, cause)| {
-            now.saturating_duration_since(*last) >= CHANGED && !same(cause, &detail.causes[0])
+            now.saturating_duration_since(*last) >= CHANGED && !same_cause(cause, &detail.causes[0])
         });
         if changed || self.quiet_until.is_none_or(|until| now >= until) {
             warn!("{}", describe(&detail, self.report.disk));
@@ -319,7 +351,7 @@ impl Desk {
 }
 
 /// 是不是同一个原因；只是百分比变了不算变。 / Same cause, whatever the percentages.
-fn same(a: &LagCause, b: &LagCause) -> bool {
+pub(crate) fn same_cause(a: &LagCause, b: &LagCause) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
         && match (a, b) {
             (LagCause::Plugin { .. } | LagCause::Function { .. } | LagCause::Work { .. }, _) => {

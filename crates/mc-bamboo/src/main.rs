@@ -16,6 +16,7 @@ use mc_bamboo_server::{
     config_files::{ConfigFiles, PROPERTIES_FILE, load_or_create, log_startup, read, world_dir},
     dev_restart::Stopped,
     logging::{self, LogSetup},
+    timeline::{Event, Timeline, Who},
 };
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
@@ -72,6 +73,16 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         }
         Action::Backup => {
             let info = mc_bamboo_server::backup::create(&directory).map_err(plain)?;
+            remember(
+                &directory,
+                &Event::Backup {
+                    ok: true,
+                    auto: false,
+                    name: Some(info.name.clone()),
+                    bytes: info.size,
+                    error: None,
+                },
+            );
             println!(
                 "World backup: {} ({} bytes)",
                 directory.join("backups").join(info.name).display(),
@@ -89,6 +100,14 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         }
         Action::Restore(name) => {
             let done = mc_bamboo_server::backup::restore(&directory, &name, None).map_err(plain)?;
+            remember(
+                &directory,
+                &Event::Restored {
+                    name: name.clone(),
+                    kept_as: done.kept.clone(),
+                    by: Who::Console,
+                },
+            );
             println!(
                 "Restored {name} into {} ({} files, {} bytes)",
                 directory.join(&done.world).display(),
@@ -152,6 +171,14 @@ impl fmt::Display for Plain {
 }
 
 impl Error for Plain {}
+
+/// 记进大事记。返回时已经写进文件，进程可以马上退出。
+/// Record it in the timeline. It is in the file on return, so the process may exit right away.
+fn remember(directory: &Path, event: &Event) {
+    let timeline = Timeline::open(directory);
+    timeline.record(event);
+    timeline.flush();
+}
 
 fn plain(error: io::Error) -> Plain {
     Plain(error.to_string())

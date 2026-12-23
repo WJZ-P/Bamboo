@@ -199,6 +199,18 @@ pub struct SlowDisk {
     pub waiting: usize,
 }
 
+/// 停止响应、被放弃的岛。 / An island that stopped responding and was given up.
+#[derive(Clone, Debug)]
+pub struct DeadIsland {
+    pub dimension: &'static str,
+    /// 它那一片的中间，方块坐标。 / The middle of its area, in blocks.
+    pub x: i32,
+    pub z: i32,
+    pub players: Vec<String>,
+    /// `crash-reports/` 里那份报告的文件名。 / The name of its report in `crash-reports/`.
+    pub report: Option<String>,
+}
+
 /// 世界线程发出去的消息。 / What the world thread sends.
 #[derive(Clone, Debug)]
 pub enum LagEvent {
@@ -216,6 +228,7 @@ pub enum LagEvent {
     },
     Hitch(Box<LagHitch>),
     Calm(Health),
+    IslandDead(Box<DeadIsland>),
 }
 
 /// 岛带着上路的便签：这一刻量一下 CPU 时间，`survey` 时再细看一遍，有 `sample` 就给界面抄一份。
@@ -485,6 +498,29 @@ impl LagWatch {
             disks: Vec::new(),
             disk_strikes: 0,
         }
+    }
+
+    /// 放弃了一个停止响应的岛，`chunks` 是它拿着的区块。
+    /// An island that stopped responding was given up; `chunks` are those it held.
+    pub(crate) fn island_dead(
+        &mut self,
+        dim: DimId,
+        chunks: &[ChunkPos],
+        players: Vec<String>,
+        report: Option<String>,
+    ) {
+        let middle = |axis: fn(&ChunkPos) -> i32| {
+            let least = chunks.iter().map(axis).min().unwrap_or(0);
+            let most = chunks.iter().map(axis).max().unwrap_or(0);
+            (least + most + 1) * 8
+        };
+        (self.send)(LagEvent::IslandDead(Box::new(DeadIsland {
+            dimension: dim.key(),
+            x: middle(|chunk| chunk.x),
+            z: middle(|chunk| chunk.z),
+            players,
+            report,
+        })));
     }
 
     /// 派出岛之前：跟不上的时候让它量自己，被点名的再细看一遍。

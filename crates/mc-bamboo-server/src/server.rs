@@ -50,8 +50,10 @@ use crate::{
     config::{ForwardingMode, ServerConfig},
     connection,
     event::{PlayerInfo, ServerEvent},
+    journal::Journal,
     lists::ListDirectory,
     players::{AddPlayerError, OnlinePlayer},
+    timeline::{Timeline, Who},
 };
 
 #[cfg(target_os = "macos")]
@@ -387,6 +389,8 @@ pub(crate) struct Shared {
     world_failure: Arc<OnceLock<String>>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) report_limit: Arc<connection::ReportLimit>,
+    /// 大事记和运行标记。 / The timeline and the run marker.
+    pub(crate) journal: Arc<Journal>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
@@ -650,9 +654,23 @@ impl ServerHandle {
     }
 
     /// 返回当前在线的玩家。
+    /// 登录了、还没进到世界里的也算。 / Includes those logged in but not in the world yet.
     pub fn online_players(&self) -> Vec<PlayerInfo> {
         let players = self.shared.players.lock().expect("玩家表的锁不应该中毒");
         players.values().map(|player| player.info.clone()).collect()
+    }
+
+    /// 在线几个人，和服务器列表里显示的一样。 / How many are online, as the server list shows.
+    pub fn player_count(&self) -> usize {
+        self.shared.query_count()
+    }
+
+    /// 接下来的停服是谁要的，写进大事记。在发出停服信号之前说，先说的算；不说的话算系统信号。
+    ///
+    /// Who asks for the stop that follows, for the timeline. Say so before giving the stop
+    /// signal; the first one counts. Without it the stop counts as a system signal.
+    pub fn stopped_by(&self, who: Who) {
+        self.shared.journal.stopped_by(who);
     }
 
     /// 订阅之后发生的服务端事件。
@@ -842,6 +860,8 @@ impl Server {
         config: ServerConfig,
         fresh_libraries: bool,
     ) -> Result<Self, StartError> {
+        let timeline = config.properties_directory.as_deref().map(Timeline::open);
+        let journal = Arc::new(Journal::new(timeline));
         let mut config = config.normalized();
         if config.forwarding == ForwardingMode::Modern && config.forwarding_secret.is_empty() {
             return Err(StartError::ForwardingSecret);
@@ -930,6 +950,7 @@ impl Server {
             world_failure: Arc::default(),
             rate_registrations,
             report_limit: Arc::default(),
+            journal,
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -1010,6 +1031,12 @@ impl Server {
         self.shared.tick_metrics.get_or_init(Arc::default);
     }
 
+    /// 谁开的服，写进大事记；不说就算控制台。运行之前调。
+    /// Who starts the server, for the timeline; the console unless said. Call it before running.
+    pub fn started_by(&mut self, who: Who) {
+        self.shared.journal.started_by(who);
+    }
+
     /// 持续接受连接，直到 `shutdown` 完成，然后关闭所有连接再返回。
     ///
     /// 装了插件、监听套接字来自 [`crate::dev_restart::inherited_or_bind`]（命令行版）时，
@@ -1077,9 +1104,13 @@ impl Server {
                 let local = self.listener.local_addr().ok()?;
                 let signal = CancellationToken::new();
                 let notify = signal.clone();
+                let journal = Arc::clone(&self.shared.journal);
                 config.dev_restart = Some(mc_bamboo_game::dev_restart::DevRestartLink::new(
                     crate::dev_restart::transfer_target(&self.shared.config, local),
-                    move || notify.cancel(),
+                    move || {
+                        journal.stopping(None);
+                        notify.cancel();
+                    },
                 ));
                 self.shared
                     .dev_restart
@@ -1088,6 +1119,8 @@ impl Server {
             })
             .flatten();
         let link = config.dev_restart.clone();
+        let journal = Arc::clone(&self.shared.journal);
+        journal.begin();
         let keys = Arc::clone(&self.shared.profile_keys);
         let lookup = self.shared.services.clone().map(|profiles| {
             let timeouts = Timeouts {
@@ -1136,8 +1169,8 @@ impl Server {
         let mut samples = self.rate_samples.take();
         let tick_count = self.tick_count.take();
         let ticks = self.shared.tick_metrics.get().cloned();
-        let lag = self.shared.lag.clone();
         let live = self.shared.live.feed();
+        let (send_lag, lag_told) = crate::lag::listen(self.shared.lag.clone(), journal.clone());
         let management = self.shared.management.clone();
         let failure = Arc::clone(&self.shared.world_failure);
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
@@ -1157,10 +1190,16 @@ impl Server {
         });
         let stopping = CancellationToken::new();
         let announce = stopping.clone();
+        let stopping_journal = journal.clone();
+        let attending = tokio::spawn(journal.clone().attend(ready.clone()));
+        let world_open = ready.clone();
         let (kept, stop) = self
             .serve_world(
                 move |mut inbox| {
-                    inbox.on_stopping(move || announce.cancel());
+                    inbox.on_stopping(move |by| {
+                        stopping_journal.stopping(by);
+                        announce.cancel();
+                    });
                     if let Some(ready) = ready {
                         inbox.on_initial_tags(move || ready.cancel());
                     }
@@ -1172,7 +1211,7 @@ impl Server {
                     if let Some(lookup) = lookup {
                         world.set_profile_lookup(lookup);
                     }
-                    world.watch_lag(crate::lag::listen(lag));
+                    world.watch_lag(send_lag);
                     world.feed_live(live);
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
@@ -1207,6 +1246,21 @@ impl Server {
         if stop == WorldStop::Unsaved {
             error!("the server stopped, but not everything was saved; see the errors above");
         }
+        attending.abort();
+        let opened = world_open.is_none_or(|open| open.is_cancelled());
+        let _ = tokio::task::spawn_blocking(move || {
+            // 刚打开就停了的，那条「开服」还没来得及记。
+            // Stopped right after opening, before the start was recorded.
+            if opened {
+                journal.opened();
+            }
+            // 诊断线程手里最后几件事要在「停服」之前。世界线程已经结束，它马上就做完。
+            // The diagnosis thread's last events come before the stop. The world thread is gone,
+            // so it finishes at once.
+            let _ = lag_told.recv_timeout(Duration::from_secs(1));
+            journal.ended(stop);
+        })
+        .await;
         match (kept, link, stop) {
             (Some(listener), Some(link), _) if link.requested() => {
                 crate::dev_restart::Stopped::DevRestart(crate::dev_restart::DevRestart { listener })
@@ -1317,6 +1371,7 @@ impl Server {
             let (stream, peer) = tokio::select! {
                 () = &mut shutdown => {
                     asked = true;
+                    shared.journal.stopped_by(Who::System);
                     break;
                 }
                 () = world_stopped.cancelled() => break,
@@ -1471,6 +1526,7 @@ async fn wait_for_world_to_finish_saving(
             () = world_stopped.cancelled() => return,
             () = shared.force_stop.cancelled() => {
                 error!("a second stop request forced quit; unsaved changes will be lost");
+                shared.journal.forced();
                 mc_bamboo_game::diagnostics::flush_log();
                 std::process::exit(1);
             }
@@ -1478,6 +1534,7 @@ async fn wait_for_world_to_finish_saving(
             // embedded host while it is saving must never count as a second stop.
             _ = &mut second, if shared.config.console_enabled => {
                 error!("a second Ctrl+C forced quit; unsaved changes will be lost");
+                shared.journal.forced();
                 mc_bamboo_game::diagnostics::flush_log();
                 std::process::exit(1);
             }

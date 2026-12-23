@@ -4452,6 +4452,7 @@ impl World {
         });
         let transferred = request.transferred;
         let saved_flying = restored.as_ref().is_some_and(|data| data.abilities.flying);
+        request.sink.joined(restored.is_none());
         region.add_player(
             request,
             JoinSettings {
@@ -5992,7 +5993,8 @@ impl World {
         // 开发重启由连接层自己先停止接受，监听套接字要留着。
         // A dev restart stops accepting on its own and keeps the listener.
         if !self.master.dev_restarting {
-            self.master.inbox.announce_stopping();
+            let by = self.master.global.admin.stopped_by.take();
+            self.master.inbox.announce_stopping(by);
         }
         if let Some(service) = &self.master.global.management {
             service.notify("server/stopping", None);
@@ -6198,7 +6200,8 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
-        self.master.inbox.announce_stopping();
+        let by = self.master.global.admin.stopped_by.take();
+        self.master.inbox.announce_stopping(by);
         if let Some(session) = &self.plugins {
             session.hooks.stop_async();
         }

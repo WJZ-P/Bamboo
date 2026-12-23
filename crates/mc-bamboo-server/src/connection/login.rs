@@ -118,6 +118,7 @@ pub(super) async fn admit(
         }
     };
 
+    connection.visitor.identified(profile.uuid);
     // 官方 `ServerLoginPacketListenerImpl.verifyLoginAndFinishConnectionSetup`
     // 在身份确认之后、进服之前按顺序查封禁、白名单、IP 封禁和满员。
     // 前三项用世界线程发布的只读快照；满员要带锁读玩家表，顺带查能不能绕过上限。
@@ -207,9 +208,11 @@ async fn authenticate(
     )?;
     connection.write(&frame).await?;
 
+    connection.proving = true;
     let Some(payload) = connection.next_frame().await? else {
         return Err(ConnectionError::ClosedBeforeJoining);
     };
+    connection.proving = false;
     let request = LoginRequest::decode(&payload)?;
     let LoginRequest::Key {
         shared_secret,

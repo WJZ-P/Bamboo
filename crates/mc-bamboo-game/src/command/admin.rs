@@ -1039,6 +1039,10 @@ pub(crate) fn stop(
         true,
     );
     global.admin.stop_requested = true;
+    global.admin.stopped_by = region.players.get(&id).map(|player| NameAndId {
+        uuid: player.uuid,
+        name: player.name.clone(),
+    });
     Ok(())
 }
 

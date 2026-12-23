@@ -5,6 +5,7 @@
 
 use std::{
     borrow::Cow,
+    convert::Infallible,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -25,6 +26,7 @@ use mc_bamboo_protocol::{
             ChatVisibility, ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse,
         },
     },
+    text::Component,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -40,7 +42,7 @@ use super::{
     pacing::ChunkPacer,
     read_frame,
 };
-use crate::{players::PlayerSession, server::Shared};
+use crate::{journal::Refusal, players::PlayerSession, server::Shared, timeline::RefuseReason};
 
 /// 一条连接最多有多少条请求排在世界线程前面。正常玩家每 tick 只有几个包，
 /// 到这个数说明客户端异常或者世界线程卡住了。不能靠停止读 socket 限速，那样就读不到心跳回应了。
@@ -53,14 +55,18 @@ const SHUTDOWN_LINGER: Duration = Duration::from_secs(1);
 /// 运行一名玩家的连接直到结束。
 ///
 /// 返回时世界线程已经收到了 `Leave`，所以调用方之后才能销毁 `session`：
-/// 同名玩家的下一次 `Join` 一定排在这个 `Leave` 后面。
+/// 同名玩家的下一次 `Join` 一定排在这个 `Leave` 后面。第二个返回值是没进到世界里的原因。
+///
+/// On return the world thread has the `Leave`, so the caller destroys `session` only then: the
+/// same player's next `Join` always comes after it. The second value is why they never got into
+/// the world.
 pub(super) async fn serve(
     connection: Connection,
     session: &PlayerSession,
     client: ClientInformation,
     shared: &Shared,
     cancel: CancellationToken,
-) -> Result<(), ConnectionError> {
+) -> (Result<(), ConnectionError>, Option<Refusal>) {
     let Connection {
         configuration_tags,
         rate,
@@ -71,9 +77,11 @@ pub(super) async fn serve(
         encryption,
         // 进了 Play 就没有进服时限了，阶段这时用不到。
         phase: _,
+        proving: _,
         peer_ip,
         visitor,
         report_limit: _,
+        journal: _,
         round_trip,
     } = connection;
     let player = PlayerId(session.entity_id);
@@ -105,7 +113,7 @@ pub(super) async fn serve(
         address: visitor.address().to_string(),
         uuid: session.uuid,
     };
-    let (outcome, flushed) = exchange(
+    let (outcome, flushed, kicked) = exchange(
         &mut stream,
         &mut read_buffer,
         reader,
@@ -125,11 +133,19 @@ pub(super) async fn serve(
     info!("{} lost connection: {reason}", session.name);
     // 不用等下面的 linger，其他玩家可以马上看到这名玩家离开。
     drop(leave);
+    let turned_away = match (session.was_inside(), &outcome, kicked) {
+        (true, ..) | (_, Err(ConnectionError::ServerStopped), _) => None,
+        (_, _, Some(reason)) => visitor.turned_away_with(&reason.into_tag()),
+        (_, outcome, None) => {
+            let detail = outcome.as_ref().err().and_then(|error| error.parting().1);
+            visitor.turned_away(RefuseReason::Other, detail)
+        }
+    };
     if flushed {
         // 超时说明客户端不配合，这时直接放弃就好。
         let _ = timeout(SHUTDOWN_LINGER, finish(&mut stream)).await;
     }
-    outcome
+    (outcome, turned_away)
 }
 
 /// 连接结束时告诉世界线程。放在析构里，所以连接无论怎么结束都能送达。
@@ -155,7 +171,8 @@ fn enqueue<P: ClientboundPacket>(outbound: &Outbound, packet: &P) -> Result<(), 
     Ok(())
 }
 
-/// 收发到连接该结束为止。第二个返回值表示已经交出的帧都写完了，可以体面地关闭 socket。
+/// 收发到连接该结束为止。第二个返回值表示已经交出的帧都写完了，可以体面地关闭 socket；
+/// 第三个是世界线程踢他时给他看的那句话。
 async fn exchange(
     stream: &mut TcpStream,
     read_buffer: &mut BytesMut,
@@ -164,7 +181,7 @@ async fn exchange(
     client: ClientInformation,
     encryption: Option<Encryption>,
     cancel: CancellationToken,
-) -> (Result<(), ConnectionError>, bool) {
+) -> (Result<(), ConnectionError>, bool, Option<Component>) {
     let (outbound, queue) = outbound::channel(MAX_QUEUED_BYTES);
     let (mut read_half, mut write_half) = stream.split();
     let compression = reader.compression;
@@ -193,14 +210,20 @@ async fn exchange(
             .run(&mut read_half, read_buffer, &outbound, decrypt)
             .await
     };
-    tokio::pin!(writer, requests);
+    let entering = async {
+        session.enter_world(outbound.joined().await);
+        std::future::pending::<Infallible>().await
+    };
+    tokio::pin!(writer, requests, entering);
 
     let outcome = tokio::select! {
         read = &mut requests => read,
+        never = &mut entering => match never {},
         // 世界线程关闭了队列：它踢了这名玩家，原因已经写出去了。
         written = &mut writer => {
             let flushed = written.is_ok();
-            return (outbound.kick_reason().map_or(written, Err), flushed);
+            let outcome = outbound.kick_reason().map_or(written, Err);
+            return (outcome, flushed, settle(session, &outbound));
         }
         () = crate::rate::Counter::exceeded(rate.as_ref()) => Err(ConnectionError::TooManyRequests),
         () = session.kicked() => Err(ConnectionError::DuplicateLogin),
@@ -226,7 +249,18 @@ async fn exchange(
     // 被踢的客户端收到原因就关连接，可能比写出端结束得早，原因仍是被踢。
     // A kicked client closes on receiving the reason, possibly before the writer ends; it was
     // still a kick.
-    (outbound.kick_reason().map_or(outcome, Err), flushed)
+    let outcome = outbound.kick_reason().map_or(outcome, Err);
+    (outcome, flushed, settle(session, &outbound))
+}
+
+/// 刚进世界连接就断了的，也算进来过。返回踢他时给他看的那句话。
+/// Someone cut off right after entering the world still was there. Returns what they were shown
+/// if they were kicked.
+fn settle(session: &PlayerSession, outbound: &Outbound) -> Option<Component> {
+    if let Some(first) = outbound.has_joined() {
+        session.enter_world(first);
+    }
+    outbound.kicked_with()
 }
 
 fn raw_frames(segment: &Segment) -> &[u8] {

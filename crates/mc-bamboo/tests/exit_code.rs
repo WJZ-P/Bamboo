@@ -105,6 +105,19 @@ fn the_exit_status_tells_whether_everything_was_saved() {
         output.contains("could not be written before shutdown"),
         "{output}"
     );
+    // 大事记里也写着，提醒留到下次开起来。 / The timeline says so too, and the reminder stays until
+    // the next start.
+    let last_entry = || {
+        let timeline = fs::read_to_string(dir.join("bamboo-timeline.jsonl")).unwrap();
+        timeline.lines().last().unwrap().to_owned()
+    };
+    let entry = last_entry();
+    assert!(
+        entry.contains(r#""kind":"crashed""#) && entry.contains(r#""reason":"unsaved""#),
+        "{entry}"
+    );
+    let marker = fs::read_to_string(dir.join("bamboo-running.json")).unwrap();
+    assert!(marker.contains(r#""reason":"unsaved""#), "{marker}");
 
     fs::remove_file(&region).unwrap();
     fs::rename(&aside, &region).unwrap();
@@ -120,4 +133,6 @@ fn the_exit_status_tells_whether_everything_was_saved() {
     assert_eq!(exit_code(second, &refused), Some(1));
     console(&mut server, "stop");
     assert_eq!(exit_code(server, &stdout), Some(0));
+    assert!(last_entry().contains(r#""kind":"stopped""#));
+    assert!(!dir.join("bamboo-running.json").exists());
 }

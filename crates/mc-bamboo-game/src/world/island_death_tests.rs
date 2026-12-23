@@ -154,6 +154,11 @@ fn run_death(seed: u64, come_back: bool) {
 
         // 判死。
         // The verdict.
+        let (send, told) = std::sync::mpsc::channel();
+        scene
+            .server
+            .world
+            .watch_lag(move |event| drop(send.send(event)));
         let by = overdue(&scene);
         assert!(scene.server.world.age_island(victim, by), "它在线程上跑着");
         scene.server.tick();
@@ -179,6 +184,17 @@ fn run_death(seed: u64, come_back: bool) {
         players.sort_unstable();
         assert_eq!(players, expected_players, "记下了它上面的玩家");
         assert!(death.chunks.contains(&center), "记下了它拿着的区块");
+        // 大事记靠这一声：在哪、谁在上面。 / The timeline hears where it was and who was on it.
+        let dead = told.try_iter().find_map(|event| match event {
+            crate::lag::LagEvent::IslandDead(island) => Some(island),
+            _ => None,
+        });
+        let dead = dead.expect("告诉了收证据的那一头");
+        assert_eq!(dead.dimension, "minecraft:overworld");
+        assert_eq!(dead.players.len(), victim_ids.len());
+        for (at, chunk) in [(dead.x, center.x), (dead.z, center.z)] {
+            assert!((at - chunk * 16).abs() < 320, "{dead:?} {center:?}");
+        }
         // 线程池少了一条、补了一条。
         // The pool lost a thread and started a replacement.
         let pool = world.master.pool.as_ref().expect("分离驱动");

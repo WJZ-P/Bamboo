@@ -1,8 +1,11 @@
 //! 在线玩家表：登录的准入表，不是游戏状态。
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicI32, Ordering},
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
+    time::Instant,
 };
 
 use mc_bamboo_auth::Profile;
@@ -14,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     event::{PlayerInfo, ServerEvent},
     server::Shared,
+    timeline::LeaveReason,
 };
 
 /// 玩家进不了服务器的原因。Login 阶段的断开原因是 JSON 文本组件，
@@ -91,6 +95,11 @@ pub(crate) struct PlayerSession {
     /// Handed to the world thread. Anyone who never got here was not in the game, and their
     /// leaving is not logged.
     pub(crate) entered: bool,
+    /// 世界线程真的放他进世界的时刻。 / When the world thread really let them in.
+    inside_since: OnceLock<Instant>,
+    /// 怎么离开的；没填就走了的是连接任务自己出了错。
+    /// How they left; still unset when the connection task itself failed.
+    pub(crate) parting: Option<(LeaveReason, Option<String>)>,
 }
 
 impl PlayerSession {
@@ -130,7 +139,6 @@ impl PlayerSession {
                 }
             }
         }
-        shared.publish(ServerEvent::PlayerJoined(player.info.clone()));
 
         Ok(Self {
             shared: Arc::clone(shared),
@@ -142,7 +150,30 @@ impl PlayerSession {
             entity_id: NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed),
             online_at_login: shared.online_count().saturating_sub(1),
             entered: false,
+            inside_since: OnceLock::new(),
+            parting: None,
         })
+    }
+
+    /// 真的进了世界；`first` 是头一回来。再调一次没有作用。
+    /// Really in the world now, for the `first` time ever or not. Calling it again does nothing.
+    pub(crate) fn enter_world(&self, first: bool) {
+        if self.inside_since.set(Instant::now()).is_ok() {
+            self.shared.publish(ServerEvent::PlayerJoined(self.info()));
+            self.shared.journal.joined(self.uuid, &self.name, first);
+        }
+    }
+
+    /// 进过世界没有。 / Whether they got into the world.
+    pub(crate) fn was_inside(&self) -> bool {
+        self.inside_since.get().is_some()
+    }
+
+    fn info(&self) -> PlayerInfo {
+        PlayerInfo {
+            name: self.name.clone(),
+            uuid: self.uuid.to_string(),
+        }
     }
 
     /// 同名玩家登录时完成，这个连接要让位。
@@ -153,8 +184,16 @@ impl PlayerSession {
 
 impl Drop for PlayerSession {
     fn drop(&mut self) {
-        if let Some(player) = self.shared.remove_player(self.uuid) {
-            self.shared.publish(ServerEvent::PlayerLeft(player.info));
+        if self.shared.remove_player(self.uuid).is_some() {
+            if let Some(since) = self.inside_since.get() {
+                let (reason, detail) = self.parting.take().unwrap_or((LeaveReason::Error, None));
+                self.shared.publish(ServerEvent::PlayerLeft(self.info()));
+                self.shared
+                    .journal
+                    .left(self.uuid, &self.name, since.elapsed(), reason, detail);
+            } else {
+                self.shared.publish(ServerEvent::LoginEnded(self.info()));
+            }
             if self.entered {
                 info!("{} left the game", self.name);
             }

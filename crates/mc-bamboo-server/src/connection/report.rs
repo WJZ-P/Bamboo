@@ -27,8 +27,9 @@ use std::{
 use mc_bamboo_nbt::Tag;
 use tokio::time::Instant;
 use tracing::{debug, info};
+use uuid::Uuid;
 
-use crate::server::Shared;
+use crate::{journal::Refusal, server::Shared, timeline::RefuseReason};
 
 const WINDOW: Duration = Duration::from_secs(5 * 60);
 const PER_SOURCE: usize = 20;
@@ -89,7 +90,7 @@ impl ReportLimit {
 /// 一家人的 IPv6 地址随便换，按前 64 位算同一个来源。
 ///
 /// One customer can use any address in an IPv6 /64, so that counts as one source.
-fn source_key(address: IpAddr) -> IpAddr {
+pub(crate) fn source_key(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() >> 64 << 64)),
         address => address,
@@ -103,6 +104,9 @@ pub(crate) struct Visitor {
     address: SocketAddr,
     log_ips: bool,
     name: Option<String>,
+    uuid: Option<Uuid>,
+    /// 客户端报来的协议号。 / The protocol number the client announced.
+    protocol: Option<i32>,
 }
 
 impl Visitor {
@@ -111,7 +115,54 @@ impl Visitor {
             address: SocketAddr::new(address.ip().to_canonical(), address.port()),
             log_ips,
             name: None,
+            uuid: None,
+            protocol: None,
         }
+    }
+
+    pub(super) fn speaks(&mut self, protocol: i32) {
+        self.protocol = Some(protocol);
+    }
+
+    /// 身份确认了。 / Their identity is settled.
+    pub(super) fn identified(&mut self, uuid: Uuid) {
+        self.uuid = Some(uuid);
+    }
+
+    pub(super) fn is_identified(&self) -> bool {
+        self.uuid.is_some()
+    }
+
+    /// 他没能进来，记进大事记的样子。名字都没报的多半是扫端口的，不记；版本不对的例外，那时
+    /// 还轮不到报名字。
+    ///
+    /// The timeline's entry for their not getting in. Those who gave no name are mostly port
+    /// scanners and get none, except for a wrong version, which is refused before the name.
+    pub(super) fn turned_away(
+        &self,
+        reason: RefuseReason,
+        detail: Option<String>,
+    ) -> Option<Refusal> {
+        if self.name.is_none() && reason != RefuseReason::Version {
+            return None;
+        }
+        Some(Refusal {
+            uuid: self.uuid,
+            name: self.name.clone(),
+            source: self.address.ip(),
+            reason,
+            detail,
+        })
+    }
+
+    /// 同上，原因从给玩家看的那句话里认。 / As above, with the reason read off what they are shown.
+    pub(super) fn turned_away_with(&self, shown: &Tag) -> Option<Refusal> {
+        let (reason, detail) = why(shown);
+        let detail = match reason {
+            RefuseReason::Version => self.protocol.map(|protocol| protocol.to_string()),
+            _ => detail,
+        };
+        self.turned_away(reason, detail)
     }
 
     /// 客户端报来的名字。不合规的可能带换行和控制字符，转义后才能进日志。
@@ -199,10 +250,60 @@ pub(crate) fn turned_away(peer: SocketAddr, shared: &Shared) {
 /// The disconnect reason the player sees, in the dedicated server's English (vanilla
 /// `Component.getString`). Ban reasons span lines; the log keeps them on one.
 pub(super) fn english(reason: Tag) -> String {
-    let mut out = String::new();
-    mc_bamboo_protocol::text::append_string(&reason, &mut out);
+    let text = in_english(&reason);
     reason.release();
+    text
+}
+
+fn in_english(reason: &Tag) -> String {
+    let mut out = String::new();
+    mc_bamboo_protocol::text::append_string(reason, &mut out);
     out.lines().collect::<Vec<_>>().join(" ")
+}
+
+/// 从给玩家看的那句话认出是哪种原因，和要另外说的细节。登录阶段的 JSON 和进服后的 NBT 用的是
+/// 同一套翻译键。
+///
+/// Which kind of reason the sentence shown to a player is, and the detail worth keeping. The JSON
+/// of the login phase and the NBT after it use the same translation keys.
+fn why(shown: &Tag) -> (RefuseReason, Option<String>) {
+    let field = |tag: &Tag, key: &str| match tag {
+        Tag::Compound(fields) => fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    };
+    let key = match field(shown, "translate") {
+        Some(Tag::String(key)) => key,
+        _ => String::new(),
+    };
+    let short = key
+        .strip_prefix("multiplayer.disconnect.")
+        .unwrap_or_default();
+    match short {
+        "not_whitelisted" => (RefuseReason::Whitelist, None),
+        "server_full" => (RefuseReason::Full, None),
+        "outdated_client" | "incompatible" => (RefuseReason::Version, None),
+        "duplicate_login" => (RefuseReason::Duplicate, None),
+        "unverified_username" | "authservers_down" => (RefuseReason::Auth, Some(short.to_owned())),
+        "banned.reason" | "banned_ip.reason" => {
+            // 没写理由时是另一个翻译键。 / Without a reason it is another translation key.
+            let reason = match field(shown, "with") {
+                Some(Tag::List(args)) => args.into_iter().next(),
+                _ => None,
+            };
+            let written = reason.filter(|reason| field(reason, "translate").is_none());
+            (
+                RefuseReason::Banned,
+                written
+                    .as_ref()
+                    .map(in_english)
+                    .filter(|text| !text.is_empty()),
+            )
+        }
+        _ => (RefuseReason::Other, Some(in_english(shown))),
+    }
 }
 
 #[cfg(test)]
@@ -262,6 +363,69 @@ mod tests {
         assert_eq!(limit.0.lock().unwrap().sources.len(), PER_WINDOW);
         assert_eq!(limit.take(scanner, now + WINDOW), Line::Shown);
         assert_eq!(limit.0.lock().unwrap().sources.len(), 1);
+    }
+
+    /// 登录阶段发的是 JSON，进服后踢人用的是 NBT 组件，认出来的一样。
+    ///
+    /// The login phase sends JSON and a kick after it an NBT component; both read the same.
+    #[test]
+    fn the_reason_shown_says_which_kind_it_is() {
+        use mc_bamboo_game::admin::{BanEntry, LoginRefusal};
+        use mc_bamboo_protocol::text::Component;
+
+        let ban = |reason: Option<&str>| BanEntry {
+            created: String::new(),
+            source: "Server".into(),
+            expires: Some("2027-01-01 00:00:00 +0000".into()),
+            expires_millis: None,
+            reason: reason.map(str::to_owned),
+        };
+        let mut visitor = Visitor::new("192.0.2.1:1".parse().unwrap(), true);
+        visitor.speaks(767);
+        let json = |value| visitor.turned_away_with(&mc_bamboo_loot::json_to_tag(&value));
+        let version = json(serde_json::json!({
+            "translate": "multiplayer.disconnect.incompatible", "with": ["26.3"],
+        }));
+        let version = version.expect("版本不对的没有名字也记");
+        assert_eq!(version.reason, RefuseReason::Version);
+        assert_eq!(version.detail.as_deref(), Some("767"));
+        let slow = serde_json::json!({ "translate": "multiplayer.disconnect.slow_login" });
+        assert_eq!(json(slow), None, "扫端口的");
+
+        visitor.named("Alex");
+        for (refusal, reason, detail) in [
+            (
+                LoginRefusal::PlayerBanned(ban(Some("griefing"))),
+                RefuseReason::Banned,
+                Some("griefing"),
+            ),
+            (
+                LoginRefusal::IpBanned(ban(None)),
+                RefuseReason::Banned,
+                None,
+            ),
+            (LoginRefusal::NotWhitelisted, RefuseReason::Whitelist, None),
+            (LoginRefusal::ServerFull, RefuseReason::Full, None),
+        ] {
+            let text = refusal.text();
+            let args = text.args.iter().map(|arg| match arg {
+                mc_bamboo_game::admin::RefusalArg::Text(text) => {
+                    Component::text(text.clone()).into()
+                }
+                mc_bamboo_game::admin::RefusalArg::Translate(key) => {
+                    Component::translate(*key, []).into()
+                }
+            });
+            let shown = Component::translate(text.key, args).into_tag();
+            let seen = visitor.turned_away_with(&shown).unwrap();
+            assert_eq!((seen.reason, seen.detail.as_deref()), (reason, detail));
+        }
+        let auth = Component::translate("multiplayer.disconnect.authservers_down", []);
+        let auth = visitor.turned_away_with(&auth.into_tag()).unwrap();
+        assert_eq!(auth.reason, RefuseReason::Auth);
+        assert_eq!(auth.detail.as_deref(), Some("authservers_down"));
+        let other = visitor.turned_away_with(&Tag::String("Closed for repairs".into()));
+        assert_eq!(other.unwrap().detail.as_deref(), Some("Closed for repairs"));
     }
 
     #[test]

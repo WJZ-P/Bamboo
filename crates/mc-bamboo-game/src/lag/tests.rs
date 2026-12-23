@@ -253,6 +253,24 @@ fn an_area_that_never_returns_is_behind_while_the_master_keeps_up() {
 }
 
 #[test]
+fn a_dead_island_is_reported_at_the_middle_of_its_area() {
+    let mut clock = Clock::fresh();
+    let chunks = [ChunkPos::new(10, -20), ChunkPos::new(13, -18)];
+    let report = Some("island-dead.txt".to_owned());
+    clock
+        .watch
+        .island_dead(DimId::Nether, &chunks, vec!["Steve".to_owned()], report);
+    let seen = clock.seen();
+    let [LagEvent::IslandDead(island)] = &seen[..] else {
+        panic!("{seen:?}")
+    };
+    assert_eq!(island.dimension, "minecraft:the_nether");
+    assert_eq!((island.x, island.z), (192, -296));
+    assert_eq!(island.players, ["Steve"]);
+    assert_eq!(island.report.as_deref(), Some("island-dead.txt"));
+}
+
+#[test]
 fn laggy_players_and_a_slow_disk_are_noted_without_lag() {
     let disk = |busy: u64, accesses: u64, waiting: usize| mc_bamboo_storage::chunk_io::DiskLoad {
         busy: Duration::from_millis(busy),

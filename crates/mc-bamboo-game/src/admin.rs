@@ -143,6 +143,9 @@ pub struct AdminState {
     pub idle_timeout_minutes: i32,
     /// `/stop` 发的成功消息已经进了出站缓冲，这一 tick 末尾走现有关服流程。
     pub stop_requested: bool,
+    /// 用 `/stop` 停服的玩家；控制台和管理接口停的是空的。
+    /// The player whose `/stop` it was; empty for the console and the management protocol.
+    pub stopped_by: Option<NameAndId>,
     /// 进过服的玩家档案，官方 `CachedUserNameToIdResolver`，存在 `usercache.json`。
     pub user_cache: UserCache,
 }

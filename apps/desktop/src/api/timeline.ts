@@ -1,12 +1,16 @@
 import type { LagCause, LagPlace, LagSpot } from "./performance";
 import { invoke, listen } from "./transport";
 
-/** 谁做的。`app` 是桌面窗口，`panel` 是网页面板，`auto` 是服务器自己（自动备份、没人时重启）。 */
+/**
+ * 谁做的。`app` 是桌面窗口，`panel` 是网页面板，`console` 是控制台（含远程控制台），`auto` 是
+ * 服务器自己（自动备份、没人时重启），`system` 是系统信号（关机、服务管理器停的、终端里的 Ctrl+C）。
+ */
 export type Who =
   | { kind: "app" }
   | { kind: "panel" }
   | { kind: "console" }
   | { kind: "auto" }
+  | { kind: "system" }
   | { kind: "player"; uuid: string; name: string };
 
 /**
@@ -17,7 +21,7 @@ export type Who =
 export type TimelineEvent = { id: number; atMs: number } & (
   | { kind: "started"; tookMs: number; by: Who }
   | { kind: "stopped"; by: Who; ranMs: number }
-  /** 不正常地没了。下次开服时补记的只知道最后活着的时刻。 */
+  /** 不正常地没了。下次打开时补记的只知道最后活着的时刻，`atMs` 也是那一刻。 */
   | {
       kind: "crashed";
       lastAliveMs: number;
@@ -34,12 +38,20 @@ export type TimelineEvent = { id: number; atMs: number } & (
       reason: "quit" | "kicked" | "timeout" | "error" | "shutdown";
       detail: string | null;
     }
+  /**
+   * `detail` 看 `reason`：`banned` 是封禁的理由；`version` 是对方客户端的协议号；`auth` 是
+   * `unverified_username`（验证服务器不认）、`authservers_down`（连不上验证服务器）或空（问他要正版
+   * 登录时他断开了，多半没有正版账号）；`other` 是玩家看到的那句英文，空的是读条时自己断开的。
+   * `name` 空的是版本不对（那时还没报名字），或者太多了没有逐个记的，只在 `times` 里数。
+   */
   | {
       kind: "refused";
       uuid: string | null;
       name: string | null;
       reason: "whitelist" | "banned" | "full" | "version" | "auth" | "duplicate" | "other";
       detail: string | null;
+      /** 接连试了几次；只有一次时没有。 / Attempts in a row, absent when there was one. */
+      times?: number;
     }
   /** 一直在卡时 `endedAtMs` 是空的；结束了用同一个 id 再推一次。 */
   | {

@@ -7,6 +7,7 @@
 //! 游戏逻辑在世界线程上，见 `mc-bamboo-game`。
 
 pub mod backup;
+mod claim;
 mod code_of_conduct;
 mod config;
 pub mod config_files;
@@ -14,6 +15,7 @@ mod connection;
 mod console;
 pub mod dev_restart;
 mod event;
+mod journal;
 mod lag;
 mod lists;
 #[cfg(feature = "oracle-samples")]
@@ -28,6 +30,7 @@ mod query;
 mod rate;
 mod rcon;
 mod roster;
+pub mod run_marker;
 mod server;
 #[cfg(test)]
 mod test_log;

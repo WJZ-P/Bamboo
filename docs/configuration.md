@@ -500,6 +500,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `debug/chunk-<关卡>-YYYY-MM-DD_HH.mm.ss-server.txt` | 区块读取、解码或写入失败时的诊断，包含关卡、维度、存储类型、位置和原因。外置文件缺失时只记录错误并按缺失处理 |
 | `crash-reports/island-dead-YYYY-MM-DD_HH.MM.SS-server.txt` | 岛判死时写一份：判死日志的全部字段，加上所有 tick 线程的信标和在线玩家位置 |
 
+服务器目录里另有几个 Bamboo 自己记事用的文件，不用管，停服时删掉也不影响世界：`bamboo-timeline.jsonl`
+（[大事记](running.md#大事记)）、`bamboo-running.json`（正在跑的标记，停服就没了）和 `bamboo.lock`（占住目录用的
+空文件）。
+
 三个键拼成两条 EnvFilter 指令：
 
 - 控制台（终端，以及桌面 APP 的控制台页）：`log_level`，后面拼上 `log_filter`；

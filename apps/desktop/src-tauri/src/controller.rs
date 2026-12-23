@@ -835,7 +835,8 @@ async fn run_generation(
         tokio::select! {
             outcome = &mut serving => return outcome,
             event = events.recv() => match event {
-                Ok(ServerEvent::PlayerLeft(_)) | Err(RecvError::Lagged(_)) => {
+                Ok(ServerEvent::PlayerLeft(_) | ServerEvent::LoginEnded(_))
+                | Err(RecvError::Lagged(_)) => {
                     if handle.online_players().is_empty() {
                         restart_if_planned(app, backend);
                     }

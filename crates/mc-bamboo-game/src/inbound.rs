@@ -32,6 +32,15 @@ pub trait PlayerSink: Send {
     /// 已经交出的帧都写完之后关闭连接。
     fn close(&mut self);
 
+    /// 这名玩家真的进了世界时调一次。`first` 是他没有存档，头一回来。被世界线程按名单挡下的
+    /// 不会走到这里。
+    ///
+    /// Called once when this player really is in the world; `first` means there was no save of
+    /// theirs. Anyone the world thread turns away by its lists never gets here.
+    fn joined(&mut self, first: bool) {
+        let _ = first;
+    }
+
     /// 踢人时调一次，把给玩家看的原因也告诉连接层，它要写进日志。排在断开包前面：客户端收到
     /// 包就会关连接，那时连接层已经要用这个原因了。
     ///
@@ -482,7 +491,7 @@ pub struct InboundReceiver {
     player_files: Arc<PlayerFiles>,
     bell: Arc<Bell>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
-    stopping: Option<Box<dyn FnOnce() + Send>>,
+    stopping: Option<Box<dyn FnOnce(Option<crate::admin::NameAndId>) + Send>>,
 }
 
 #[derive(Clone)]
@@ -521,16 +530,21 @@ impl InboundReceiver {
         &self.bell
     }
 
-    /// 世界开始关服（还没存盘）时通知一次，连接层据此不再接受新连接。
+    /// 世界开始关服（还没存盘）时通知一次，连接层据此不再接受新连接。玩家用 `/stop` 停的
+    /// 带上他是谁。在世界线程上调用，不能等待。
     /// Notify once when the world begins to shut down, before saving, so the
-    /// connection layer stops accepting.
-    pub fn on_stopping(&mut self, stopping: impl FnOnce() + Send + 'static) {
+    /// connection layer stops accepting; names the player when it was their
+    /// `/stop`. Called on the world thread, so it must not wait.
+    pub fn on_stopping(
+        &mut self,
+        stopping: impl FnOnce(Option<crate::admin::NameAndId>) + Send + 'static,
+    ) {
         self.stopping = Some(Box::new(stopping));
     }
 
-    pub(crate) fn announce_stopping(&mut self) {
+    pub(crate) fn announce_stopping(&mut self, by: Option<crate::admin::NameAndId>) {
         if let Some(stopping) = self.stopping.take() {
-            stopping();
+            stopping(by);
         }
     }
 
