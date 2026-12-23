@@ -5,10 +5,12 @@
 //! turtle shell. Each case checks who hears it: what the client plays by itself is not sent to
 //! that player, while `playSound(null, …)` reaches everyone.
 
-use mc_bamboo_core::{BlockPos, Hand};
+use mc_bamboo_blocks::entity::{Entity, JavaRandom, mob::MobType};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{
     blocks, items, packets::play::clientbound, registries::mob_effect, sounds, sounds::SoundSource,
 };
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{codec::Reader, item::ItemStack, packet::play::GameMode};
 
 use crate::{
@@ -225,6 +227,66 @@ fn every_fifth_level_plays_the_level_up_sound() {
     assert_eq!(give(&mut stage, 101, Change::SetLevel(34)), [0.0; 0]);
     assert_eq!(give(&mut stage, 0, Change::AddLevels(1)), [0.75]);
     assert_eq!(give(&mut stage, 101, Change::AddLevels(-5)), [0.0; 0]);
+}
+
+fn shoulder_parrot(silent: bool) -> Tag {
+    let mut tag = vec![
+        ("id".to_owned(), Tag::String("minecraft:parrot".to_owned())),
+        ("Variant".to_owned(), Tag::Int(1)),
+    ];
+    if silent {
+        tag.push(("Silent".to_owned(), Tag::Byte(1)));
+    }
+    Tag::Compound(tag)
+}
+
+/// `ServerPlayer.playShoulderEntityAmbientSound`：每刻 1/200 叫一声，附近有怪物就可能学它；
+/// 本人和旁人都收。静音的鹦鹉不叫。
+///
+/// `ServerPlayer.playShoulderEntityAmbientSound`: one call in 200 ticks, possibly imitating a
+/// nearby monster, heard by everyone. A silent parrot stays quiet.
+#[test]
+fn a_shoulder_parrot_calls_and_imitates_nearby_monsters() {
+    let mut stage = Stage::new();
+    let at = stage.player().position();
+    let zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(at.x + 6.0, at.y, at.z));
+    stage.server.region().entities.spawn(zombie);
+    stage.player().random = JavaRandom::new(7);
+
+    crate::player_shoulder::set_entity_on_shoulder(stage.player(), shoulder_parrot(true));
+    for _ in 0..2000 {
+        crate::player_shoulder::tick(stage.server.region());
+    }
+    stage.server.tick();
+    assert_eq!(heard(&stage.eater), []);
+
+    stage.player().shoulder.left = Some(shoulder_parrot(false));
+    stage.forget();
+    for _ in 0..6000 {
+        crate::player_shoulder::tick(stage.server.region());
+    }
+    stage.server.tick();
+    let parrot: Vec<_> = heard(&stage.eater)
+        .into_iter()
+        .filter(|h| h.source == source(sounds::PLAYERS))
+        .collect();
+    let witness: Vec<_> = heard(&stage.witness)
+        .into_iter()
+        .filter(|h| h.source == source(sounds::PLAYERS))
+        .collect();
+    assert_eq!(parrot, witness);
+    // 期望 30 声，一半学僵尸。
+    // Thirty expected, half of them imitating the zombie.
+    let calls = parrot
+        .iter()
+        .filter(|h| h.sound == id("minecraft:entity.parrot.ambient") && h.volume == 1.0)
+        .count();
+    let imitations = parrot
+        .iter()
+        .filter(|h| h.sound == id("minecraft:entity.parrot.imitate.zombie") && h.volume == 0.7)
+        .count();
+    assert!((5..=30).contains(&calls), "{parrot:?}");
+    assert!((5..=30).contains(&imitations), "{parrot:?}");
 }
 
 /// `Player.turtleHelmetTick`：头戴海龟壳、眼睛不在水里时每刻补满 200 刻水下呼吸（只有图标，
