@@ -71,6 +71,16 @@ impl Plugin for Clumsy {
                 });
                 SAVED.set(api, DataTarget::player(player), &deep)
             }
+            // 缓冲第一次不够大不算失败，盖不住前面真正的那个。
+            // A buffer too short at first is no failure and does not hide the real one.
+            "earlier" => {
+                let long = PersistentKey::<String>::new("long");
+                let target = DataTarget::player(player);
+                long.set(api, target, &"x".repeat(4000))?;
+                let failed = api.find_block("minecraft:nothing");
+                long.get(api, target)?;
+                failed.map(drop)
+            }
             "console" => api.player(0).map(drop),
             "own" => Err(Status::REFUSED),
             _ => {
@@ -126,6 +136,7 @@ fn a_failed_callback_names_the_call_and_the_reason() {
                 "deep",
                 Some("persistent_set returned INVALID: saved.in.in.in"),
             ),
+            ("earlier", Some("find_block returned ")),
             (
                 "console",
                 Some("player_info returned NOT_OWNED: handle 0 is no player; commands from the"),

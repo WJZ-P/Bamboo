@@ -75,6 +75,14 @@ impl Executor {
     pub(super) fn closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
+
+    /// 回答这种网络事件的线程。 / The threads answering this network event.
+    fn network(&self, kind: u16) -> &Lane {
+        match kind {
+            abi::SERVER_LIST_PING => &self.listings,
+            _ => &self.logins,
+        }
+    }
 }
 
 impl HookTable {
@@ -98,12 +106,7 @@ impl HookTable {
         kind: u16,
         job: impl FnOnce() + Send + 'static,
     ) -> Result<(), Status> {
-        let executor = &self.frozen.executor;
-        match kind {
-            abi::SERVER_LIST_PING => &executor.listings,
-            _ => &executor.logins,
-        }
-        .submit(0, job)
+        self.frozen.executor.network(kind).submit(0, job)
     }
 
     /// 后台任务回到世界，等的件数已经在插件名下记过。
@@ -212,6 +215,32 @@ mod tests {
     }
     extern "C" fn disable() -> Status {
         Status::OK
+    }
+
+    /// 登录检查、服务器列表和后台任务互不占线程，一个插件也占不满后台任务的线程。
+    /// Login checks, the server list and background work keep out of each other's threads, and
+    /// one plugin cannot hold every background thread.
+    #[test]
+    fn stuck_plugins_leave_threads_to_everything_else() {
+        let executor = Executor::default();
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let stuck = std::sync::Arc::new(Mutex::new(stuck));
+        let hold = |lane: &Lane, plugin| {
+            let stuck = stuck.clone();
+            lane.submit(plugin, move || drop(stuck.lock().unwrap().recv()))
+                .unwrap();
+        };
+        let answers = |lane: &Lane, plugin| {
+            let (sent, got) = std::sync::mpsc::channel();
+            lane.submit(plugin, move || sent.send(()).unwrap()).unwrap();
+            assert_eq!(got.recv_timeout(Duration::from_secs(10)), Ok(()));
+        };
+        (0..WORKERS * 2).for_each(|_| hold(&executor.work, 0));
+        answers(&executor.work, 1);
+        answers(executor.network(abi::PRE_LOGIN), 0);
+        (0..LOGIN_CHECKS).for_each(|_| hold(executor.network(abi::PRE_LOGIN), 0));
+        answers(executor.network(abi::SERVER_LIST_PING), 0);
+        drop(release);
     }
 
     #[test]
