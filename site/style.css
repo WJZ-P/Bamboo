@@ -1438,6 +1438,19 @@ h3 {
   .arch-list {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .compare {
+    min-width: 0;
+  }
+
+  .compare thead th:first-child {
+    width: 112px;
+  }
+
+  .compare th,
+  .compare td {
+    padding: 12px;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1643,5 +1656,20 @@ h3 {
 
   .footer-brand .btn {
     margin-left: 0;
+  }
+}
+
+/* 手机上标题独占一行，不和倍数挤。 */
+@media (max-width: 480px) {
+  .row-head {
+    grid-template-areas: "title title" "values ratio" "bar bar";
+    column-gap: 8px;
+  }
+}
+
+@media (max-width: 360px) {
+  .row-ratio {
+    font-size: 18px;
+    line-height: 24px;
   }
 }

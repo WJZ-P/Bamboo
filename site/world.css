@@ -966,3 +966,22 @@ html[data-theme="light"] :is(.series.selected, .bar-row[role="button"]:hover, .b
 .lab-top > [data-rank], .split-labels [data-rank], .trial-scroll td[data-rank], .bar-row .bar-value {
   color: var(--score);
 }
+
+/* 触摸屏上能点的范围比看到的大一圈，外观不变。 */
+@media (max-width: 720px), (pointer: coarse) {
+  .links a, .plugin-links a, .hero-note a, .compare .ref, .brand, .nav-tools button, .camera button, .inspect button {
+    position: relative;
+  }
+  .links a::after, .plugin-links a::after, .hero-note a::after, .compare .ref::after, .brand::after,
+  .nav-tools button::after, .camera button::after, .inspect button::after {
+    content: "";
+    position: absolute;
+    inset: -7px -6px;
+  }
+  .compare .ref::after { inset: -11px -4px; }
+  .brand::after, .nav-tools button::after { inset: -6px -2px; }
+  .camera button::after { inset: -3px -5px -3px -12px; }
+  .inspect button::after { inset: -7px -2px; }
+  .lab-controls input { height: 34px; }
+  .lab-summary summary, .lab-link { padding-block: 10px; }
+}
