@@ -195,12 +195,12 @@ impl World {
                 let task = *task;
                 self.run_or_hold(Box::new(move |world| world.run_exclusive_plugin_task(task)));
                 false
-            } else if matches!(task.target, Target::Global | Target::Retired) {
+            } else if matches!(task.target, Target::Global | Target::Retired(_)) {
                 let mut ctx = Call::global(now, GlobalSnapshot::from_global(&self.master.global));
                 session.hooks.task(
                     *task,
                     0,
-                    matches!(task.target, Target::Retired),
+                    matches!(task.target, Target::Retired(_)),
                     &mut ctx,
                     None,
                 );
@@ -263,7 +263,7 @@ impl World {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global | Target::Retired | Target::Exclusive => {
+                Target::Global | Target::Retired(_) | Target::Exclusive => {
                     unreachable!("global tasks ran before inbound")
                 }
                 Target::At(dim, x, z) => {

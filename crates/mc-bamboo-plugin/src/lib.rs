@@ -28,7 +28,10 @@ pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
 #[doc(hidden)]
 pub use runtime::fault::explain;
-pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target};
+pub use runtime::{
+    Command, Context, Event, Lease, PENDING_TASKS, RetireReason, Scheduled, SlotChange, Target,
+    retire_reason,
+};
 
 pub use mc_bamboo_plugin_abi as abi;
 use runtime::fault::traced;
@@ -77,6 +80,10 @@ pub struct Plugin {
     /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
     started: AtomicBool,
     timers: runtime::timers::Timers,
+    /// 还在等的 `run_global` 一类任务。岛被判死时丢掉的那几件不减，那时服务器已经在收场。
+    /// Waiting tasks from `run_global` and its kin. Those lost with an island declared dead stay
+    /// counted; the server is already winding down by then.
+    pending: AtomicUsize,
     next_ticket: std::sync::atomic::AtomicU64,
     meters: Meters,
     abi_minor: u16,
@@ -482,6 +489,7 @@ fn load_frame(
         errors: OnceLock::new(),
         started: AtomicBool::new(false),
         timers: Default::default(),
+        pending: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
         meters: Meters::default(),
         abi_minor: minor,

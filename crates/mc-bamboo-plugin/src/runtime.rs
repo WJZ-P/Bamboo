@@ -51,14 +51,53 @@ pub enum Target {
     /// 等待传送落地的连接 / The connection whose teleport landed.
     Arrival(abi::Uuid, Handle),
     /// 在主控报告请求已作废 / Report a void request on the master.
-    Retired,
+    Retired(RetireReason),
 }
+
+/// 任务为什么没能执行，数值和契约里 `RETIRED_*` 一致。
+/// Why a task never ran, with the numbers of `RETIRED_*` in the contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RetireReason {
+    /// 区块没加载。 / The chunk was not loaded.
+    NotLoaded = 1,
+    /// 玩家不在线。 / The player was offline.
+    Offline = 2,
+    /// 传送被拒绝，或者人死了。 / The teleport was refused, or the player had died.
+    Refused = 3,
+    /// 后来的另一次传送顶替了它。 / A later teleport took its place.
+    Replaced = 4,
+    /// 目的地一直没准备好。 / The destination was never ready.
+    TimedOut = 5,
+    /// 实体没了。 / The entity was gone.
+    Gone = 6,
+}
+
+impl Target {
+    fn retired(self) -> RetireReason {
+        match self {
+            Self::Retired(reason) => reason,
+            Self::At(..) => RetireReason::NotLoaded,
+            Self::Player(_) | Self::Arrival(..) => RetireReason::Offline,
+            Self::Global | Self::Exclusive | Self::Entity(_) => RetireReason::Gone,
+        }
+    }
+}
+
+/// 一个插件用 `run_global` 这类接口排的任务，最多这么多件在等。真有用处的远远到不了；写错的
+/// 循环到这里停下，不会把服务器的内存吃光。
+///
+/// Most tasks one plugin may have waiting from `run_global` and its kin. Useful plugins stay far
+/// below it; a runaway loop stops here instead of taking all of the server's memory.
+pub const PENDING_TASKS: usize = 65_536;
 
 /// 等待主控编号或派出的任务。 / Submitted task awaiting numbering or dispatch.
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
     timer: Handle,
     goal: bool,
+    /// 占着 [`PENDING_TASKS`] 的一个名额。 / Holds one of the [`PENDING_TASKS`].
+    counted: bool,
     /// 插件装载序 / Plugin index.
     pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
@@ -967,6 +1006,8 @@ struct Active<'a> {
     nested: Cell<u64>,
     /// 最后一次没做成的宿主调用。 / The last host call that failed.
     fault: Cell<Option<fault::Fault>>,
+    /// 正在跑 `retired` 时，任务没执行的原因。 / Why the task never ran, while in `retired`.
+    retired: Cell<Option<RetireReason>>,
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -996,6 +1037,12 @@ pub(super) extern "C" fn current_component() -> u32 {
         f.and_then(|v| v.plugin.component)
             .map_or(u32::MAX, |c| c.index)
     })
+}
+
+/// 当前 `retired` 回调的任务为什么没执行；别的回调里没有。
+/// Why the task of the current `retired` callback never ran; none in other callbacks.
+pub fn retire_reason() -> Option<RetireReason> {
+    frame(|f| f?.retired.get())
 }
 
 struct Restore(*const Active<'static>);
@@ -1444,6 +1491,7 @@ impl HookTable {
             timing,
             nested: Cell::new(0),
             fault: Cell::new(None),
+            retired: Cell::new(None),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let start = timing.then(std::time::Instant::now);
@@ -1677,6 +1725,7 @@ impl HookTable {
                 timer,
                 plugin,
                 goal: true,
+                counted: false,
                 target: Target::Entity(uuid),
                 delay: 1,
                 task,
@@ -1704,6 +1753,9 @@ impl HookTable {
         let Some(plugin) = self.frozen.plugins.get(task.plugin) else {
             return;
         };
+        if task.counted {
+            plugin.pending.fetch_sub(1, Ordering::Relaxed);
+        }
         let period = if task.timer == 0 {
             0
         } else {
@@ -1729,13 +1781,13 @@ impl HookTable {
         };
         // 周期任务这一次没做成也接着排下一次。 / A failed run does not end a repeating task.
         if run {
-            self.callback(
-                task.plugin,
-                if retired { RETIRED } else { TASK },
-                ctx,
-                lease,
-                || unsafe { call(player, task.task.user) },
-            );
+            let kind = if retired { RETIRED } else { TASK };
+            self.callback(task.plugin, kind, ctx, lease, || {
+                if retired {
+                    frame(|f| f.map(|f| f.retired.set(Some(task.target.retired()))));
+                }
+                unsafe { call(player, task.task.user) }
+            });
         }
         if period != 0 {
             let valid = !plugin.disabled()
@@ -2107,6 +2159,14 @@ pub(super) unsafe extern "C" fn block_name(v: Handle, o: *mut abi::TextBuffer) -
 pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
     unsafe { fill(o, |c, _| Ok(c.tick())) }
 }
+/// 关服以后排的任务没有机会执行了。 / Tasks submitted during shutdown would never run.
+#[cold]
+fn stopping() -> Status {
+    crate::fail!(
+        NO_CONTEXT,
+        "the server is stopping, so the task would never run"
+    )
+}
 fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
     frame(|f| {
         let Some(f) = f else {
@@ -2118,27 +2178,43 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
         if task.call.is_none() {
             return no_task();
         }
-        let pending = Scheduled {
+        if f.hooks.frozen.executor.closed() {
+            return stopping();
+        }
+        if !f.world && !matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
+            return crate::fail!(
+                NO_CONTEXT,
+                "outside the world only run_global, run_at and run_on_player can be used"
+            );
+        }
+        let pending = &f.plugin.pending;
+        if pending.fetch_add(1, Ordering::Relaxed) >= PENDING_TASKS {
+            pending.fetch_sub(1, Ordering::Relaxed);
+            return crate::fail!(
+                REFUSED,
+                "this plugin already has {PENDING_TASKS} tasks waiting; does a task schedule more than one successor?"
+            );
+        }
+        let task = Scheduled {
             timer: 0,
             goal: false,
+            counted: true,
             plugin: f.index,
             target,
             delay: delay.max(1),
             task,
         };
-        if f.world {
-            let Ok(mut ctx) = f.context.try_borrow_mut() else {
-                return fault::no_context(f);
-            };
-            ctx.schedule(pending)
-        } else if matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
-            f.hooks.return_to_world(pending)
+        let status = if !f.world {
+            f.hooks.return_to_world(task)
+        } else if let Ok(mut ctx) = f.context.try_borrow_mut() {
+            ctx.schedule(task)
         } else {
-            crate::fail!(
-                NO_CONTEXT,
-                "outside the world only run_global, run_at and run_on_player can be used"
-            )
+            fault::no_context(f)
+        };
+        if status != Status::OK {
+            pending.fetch_sub(1, Ordering::Relaxed);
         }
+        status
     })
 }
 
@@ -2340,6 +2416,9 @@ pub(super) extern "C" fn request_teleport(
                 "a teleport needs both a call and a retired function"
             );
         }
+        if active(|f| f.is_some_and(|f| f.hooks.frozen.executor.closed())) {
+            return stopping();
+        }
         let uuid = match c.player(player) {
             Ok((info, _)) => info.uuid,
             Err(code) => return code,
@@ -2352,6 +2431,7 @@ pub(super) extern "C" fn request_teleport(
             Scheduled {
                 timer: 0,
                 goal: false,
+                counted: false,
                 plugin,
                 target: Target::Arrival(uuid, player),
                 delay: 1,

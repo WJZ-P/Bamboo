@@ -5164,7 +5164,8 @@ impl World {
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
         self.master.transit.remove(&id);
-        self.master.cancel_player_transit(id);
+        self.master
+            .cancel_player_transit(id, mc_bamboo_plugin::RetireReason::Offline);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。

@@ -82,17 +82,20 @@ pub(crate) unsafe extern "C" fn schedule(
             let Some(frame) = frame else {
                 return Status::NO_CONTEXT;
             };
+            if frame.hooks.frozen.executor.closed() {
+                return super::stopping();
+            }
             let delay = plan.delay.max(1);
             if ctx.tick().checked_add(i64::from(delay)).is_none() {
                 return Status::REFUSED;
             }
             let timers = &frame.plugin.timers;
-            let timer = match timers.reserve(plan.period) {
-                Ok(id) => id,
-                Err(s) => return s,
+            let Ok(timer) = timers.reserve(plan.period) else {
+                return crate::fail!(REFUSED, "this plugin already has 4096 timers");
             };
             let status = ctx.schedule(Scheduled {
                 goal: false,
+                counted: false,
                 plugin,
                 target,
                 delay,

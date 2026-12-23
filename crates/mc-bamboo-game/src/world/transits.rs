@@ -26,6 +26,7 @@
 
 use mc_bamboo_blocks::entity::{EntityPersistentData, EntityRow, EntityUid};
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
+use mc_bamboo_plugin::RetireReason;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     ticket::TicketType,
@@ -182,7 +183,7 @@ impl crate::world::Master {
         spectator_use: bool,
         completion: Option<mc_bamboo_plugin::Scheduled>,
     ) {
-        self.cancel_player_transit(player);
+        self.cancel_player_transit(player, RetireReason::Replaced);
         let since = self.director_tick;
         let transits = &mut self.dim_transits.players;
 
@@ -210,10 +211,10 @@ impl crate::world::Master {
         }
     }
 
-    /// 一名玩家下线或者死了：他的在途作废。
+    /// 一名玩家下线、死了或者先去了别处：他的在途作废。
     ///
-    /// A player left or died: their transit is void.
-    pub(crate) fn cancel_player_transit(&mut self, player: PlayerId) {
+    /// A player left, died or went elsewhere first: their transit is void.
+    pub(crate) fn cancel_player_transit(&mut self, player: PlayerId, reason: RetireReason) {
         if let Some(index) = self
             .dim_transits
             .players
@@ -221,13 +222,18 @@ impl crate::world::Master {
             .position(|t| t.player == player)
         {
             let old = self.dim_transits.players.remove(index);
-            self.finish_teleport(old.completion, false);
+            self.finish_teleport(old.completion, Some(reason));
         }
     }
-    fn finish_teleport(&mut self, completion: Option<mc_bamboo_plugin::Scheduled>, arrived: bool) {
+    /// `missed` 是没能到达的原因。 / `missed` is why the player never arrived.
+    fn finish_teleport(
+        &mut self,
+        completion: Option<mc_bamboo_plugin::Scheduled>,
+        missed: Option<RetireReason>,
+    ) {
         if let Some(mut task) = completion {
-            if !arrived {
-                task.target = mc_bamboo_plugin::Target::Retired;
+            if let Some(reason) = missed {
+                task.target = mc_bamboo_plugin::Target::Retired(reason);
             }
             self.global
                 .plugin_timers
@@ -262,7 +268,14 @@ impl World {
         for mut transit in players {
             match self.land_player(&mut transit) {
                 Landing::Done | Landing::Refused => {
-                    self.master.finish_teleport(transit.completion, false)
+                    let online = self.islands.island_of_player(transit.player).is_some();
+                    let reason = if online {
+                        RetireReason::Refused
+                    } else {
+                        RetireReason::Offline
+                    };
+                    self.master
+                        .finish_teleport(transit.completion, Some(reason))
                 }
                 // 世界出生点的落点搜索已经开始、在等 `SPAWN_SEARCH` 票的区块：官方
                 // `adjustSpawnLocation` 用 `managedBlock` 一直等到搜索完成，没有超时，这里也不作废。
@@ -273,7 +286,8 @@ impl World {
                     if transit.spawn_finder.is_none()
                         && now.saturating_sub(transit.since) > TRANSIT_TIMEOUT =>
                 {
-                    self.master.finish_teleport(transit.completion, false);
+                    self.master
+                        .finish_teleport(transit.completion, Some(RetireReason::TimedOut));
                     warn!(
                         player = transit.player.0,
                         to = %transit.to,
@@ -423,7 +437,7 @@ impl World {
                     {
                         return Landing::Wait;
                     }
-                    self.master.finish_teleport(transit.completion.take(), true);
+                    self.master.finish_teleport(transit.completion.take(), None);
                     return Landing::Done;
                 }
                 if dim_of(from) == transit.to {
@@ -993,7 +1007,8 @@ impl World {
                 None => DimensionTransition::absolute(pos, yaw, pitch),
             };
             if matches!(self.move_player_to(from, id, to, transition), Landing::Done) {
-                self.master.cancel_player_transit(id);
+                self.master
+                    .cancel_player_transit(id, RetireReason::Replaced);
                 if portal_sound && let Some(island) = self.islands.island_of_player(id) {
                     let region = &mut self.islands.get_mut(island).expect("在表里").region;
                     region.links.send(
