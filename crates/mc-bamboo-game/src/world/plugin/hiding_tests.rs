@@ -741,8 +741,40 @@ fn announcements_are_asked_about_and_keep_hidden_players_quiet() {
         ));
         assert!(matches!(&heard()[..], [(abi::ANNOUNCE_ADVANCEMENT, 0, _)]));
 
+        // 岛自己跑着的时候死的：公告随这一刻的改动交回主控。
+        // Dying while the island runs on its own: the message is handed back with the tick's changes.
+        let burn = |h: &mut Harness| {
+            let at = {
+                let region = h.player_region(&alice);
+                let player = region.players.get_mut(&alice.id).unwrap();
+                player.health.health = 0.5;
+                player.game_mode = GameMode::Survival;
+                player.motion.mark_loaded();
+                BlockPos::containing(player.position())
+            };
+            let (x, y, z) = (at.x, at.y, at.z);
+            console(h, &format!("setblock {x} {y} {z} lava"));
+            for _ in 0..20 {
+                h.tick();
+            }
+            console(h, &format!("setblock {x} {y} {z} air"));
+            h.request(
+                &alice,
+                PlayRequest::ClientCommand {
+                    action: mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn,
+                },
+            );
+            h.tick();
+        };
+        burn(&mut h);
+        assert!(has(&bob.take_frames(), id::SYSTEM_CHAT, b"death.attack"));
+        assert!(matches!(&heard()[..], [(abi::ANNOUNCE_DEATH, 0, _)]));
+
         hide(&mut h, &alice, abi::HIDE_ANNOUNCED);
         bob.take_frames();
+        burn(&mut h);
+        assert!(!has(&bob.take_frames(), id::SYSTEM_CHAT, b"death.attack"));
+        assert_eq!(heard().len(), 1);
         kill(&mut h);
         advance(&mut h);
         let asked = heard();

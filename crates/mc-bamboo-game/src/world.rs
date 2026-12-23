@@ -5937,8 +5937,17 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        let mut asked = Vec::new();
         if let Some(local) = &mut island.region.plugins {
-            island.effects.extend(local.bridge.take());
+            let mut effects = local.bridge.take();
+            // 隐身、公告这些要动整个世界，落地的端口做不了，下面由主控自己办。
+            // Hiding, announcements and the like need the whole world, which the landing port does
+            // not have; the master does them itself below.
+            let server = |effect: &mut _| {
+                matches!(effect, crate::global_port::GlobalEffect::PluginServer(_))
+            };
+            asked.extend(effects.extract_if(.., server));
+            island.effects.extend(effects);
         }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
@@ -5956,6 +5965,9 @@ impl World {
         };
         if !effects.is_empty() {
             self.land_effects(id, effects);
+        }
+        if !asked.is_empty() {
+            self.apply_plugin_effects(asked);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
