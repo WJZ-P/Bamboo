@@ -136,7 +136,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         console_directive,
         file_directive,
         guard: _log_guard,
-    } = logging::setup(&directory, &peek.bamboo);
+    } = logging::setup(&directory, &peek.bamboo).map_err(|error| Plain(error.to_string()))?;
     tracing_subscriber::registry()
         .with(logging::console_layer(console_writer, &console_directive))
         .with(logging::file_layer(file_writer, &file_directive))

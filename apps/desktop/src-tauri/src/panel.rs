@@ -396,7 +396,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let logs = Arc::new(LogHub::default());
-    let guard = log_bridge::setup_logging(&root, &logs);
+    let guard =
+        log_bridge::setup_logging(&root, &logs).map_err(|error| Plain(error.to_string()))?;
     let host = host::AppHandle {
         root,
         events: broadcast::channel(64).0,

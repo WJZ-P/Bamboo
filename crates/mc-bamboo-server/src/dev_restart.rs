@@ -117,6 +117,7 @@ impl DevRestart {
             // 没有套接字继承：放开端口，起一个新进程并等它结束。
             // No socket inheritance: release the port, run a new process and wait for it.
             drop(self.listener);
+            crate::claim::hand_over();
             let status = std::env::current_exe().and_then(|exe| {
                 std::process::Command::new(exe)
                     .args(std::env::args_os().skip(1))

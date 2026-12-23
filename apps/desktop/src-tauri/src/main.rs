@@ -21,9 +21,12 @@ mod settings;
 mod text;
 
 use mc_bamboo_server::logging::LogGuard;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{AppHandle, Manager, RunEvent};
 
@@ -39,7 +42,7 @@ fn main() {
     let early_guard = portable
         .clone()
         .or_else(|| host::early_server_directory(context.config(), dirs::data_dir()))
-        .map(|directory| setup_logging(&directory, &logs));
+        .map(|directory| log_or_leave(&directory, &logs));
     // Tauri otherwise creates WebView2 in LocalAppData before setup runs.
     let window = portable.as_ref().map(|root| {
         let config = &mut context.config_mut().app.windows[0];
@@ -55,7 +58,7 @@ fn main() {
                 None => {
                     let directory =
                         settings::server_directory(app.handle()).map_err(std::io::Error::other)?;
-                    setup_logging(&directory, &logs)
+                    log_or_leave(&directory, &logs)
                 }
             };
             app.manage(guard);
@@ -79,6 +82,21 @@ fn main() {
         .build(context)
         .expect("Tauri 应用启动失败")
         .run(exit_handler());
+}
+
+/// 装日志。同一个服务器目录已经在别处开着时说一声就退出，不碰人家的文件。
+/// Set up logging, or say so and leave when this server directory is already open elsewhere.
+fn log_or_leave(directory: &Path, logs: &Arc<LogHub>) -> LogGuard {
+    setup_logging(directory, logs).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        // 双击打开的没有终端可看。 / Opened from an icon, there is no terminal to read.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Bamboo")
+            .set_description(error.to_string())
+            .show();
+        std::process::exit(1)
+    })
 }
 
 /// Keep the runtime alive while the world saves. Waiting synchronously on
@@ -159,7 +177,7 @@ mod tests {
         )
         .unwrap();
         let hub = Arc::new(LogHub::default());
-        let guard = setup_logging(&directory, &hub);
+        let guard = setup_logging(&directory, &hub).unwrap();
         tracing::info!("early info");
         tracing::warn!("early warning");
         tracing::error!("early error");

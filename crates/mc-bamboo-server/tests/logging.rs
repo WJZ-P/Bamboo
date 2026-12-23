@@ -74,7 +74,7 @@ fn file_logging_archives_writes_flushes_and_reports() {
         log_file_level: "debug".to_owned(),
         ..BambooConfig::default()
     };
-    let setup = logging::setup(temp.path(), &config);
+    let setup = logging::setup(temp.path(), &config).unwrap();
     if std::env::var("RUST_LOG").is_err() {
         assert_eq!(setup.console_directive, "warn");
         assert_eq!(setup.file_directive, "debug");

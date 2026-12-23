@@ -502,7 +502,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 服务器目录里另有几个 Bamboo 自己记事用的文件，不用管，停服时删掉也不影响世界：`bamboo-timeline.jsonl`
 （[大事记](running.md#大事记)）、`bamboo-history.bin`（[性能历史](running.md#性能历史)）、`bamboo-running.json`
-（正在跑的标记，停服就没了）和 `bamboo.lock`（占住目录用的空文件）。
+（正在跑的标记，停服就没了）和 `bamboo.lock`（占住目录用的空文件，同一个目录只能开一个
+Bamboo）。
 
 三个键拼成两条 EnvFilter 指令：
 

@@ -3,9 +3,11 @@
 //! Starts the real `bamboo`: with a broken settings file or a port in use it must refuse to
 //! start, and its last line must say what to do.
 
+mod support;
+
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     net::TcpListener,
     path::Path,
     process::{Command, Stdio},
@@ -15,6 +17,11 @@ use std::{
 
 /// 启动失败时的最后一行。 / The last line of a start that failed.
 fn failure(directory: &Path, args: &[&str]) -> String {
+    let text = failure_text(directory, args);
+    text.lines().last().unwrap().to_owned()
+}
+
+fn failure_text(directory: &Path, args: &[&str]) -> String {
     let mut server = Command::new(env!("CARGO_BIN_EXE_bamboo"))
         .arg("--server-dir")
         .arg(directory)
@@ -42,7 +49,7 @@ fn failure(directory: &Path, args: &[&str]) -> String {
     let mut text = String::new();
     let mut stderr = server.stderr.take().unwrap();
     stderr.read_to_string(&mut text).unwrap();
-    text.lines().last().unwrap().to_owned()
+    text
 }
 
 #[test]
@@ -67,6 +74,64 @@ fn a_broken_settings_file_stops_the_start() {
     assert_eq!(fs::read_to_string(properties_file).unwrap(), properties);
     assert_eq!(fs::read_to_string(toml_file).unwrap(), toml);
     assert!(!folder.path().join("home").exists());
+}
+
+/// 同一个目录已经有一台在跑：第二台说清楚就走，第一台的日志一行不少、还在原来的文件里。
+///
+/// With a server already running in the directory a second one says so and leaves; the log of
+/// the first loses no line and stays in the same file.
+#[test]
+fn a_directory_in_use_is_left_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let logs = folder.path().join("logs");
+    fs::write(
+        folder.path().join("server.properties"),
+        "online-mode=false\nlevel-type=minecraft:flat\nlevel-seed=0\n",
+    )
+    .unwrap();
+    let mut first = support::ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_bamboo"))
+            .arg("--server-dir")
+            .arg(folder.path())
+            .arg("127.0.0.1:0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let wait_for = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let log = fs::read_to_string(logs.join("latest.log")).unwrap_or_default();
+            if log.contains(text) {
+                return log;
+            }
+            assert!(Instant::now() < deadline, "no {text} in {log}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let before = wait_for("Bamboo is listening");
+
+    let text = failure_text(folder.path(), &["127.0.0.1:0"]);
+    let shown = folder.path().to_str().unwrap();
+    for part in ["已经在别处开着了", "already open in another Bamboo", shown] {
+        assert!(text.contains(part), "{part} / {text}");
+    }
+    assert!(!text.contains("InUse"), "{text}");
+
+    let stdin = first.stdin.as_mut().unwrap();
+    stdin.write_all(b"say still here\nstop\n").unwrap();
+    let after = wait_for("Bamboo stopped");
+    assert!(
+        after.starts_with(&before) && after.contains("still here"),
+        "{after}"
+    );
+    let names: Vec<_> = fs::read_dir(&logs)
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["latest.log"], "没有归档掉正在写的那份");
 }
 
 #[test]

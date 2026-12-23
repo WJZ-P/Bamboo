@@ -39,7 +39,10 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-use crate::config_files::BambooConfig;
+use crate::{
+    claim::{Claim, claim},
+    config_files::BambooConfig,
+};
 
 /// 排队等落盘的日志字节数上限。超过之后新的行被丢掉（并计数），直到写线程追上来。
 ///
@@ -164,6 +167,8 @@ impl Shared {
 pub struct LogGuard {
     file: Arc<Shared>,
     console: Arc<Shared>,
+    /// 日志写完之前目录一直占着。 / The directory stays claimed until the log is done.
+    _claim: Option<Claim>,
 }
 
 impl LogGuard {
@@ -456,13 +461,37 @@ impl Sink for LogFile {
     }
 }
 
-/// 建目录、归档上一份 `latest.log`、起写线程、装崩溃报告钩子，算出过滤指令。
+/// 另一个进程正开着这个服务器目录。这时什么都不能动：它的日志、存档、大事记都还在写。
 ///
-/// Create the directories, archive the previous `latest.log`, start the writer
-/// thread, install the crash-report hook, and resolve the filter directives.
-pub fn setup(directory: &Path, config: &BambooConfig) -> LogSetup {
+/// Another process has this server directory open. Nothing in it may be touched: that process is
+/// still writing its log, world and timeline.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "这个服务器目录已经在别处开着了：{0}。先关掉正在用它的 Bamboo（窗口、网页面板或命令行），\
+     或者换一个目录。\n\
+     This server directory is already open in another Bamboo: {0}. Close that window, panel or \
+     terminal first, or use a different directory."
+)]
+pub struct InUse(String);
+
+/// 先占住目录，再建子目录、归档上一份 `latest.log`、起写线程、装崩溃报告钩子，算出过滤指令。
+/// 别的进程占着时一个文件都不碰。
+///
+/// Claim the directory first, then create the subdirectories, archive the previous `latest.log`,
+/// start the writer thread, install the crash-report hook, and resolve the filter directives.
+/// While another process has the directory, no file is touched.
+pub fn setup(directory: &Path, config: &BambooConfig) -> Result<LogSetup, InUse> {
     let logs_dir = directory.join("logs");
     let crash_dir = directory.join("crash-reports");
+    let claim = match fs::create_dir_all(directory).and_then(|()| claim(directory)) {
+        Ok(Some(claim)) => Some(claim),
+        Ok(None) => {
+            let path = std::path::absolute(directory).unwrap_or_else(|_| directory.to_path_buf());
+            return Err(InUse(path.display().to_string()));
+        }
+        // 写不了这个目录，下面写日志时会说。 / Not writable; the log below says so.
+        Err(_) => None,
+    };
     if let Err(error) = fs::create_dir_all(&logs_dir) {
         eprintln!(
             "bamboo: cannot create {} ({error}); file logging is disabled",
@@ -486,7 +515,7 @@ pub fn setup(directory: &Path, config: &BambooConfig) -> LogSetup {
         &config.log_file_level,
         &config.log_filter,
     );
-    LogSetup {
+    Ok(LogSetup {
         console_writer: NonBlockingWriter {
             shared: Arc::clone(&console),
         },
@@ -495,8 +524,12 @@ pub fn setup(directory: &Path, config: &BambooConfig) -> LogSetup {
         },
         console_directive,
         file_directive,
-        guard: LogGuard { file, console },
-    }
+        guard: LogGuard {
+            file,
+            console,
+            _claim: claim,
+        },
+    })
 }
 
 /// 把写线程借给 `diagnostics`：判死报告交给文件写线程落盘，panic 钩子靠它们把日志刷出去。
@@ -508,6 +541,7 @@ fn register_background(file: &Arc<Shared>, console: &Arc<Shared>) {
     let guard = LogGuard {
         file: Arc::clone(file),
         console: Arc::clone(console),
+        _claim: None,
     };
     mc_bamboo_game::diagnostics::set_background(mc_bamboo_game::diagnostics::Background {
         write_report: Box::new(move |path, body| {

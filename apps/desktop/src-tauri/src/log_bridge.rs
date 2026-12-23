@@ -23,7 +23,7 @@ use std::{
 use crate::host::{AppHandle, emit, spawn};
 use mc_bamboo_server::{
     config_files::read,
-    logging::{self, LogGuard, LogSetup},
+    logging::{self, InUse, LogGuard, LogSetup},
 };
 use serde::Serialize;
 use std::path::Path;
@@ -202,7 +202,10 @@ impl Visit for MessageVisitor {
 /// Install the three layers: console, logs/latest.log, and the LogLayer feeding
 /// the UI. The UI layer shares the console level; the file may have its own.
 /// Everything comes from `mc-bamboo-server::logging`, shared with the CLI.
-pub fn setup_logging(directory: &Path, hub: &Arc<LogHub>) -> LogGuard {
+///
+/// 别的进程开着这个目录时报错，什么都没装，也没动任何文件。
+/// Fails with nothing installed or touched while another process has the directory open.
+pub fn setup_logging(directory: &Path, hub: &Arc<LogHub>) -> Result<LogGuard, InUse> {
     let files = read(directory).unwrap_or_default();
     let LogSetup {
         console_writer,
@@ -210,13 +213,13 @@ pub fn setup_logging(directory: &Path, hub: &Arc<LogHub>) -> LogGuard {
         console_directive,
         file_directive,
         guard,
-    } = logging::setup(directory, &files.bamboo);
+    } = logging::setup(directory, &files.bamboo)?;
     tracing_subscriber::registry()
         .with(logging::console_layer(console_writer, &console_directive))
         .with(logging::file_layer(file_writer, &file_directive))
         .with(LogLayer::new(Arc::clone(hub)).with_filter(EnvFilter::new(&console_directive)))
         .init();
-    guard
+    Ok(guard)
 }
 
 /// 启动定时批量发送日志的后台任务。

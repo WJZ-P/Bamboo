@@ -1,10 +1,10 @@
-//! 占住一个服务器目录：大事记、运行标记这些整个目录只有一份的文件，同一时刻只让一个进程写。
+//! 占住一个服务器目录：日志、大事记、运行标记这些整个目录只有一份的文件，同一时刻只让一个进程写。
 //!
 //! 占的是 `bamboo.lock` 上的文件锁。进程一没（被杀、断电也算），系统自己就放开了，所以占得到
 //! 就说明上一个用它的进程已经不在。文件本身是空的，用完留着。
 //!
-//! Claims a server directory, so that the files it has one of (the timeline, the run marker) are
-//! written by one process at a time.
+//! Claims a server directory, so that the files it has one of (the log, the timeline, the run marker)
+//! are written by one process at a time.
 //!
 //! The claim is a file lock on `bamboo.lock`. The system lets go of it once the process is gone,
 //! even killed or powered off, so getting it proves that the previous owner no longer runs. The
@@ -25,14 +25,14 @@ pub(crate) struct Claim {
     _lock: Arc<File>,
 }
 
+static HELD: Mutex<Vec<(PathBuf, Weak<File>)>> = Mutex::new(Vec::new());
+
 /// 占住 `directory`。同一个进程里可以占好几次，是同一把锁；别的进程占着时返回 `None`，写不了
 /// 这个目录时报错。
 ///
 /// Claim `directory`. The same process may do so repeatedly and shares one lock. `None` means
 /// another process has it; an error, that the directory cannot be written.
 pub(crate) fn claim(directory: &Path) -> io::Result<Option<Claim>> {
-    static HELD: Mutex<Vec<(PathBuf, Weak<File>)>> = Mutex::new(Vec::new());
-
     // 有的盘（Windows 上的内存盘）给不出真实路径，照样能用。
     // Some drives, such as RAM disks on Windows, have no real path to give; they still work.
     let path = directory
@@ -65,6 +65,21 @@ pub(crate) fn claim(directory: &Path) -> io::Result<Option<Claim>> {
     Ok(Some(Claim { _lock: lock }))
 }
 
+/// 命令行版重新执行自己、又不能换掉原来的进程时（Windows）：两个进程会同时活着，先让出目录，
+/// 新的那个才占得到。
+///
+/// Where the CLI cannot replace its own process to restart (Windows), both live for a while:
+/// give the directories up first, or the new one could not claim them.
+#[cfg(any(not(unix), test))]
+pub(crate) fn hand_over() {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    for lock in held.drain(..).filter_map(|(_, lock)| lock.upgrade()) {
+        if let Err(error) = lock.unlock() {
+            tracing::warn!(%error, "could not let go of the server directory");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +99,29 @@ mod tests {
         other.try_lock().expect("最后一份丢掉就放开");
         assert!(claim(directory.path()).unwrap().is_none());
         assert!(claim(&directory.path().join("missing")).is_err());
+    }
+
+    /// 让出全部目录，会影响同一进程里别的测试，所以自己开一个进程。
+    /// Gives up every directory, which other tests in this process hold; runs in its own.
+    #[test]
+    fn a_successor_can_claim_what_was_handed_over() {
+        if std::env::var_os("BAMBOO_TEST_HAND_OVER").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("BAMBOO_TEST_HAND_OVER", "1")
+                .args([
+                    "--exact",
+                    "claim::tests::a_successor_can_claim_what_was_handed_over",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let _held = claim(directory.path()).unwrap().expect("没人占着");
+        let successor = File::open(directory.path().join(LOCK_FILE)).unwrap();
+        assert!(successor.try_lock().is_err());
+        hand_over();
+        successor.try_lock().expect("旧的还活着也占得到");
     }
 }
