@@ -66,7 +66,7 @@ pub(crate) fn say(
     let _ = port;
     let raw = required_message(parsed, "message")?;
     let rendered = text::message(region, id, raw)?;
-    let speaker = speaker(region, id);
+    let speaker = source::speaker(region, id);
     publish_command_chat(
         region,
         id,
@@ -88,7 +88,7 @@ pub(crate) fn me(
     let _ = port;
     let raw = required_message(parsed, "action")?;
     let rendered = text::message(region, id, raw)?;
-    let speaker = speaker(region, id);
+    let speaker = source::speaker(region, id);
     publish_command_chat(
         region,
         id,
@@ -115,7 +115,7 @@ pub(crate) fn msg(
     // 官方 `MsgCommand.sendMessage` 返回目标数。
     // Official `MsgCommand.sendMessage` returns the number of targets.
     feedback::set_count(targets.len());
-    let sender = speaker(region, id);
+    let sender = source::speaker(region, id);
     let signed = crate::secure_chat::take_argument(region, id, "message");
     let unsigned = signed
         .as_ref()
@@ -196,21 +196,7 @@ pub(crate) fn teammsg(
             .suggest_command("/teammsg");
         // `ChatType.bind(key, source)`：名字是 `CommandSourceStack.getDisplayName()`。
         // `ChatType.bind(key, source)`: the name is `CommandSourceStack.getDisplayName()`.
-        let sender = match entity {
-            select::Target::Player(player) => region.players.get(&player).map_or_else(
-                || Component::text(""),
-                |data| {
-                    crate::player_death::player_display_name(
-                        &board,
-                        &data.name,
-                        *data.uuid.as_bytes(),
-                    )
-                },
-            ),
-            select::Target::World(_) => {
-                source::display_name(region, entity).unwrap_or_else(|| Component::text(""))
-            }
-        };
+        let sender = source::speaker(region, id);
         let signed = crate::secure_chat::take_argument(region, id, "message");
         let unsigned = signed
             .as_ref()
@@ -555,14 +541,6 @@ fn publish_command_chat(
         return;
     }
     broadcast_chat(region, name, rendered, chat_type, target);
-}
-
-fn speaker(region: &Region, id: PlayerId) -> Component {
-    if crate::base_command_block::tracks_output(id).is_some() {
-        crate::base_command_block::display_name(region, id)
-    } else {
-        Component::text(player_name(region, id))
-    }
 }
 
 /// 官方 `PlayerChatMessage.withUnsignedContent`：展开后的正文和签过名的不一样才另带一份。

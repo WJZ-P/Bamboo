@@ -206,3 +206,39 @@ fn messages_and_scores_name_entities_wherever_they_are() {
         );
     });
 }
+
+/// `ChatType.bind(key, source)`：发言人是 `CommandSourceStack.getDisplayName()`，`execute as`
+/// 换过以后就是那个实体。
+///
+/// `ChatType.bind(key, source)`: the speaker is `CommandSourceStack.getDisplayName()`, which is
+/// the entity once `execute as` has changed it.
+#[test]
+fn whoever_execute_puts_in_charge_is_the_speaker() {
+    on_every_drive(|scene| {
+        for (command, content) in [
+            ("say moo", "moo"),
+            ("me moos", "moos"),
+            ("msg Keeper moo", "moo"),
+        ] {
+            let line = format!("execute as @e[type=cow] run {command}");
+            // `/msg` 给发起人的回执和给收件人的都到 Keeper 这里。
+            // `/msg` sends Keeper both the sender's copy and the receiver's.
+            let frames = scene.run(&line);
+            let found = frames_with_id(&frames, clientbound::DISGUISED_CHAT);
+            assert!(!found.is_empty(), "`{line}`");
+            for frame in found {
+                let (said, rest) = text(&frame.body);
+                assert_eq!(describe(&said), content);
+                let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+                reader.varint().expect("聊天类型");
+                let name = text(reader.remaining()).0;
+                assert_eq!(describe(&name), "Bessie", "`{line}`");
+                field(&name, "hover_event");
+            }
+        }
+        let (_, name) = scene.said("execute as AwayKeeper run say hi");
+        assert_eq!(describe(&name), "AwayKeeper");
+        let (_, name) = scene.said("execute as @e[type=pig] run say oink");
+        assert_eq!(describe(&name), "entity.minecraft.pig");
+    });
+}

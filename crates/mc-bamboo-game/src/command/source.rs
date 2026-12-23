@@ -311,6 +311,24 @@ pub(crate) fn full_name(
     })
 }
 
+/// 官方 `CommandSourceStack.getDisplayName()`：来源实体的显示名（`execute as` 换过就是换上的
+/// 那个），没有实体时是命令方块或者控制台自己的名字。
+///
+/// Official `CommandSourceStack.getDisplayName()`: the display name of the source entity (the one
+/// `execute as` put there), or the command block's or console's own name without one.
+pub(crate) fn speaker(world: &impl Dims, id: PlayerId) -> mc_bamboo_protocol::text::Component {
+    use mc_bamboo_protocol::text::Component;
+    let here = world.here();
+    match of(world, id).entity {
+        Some(entity) => full_name(world, &here.global.scoreboard, entity),
+        None if crate::base_command_block::tracks_output(id).is_some() => {
+            Some(crate::base_command_block::display_name(here, id))
+        }
+        None => Some(Component::text(console::name(id))),
+    }
+    .unwrap_or_else(|| Component::text(""))
+}
+
 /// 装饰实体和坐垫的自定义名。
 ///
 /// The custom name of a decor entity or cushion.
