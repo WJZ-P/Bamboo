@@ -883,6 +883,11 @@ impl World {
         });
         let busy = finished.saturating_duration_since(started);
         self.record_bench_island(island.id, busy);
+        if let Some(lag) = &mut self.master.lag {
+            // 要在子段并进主控之前看。 / Look before its sub-phases join the master's.
+            let errand = island.errand.take();
+            lag.island_ran(island.id, start, busy, errand, &island.region);
+        }
         let profiler = &mut *self.master.profiler;
         profiler.record_island_run(island.id, busy);
         profiler.note_island_run(island.id, busy, &island.region.profiler);
@@ -1110,6 +1115,7 @@ impl World {
             (self.master.hybrid.frozen_ticks >> slot.debt) & 1 == 0;
         island.tick_key = tick_key;
         island.replay = replay;
+        island.errand = self.master.lag.as_mut().and_then(|lag| lag.errand(id));
         island.dispatch();
         let hint = island.last_worker;
         if let Err(mut island) = pool.dispatch(hint, island, ticket) {

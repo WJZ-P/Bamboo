@@ -11,11 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
 use mc_bamboo_core::BlockPos;
 
 use mc_bamboo_blocks::{Observation, Trigger};
 use mc_bamboo_core::ChunkPos;
+
+use crate::lag::{LagCost, Named};
 
 /// 环境变量给的是报告间隔的秒数；没设、`0`、负数或解析不了都当成没设置。
 const PROFILE_ENV: &str = "BAMBOO_PROFILE";
@@ -726,11 +727,133 @@ impl ChunkPhase {
     const COUNT: usize = 3;
 }
 
+/// 一次触发是哪种方块或流体。 / Which block or fluid a trigger belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum TriggerKind {
+    Block(usize),
+    Fluid(i32),
+}
+
+impl TriggerKind {
+    pub(crate) fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Block(id) => mc_bamboo_data::blocks::BLOCKS
+                .get(id)
+                .map(|block| block.name),
+            Self::Fluid(id) => mc_bamboo_data::registries::fluid::name_of(id),
+        }
+    }
+}
+
+/// 一刻里同一个区块、同一种方块的触发合计；`at` 是其中一个的位置。
+/// One chunk's triggers of one block in a tick, summed; `at` is where one of them is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TriggerCost {
+    pub(crate) nanos: u64,
+    pub(crate) count: usize,
+    pub(crate) at: BlockPos,
+}
+
+/// 一刻或几刻各段耗时（纳秒），给「为什么卡」归类用。
+/// Phase times of one or more ticks in nanoseconds, to sort lag by kind of work.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PhaseTimes {
+    phases: [u64; Phase::ALL.len()],
+    /// 拍快照和编码存档。 / Snapshotting and encoding saves.
+    saving: u64,
+    /// 主控收下和交还区块。 / The master taking in and handing back chunks.
+    mail: u64,
+    /// 数据包函数，含在 `Partition`（岛）或 `Inbox` / `Flush`（主控）里。
+    /// Data pack functions, included in `Partition` (islands) or `Inbox` / `Flush` (master).
+    functions: u64,
+}
+
+impl PhaseTimes {
+    pub(crate) fn add(&mut self, other: &Self) {
+        for (mine, theirs) in self.phases.iter_mut().zip(&other.phases) {
+            *mine += theirs;
+        }
+        self.saving += other.saving;
+        self.mail += other.mail;
+        self.functions += other.functions;
+    }
+
+    fn sum(&self, phases: &[Phase]) -> u64 {
+        phases
+            .iter()
+            .map(|&phase| self.phases[phase as usize])
+            .sum()
+    }
+
+    pub(crate) fn entities(&self) -> u64 {
+        self.sum(&[Phase::Entities, Phase::EntityCompute, Phase::EntityCommit])
+    }
+
+    /// 刻与刻之间做的玩家和控制台请求。 / Player and console requests done between ticks.
+    pub(crate) fn add_requests(&mut self, spent: Duration) {
+        self.phases[Phase::Inbox as usize] += spent.as_nanos() as u64;
+    }
+
+    /// 三个方块侧阶段。 / The three block-side phases.
+    pub(crate) fn blocks(&self) -> u64 {
+        self.sum(&[
+            Phase::ScheduledTicks,
+            Phase::BlockEvents,
+            Phase::BlockEntities,
+        ])
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.sum(&Phase::ALL)
+    }
+
+    pub(crate) fn by_cost(&self) -> [(LagCost, u64); 11] {
+        // 主控线程上的函数和收发区块都发生在 `Inbox` 一段里。
+        // On the master thread functions and chunk mail both happen inside `Inbox`.
+        let island = self.sum(&[Phase::Partition]);
+        let requests = self.sum(&[
+            Phase::Inbox,
+            Phase::Flush,
+            Phase::IslandInbox,
+            Phase::PlayerMisc,
+        ]);
+        let elsewhere = self.functions.saturating_sub(island);
+        [
+            (LagCost::Entities, self.entities()),
+            (
+                LagCost::Redstone,
+                self.sum(&[Phase::ScheduledTicks, Phase::BlockEvents]),
+            ),
+            (LagCost::Machines, self.sum(&[Phase::BlockEntities])),
+            (LagCost::Growth, self.sum(&[Phase::RandomTicks])),
+            (LagCost::Light, self.sum(&[Phase::LightUpdates])),
+            (LagCost::Functions, self.functions),
+            (LagCost::Plugins, island.saturating_sub(self.functions)),
+            (
+                LagCost::Requests,
+                requests.saturating_sub(self.mail + elsewhere),
+            ),
+            (
+                LagCost::Sending,
+                self.sum(&[
+                    Phase::Views,
+                    Phase::BlockChangeBroadcast,
+                    Phase::EntitySyncAndTracking,
+                    Phase::ChunkSending,
+                ]),
+            ),
+            (LagCost::Saving, self.saving),
+            (LagCost::Chunks, self.sum(&[Phase::Delivery]) + self.mail),
+        ]
+    }
+}
+
 /// 一次触发的计时状态。三个阶段的驱动循环都发 `TriggerBegin` / `TriggerEnd`，
 /// 中间可能有嵌套的方块逻辑，但边界总是成对且按触发顺序到达。
 #[derive(Debug)]
 struct OpenTrigger {
-    chunk: ChunkPos,
+    pos: BlockPos,
+    kind: TriggerKind,
     started: Option<Instant>,
 }
 
@@ -745,6 +868,9 @@ struct ChunkTiming {
     open: Option<OpenTrigger>,
     /// 本报告窗口内每个区块累计的纳秒，打完报告清零。
     totals: HashMap<ChunkPos, [u64; ChunkPhase::COUNT]>,
+    /// 细看这一刻时（[`Profiler::begin_survey`]）再按方块种类分开记。
+    /// Also kept by kind of block during a survey tick ([`Profiler::begin_survey`]).
+    survey: Option<HashMap<(ChunkPos, TriggerKind), TriggerCost>>,
 }
 
 impl ChunkTiming {
@@ -763,14 +889,15 @@ impl ChunkTiming {
         let Some(_) = self.phase else {
             return;
         };
-        let pos = match trigger {
-            Trigger::ScheduledTick { pos, .. }
-            | Trigger::ScheduledFluidTick { pos, .. }
-            | Trigger::BlockEvent { pos, .. }
-            | Trigger::BlockEntityTick { pos, .. } => pos,
+        let (pos, kind) = match trigger {
+            Trigger::ScheduledTick { pos, kind }
+            | Trigger::BlockEvent { pos, kind, .. }
+            | Trigger::BlockEntityTick { pos, kind } => (pos, TriggerKind::Block(kind)),
+            Trigger::ScheduledFluidTick { pos, kind } => (pos, TriggerKind::Fluid(kind)),
         };
         self.open = Some(OpenTrigger {
-            chunk: pos.chunk(),
+            pos,
+            kind,
             started: Some(now),
         });
     }
@@ -792,9 +919,20 @@ impl ChunkTiming {
             .min(u128::from(u64::MAX)) as u64;
         let entry = self
             .totals
-            .entry(open.chunk)
+            .entry(open.pos.chunk())
             .or_insert([0; ChunkPhase::COUNT]);
         entry[phase as usize] = entry[phase as usize].saturating_add(nanos);
+        if let Some(survey) = &mut self.survey {
+            let cost = survey
+                .entry((open.pos.chunk(), open.kind))
+                .or_insert(TriggerCost {
+                    nanos: 0,
+                    count: 0,
+                    at: open.pos,
+                });
+            cost.nanos += nanos;
+            cost.count += 1;
+        }
     }
 
     fn reset(&mut self) {
@@ -854,6 +992,12 @@ pub(crate) struct Profiler {
     sub_phases: Box<[Histogram; SubPhase::ALL.len()]>,
     /// 这一刻每个子段累计了多少纳秒；`end_tick` 里每个子段记一条「合计」样本。
     sub_totals: [u64; SubPhase::ALL.len()],
+    /// 上一次 [`Self::end_tick`] 清掉 `sub_totals` 前，其中存盘和收发区块的合计。
+    /// Saving and chunk mail out of `sub_totals`, from before the last [`Self::end_tick`]
+    /// cleared them.
+    ended: (u64, u64),
+    /// 这一刻数据包函数花的纳秒。 / Nanoseconds of data pack functions this tick.
+    functions: u64,
     skipped_catch_ups: u64,
     /// `send_chunks` 这一刻发出的区块数，阶段末尾记一条样本。
     chunks_this_tick: u64,
@@ -931,7 +1075,7 @@ pub(crate) struct Profiler {
     ///
     /// Per plugin in load order, one sample per slow callback window: the window's sampled
     /// exclusive callback time, the estimated mean per tick. Empty without plugins.
-    plugin_windows: Vec<(Box<str>, Histogram)>,
+    plugin_windows: Vec<(Box<str>, Histogram, u64)>,
 }
 
 /// 慢刻明细里一刻的记录。
@@ -969,6 +1113,8 @@ impl Profiler {
             metrics: histograms(),
             sub_phases: histograms(),
             sub_totals: [0; SubPhase::ALL.len()],
+            ended: (0, 0),
+            functions: 0,
             skipped_catch_ups: 0,
             chunks_this_tick: 0,
             last_lap: now,
@@ -1571,20 +1717,103 @@ impl Profiler {
     pub(crate) fn record_plugin_window(&mut self, index: usize, id: &str, nanos: u64) {
         if self.plugin_windows.len() <= index {
             self.plugin_windows
-                .resize_with(index + 1, || (Box::from(""), Histogram::default()));
+                .resize_with(index + 1, || (Box::from(""), Histogram::default(), 0));
         }
-        let (name, histogram) = &mut self.plugin_windows[index];
+        let (name, histogram, last) = &mut self.plugin_windows[index];
         if name.is_empty() {
             *name = Box::from(id);
         }
         histogram.record(nanos);
+        *last = nanos;
     }
 
     #[cfg(test)]
     pub(crate) fn plugin_window(&self, index: usize) -> Option<&Histogram> {
         self.plugin_windows
             .get(index)
-            .map(|(_, histogram)| histogram)
+            .map(|(_, histogram, _)| histogram)
+    }
+
+    /// 最近一个统计窗里各插件每刻大约花多久，多的在前。
+    /// Roughly what each plugin takes per tick, from the latest window, largest first.
+    pub(crate) fn plugin_estimates(&self) -> Vec<Named> {
+        let mut list: Vec<Named> = self
+            .plugin_windows
+            .iter()
+            .filter(|(_, _, last)| *last >= 1_000_000)
+            .map(|(name, _, last)| Named {
+                name: name.to_string(),
+                ms: *last as f64 * 1e-6,
+            })
+            .collect();
+        list.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+        list
+    }
+
+    /// 这一刻起再按方块种类和位置记三个方块侧阶段，到 [`Self::end_survey`] 为止。
+    /// From here to [`Self::end_survey`], also time the block phases by block and place.
+    pub(crate) fn begin_survey(&mut self) {
+        self.chunk_timing.get_mut().survey = Some(HashMap::new());
+        self.chunk_timing_on = true;
+    }
+
+    pub(crate) fn end_survey(&mut self) -> HashMap<(ChunkPos, TriggerKind), TriggerCost> {
+        self.chunk_timing_on = chunk_profile_from_env();
+        let timing = self.chunk_timing.get_mut();
+        if !self.chunk_timing_on {
+            timing.totals.clear();
+        }
+        timing.survey.take().unwrap_or_default()
+    }
+
+    /// 记下这一刻数据包函数花了多久。 / Note how long this tick's data pack functions took.
+    pub(crate) fn note_functions(&mut self, spent: Duration) {
+        self.functions = spent.as_nanos().min(u128::from(u64::MAX)) as u64;
+    }
+
+    fn sub_sums(&self) -> (u64, u64) {
+        let sum = |subs: &[SubPhase]| {
+            subs.iter()
+                .map(|&sub| self.sub_totals[sub as usize])
+                .fold(0, u64::saturating_add)
+        };
+        (
+            sum(&[SubPhase::StorageSnapshot, SubPhase::StorageEncode]),
+            sum(&[
+                SubPhase::DeliveryLightFinish,
+                SubPhase::DeliverStorage,
+                SubPhase::DeliverTables,
+                SubPhase::ReclaimStorage,
+                SubPhase::ReclaimTicks,
+                SubPhase::ReclaimBlockEntities,
+                SubPhase::ReclaimTables,
+                SubPhase::ReclaimEntities,
+                SubPhase::MailSort,
+                SubPhase::LevelsUpdate,
+                SubPhase::ReturnBoxes,
+            ]),
+        )
+    }
+
+    /// 刚跑完的岛这一刻各段花了多久。要在子段并进主控之前取。
+    /// Where an island's tick just went. Take it before its sub-phases join the master's.
+    pub(crate) fn times_this_tick(&self) -> PhaseTimes {
+        PhaseTimes {
+            phases: self.phase_durations,
+            saving: self.sub_sums().0,
+            mail: 0,
+            functions: self.functions,
+        }
+    }
+
+    /// 主控刚结束的那一刻各段花了多久。 / Where the master tick that just ended went.
+    pub(crate) fn times_of_ended_tick(&self) -> PhaseTimes {
+        PhaseTimes {
+            phases: self.phase_durations,
+            saving: self.ended.0,
+            mail: self.ended.1,
+            functions: self.functions,
+        }
     }
 
     pub(crate) fn append_to_report(&mut self, text: &str) {
@@ -1618,6 +1847,7 @@ impl Profiler {
         for (index, total) in self.sub_totals.iter().enumerate() {
             self.sub_phases[index].record(*total);
         }
+        self.ended = self.sub_sums();
         self.sub_totals = [0; SubPhase::ALL.len()];
         self.open_sub = None;
         self.ticks = self.ticks.saturating_add(1);
@@ -1793,7 +2023,7 @@ impl Profiler {
                 mc_bamboo_plugin::SLOW_WINDOW,
                 mc_bamboo_plugin::TIMING_SAMPLE,
             );
-            for (name, histogram) in &self.plugin_windows {
+            for (name, histogram, _) in &self.plugin_windows {
                 if !name.is_empty() {
                     Self::phase_line(&mut out, name, histogram);
                 }
@@ -1850,15 +2080,15 @@ impl Profiler {
                 *slot = slot.saturating_add(*value);
             }
         }
-        for (index, (name, histogram)) in other.plugin_windows.iter().enumerate() {
+        for (index, (name, histogram, _)) in other.plugin_windows.iter().enumerate() {
             if name.is_empty() {
                 continue;
             }
             if self.plugin_windows.len() <= index {
                 self.plugin_windows
-                    .resize_with(index + 1, || (Box::from(""), Histogram::default()));
+                    .resize_with(index + 1, || (Box::from(""), Histogram::default(), 0));
             }
-            let (mine, sum) = &mut self.plugin_windows[index];
+            let (mine, sum, _) = &mut self.plugin_windows[index];
             if mine.is_empty() {
                 *mine = name.clone();
             }
@@ -1892,7 +2122,7 @@ impl Profiler {
         if let Some(stats) = &self.islands {
             stats.borrow_mut().reset();
         }
-        for (_, histogram) in &mut self.plugin_windows {
+        for (_, histogram, _) in &mut self.plugin_windows {
             histogram.reset();
         }
         self.skipped_catch_ups = 0;

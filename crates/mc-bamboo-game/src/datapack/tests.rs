@@ -3697,3 +3697,34 @@ fn snapshot_publication_reuses_only_matching_settings() {
         }
     }
 }
+
+/// 「为什么卡」要点名最慢的函数，不是先跑的那个。
+/// "Why is it lagging" names the slowest function, not the first one run.
+#[test]
+fn timed_functions_come_back_slowest_first() {
+    let long = "scoreboard players add #v x 1\n".repeat(3000);
+    let mut world = harness(
+        &[
+            ("a:first", "scoreboard players set #v x 0"),
+            ("a:heavy", &long),
+        ],
+        &[],
+    );
+    let library = &world.global.packs.data.functions;
+    let functions = ["a:first", "a:heavy"].map(|id| library.function(id).unwrap().clone());
+    let mut port = crate::global_port::GlobalPort::Direct(&mut world.global);
+    super::take_functions_spent();
+    super::time_functions();
+    super::run_all(&mut port, &mut world.region, &functions);
+    let times = super::take_function_times();
+    let names: Vec<&str> = times.iter().map(|named| named.name.as_str()).collect();
+    assert_eq!(names, ["a:heavy", "a:first"]);
+    assert!(super::take_functions_spent().as_secs_f64() * 1e3 >= times[0].ms);
+    assert_eq!(world.score("#v"), Some(3000));
+    super::run_all(
+        &mut crate::global_port::GlobalPort::Direct(&mut world.global),
+        &mut world.region,
+        &functions,
+    );
+    assert!(super::take_function_times().is_empty(), "没要就不记");
+}

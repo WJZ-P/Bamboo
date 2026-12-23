@@ -14,6 +14,7 @@ mod connection;
 mod console;
 pub mod dev_restart;
 mod event;
+mod lag;
 mod lists;
 #[cfg(feature = "oracle-samples")]
 pub mod lists_oracle;
@@ -37,6 +38,7 @@ pub use config::{
     ResourcePackInfo, ServerConfig,
 };
 pub use event::{PlayerInfo, ServerEvent};
+pub use lag::{CostShare, HitchDetail, LagCause, LagDetail, LagReport, LaggyPlayer, MachineLoad};
 pub use management::ManagementConfig;
 pub use management::ManagementStartError;
 #[cfg(feature = "oracle-samples")]

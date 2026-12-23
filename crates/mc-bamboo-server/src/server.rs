@@ -416,6 +416,7 @@ pub(crate) struct Shared {
     players: Mutex<HashMap<Uuid, OnlinePlayer>>,
     events: broadcast::Sender<ServerEvent>,
     tick_metrics: OnceLock<Arc<crate::tick_metrics::Latest>>,
+    lag: crate::lag::Latest,
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
     /// Cancelled by a second Ctrl+C / a second desktop stop press: force quit.
     pub(crate) force_stop: CancellationToken,
@@ -625,6 +626,12 @@ impl ServerHandle {
     /// Last completed master-tick window, or None before observation starts.
     pub fn tick_metrics(&self) -> Option<crate::TickMetrics> {
         self.shared.tick_metrics.get()?.snapshot()
+    }
+
+    /// 现在卡不卡、为什么；世界开始推进约半分钟后才有。
+    /// Whether the server lags and why; available about half a minute into ticking.
+    pub fn lag_report(&self) -> Option<Arc<crate::LagReport>> {
+        self.shared.lag.snapshot()
     }
 
     /// 返回当前在线的玩家。
@@ -926,6 +933,7 @@ impl Server {
             players: Mutex::new(HashMap::new()),
             events,
             tick_metrics: OnceLock::new(),
+            lag: crate::lag::Latest::default(),
             force_stop: CancellationToken::new(),
             plugins: report,
             dev_restart: std::sync::atomic::AtomicBool::new(false),
@@ -1112,6 +1120,7 @@ impl Server {
         let mut samples = self.rate_samples.take();
         let tick_count = self.tick_count.take();
         let ticks = self.shared.tick_metrics.get().cloned();
+        let lag = self.shared.lag.clone();
         let management = self.shared.management.clone();
         let failure = Arc::clone(&self.shared.world_failure);
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
@@ -1146,6 +1155,7 @@ impl Server {
                     if let Some(lookup) = lookup {
                         world.set_profile_lookup(lookup);
                     }
+                    world.watch_lag(crate::lag::listen(lag));
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
                     }

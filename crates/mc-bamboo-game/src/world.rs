@@ -576,6 +576,9 @@ pub(crate) struct Master {
     entity_ids: mc_bamboo_blocks::EntityIds,
     editor_tickets: structure_editors::EditorTickets,
     watchdog: Option<watchdog::Watchdog>,
+    /// 有人要知道「为什么卡」时才有（[`World::watch_lag`]）。
+    /// Present once someone wants to know why it lags ([`World::watch_lag`]).
+    lag: Option<Box<crate::lag::LagWatch>>,
     pub(crate) global: Global,
     pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
@@ -725,6 +728,8 @@ pub(crate) struct Master {
     /// Messages handled between ticks since the last tick; the next inbound
     /// phase adds them to `inbound_messages`.
     served_between_ticks: u64,
+    /// 上一刻结束以后花在刻间请求上的时间。 / Time spent on requests since the last tick ended.
+    between_ticks: Duration,
     /// 收到关服请求之后最多再等岛交回多久；过了就不等它，能存的存下来、报告后退出。
     ///
     /// How long to keep waiting for the island after a shutdown request; past
@@ -1166,6 +1171,7 @@ impl World {
                 entity_ids,
                 editor_tickets: Default::default(),
                 watchdog: None,
+                lag: None,
                 global,
                 exploration_chests: Default::default(),
                 exploration_trades: Default::default(),
@@ -1225,6 +1231,7 @@ impl World {
                 entity_pool: None,
                 held_inbound: Vec::new(),
                 served_between_ticks: 0,
+                between_ticks: Duration::ZERO,
                 island_stop_timeout: ISLAND_STOP_TIMEOUT,
                 island_dead_timeout: config.island_dead_timeout,
                 island_wait: Duration::ZERO,
@@ -1285,7 +1292,9 @@ impl World {
             }
         }
         if island_threads > 0 {
-            match IslandPool::new(island_threads, run_detached_island) {
+            match IslandPool::new(island_threads, |island: &mut Island| {
+                crate::lag::run_errand(island, run_detached_island);
+            }) {
                 Ok(pool) => {
                     debug!(
                         island_threads,
@@ -1953,6 +1962,9 @@ impl World {
                 sprinting: self.master.sprinting_this_tick,
             };
             observe(completed, &|| self.islands.activity(hybrid));
+            if self.master.lag.is_some() {
+                self.watch_tick(expected, actual, now);
+            }
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;
@@ -3600,6 +3612,10 @@ impl World {
             started_first = started_first.min(started);
             finished_last = finished_last.max(finished);
             let busy = finished.saturating_duration_since(started);
+            if let Some(lag) = &mut self.master.lag {
+                let errand = island.errand.take();
+                lag.island_ran(island.id, Duration::ZERO, busy, errand, &island.region);
+            }
             self.record_bench_island(island.id, busy);
             if island.id == HOME_REGION {
                 home_busy = busy;
@@ -6703,6 +6719,7 @@ fn run_detached_island(island: &mut Island) {
     // 派出去之前的那段（主控收包、交接）不算进任何阶段，交接本身另记 `island_handoff`。
     // The time before dispatch is no phase; the hand-over goes to `island_handoff`.
     island.region.profiler.begin_island_run();
+    crate::datapack::take_functions_spent();
     // 主控收包时交给这个岛的请求（只碰本岛的）先在这里按序号做掉（性能走查方案 17）。
     // The island-only requests the master handed this island at inbound run
     // here first, in order (review item 17).
@@ -6713,6 +6730,8 @@ fn run_detached_island(island: &mut Island) {
     island.region.profiler.lap(Phase::LightUpdates);
     island.region.advance_tick();
     run_island_simulation(island, None, None);
+    let functions = crate::datapack::take_functions_spent();
+    island.region.profiler.note_functions(functions);
     // 岛在自己的 tick 线程上立刻刷出本刻攒下的出站缓冲，快岛不必等慢岛或主控截止时间。
     // Flush this island's outbound buffers directly on its tick thread so fast
     // islands never wait for slow ones or the master's deadline.
@@ -7063,6 +7082,7 @@ mod harness;
 mod inventory_trigger_tests;
 #[cfg(test)]
 mod join_inventory_tests;
+mod lag;
 #[cfg(test)]
 #[path = "world/tests/legacy_palette.rs"]
 mod legacy_palette;

@@ -159,6 +159,7 @@ impl World {
         self.master.served_between_ticks += handled;
         self.send_answers(&askers);
         let spent = timing.now() - began;
+        self.master.between_ticks += spent;
         self.profiler().record_duration(Metric::BetweenTicks, spent);
         flow
     }

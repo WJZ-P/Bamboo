@@ -26,11 +26,13 @@ pub(crate) mod trace;
 pub(crate) mod world_registries;
 
 use std::{
+    cell::{Cell, RefCell},
     path::PathBuf,
     sync::{
         Arc,
         mpsc::{Receiver, TryRecvError},
     },
+    time::{Duration, Instant},
 };
 
 use mc_bamboo_data::tag_snapshot::TagSnapshot;
@@ -1153,9 +1155,47 @@ pub(crate) fn run_all(port: &mut GlobalPort<'_>, region: &mut Region, functions:
         return;
     }
     let sender = game_loop_sender(region);
+    let began = Instant::now();
     for function in functions {
+        let started = Instant::now();
         execute(port, region, function, sender);
+        FUNCTION_TIMES.with_borrow_mut(|times| {
+            if let Some(times) = times {
+                times.push(crate::lag::Named {
+                    name: function.id.to_string(),
+                    ms: started.elapsed().as_secs_f64() * 1e3,
+                });
+            }
+        });
     }
+    FUNCTIONS_SPENT.set(FUNCTIONS_SPENT.get() + began.elapsed());
+}
+
+thread_local! {
+    /// 这条线程上的 `#tick` 和计划函数总共花了多久。
+    /// Time spent in `#tick` and scheduled functions on this thread.
+    static FUNCTIONS_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// 要逐个计时的时候才有。 / Present only while timing each function.
+    static FUNCTION_TIMES: RefCell<Option<Vec<crate::lag::Named>>> = const { RefCell::new(None) };
+}
+
+/// 取走这条线程上到现在为止的函数耗时。 / Take the function time of this thread so far.
+pub(crate) fn take_functions_spent() -> Duration {
+    FUNCTIONS_SPENT.take()
+}
+
+/// 从现在起给这条线程上的每个函数分别计时，直到 [`take_function_times`]。
+/// Time each function on this thread from now on, until [`take_function_times`].
+pub(crate) fn time_functions() {
+    FUNCTION_TIMES.set(Some(Vec::new()));
+}
+
+/// 停止计时，返回各函数的耗时，慢的在前。 / Stop timing and return each function, slowest first.
+pub(crate) fn take_function_times() -> Vec<crate::lag::Named> {
+    let mut times = FUNCTION_TIMES.take().unwrap_or_default();
+    times.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    times.truncate(5);
+    times
 }
 
 /// 官方 `ServerFunctionManager.execute`：不带参数实例化（宏函数直接跳过），在自己的

@@ -35,7 +35,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle, Thread},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
@@ -367,6 +367,55 @@ pub struct ChunkIo {
     /// 已入队、还没处理完的请求数，给世界线程的背压门限用（F6）。
     /// Queued-but-unprocessed requests, used by the world thread's backpressure.
     in_flight: Arc<AtomicUsize>,
+    clock: Arc<DiskClock>,
+}
+
+/// 读写区域文件花的时间，IO 线程记、别的线程读。
+/// Time spent accessing region files, kept by the IO thread for others to read.
+#[derive(Debug)]
+struct DiskClock {
+    epoch: Instant,
+    busy: AtomicU64,
+    accesses: AtomicU64,
+    /// 正在做的那一次是什么时候开始的（从 `epoch` 起的纳秒），`0` 表示没有。
+    /// When the current access began, in nanoseconds since `epoch`; `0` for none.
+    current: AtomicU64,
+}
+
+/// 读写存档的线程到现在为止的情况。 / How the save thread has been doing so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiskLoad {
+    pub busy: Duration,
+    pub accesses: u64,
+    /// 正在做的那一次已经花了多久。 / How long the current access has taken.
+    pub current: Duration,
+    pub waiting: usize,
+}
+
+impl DiskClock {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            busy: AtomicU64::new(0),
+            accesses: AtomicU64::new(0),
+            current: AtomicU64::new(0),
+        }
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn time<T>(&self, access: impl FnOnce() -> T) -> T {
+        let began = self.now().max(1);
+        self.current.store(began, Ordering::Relaxed);
+        let result = access();
+        self.current.store(0, Ordering::Relaxed);
+        self.busy
+            .fetch_add(self.now().saturating_sub(began), Ordering::Relaxed);
+        self.accesses.fetch_add(1, Ordering::Relaxed);
+        result
+    }
 }
 
 /// 区块 IO 队列的只读句柄，供异步结构搜索使用。
@@ -476,6 +525,7 @@ impl ChunkIo {
         let dead = Arc::new(AtomicBool::new(false));
         let worker_dead = Arc::clone(&dead);
         let in_flight = Arc::new(AtomicUsize::new(0));
+        let clock = Arc::new(DiskClock::new());
         let wake = Arc::new(OnceLock::new());
         let protected = Arc::default();
         let state = Worker {
@@ -483,6 +533,7 @@ impl ChunkIo {
             dir: layout,
             tx,
             in_flight: Arc::clone(&in_flight),
+            clock: Arc::clone(&clock),
             wake: Arc::clone(&wake),
             cache: Cache {
                 dim,
@@ -527,6 +578,7 @@ impl ChunkIo {
             wake,
             dead,
             in_flight,
+            clock,
         })
     }
 
@@ -559,6 +611,21 @@ impl ChunkIo {
     /// Queued-but-unprocessed request count (F6 backpressure threshold).
     pub fn in_flight_requests(&self) -> usize {
         self.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// 磁盘到现在为止的读写情况。 / How the disk has been doing so far.
+    pub fn disk_load(&self) -> DiskLoad {
+        let current = self.clock.current.load(Ordering::Relaxed);
+        DiskLoad {
+            busy: Duration::from_nanos(self.clock.busy.load(Ordering::Relaxed)),
+            accesses: self.clock.accesses.load(Ordering::Relaxed),
+            current: if current == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_nanos(self.clock.now().saturating_sub(current))
+            },
+            waiting: self.in_flight_requests(),
+        }
     }
 
     /// 盘上是否已经有这个区块的数据（或有任何一份已经入队、还没回执的写）。
@@ -1304,6 +1371,7 @@ struct Worker {
     dir: WorldDir,
     tx: Sender<Reply>,
     in_flight: Arc<AtomicUsize>,
+    clock: Arc<DiskClock>,
     wake: Arc<OnceLock<Thread>>,
     cache: Cache,
     /// 每个区块每份文件最新快照的 seq，用于丢掉还没落盘的旧快照（只写实体的较新快照
@@ -1474,8 +1542,10 @@ impl Worker {
         }
         let width = self.decoding.len() + 1;
         let cells = catch_unwind(AssertUnwindSafe(|| {
-            std::array::from_fn(|kind| {
-                queue_cell(&mut self.cache, &self.dir, kind as u8, pos, width)
+            self.clock.time(|| {
+                std::array::from_fn(|kind| {
+                    queue_cell(&mut self.cache, &self.dir, kind as u8, pos, width)
+                })
             })
         }))
         .unwrap_or_else(|_| [Err("IO task panicked".to_owned()), Ok(None), Ok(None)]);
@@ -1599,7 +1669,8 @@ impl Worker {
                 if skipped {
                     Vec::new()
                 } else {
-                    write_one(&mut self.cache, &self.dir, pos, &cells, timestamp)
+                    self.clock
+                        .time(|| write_one(&mut self.cache, &self.dir, pos, &cells, timestamp))
                 }
             }));
             drop(protected);
@@ -2669,8 +2740,6 @@ mod tests {
     }
 
     fn measure_read_latency(prebuild: bool) {
-        use std::time::Instant;
-
         let writes = std::env::var("BENCH_WRITES")
             .ok()
             .and_then(|raw| raw.parse().ok())
@@ -3622,6 +3691,12 @@ mod tests {
             io.flush().unwrap();
             assert_eq!(io.in_flight_requests(), 0, "round {round}");
         }
+        // 每次写都计了时，做完就不再算「正在做」。
+        // Every write was timed, and nothing counts as running once done.
+        let load = io.disk_load();
+        assert!((64..=128).contains(&load.accesses), "{load:?}");
+        assert!(load.busy > Duration::ZERO);
+        assert_eq!((load.current, load.waiting), (Duration::ZERO, 0));
         io.close();
     }
 

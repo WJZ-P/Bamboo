@@ -578,6 +578,18 @@ impl Global {
         self.roster.contains_key(&id)
     }
 
+    pub(crate) fn online_name(&self, id: PlayerId) -> Option<&str> {
+        self.roster.get(&id).map(|entry| entry.name.as_str())
+    }
+
+    /// 在线玩家的名字和延迟（毫秒）。 / Online players with their latency in milliseconds.
+    pub(crate) fn latencies(&self) -> Vec<(String, i32)> {
+        self.roster
+            .values()
+            .map(|entry| (entry.name.clone(), entry.latency))
+            .collect()
+    }
+
     /// 全服的自定义 Boss 栏。
     ///
     /// The server-wide custom boss bars.

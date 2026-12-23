@@ -942,6 +942,7 @@ impl Context for Call<'_, '_> {
         if let Some(local) = self.local {
             local.charge(plugin, nanos);
         }
+        super::charge_thread(plugin, nanos);
     }
 
     fn event_amount(&self) -> Result<i32, Status> {

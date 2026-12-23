@@ -427,6 +427,10 @@ pub(crate) struct Island {
     /// The island's own function writes still held when it was dispatched; replayed on its
     /// own snapshot at the start of its tick.
     pub(crate) replay: Vec<crate::global_port::HeldWrite>,
+    /// 世界跟不上时主控让它这一刻顺手量的东西，平时没有（见 [`crate::lag`]）。
+    /// What the master asked it to measure this tick while the world is behind, normally
+    /// nothing (see [`crate::lag`]).
+    pub(crate) errand: Option<Box<crate::lag::Errand>>,
     pub(crate) state: IslandState,
     /// 测试专用：下一刻在 tick 线程上开头要做的事（卡住、panic）。
     #[cfg(test)]
@@ -525,6 +529,7 @@ pub(crate) struct Away {
     ///
     /// When it was dispatched (for the hand-over timing).
     pub(crate) dispatched: std::time::Instant,
+    pub(crate) dim: DimId,
     /// 派出时 Director 还不知道在这个岛手里的位置：信箱里没交付的盒子和没收回的位置，
     /// 以及这一刻开头收信产生、还没交给 Director 的回执（刚交付的、刚收回的盒子）。
     /// 已经确认交付的区块 Director 自己记着（`Owner::Region(这个岛)`），不用抄。
@@ -595,6 +600,7 @@ impl IslandSlot {
             ticket,
             clock: island.region.tick.game_time(),
             dispatched: std::time::Instant::now(),
+            dim: island.region.dim,
             unacked,
         });
         island
@@ -1188,6 +1194,11 @@ impl Islands {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// 不在主控手里的岛 `id` 上的玩家。 / The players on island `id` while it is away.
+    pub(crate) fn players_away_on(&self, id: RegionId) -> &[crate::inbound::PlayerId] {
+        self.slots.get(&id).map_or(&[], |slot| &slot.away_players)
     }
 
     /// 不在主控手里的岛上的全部玩家。
@@ -1935,6 +1946,7 @@ impl Island {
             last_worker,
             tick_key,
             replay,
+            errand: _,
             state,
             #[cfg(test)]
             test_hook,
@@ -1994,6 +2006,7 @@ impl Island {
             last_worker,
             tick_key,
             replay,
+            errand: None,
             state,
             #[cfg(test)]
             test_hook,
@@ -2019,6 +2032,7 @@ impl Island {
             last_worker: 0,
             tick_key: 0,
             replay: Vec::new(),
+            errand: None,
             state: IslandState::Parked,
             #[cfg(test)]
             test_hook: None,

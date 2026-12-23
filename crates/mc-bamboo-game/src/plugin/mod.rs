@@ -635,6 +635,46 @@ fn with_block_dispatch<T>(
     result
 }
 
+thread_local! {
+    /// 这条线程上抽中的插件回调花了多久，按装载序。主控线程用它估自己那份插件耗时。
+    /// Sampled plugin callback time on this thread, by load order. The master thread estimates
+    /// its own share of plugin time from it.
+    static THREAD_CHARGES: std::cell::RefCell<Vec<u64>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn charge_thread(plugin: usize, nanos: u64) {
+    THREAD_CHARGES.with_borrow_mut(|charges| {
+        if charges.len() <= plugin {
+            charges.resize(plugin + 1, 0);
+        }
+        charges[plugin] += nanos;
+    });
+}
+
+/// 取走这条线程上攒下的抽样，换算成每刻耗时；每 [`mc_bamboo_plugin::TIMING_SAMPLE`] 次抽一次。
+/// Take this thread's samples as time per tick; one call in
+/// [`mc_bamboo_plugin::TIMING_SAMPLE`] is sampled.
+pub(crate) fn take_thread_estimates(
+    hooks: &mc_bamboo_plugin::HookTable,
+    ticks: u32,
+) -> Vec<crate::lag::Named> {
+    let scale = mc_bamboo_plugin::TIMING_SAMPLE as f64 * 1e-6 / f64::from(ticks.max(1));
+    let charges = THREAD_CHARGES.take();
+    let mut list: Vec<crate::lag::Named> = hooks
+        .plugins()
+        .iter()
+        .zip(charges)
+        .map(|(plugin, nanos)| crate::lag::Named {
+            name: plugin.id().to_owned(),
+            ms: nanos as f64 * scale,
+        })
+        .filter(|named| named.ms >= 1.0)
+        .collect();
+    list.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    list
+}
+
 pub(crate) fn run_due(r: &mut Region) {
     let Some(local) = &mut r.plugins else { return };
     if local.due.is_empty() {

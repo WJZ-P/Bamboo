@@ -15,6 +15,7 @@ use std::{collections::BTreeSet, mem};
 
 use mc_bamboo_blocks::{
     Actor, BlockHit, BlockState, Effect, ExplosionStyle, InteractionResult, LevelSideState,
+    Observation, Trigger,
 };
 use mc_bamboo_command::permission;
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
@@ -145,7 +146,22 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
         let Some(due) = stop else {
             return;
         };
+        // 命令方块的一次执行在方块层之外，这里补上触发的边界，细看这一刻时才算得到它。
+        // A command block runs outside the block layer: mark its trigger here so a survey
+        // tick can time it.
+        let timed = region.profiler.chunk_timing_enabled();
+        if timed {
+            region
+                .profiler
+                .observe_trigger(Observation::TriggerBegin(Trigger::ScheduledTick {
+                    pos: due.pos,
+                    kind: due.state.block_id(),
+                }));
+        }
         crate::command_block::tick(port, region, due.pos, due.state);
+        if timed {
+            region.profiler.observe_trigger(Observation::TriggerEnd);
+        }
     }
 }
 
