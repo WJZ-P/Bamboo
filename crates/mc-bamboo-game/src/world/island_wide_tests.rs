@@ -771,6 +771,103 @@ fn wide_cases(
         ],
     ));
 
+    // 实体之间的牵连：拴绳、多层骑乘、主人、仇恨、掉落的箱子，两头在不同的岛上。
+    // Ties between entities, with the two ends on different islands: leads, stacked riders,
+    // owners, anger and containers that spill.
+    out.push((
+        "ties",
+        start({
+            let mut steps = vec![Step::Tick(vec![
+                format!("summon minecraft:horse {} {{Tags:[\"tie\",\"held\"],NoAI:1b,UUID:[I;7,7,7,1]}}", c(0, 3, 1, 9)),
+                format!("summon minecraft:pig {} {{Tags:[\"tie\",\"led\"],NoAI:1b,leash:{{UUID:[I;7,7,7,1]}}}}", c(0, 4, 1, 9)),
+                format!("summon minecraft:wolf {} {{Tags:[\"tie\",\"pet\"],NoAI:1b}}", c(1, 3, 1, 9)),
+                format!("summon minecraft:arrow {} {{Tags:[\"tie\",\"shot\"]}}", c(2, 3, 3, 9)),
+                format!("summon minecraft:zombie {} {{Tags:[\"tie\",\"foe\"],NoAI:1b,PersistenceRequired:1b}}", c(2, 5, 1, 9)),
+                format!("summon minecraft:chest_minecart {} {{Tags:[\"tie\",\"cart\"],Items:[{{Slot:0b,id:\"minecraft:apple\",count:3}}]}}", c(1, 5, 1, 9)),
+                format!("summon minecraft:oak_boat {} {{Tags:[\"tie\",\"tower\"],Passengers:[{{id:\"minecraft:cow\",NoAI:1b,Tags:[\"tie\",\"mid\"],Passengers:[{{id:\"minecraft:armor_stand\",Tags:[\"tie\",\"top\"]}}]}}]}}", c(2, 9, 1, 9)),
+                format!("summon minecraft:villager {} {{Tags:[\"tie\",\"folk\"],NoAI:1b}}", c(1, 7, 1, 9)),
+                format!("summon minecraft:wither {} {{Tags:[\"tie\",\"boss\"],NoAI:1b,Silent:1b}}", c(2, 12, 4, 12)),
+            ])];
+            steps.extend(console(&[
+                "execute as @e[tag=led] on leasher run tag @s add leads",
+                "damage @e[tag=foe,limit=1] 2 minecraft:mob_attack by @e[tag=held,limit=1]",
+                "damage @e[tag=held,limit=1] 2 minecraft:mob_attack by @e[tag=foe,limit=1]",
+                "execute as @e[tag=tie] on attacker at @s run setblock ~ ~3 ~ minecraft:stone",
+                "damage @e[tag=folk,limit=1] 100 minecraft:arrow by @e[tag=shot,limit=1] from @e[tag=foe,limit=1]",
+            ]));
+            steps.extend([
+                Step::Console(format!("data modify entity @e[tag=pet,limit=1] Owner set from entity {} UUID", n(0))),
+                Step::Console(format!("data modify entity @e[tag=shot,limit=1] Owner set from entity {} UUID", n(1))),
+                Step::Console("execute as @e[tag=tie] on owner run say owner".to_owned()),
+                Step::Console("execute as @e[tag=tie] on origin at @s run setblock ~ ~4 ~ minecraft:stone".to_owned()),
+                Step::Console(format!("tp @e[tag=led] {}", c(1, 9, 1, 5))),
+                Step::Console("execute as @e[tag=led] on leasher run say led".to_owned()),
+                Step::Console(format!("tp @e[tag=held] {}", c(1, 10, 1, 5))),
+                Step::Console(format!("tp @e[tag=tower] {}", c(0, 9, 1, 5))),
+                Step::Console("execute as @e[tag=top] on vehicle on vehicle at @s run setblock ~ ~5 ~ minecraft:stone".to_owned()),
+                Step::Console("ride @e[tag=tower,limit=1] mount @e[tag=cart,limit=1]".to_owned()),
+                Step::Console("ride @e[tag=foe,limit=1] mount @e[tag=held,limit=1]".to_owned()),
+                Step::Console(format!("tp @e[tag=mid] {}", c(1, 11, 1, 11))),
+                Step::Console(format!("ride {} mount @e[tag=held,limit=1]", n(2))),
+                Step::Console("ride @e[tag=foe,limit=1] dismount".to_owned()),
+                Step::Console(format!("ride {} mount @e[tag=held,limit=1]", n(2))),
+                Step::Tick(vec![
+                    format!("tp @e[tag=held] {}", c(0, 5, 1, 9)),
+                    format!("execute as {} on vehicle at @s run setblock ~ ~6 ~ minecraft:stone", n(2)),
+                    "kill @e[tag=held]".to_owned(),
+                    "execute at @a run setblock ~ ~6 ~ minecraft:glass".to_owned(),
+                ]),
+                Step::Console("kill @e[tag=cart]".to_owned()),
+                Step::Console(format!("gamemode survival {}", n(1))),
+                Step::Console(format!("damage {} 100 minecraft:mob_attack by @e[tag=foe,limit=1]", n(1))),
+                Step::Console("kill @e[tag=boss]".to_owned()),
+                Step::Console("kill @e[tag=tie]".to_owned()),
+                Step::Console("kill @e[type=!player]".to_owned()),
+            ]);
+            steps
+        }),
+    ));
+
+    // 同一刻里先写后读、换着岛读，和函数套函数。
+    // Writes read back within one tick while the command moves between islands, and nested
+    // functions.
+    out.push((
+        "read back",
+        start(vec![
+            Step::Tick(
+                [
+                    "scoreboard objectives add hits dummy",
+                    "scoreboard objectives add worn dummy",
+                    "team add red",
+                    "execute as @e[tag=herd] store result score @s hits run scoreboard players add #all hits 1",
+                    "execute as @e[scores={hits=5..9}] at @s run setblock ~ ~3 ~ minecraft:stone",
+                    "execute as @e[scores={hits=5..9}] run team join red @s",
+                    "execute as @e[team=red] run scoreboard players operation #red hits += @s hits",
+                    "tag @e[team=red] add red",
+                    "tag @e[team=red,limit=2,sort=furthest] remove red",
+                    "execute as @e[tag=red] at @s run data modify storage t:r list append from entity @s Pos",
+                    "execute if data storage t:r list[2] run say three",
+                    "execute as @e[tag=red] store result storage t:r last double 0.5 run data get storage t:r last",
+                    "execute as @e[tag=red] run execute at @s run execute as @e[tag=stand,sort=nearest,limit=1] run function t:here",
+                    "execute as @e[tag=visited] at @s run function t:each",
+                    "execute as @e[tag=herd] at @s if function t:near run function t:mark",
+                    "execute as @e[tag=herd,limit=4] at @s run return run function t:count",
+                    "execute store result score #n hits run function t:near",
+                    "kill @e[tag=visited]",
+                    "scoreboard players operation #left hits += @e[tag=herd] hits",
+                    "execute if entity @e[team=red]",
+                    "team leave @e[tag=herd]",
+                    "scoreboard players reset @e[tag=herd] hits",
+                    "execute as @e[scores={hits=1..}] run say kept",
+                ]
+                .map(str::to_owned)
+                .into(),
+            ),
+            Step::Player(1, "function #t:both".to_owned()),
+            Step::Player(2, "execute as @e[tag=herd] at @s run function #t:both".to_owned()),
+        ]),
+    ));
+
     out.push((
         "every island at once",
         start(vec![
@@ -1202,4 +1299,105 @@ fn layout(seed: u64) -> (Vec<ChunkPos>, BTreeMap<usize, String>) {
 pub(super) fn for_seed(seed: u64) -> Vec<(&'static str, Vec<Step>)> {
     let (centers, names) = layout(seed);
     wide_cases(&centers, &names)
+}
+
+/// 命令在别的岛上改过的区块，那个岛自己认得出来：卸载时要写盘（`region/content_id.rs`）。没碰过
+/// 的区块仍算没改过。
+///
+/// A chunk a command changed on another island is known to that island as changed, so an unload
+/// writes it (`region/content_id.rs`). A chunk nobody touched still counts as unchanged.
+#[test]
+fn chunks_changed_on_other_islands_still_have_to_be_saved() {
+    with_stack(|| {
+        let mut side = Side::new(51, false);
+        install_pack(&mut side);
+        let centers = side.scene.centers.clone();
+        let c = |group, x, dy, z| spot(&centers, group, x, dy, z);
+        let mut run = |line: &str, targets: &[ChunkPos]| {
+            let world = &mut side.scene.server.world;
+            let mut before = BTreeMap::new();
+            for island in world.islands.iter_mut() {
+                // 前面改过的都算存好了。 / Count everything changed so far as saved.
+                island.drain_save_changes();
+                for pos in island.region.chunks.loaded_positions() {
+                    before.insert(pos, island.region.snapshot_content(pos));
+                }
+            }
+            super::island_borrow_tests::perform(&mut side, &Step::Console(line.to_owned()));
+            side.scene.server.tick();
+            let world = &mut side.scene.server.world;
+            assert!(!std::mem::take(&mut world.islands.last_fallback), "{line}");
+            let changed: Vec<ChunkPos> = before
+                .into_iter()
+                .filter(|&(pos, id)| {
+                    let mut islands = world.islands.iter_mut();
+                    let island = islands.find(|island| island.region.chunks.is_loaded(pos));
+                    island.expect("区块还在").region.unload_content(pos) != id
+                })
+                .map(|(pos, _)| pos)
+                .collect();
+            assert_eq!(changed, targets, "{line}");
+        };
+        let (near, far) = (centers[1], centers[2]);
+        for line in [
+            format!(
+                "setblock {} minecraft:chest{{Items:[{{Slot:0b,id:\"minecraft:apple\",count:2}}]}}",
+                c(2, 6, 1, 6)
+            ),
+            format!(
+                "item replace block {} container.3 with minecraft:stone",
+                c(2, 6, 1, 6)
+            ),
+            format!(
+                "data modify block {} Items[0].count set value 9",
+                c(2, 6, 1, 6)
+            ),
+            format!(
+                "loot insert {} loot minecraft:blocks/diamond_ore",
+                c(2, 6, 1, 6)
+            ),
+            format!("setblock {} minecraft:command_block", c(2, 8, 1, 6)),
+            format!(
+                "data modify block {} Command set value \"say hi\"",
+                c(2, 8, 1, 6)
+            ),
+            format!(
+                "setblock {} minecraft:lectern[has_book=true]",
+                c(2, 9, 1, 9)
+            ),
+            format!(
+                "data modify block {} Book set value {{id:\"minecraft:written_book\",count:1}}",
+                c(2, 9, 1, 9)
+            ),
+            format!("setblock {} minecraft:barrel", c(2, 5, 1, 9)),
+            format!(
+                "item replace block {} container.0 with minecraft:coal",
+                c(2, 5, 1, 9)
+            ),
+            format!(
+                "fillbiome {} {} minecraft:desert",
+                c(2, 4, 1, 4),
+                c(2, 7, 1, 7)
+            ),
+        ] {
+            run(&line, &[far]);
+        }
+        run(
+            &format!(
+                "clone {} {} {}",
+                c(2, 6, 1, 6),
+                c(2, 6, 1, 6),
+                c(1, 6, 1, 6)
+            ),
+            &[near],
+        );
+        run(
+            &format!(
+                "item replace block {} container.5 with minecraft:dirt",
+                c(1, 6, 1, 6)
+            ),
+            &[near],
+        );
+        run("scoreboard objectives add hits dummy", &[]);
+    });
 }
