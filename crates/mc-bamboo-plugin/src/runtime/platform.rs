@@ -1,21 +1,25 @@
 //! World-local registry and bounded mailboxes. Calls never invoke another plugin inline.
-use super::{Active, Status, active};
+use super::{Active, Status};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 mod economy;
 
-pub(super) fn access(work: impl FnOnce(&Active<'_>) -> Status) -> Status {
-    active(|entry| {
+pub(super) fn access<F: FnOnce(&Active<'_>) -> Status>(work: F) -> Status {
+    let status = super::frame(|entry| {
         let Some(f) = entry else {
             return Status::NO_CONTEXT;
         };
-        if f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
-            return Status::NO_CONTEXT;
+        if !f.world || f.lease.is_some_and(super::Lease::revoked) || f.plugin.disabled() {
+            return super::fault::no_context(f);
         }
         work(f)
-    })
+    });
+    if status != Status::OK {
+        return super::fault::failed(std::any::type_name::<F>(), status);
+    }
+    status
 }
 fn check_name(s: &str) -> Result<(), Status> {
     if s.is_empty()
@@ -25,7 +29,10 @@ fn check_name(s: &str) -> Result<(), Status> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
     {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "{s:?} is not a name: a lowercase letter, then letters, digits, '.', '_' or '-'"
+        ));
     }
     Ok(())
 }

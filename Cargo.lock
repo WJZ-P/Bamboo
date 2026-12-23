@@ -221,6 +221,7 @@ dependencies = [
  "mc-bamboo-protocol",
  "serde_json",
  "tempfile",
+ "tracing-subscriber",
 ]
 
 [[package]]

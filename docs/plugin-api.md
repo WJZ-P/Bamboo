@@ -34,6 +34,16 @@ cargo test --locked -p mc-bamboo-plugin-abi --test header
 
 **回调返回错误只算这一次没做成。** 事件、命令、任务里可以放心用 `?`：宿主丢掉这次回调还没提交的修改（改过的数值和列表），出错之前已经设好的取消照算，记一条日志（同一种回调隔一阵才记下一条，中间压下的条数写在后面），累计次数放进插件快照，插件照常收下一次回调，周期任务照常排下一次。已经写进世界的改动和发出去的消息不撤回。命令返回错误时，执行的人看到的和官方命令内部出错一样（`command.failed`）。权限提供者返回错误，那一次查询按「不允许」算。
 
+那条日志的 `last_failed_call` 写明这次回调里最后一次没做成的宿主函数和原因，不用逐行加打印去找：
+
+```text
+WARN plugin callback returned an error; its pending edits were dropped plugin="demo" callback="command hello" status=INVALID last_failed_call="message returned INVALID: bad text component JSON: trailing comma at line 1 column 13" suppressed=0
+WARN … status=INVALID last_failed_call="parse_state returned INVALID: minecraft:oak_log has no property axis=w"
+WARN … status=REFUSED last_failed_call="none, the plugin returned this error itself"
+```
+
+`on_load`、`on_enable` 失败时的日志同样带这一项。自己处理掉的失败不写日志。问长度时缓冲不够大（`TOO_OLD`）不算失败，除非回调最后返回的就是它。
+
 只有 panic（C 插件返回 `PANICKED`）和 `on_enable` 返回错误才停用插件，停用后要重启服务端，或者在桌面端停服再开。
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。

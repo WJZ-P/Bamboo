@@ -3,7 +3,7 @@
 use super::{abi, context::text_component, handle, header, scoped_with_chat};
 use crate::{inbound::PlayerId, region::Region};
 use mc_bamboo_data::world_registries::{self, CORE_CHAT_DECORATIONS, ChatParameter};
-use mc_bamboo_plugin::abi::Status;
+use mc_bamboo_plugin::{abi::Status, fail};
 use mc_bamboo_protocol::{
     packet::play::{InlineChatDecoration, InlineChatType},
     text::Component,
@@ -58,7 +58,7 @@ impl Changes {
             return Status::NOT_FOUND;
         };
         if !valid_parameters(parameters, target) {
-            return Status::INVALID;
+            return fail!(INVALID, "this chat type shows a target, but none was given");
         }
         let Ok(chat_type) = i32::try_from(id) else {
             return Status::INVALID;
@@ -67,14 +67,21 @@ impl Changes {
     }
 
     pub(super) fn decorate_inline(&mut self, source: &str, sender: &str, target: &str) -> Status {
-        let Ok(raw) = serde_json::from_str::<serde_json::Value>(source) else {
-            return Status::INVALID;
+        let raw: serde_json::Value = match serde_json::from_str(source) {
+            Ok(raw) => raw,
+            Err(e) => return fail!(INVALID, "bad chat type JSON: {e}"),
         };
         let Some(chat) = decode_decoration(&raw["chat"], target) else {
-            return Status::INVALID;
+            return fail!(
+                INVALID,
+                "chat needs translation_key and parameters with content, and target when it is used"
+            );
         };
         let Some(narration) = decode_decoration(&raw["narration"], target) else {
-            return Status::INVALID;
+            return fail!(
+                INVALID,
+                "narration needs translation_key and parameters with content, and target when it is used"
+            );
         };
         let binding = Binding::Inline(Arc::new(InlineChatType { chat, narration }));
         self.set_decoration(binding, sender, target)
@@ -82,8 +89,9 @@ impl Changes {
 
     fn set_decoration(&mut self, binding: Binding, sender: &str, target: &str) -> Status {
         let component = |s: &str| (!s.is_empty()).then(|| text_component(s, true)).transpose();
-        let (Ok(sender), Ok(target)) = (component(sender), component(target)) else {
-            return Status::INVALID;
+        let (sender, target) = match (component(sender), component(target)) {
+            (Ok(sender), Ok(target)) => (sender, target),
+            (Err(status), _) | (_, Err(status)) => return status,
         };
         self.pending = Some(Edit::Decorate(Decoration {
             binding,

@@ -1,5 +1,5 @@
 //! Plugin-local timer ownership. No lock is held across a game or plugin callback.
-use super::{Handle, Scheduled, Status, Target, abi, active, context};
+use super::{Handle, Scheduled, Status, Target, abi, active, context, early};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -54,7 +54,10 @@ pub(crate) unsafe extern "C" fn schedule(
     out: *mut Handle,
 ) -> Status {
     if task.call.is_none() || out.is_null() {
-        return Status::INVALID;
+        return early!(
+            INVALID,
+            "the task has no function, or the output pointer is null"
+        );
     }
     let target = match plan.kind {
         abi::TASK_GLOBAL => Target::Global,
@@ -66,7 +69,13 @@ pub(crate) unsafe extern "C" fn schedule(
         }
         abi::TASK_PLAYER => Target::Player(plan.uuid),
         abi::TASK_ENTITY => Target::Entity(plan.uuid),
-        _ => return Status::INVALID,
+        _ => {
+            return early!(
+                INVALID,
+                "target kind {} does not exist, or its chunk is outside the world",
+                plan.kind
+            );
+        }
     };
     context(|ctx, plugin| {
         active(|frame| {
@@ -100,9 +109,9 @@ pub(crate) unsafe extern "C" fn schedule(
     })
 }
 
-pub(crate) unsafe extern "C" fn cancel(id: Handle, cancelled: *mut u8) -> Status {
+pub(crate) unsafe extern "C" fn cancel_task(id: Handle, cancelled: *mut u8) -> Status {
     if id == 0 || cancelled.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the timer is 0, or the output pointer is null");
     }
     context(|_, _| {
         active(|frame| {

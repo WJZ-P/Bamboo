@@ -1,5 +1,5 @@
 //! On-demand queries only. No ticking, chunk loading or cached world references.
-use super::{Context, Handle, Status, abi, context, output, text};
+use super::{Context, Handle, Status, abi, context, fill, text};
 use mc_bamboo_data::{self as data, registries, world_registries};
 use std::borrow::Cow;
 
@@ -24,9 +24,9 @@ fn resolve(kind: u8, key: &str) -> Result<i32, Status> {
             world_registries::id_of(BIOMES, key).map(|i| i as i32)
         }
         abi::REGISTRY_BIOME => return Err(Status::UNAVAILABLE),
-        _ => return Err(Status::INVALID),
+        _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     }
-    .ok_or(Status::NOT_FOUND)
+    .ok_or_else(|| crate::fail!(NOT_FOUND, "{key} is not registered"))
 }
 
 fn key(kind: u8, id: i32) -> Result<Cow<'static, str>, Status> {
@@ -46,7 +46,7 @@ fn key(kind: u8, id: i32) -> Result<Cow<'static, str>, Status> {
             return world_registries::key(BIOMES, index).ok_or(Status::NOT_FOUND);
         }
         abi::REGISTRY_BIOME => return Err(Status::UNAVAILABLE),
-        _ => return Err(Status::INVALID),
+        _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     }
     .map(Cow::Borrowed)
     .ok_or(Status::NOT_FOUND)
@@ -62,7 +62,7 @@ fn tagged(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
         abi::REGISTRY_ATTRIBUTE => "minecraft:attribute",
         abi::REGISTRY_DAMAGE_TYPE => "minecraft:damage_type",
         abi::REGISTRY_BIOME => BIOMES,
-        _ => return Err(Status::INVALID),
+        _ => return Err(crate::fail!(INVALID, "there is no registry kind {kind}")),
     };
     if !data::world_data::bound() {
         return Err(Status::UNAVAILABLE);
@@ -72,19 +72,24 @@ fn tagged(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
     if tags.group(registry).is_none() {
         return Err(Status::UNAVAILABLE);
     }
-    let (group, idx) = tags.index_of(registry, tag).ok_or(Status::NOT_FOUND)?;
+    let (group, idx) = tags
+        .index_of(registry, tag)
+        .ok_or_else(|| crate::fail!(NOT_FOUND, "tag {tag} is not in {registry}"))?;
     Ok(tags.contains(group, idx, id as usize))
 }
 
 unsafe fn input<'a>(value: abi::Str) -> Result<&'a str, Status> {
     if value.len == 0 || value.len > 4096 || value.ptr.is_null() {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "the text is empty, null or over 4096 bytes"
+        ));
     }
-    unsafe { value.as_str() }.ok_or(Status::INVALID)
+    unsafe { value.as_str() }.ok_or_else(|| crate::fail!(INVALID, "the text is not valid UTF-8"))
 }
 
 pub(crate) unsafe extern "C" fn registry_id(kind: u8, name: abi::Str, out: *mut i32) -> Status {
-    context(|_, _| unsafe { output(out, input(name).and_then(|s| resolve(kind, s))) })
+    unsafe { fill(out, |_, _| input(name).and_then(|s| resolve(kind, s))) }
 }
 pub(crate) unsafe extern "C" fn registry_key(
     kind: u8,
@@ -94,24 +99,23 @@ pub(crate) unsafe extern "C" fn registry_key(
     context(|_, _| unsafe { text(out, key(kind, id).as_deref().map_err(|s| *s)) })
 }
 pub(crate) unsafe extern "C" fn in_tag(kind: u8, id: i32, tag: abi::Str, out: *mut u8) -> Status {
-    context(|_, _| unsafe {
-        output(
-            out,
-            input(tag).and_then(|s| tagged(kind, id, s)).map(u8::from),
-        )
-    })
+    unsafe {
+        fill(out, |_, _| {
+            input(tag).and_then(|s| tagged(kind, id, s)).map(u8::from)
+        })
+    }
 }
 pub(crate) unsafe extern "C" fn parse_state(value: abi::Str, out: *mut Handle) -> Status {
-    context(|ctx, _| unsafe { output(out, input(value).and_then(|s| ctx.parse_state(s))) })
+    unsafe { fill(out, |ctx, _| input(value).and_then(|s| ctx.parse_state(s))) }
 }
 pub(crate) unsafe extern "C" fn format_state(state: Handle, out: *mut abi::TextBuffer) -> Status {
     context(|ctx, _| unsafe { text(out, ctx.format_state(state).as_deref().map_err(|s| *s)) })
 }
 pub(crate) unsafe extern "C" fn context_kind(out: *mut u8) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.context_kind()) })
+    unsafe { fill(out, |ctx, _| ctx.context_kind()) }
 }
 pub(crate) unsafe extern "C" fn owns_chunk(dim: Handle, x: i32, z: i32, out: *mut u8) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.owns_chunk(dim, x, z).map(u8::from)) })
+    unsafe { fill(out, |ctx, _| ctx.owns_chunk(dim, x, z).map(u8::from)) }
 }
 
 fn volume(area: abi::Area) -> Result<usize, Status> {
@@ -126,11 +130,14 @@ fn volume(area: abi::Area) -> Result<usize, Status> {
         || lo.y < -2048
         || hi.y > 2048
     {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "the area is empty or outside the world: {lo:?} to {hi:?}, the end is exclusive"
+        ));
     }
     let columns = |a: i32, b: i32| i64::from(((b - 1) >> 4) - (a >> 4) + 1);
     if columns(lo.x, hi.x) * columns(lo.z, hi.z) > 16 {
-        return Err(Status::REFUSED);
+        return Err(crate::fail!(REFUSED, "the area spans more than 16 chunks"));
     }
     let n = i64::from(hi.x - lo.x) * i64::from(hi.y - lo.y) * i64::from(hi.z - lo.z);
     usize::try_from(n).map_err(|_| Status::REFUSED)
@@ -171,7 +178,7 @@ unsafe fn copy_rows<T: Copy>(
     values: Result<Vec<T>, Status>,
 ) -> Status {
     if count.is_null() {
-        return Status::INVALID;
+        return crate::fail!(INVALID, "the count pointer is null");
     }
     let values = match values {
         Ok(v) => v,
@@ -183,7 +190,7 @@ unsafe fn copy_rows<T: Copy>(
     }
     if !values.is_empty() {
         if out.is_null() {
-            return Status::INVALID;
+            return super::no_output();
         }
         unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) }
     }
@@ -216,9 +223,11 @@ pub(crate) unsafe extern "C" fn players_in(
 fn entity_filter(id: i32) -> Result<Option<i32>, Status> {
     match id {
         abi::ENTITY_TYPE_ANY => Ok(None),
-        registries::entity_type::PLAYER => Err(Status::INVALID),
+        registries::entity_type::PLAYER => {
+            Err(crate::fail!(INVALID, "players come from players_in"))
+        }
         _ if registries::entity_type::name_of(id).is_some() => Ok(Some(id)),
-        _ => Err(Status::INVALID),
+        _ => Err(crate::fail!(INVALID, "there is no entity type {id}")),
     }
 }
 
@@ -243,7 +252,7 @@ pub(crate) unsafe extern "C" fn raycast_entity(
     exclude: Handle,
     out: *mut abi::EntityHit,
 ) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.raycast_entity(from, to, exclude)) })
+    unsafe { fill(out, |ctx, _| ctx.raycast_entity(from, to, exclude)) }
 }
 
 #[cfg(test)]

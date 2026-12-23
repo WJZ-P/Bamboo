@@ -14,7 +14,7 @@ fn point(p: abi::Location) -> Result<Vec3, Status> {
         || !(-30_000_000.0..30_000_001.0).contains(&p.z)
         || !(-2048.0..2048.0).contains(&p.y)
     {
-        return Err(Status::INVALID);
+        return Err(fail!(INVALID, "a ray point is outside the world"));
     }
     Ok(Vec3::new(p.x, p.y, p.z))
 }

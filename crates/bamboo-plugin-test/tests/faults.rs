@@ -1,0 +1,108 @@
+//! 回调出错时，日志写明是哪个宿主函数、为什么。
+//! When a callback fails, the log names the host function and the reason.
+use bamboo_plugin::{Api, Plugin, Registrar, Status, abi};
+use bamboo_plugin_test::{Mode, World};
+use std::{io, sync::Mutex};
+
+static LOG: Mutex<String> = Mutex::new(String::new());
+struct Capture;
+impl io::Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOG.lock()
+            .unwrap()
+            .push_str(&String::from_utf8_lossy(bytes));
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Clumsy(Api);
+impl Plugin for Clumsy {
+    fn on_load(reg: &Registrar) -> Result<Self, Status> {
+        for name in ["json", "part", "state", "lookup", "field", "own", "handled"] {
+            reg.command(name, 0, name.len() as u64)?;
+        }
+        Ok(Self(reg.api()))
+    }
+    fn on_command(&self, player: u64, step: &str, _: u64) -> Result<(), Status> {
+        let api = self.0;
+        // 做成了的不留痕迹。 / Calls that succeed leave no trace.
+        api.player_name(player)?;
+        match step {
+            "json" => api.message_json(player, r#"{"text":"a",}"#),
+            "part" => api.message_json(player, r#"{"text":"a","extra":[{"tekst":"b"}]}"#),
+            "state" => api.parse_state("minecraft:oak_log[axis=w]").map(drop),
+            "lookup" => api
+                .registry_id(abi::REGISTRY_ITEM, "minecraft:dimond")
+                .map(drop),
+            "field" => api.set_food(
+                player,
+                abi::Food {
+                    level: 21,
+                    saturation: 0.,
+                },
+            ),
+            "own" => Err(Status::REFUSED),
+            _ => {
+                let _ = api.find_block("minecraft:nothing");
+                Ok(())
+            }
+        }
+    }
+}
+bamboo_plugin::export_plugin!(Clumsy, static_when = test);
+
+#[test]
+fn a_failed_callback_names_the_call_and_the_reason() {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(|| Capture)
+        .init();
+    let root = tempfile::tempdir().unwrap();
+    for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
+        for (step, expected) in [
+            (
+                "json",
+                Some(
+                    "message returned INVALID: bad text component JSON: trailing comma at line 1 column 13",
+                ),
+            ),
+            (
+                "part",
+                Some("message returned INVALID: not a text component: "),
+            ),
+            (
+                "state",
+                Some("parse_state returned INVALID: minecraft:oak_log has no property axis=w"),
+            ),
+            (
+                "lookup",
+                Some("registry_id returned NOT_FOUND: minecraft:dimond is not registered"),
+            ),
+            ("field", Some("set_food returned INVALID: food is 0 to 20")),
+            (
+                "own",
+                Some("last_failed_call=\"none, the plugin returned this error itself\""),
+            ),
+            ("handled", None),
+        ] {
+            // 每一步都用新的世界，这样日志间隔不会压下后面几条。
+            // A fresh world for each step, so log spacing never holds back a later line.
+            let mut b = World::builder().mode(mode);
+            unsafe { b.register("clumsy", root.path(), bamboo_plugin_v1) };
+            let mut w = b.build().unwrap();
+            let player = w.join("Alex").unwrap();
+            w.tick(3);
+            LOG.lock().unwrap().clear();
+            assert!(w.command(player, &format!("{step} {step}")));
+            w.tick(3);
+            let log = LOG.lock().unwrap().clone();
+            match expected {
+                Some(text) => assert!(log.contains(text), "{step}: {log}"),
+                None => assert!(!log.contains("returned an error"), "{log}"),
+            }
+        }
+    }
+}

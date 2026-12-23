@@ -58,9 +58,13 @@ impl Call<'_, '_> {
             bytes,
             Accounter::with_depth(UNCOMPRESSED_QUOTA, mc_bamboo_plugin::fields::VALUE_DEPTH),
         );
-        let tag = Tag::Compound(reader.compound().map_err(|_| Status::INVALID)?);
+        let tag = Tag::Compound(
+            reader
+                .compound()
+                .map_err(|e| fail!(INVALID, "bad NBT: {e}"))?,
+        );
         if reader.read() != bytes.len() {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "bytes left over after the NBT compound"));
         }
         block_entity_cell::set_data(region, pos, &tag).map_err(codec_status)
     }
@@ -161,7 +165,7 @@ impl Call<'_, '_> {
             abi::HEIGHT_OCEAN_FLOOR => HeightmapKind::OceanFloor,
             abi::HEIGHT_MOTION_BLOCKING => HeightmapKind::MotionBlocking,
             abi::HEIGHT_MOTION_BLOCKING_NO_LEAVES => HeightmapKind::MotionBlockingNoLeaves,
-            _ => return Err(Status::INVALID),
+            _ => return Err(fail!(INVALID, "there is no heightmap {kind}")),
         };
         Ok(region
             .chunks
@@ -173,7 +177,7 @@ impl Call<'_, '_> {
 fn codec_status(error: CellError) -> Status {
     match error {
         CellError::NotABlockEntity => Status::NOT_FOUND,
-        CellError::Codec(_) => Status::INVALID,
+        CellError::Codec(e) => fail!(INVALID, "the block entity cannot be read: {e:?}"),
     }
 }
 
@@ -209,7 +213,11 @@ impl Container {
         };
         let slot = usize::try_from(slot).map_err(|_| Status::INVALID)?;
         if slot >= len {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "slot {slot} is not 0 to {}",
+                len.saturating_sub(1)
+            ));
         }
         Ok((container, slot))
     }

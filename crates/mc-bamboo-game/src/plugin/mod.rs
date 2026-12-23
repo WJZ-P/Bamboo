@@ -15,6 +15,7 @@ use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_plugin::{
     Context, Event, HookTable, Lease, Scheduled,
     abi::{self, Handle, Status},
+    fail,
 };
 use mc_bamboo_protocol::text::Component;
 use std::{

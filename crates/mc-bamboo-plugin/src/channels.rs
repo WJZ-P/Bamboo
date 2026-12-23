@@ -1,4 +1,4 @@
-use super::{CURRENT, Context, HookTable, Lease, abi};
+use super::{CURRENT, Context, HookTable, Lease, abi, runtime::fault::traced};
 use abi::Status;
 use mc_bamboo_protocol::packet::play::{CLIENTBOUND_PAYLOAD_LIMIT, CustomPayload};
 use std::collections::BTreeMap;
@@ -23,13 +23,13 @@ impl Channels {
     }
 }
 
-pub(super) unsafe extern "C" fn register(channel: abi::Str) -> Status {
-    CURRENT.with_borrow_mut(|f| {
+pub(super) unsafe extern "C" fn register_channel(channel: abi::Str) -> Status {
+    traced!(CURRENT.with_borrow_mut(|f| {
         let Some(f) = f.as_mut().filter(|f| f.registrations.is_some()) else {
             return Status::NO_CONTEXT;
         };
         let Some(channel) = (unsafe { channel.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the channel name is not valid UTF-8");
         };
         if CustomPayload::new(channel, &[]).is_err()
             || matches!(
@@ -37,13 +37,16 @@ pub(super) unsafe extern "C" fn register(channel: abi::Str) -> Status {
                 "minecraft:brand" | "minecraft:register" | "minecraft:unregister"
             )
         {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "{channel:?} is not a namespace:path channel, or the server keeps it"
+            );
         }
         if !f.channels.iter().any(|s| s == channel) {
             f.channels.push(channel.to_owned());
         }
         Status::OK
-    })
+    }))
 }
 
 impl HookTable {

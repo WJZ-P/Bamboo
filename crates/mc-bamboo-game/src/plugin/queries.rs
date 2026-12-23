@@ -5,22 +5,35 @@ use mc_bamboo_worldgen::feature::state::with_property;
 
 pub(super) fn parse(input: &str) -> Result<Handle, Status> {
     let (name, properties) = match input.split_once('[') {
-        Some((name, tail)) => (name, Some(tail.strip_suffix(']').ok_or(Status::INVALID)?)),
+        Some((name, tail)) => (
+            name,
+            Some(
+                tail.strip_suffix(']')
+                    .ok_or_else(|| fail!(INVALID, "{input:?} has no closing bracket"))?,
+            ),
+        ),
         None => (input, None),
     };
     if name.is_empty() || name.contains(['{', '}', ']']) {
-        return Err(Status::INVALID);
+        return Err(fail!(
+            INVALID,
+            "{input:?} is not a block state such as minecraft:oak_log[axis=x]"
+        ));
     }
-    let block = mc_bamboo_data::block_by_name(name).ok_or(Status::NOT_FOUND)?;
+    let block = mc_bamboo_data::block_by_name(name)
+        .ok_or_else(|| fail!(NOT_FOUND, "there is no block {name}"))?;
     let mut state = block.default_state;
     if let Some(properties) = properties {
         let mut seen = std::collections::BTreeSet::new();
         for pair in properties.split(',') {
-            let (key, value) = pair.split_once('=').ok_or(Status::INVALID)?;
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| fail!(INVALID, "{pair:?} is not property=value"))?;
             if !seen.insert(key) {
-                return Err(Status::INVALID);
+                return Err(fail!(INVALID, "{key} is given twice"));
             }
-            state = with_property(state, key, value).ok_or(Status::INVALID)?;
+            state = with_property(state, key, value)
+                .ok_or_else(|| fail!(INVALID, "{name} has no property {key}={value}"))?;
         }
     }
     Ok(state.into())

@@ -1,5 +1,8 @@
 //! 回调内的完整物品副本和持久数据入口。 / Callback-owned stacks and persistent fields.
-use super::{Active, Context, Lease, abi, active, bytes_out, output};
+use super::{
+    Active, Context, Lease, abi, bytes_out, fault::early, fault::no_context, fault::traced, frame,
+    output,
+};
 use crate::fields::{self, Key};
 use abi::{DataTarget, Handle, Status};
 use mc_bamboo_data::{items, registries::data_component_type as kinds};
@@ -20,6 +23,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[cold]
+fn gone(handle: Handle) -> Status {
+    crate::fail!(
+        NO_CONTEXT,
+        "item {handle} does not belong to this callback; items end with the callback they came from"
+    )
+}
+
 type Result<T> = std::result::Result<T, Status>;
 
 #[derive(Default)]
@@ -35,38 +46,49 @@ impl ItemCopies {
     }
 
     fn item(&mut self, handle: Handle) -> Result<&mut ItemStack> {
-        self.0.get_mut(&handle).ok_or(Status::NO_CONTEXT)
+        self.0.get_mut(&handle).ok_or_else(|| gone(handle))
     }
 }
 
 fn access<T>(
     f: impl FnOnce(&Active<'_>, &mut dyn Context, &mut ItemCopies) -> Result<T>,
 ) -> Result<T> {
-    active(|s| {
-        let frame = s
-            .filter(|s| !s.lease.is_some_and(Lease::revoked))
-            .ok_or(Status::NO_CONTEXT)?;
-        let mut ctx = frame
-            .context
-            .try_borrow_mut()
-            .map_err(|_| Status::NO_CONTEXT)?;
-        let mut items = frame
-            .items
-            .try_borrow_mut()
-            .map_err(|_| Status::NO_CONTEXT)?;
+    frame(|s| {
+        let frame = s.ok_or(Status::NO_CONTEXT)?;
+        if !frame.world || frame.lease.is_some_and(Lease::revoked) {
+            return Err(no_context(frame));
+        }
+        let mut ctx = (frame.context.try_borrow_mut()).map_err(|_| no_context(frame))?;
+        let mut items = (frame.items.try_borrow_mut()).map_err(|_| no_context(frame))?;
         f(frame, *ctx, &mut items)
     })
+}
+/// 先看给没给结果的位置，再做事。 / Check for a place to put the result before doing anything.
+unsafe fn fill<T>(
+    out: *mut T,
+    f: impl FnOnce(&Active<'_>, &mut dyn Context, &mut ItemCopies) -> Result<T>,
+) -> Status {
+    if out.is_null() {
+        return super::no_output();
+    }
+    unsafe { output(out, access(f)) }
 }
 fn status(r: Result<()>) -> Status {
     r.err().unwrap_or(Status::OK)
 }
 
+fn text<'a>(name: abi::Str) -> Result<&'a str> {
+    unsafe { name.as_str() }.ok_or_else(|| crate::fail!(INVALID, "the name is not valid UTF-8"))
+}
 unsafe fn input<'a>(bytes: abi::Bytes) -> Result<&'a [u8]> {
     if bytes.len == 0 {
         return Ok(&[]);
     }
     if bytes.ptr.is_null() || bytes.len > DEFAULT_QUOTA as usize {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "the data pointer is null or the data is too long"
+        ));
     }
     Ok(unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len) })
 }
@@ -75,9 +97,14 @@ fn decode(bytes: &[u8]) -> Result<Tag> {
         bytes,
         Accounter::with_depth(DEFAULT_QUOTA, fields::VALUE_DEPTH),
     );
-    let tag = reader.tag().map_err(|_| Status::INVALID)?;
+    let tag = (reader.tag())
+        .map_err(|e| crate::fail!(INVALID, "bad NBT after {} bytes: {e}", reader.read()))?;
     if reader.read() != bytes.len() {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "{} bytes left over after the NBT value",
+            bytes.len() - reader.read()
+        ));
     }
     Ok(tag)
 }
@@ -91,9 +118,14 @@ fn valid_item(item: &ItemStack) -> Result<()> {
         || item.count < 0
         || (item.item == items::AIR) != (item.count == 0)
     {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "there is no item with id {} and count {}",
+            item.item,
+            item.count
+        ));
     }
-    validate_stack(item).map_err(|_| Status::INVALID)
+    validate_stack(item).map_err(|e| crate::fail!(INVALID, "the item is not valid: {e}"))
 }
 pub(crate) unsafe extern "C" fn open_chest(
     player: Handle,
@@ -104,10 +136,13 @@ pub(crate) unsafe extern "C" fn open_chest(
     out: *mut i32,
 ) -> Status {
     if out.is_null() || slots.is_null() || !(9..=54).contains(&count) || !count.is_multiple_of(9) {
-        return Status::INVALID;
+        return early!(
+            INVALID,
+            "a null pointer, or {count} slots where only 9 to 54 in nines fit"
+        );
     }
     let Some(title) = (unsafe { title.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the title is not valid UTF-8");
     };
     let handles = unsafe { std::slice::from_raw_parts(slots, count as usize) };
     let result = access(|frame, ctx, items| {
@@ -122,13 +157,13 @@ pub(crate) unsafe extern "C" fn open_chest(
             valid_item(item)?;
             item.write(&mut encoded);
             if encoded.len() > 256 * 1024 {
-                return Err(Status::INVALID);
+                return Err(crate::fail!(INVALID, "the items take more than 256 KiB"));
             }
             icons.push(item.clone());
         }
         ctx.open_chest(frame.index, player, title, icons, user)
     });
-    unsafe { output(out, result) }
+    traced!(unsafe { output(out, result) })
 }
 
 pub(crate) unsafe extern "C" fn item_from_slot(
@@ -136,59 +171,51 @@ pub(crate) unsafe extern "C" fn item_from_slot(
     slot: i32,
     out: *mut Handle,
 ) -> Status {
-    unsafe {
-        output(
-            out,
-            access(|_, ctx, items| items.add(ctx.copy_slot(target, slot)?)),
-        )
-    }
+    traced!(unsafe { fill(out, |_, ctx, items| items.add(ctx.copy_slot(target, slot)?)) })
 }
 pub(crate) unsafe extern "C" fn item_to_slot(
     target: DataTarget,
     slot: i32,
     item: Handle,
 ) -> Status {
-    status(access(|_, ctx, items| {
+    traced!(status(access(|_, ctx, items| {
         let item = items.item(item)?;
         valid_item(item)?;
         ctx.write_slot(target, slot, item)
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn item_new(value: abi::Item, out: *mut Handle) -> Status {
-    unsafe {
-        output(
-            out,
-            access(|_, _, items| {
-                let item = ItemStack::new(value.id, value.count);
-                valid_item(&item)?;
-                items.add(item)
-            }),
-        )
-    }
+    traced!(unsafe {
+        fill(out, |_, _, items| {
+            let item = ItemStack::new(value.id, value.count);
+            valid_item(&item)?;
+            items.add(item)
+        })
+    })
 }
 pub(crate) unsafe extern "C" fn item_info(item: Handle, out: *mut abi::Item) -> Status {
-    unsafe {
-        output(
-            out,
-            access(|_, _, items| {
-                let item = items.item(item)?;
-                Ok(abi::Item {
-                    id: item.item,
-                    count: item.count,
-                })
-            }),
-        )
-    }
+    traced!(unsafe {
+        fill(out, |_, _, items| {
+            let item = items.item(item)?;
+            Ok(abi::Item {
+                id: item.item,
+                count: item.count,
+            })
+        })
+    })
 }
 pub(crate) unsafe extern "C" fn item_count(item: Handle, count: i32) -> Status {
-    status(access(|_, _, items| {
+    traced!(status(access(|_, _, items| {
         let current = items.item(item)?;
         if !(0..=99).contains(&count) || (count == 0) != (current.item == items::AIR) {
-            return Err(Status::INVALID);
+            return Err(crate::fail!(
+                INVALID,
+                "a count of {count} does not fit this item"
+            ));
         }
         current.count = count;
         Ok(())
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn item_encode(item: Handle, out: *mut abi::TextBuffer) -> Status {
     let bytes = access(|_, _, items| {
@@ -198,28 +225,25 @@ pub(crate) unsafe extern "C" fn item_encode(item: Handle, out: *mut abi::TextBuf
             .to_tag();
         Ok(encode(&tag))
     });
-    unsafe { bytes_out(out, bytes.as_deref().map_err(|e| *e)) }
+    traced!(unsafe { bytes_out(out, bytes.as_deref().map_err(|e| *e)) })
 }
 pub(crate) unsafe extern "C" fn item_decode(bytes: abi::Bytes, out: *mut Handle) -> Status {
-    unsafe {
-        output(
-            out,
-            access(|_, _, items| {
-                let tag = decode(input(bytes)?)?;
-                let (kind, count, patch) =
-                    stack::decode_stack(&tag).map_err(|_| Status::INVALID)?;
-                let mut item = ItemStack::new(kind, count);
-                (item.added, item.removed) = patch.to_opaque();
-                valid_item(&item)?;
-                items.add(item)
-            }),
-        )
-    }
+    traced!(unsafe {
+        fill(out, |_, _, items| {
+            let tag = decode(input(bytes)?)?;
+            let (kind, count, patch) = stack::decode_stack(&tag)
+                .map_err(|e| crate::fail!(INVALID, "the item cannot be read: {e}"))?;
+            let mut item = ItemStack::new(kind, count);
+            (item.added, item.removed) = patch.to_opaque();
+            valid_item(&item)?;
+            items.add(item)
+        })
+    })
 }
 
 fn component_type(name: &str) -> Result<i32> {
     read::registry_id(Registry::DATA_COMPONENT_TYPE, &Tag::String(name.to_owned()))
-        .map_err(|_| Status::INVALID)
+        .map_err(|_| crate::fail!(INVALID, "{name:?} is not a data component"))
 }
 fn component_bytes(item: &ItemStack, kind: i32) -> Result<Vec<u8>> {
     let value = component(item, kind).ok_or(Status::NOT_FOUND)?;
@@ -236,21 +260,26 @@ fn component_bytes(item: &ItemStack, kind: i32) -> Result<Vec<u8>> {
 }
 fn set_component(item: &mut ItemStack, kind: i32, bytes: &[u8]) -> Result<()> {
     if item.is_empty() || stack::is_transient(kind) {
-        return Err(Status::INVALID);
+        return Err(crate::fail!(
+            INVALID,
+            "the item is empty, or the component is never saved"
+        ));
     }
     let entry = if bytes.is_empty() {
         PatchEntry::Removed
     } else {
         let tag = if matches!(kind, kinds::CUSTOM_NAME | kinds::LORE) {
-            let json = serde_json::from_slice(bytes).map_err(|_| Status::INVALID)?;
+            let json = serde_json::from_slice(bytes)
+                .map_err(|e| crate::fail!(INVALID, "bad JSON: {e}"))?;
             mc_bamboo_nbt::json::json_to_tag(&json)
         } else {
             decode(bytes)?
         };
-        let mut value = components::decode_value(kind, &tag, 0).map_err(|_| Status::INVALID)?;
+        let mut value = components::decode_value(kind, &tag, 0)
+            .map_err(|e| crate::fail!(INVALID, "the component value is not valid: {e}"))?;
         let check_text = |line: &mut mc_bamboo_protocol::text::Component| -> Result<()> {
             *line = mc_bamboo_protocol::components::text::checked_component(line.tag())
-                .ok_or(Status::INVALID)?;
+                .ok_or_else(|| crate::fail!(INVALID, "not a text component"))?;
             Ok(())
         };
         match &mut value {
@@ -297,26 +326,20 @@ pub(crate) unsafe extern "C" fn item_component(
     name: abi::Str,
     out: *mut abi::TextBuffer,
 ) -> Status {
-    let bytes = access(|_, _, items| {
-        component_bytes(
-            items.item(item)?,
-            component_type(unsafe { name.as_str() }.ok_or(Status::INVALID)?)?,
-        )
-    });
-    unsafe { bytes_out(out, bytes.as_deref().map_err(|e| *e)) }
+    let bytes =
+        access(|_, _, items| component_bytes(items.item(item)?, component_type(text(name)?)?));
+    traced!(unsafe { bytes_out(out, bytes.as_deref().map_err(|e| *e)) })
 }
 pub(crate) unsafe extern "C" fn set_item_component(
     item: Handle,
     name: abi::Str,
     bytes: abi::Bytes,
 ) -> Status {
-    status(access(|_, _, items| {
-        set_component(
-            items.item(item)?,
-            component_type(unsafe { name.as_str() }.ok_or(Status::INVALID)?)?,
-            unsafe { input(bytes) }?,
-        )
-    }))
+    traced!(status(access(|_, _, items| {
+        set_component(items.item(item)?, component_type(text(name)?)?, unsafe {
+            input(bytes)
+        }?)
+    })))
 }
 
 /// 物品的自定义数据里放插件字段的那一项。 / The entry of an item's custom data for plugin fields.
@@ -407,11 +430,8 @@ pub(crate) unsafe extern "C" fn persistent_get(
     kind: u8,
     out: *mut abi::TextBuffer,
 ) -> Status {
-    status(access(|frame, ctx, items| {
-        let key = Key::new(
-            frame.plugin.id(),
-            unsafe { name.as_str() }.ok_or(Status::INVALID)?,
-        )?;
+    traced!(status(access(|frame, ctx, items| {
+        let key = Key::new(frame.plugin.id(), text(name)?)?;
         look(ctx, items, target, &mut |fields| {
             let value = key.find(fields).ok_or(Status::NOT_FOUND)?;
             typed(value, kind)?;
@@ -420,7 +440,7 @@ pub(crate) unsafe extern "C" fn persistent_get(
                 failed => Err(failed),
             }
         })
-    }))
+    })))
 }
 /// 数值直接写给插件，别的才先编成一段字节。
 /// Numbers go straight to the plugin; only other values are encoded into a buffer first.
@@ -454,11 +474,8 @@ pub(crate) unsafe extern "C" fn persistent_set(
     kind: u8,
     bytes: abi::Bytes,
 ) -> Status {
-    status(access(|frame, ctx, items| {
-        let key = Key::new(
-            frame.plugin.id(),
-            unsafe { name.as_str() }.ok_or(Status::INVALID)?,
-        )?;
+    traced!(status(access(|frame, ctx, items| {
+        let key = Key::new(frame.plugin.id(), text(name)?)?;
         let value = decode(unsafe { input(bytes) }?)?;
         typed(&value, kind)?;
         let room = if target.kind == abi::DATA_CHUNK {
@@ -470,36 +487,30 @@ pub(crate) unsafe extern "C" fn persistent_set(
         edit(ctx, items, target, &mut |fields| {
             key.put(fields, value.take().ok_or(Status::UNAVAILABLE)?, room)
         })
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn persistent_remove(target: DataTarget, name: abi::Str) -> Status {
-    status(access(|frame, ctx, items| {
-        let key = Key::new(
-            frame.plugin.id(),
-            unsafe { name.as_str() }.ok_or(Status::INVALID)?,
-        )?;
+    traced!(status(access(|frame, ctx, items| {
+        let key = Key::new(frame.plugin.id(), text(name)?)?;
         edit(ctx, items, target, &mut |fields| Ok(key.remove(fields)))
-    }))
+    })))
 }
 pub(crate) unsafe extern "C" fn persistent_has(
     target: DataTarget,
     name: abi::Str,
     out: *mut u8,
 ) -> Status {
-    unsafe {
-        output(
-            out,
-            access(|frame, ctx, items| {
-                let key = Key::new(frame.plugin.id(), name.as_str().ok_or(Status::INVALID)?)?;
-                let mut found = false;
-                look(ctx, items, target, &mut |fields| {
-                    found = key.find(fields).is_some();
-                    Ok(())
-                })?;
-                Ok(u8::from(found))
-            }),
-        )
-    }
+    traced!(unsafe {
+        fill(out, |frame, ctx, items| {
+            let key = Key::new(frame.plugin.id(), text(name)?)?;
+            let mut found = false;
+            look(ctx, items, target, &mut |fields| {
+                found = key.find(fields).is_some();
+                Ok(())
+            })?;
+            Ok(u8::from(found))
+        })
+    })
 }
 pub(crate) unsafe extern "C" fn persistent_keys(
     target: DataTarget,
@@ -520,7 +531,7 @@ pub(crate) unsafe extern "C" fn persistent_keys(
         })?;
         Ok(json)
     });
-    unsafe { bytes_out(out, result.as_deref().map_err(|e| *e)) }
+    traced!(unsafe { bytes_out(out, result.as_deref().map_err(|e| *e)) })
 }
 
 impl ItemCopies {
@@ -528,7 +539,7 @@ impl ItemCopies {
         if handle == 0 {
             return Ok(empty.clone());
         }
-        self.0.get(&handle).cloned().ok_or(Status::NO_CONTEXT)
+        self.0.get(&handle).cloned().ok_or_else(|| gone(handle))
     }
 
     fn edits(&self, edits: &[abi::SlotEdit]) -> Result<Vec<super::SlotChange>> {
@@ -538,13 +549,22 @@ impl ItemCopies {
             .iter()
             .map(|edit| {
                 if !(0..=40).contains(&edit.slot) || used & (1 << edit.slot) != 0 {
-                    return Err(Status::INVALID);
+                    return Err(crate::fail!(
+                        INVALID,
+                        "slot {} does not exist or is edited twice",
+                        edit.slot
+                    ));
                 }
                 used |= 1 << edit.slot;
                 let replacement = self.stack(edit.replacement, &empty)?;
                 valid_item(&replacement)?;
                 if replacement.count > replacement.max_stack_size() {
-                    return Err(Status::INVALID);
+                    return Err(crate::fail!(
+                        INVALID,
+                        "slot {} would hold {}, over a full stack",
+                        edit.slot,
+                        replacement.count
+                    ));
                 }
                 Ok(super::SlotChange {
                     slot: edit.slot,
@@ -562,7 +582,7 @@ pub(crate) unsafe extern "C" fn item_matches(
     out: *mut u8,
 ) -> Status {
     if ignore_count > 1 {
-        return Status::INVALID;
+        return early!(INVALID, "ignore_count is {ignore_count}, not 0 or 1");
     }
     let matches = access(|_, _, items| {
         let empty = ItemStack::empty();
@@ -573,7 +593,7 @@ pub(crate) unsafe extern "C" fn item_matches(
         }
         Ok(u8::from(a == b && a.bundle_selected == b.bundle_selected))
     });
-    unsafe { output(out, matches) }
+    traced!(unsafe { output(out, matches) })
 }
 pub(crate) unsafe extern "C" fn commit_slots(
     target: DataTarget,
@@ -583,11 +603,14 @@ pub(crate) unsafe extern "C" fn commit_slots(
 ) -> Status {
     // Check the result buffer before the first possible side effect.
     if conflict.is_null() || edits.is_null() || !(1..=41).contains(&count) {
-        return Status::INVALID;
+        return early!(
+            INVALID,
+            "a null pointer, or {count} edits where 1 to 41 fit"
+        );
     }
     let edits = unsafe { std::slice::from_raw_parts(edits, count as usize) };
     let result = access(|_, ctx, items| ctx.commit_slots(target, &items.edits(edits)?));
-    unsafe { output(conflict, result) }
+    traced!(unsafe { output(conflict, result) })
 }
 
 #[cfg(test)]

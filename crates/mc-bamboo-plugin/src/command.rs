@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use super::{CURRENT, abi};
+use super::{
+    CURRENT, abi,
+    runtime::fault::{early, traced},
+};
 use abi::Status;
 
 /// 冻结后的插件命令树。 / A frozen plugin command tree.
@@ -158,27 +161,27 @@ unsafe extern "C" fn add_suggestion(output: *mut u8, text: abi::Str) -> Status {
     Status::OK
 }
 
-pub(super) unsafe extern "C" fn register_tree(
+pub(super) unsafe extern "C" fn command_tree(
     scope: u8,
     nodes: *const abi::CommandTreeNode,
     count: usize,
 ) -> Status {
-    unsafe { register_tree_impl(scope, nodes, std::ptr::null(), count) }
+    traced!(unsafe { register(scope, nodes, std::ptr::null(), count) })
 }
 
-pub(super) unsafe extern "C" fn register_permission_tree(
+pub(super) unsafe extern "C" fn permission_tree(
     scope: u8,
     nodes: *const abi::CommandTreeNode,
     permissions: *const abi::Str,
     count: usize,
 ) -> Status {
     if permissions.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the permission list is null");
     }
-    unsafe { register_tree_impl(scope, nodes, permissions, count) }
+    traced!(unsafe { register(scope, nodes, permissions, count) })
 }
 
-unsafe fn register_tree_impl(
+unsafe fn register(
     scope: u8,
     nodes: *const abi::CommandTreeNode,
     permissions: *const abi::Str,
@@ -189,7 +192,10 @@ unsafe fn register_tree_impl(
             return Status::NO_CONTEXT;
         };
         if scope > abi::COMMAND_WORLD || nodes.is_null() || !(1..=4096).contains(&count) {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a null node list, an unknown scope, or not 1-4096 nodes"
+            );
         }
         let nodes = unsafe { std::slice::from_raw_parts(nodes, count) };
         let Some(mut nodes) = validate(nodes) else {
@@ -201,11 +207,15 @@ unsafe fn register_tree_impl(
                 .zip(unsafe { std::slice::from_raw_parts(permissions, count) })
             {
                 let Some(key) = (unsafe { key.as_str() }) else {
-                    return Status::INVALID;
+                    return crate::fail!(INVALID, "a permission node is not valid UTF-8");
                 };
                 if !key.is_empty() {
                     if entry.level != 0 || !super::valid_permission_key(key) {
-                        return Status::INVALID;
+                        return crate::fail!(
+                            INVALID,
+                            "{} has permission {key:?}: it must be a valid node, with level 0",
+                            entry.name
+                        );
                     }
                     entry.permission = Some(key.to_owned());
                 }
@@ -215,7 +225,7 @@ unsafe fn register_tree_impl(
         if frame.commands.iter().any(|command| &command.name == name)
             || frame.trees.iter().any(|tree| &tree.nodes[0].name == name)
         {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "/{name} is already registered");
         }
         frame.trees.push(CommandTree {
             plugin: frame.index,
@@ -240,7 +250,9 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
     let mut depths = Vec::with_capacity(raw.len());
     let mut names = HashSet::with_capacity(raw.len());
     for (index, node) in raw.iter().enumerate() {
-        let name = unsafe { node.name.as_str() }?;
+        let Some(name) = (unsafe { node.name.as_str() }) else {
+            return refuse(index, "", "the name is not valid UTF-8");
+        };
         let problem = if !valid_name(name) {
             "names are 1-64 bytes without spaces, ':' or '/'"
         } else if node.level > 4 {
@@ -253,12 +265,15 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
             ""
         };
         if !problem.is_empty() {
-            tracing::error!(node = index, name, problem, "command tree refused");
-            return None;
+            return refuse(index, name, problem);
         }
         let parent = if index == 0 {
             if node.parent != abi::COMMAND_ROOT || node.kind != abi::ARG_LITERAL {
-                return None;
+                return refuse(
+                    index,
+                    name,
+                    "the first node must be a literal without a parent",
+                );
             }
             None
         } else {
@@ -269,9 +284,7 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
             None => 0,
         };
         if depth >= 64 || !names.insert((parent, node.kind == abi::ARG_LITERAL, name)) {
-            let problem = "the tree is too deep or repeats a sibling";
-            tracing::error!(node = index, name, problem, "command tree refused");
-            return None;
+            return refuse(index, name, "the tree is too deep or repeats a sibling");
         }
         depths.push(depth);
         nodes.push(CommandNode {
@@ -290,6 +303,13 @@ fn validate(raw: &[abi::CommandTreeNode]) -> Option<Vec<CommandNode>> {
         });
     }
     Some(nodes)
+}
+
+#[cold]
+fn refuse<T>(node: usize, name: &str, problem: &str) -> Option<T> {
+    tracing::error!(node, name, problem, "command tree refused");
+    let _ = crate::fail!(INVALID, "node {node} {name:?}: {problem}");
+    None
 }
 
 fn valid_kind(node: &abi::CommandTreeNode) -> bool {
