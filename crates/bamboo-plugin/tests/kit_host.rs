@@ -104,6 +104,8 @@ fn alone() -> MutexGuard<'static, ()> {
     let guard = ONE_HOST.lock().unwrap_or_else(|e| e.into_inner());
     LOG.lock().unwrap().clear();
     ROOTS.lock().unwrap().clear();
+    // 上一条测试没过时可能留着任务。 / A test that failed may have left tasks behind.
+    TASKS.lock().unwrap().clear();
     guard
 }
 
@@ -224,7 +226,9 @@ mod lab {
 /// 把宿主手里的任务都回掉，直到没有新的。 / Answers every task the host holds until none is left.
 fn drive(retire: bool) -> Vec<Status> {
     let mut all = Vec::new();
-    loop {
+    // 这张假表没有时间，等着重试的任务会马上又来，所以要有个头。
+    // This host has no time, so a task waiting to retry is due at once: there has to be an end.
+    for _ in 0..100 {
         let round = std::mem::take(&mut *TASKS.lock().unwrap());
         if round.is_empty() {
             return all;
@@ -234,6 +238,7 @@ fn drive(retire: bool) -> Vec<Status> {
             all.push(unsafe { call.unwrap()(0, task.user) });
         }
     }
+    panic!("tasks keep submitting tasks")
 }
 
 #[test]
@@ -436,6 +441,7 @@ fn menus_open_with_what_they_need() {
 
 mod stuck {
     use super::*;
+    pub static FINE: AtomicBool = AtomicBool::new(false);
     struct Stuck(Saved<Vec<i32>>);
     impl Plugin for Stuck {
         fn load(app: &mut App<Self>) -> Result<Self> {
@@ -447,7 +453,10 @@ mod stuck {
                 list.push(4);
                 Ok(())
             })?;
-            Err(Error::say("还缺东西"))
+            match FINE.load(Relaxed) {
+                true => Ok(()),
+                false => Err(Error::say("还缺东西")),
+            }
         }
     }
     plugin!(Stuck, static_when = test);
@@ -464,5 +473,20 @@ fn a_failed_enable_still_saves_what_changed() {
     assert_ne!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
     let saved = std::fs::read_to_string(dir.path().join("list.json")).unwrap();
     assert_eq!(serde_json::from_str::<Vec<i32>>(&saved).unwrap(), [4]);
-    TASKS.lock().unwrap().clear();
+}
+/// 后台任务用不了时当场写，不会没完没了地重试。
+/// Without background tasks it writes on the spot rather than retrying forever.
+#[test]
+fn saving_works_without_background_tasks() {
+    let _guard = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, _) = load_at(stuck::bamboo_plugin_v1, dir.path().to_str().unwrap());
+    stuck::FINE.store(true, Relaxed);
+    assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    stuck::FINE.store(false, Relaxed);
+    let file = dir.path().join("list.json");
+    assert!(!file.exists());
+    assert_eq!(drive(false), [Status::OK]);
+    assert!(file.exists());
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
 }

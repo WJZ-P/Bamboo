@@ -8,7 +8,7 @@ use super::{
     rcu::{Lease, Rcu},
     server::Server,
 };
-use crate::abi;
+use crate::{Status, abi};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs,
@@ -157,12 +157,19 @@ impl<T: Serialize + Send + Sync + 'static> Inner<T> {
                 }
                 done
             });
-            if let Err(status) = spawn(core, "Saved", None, write) {
-                again.planned.store(false, SeqCst);
-                again.plan(RETRY);
-                return Err(status.into());
+            let Err(status) = spawn(core, "Saved", None, write) else {
+                return Ok(());
+            };
+            again.planned.store(false, SeqCst);
+            // 后台只是一时排满就过会儿再试；别的原因再试也一样，当场写掉。
+            // A full queue passes, so try later; nothing else would, so write right here.
+            match status {
+                Status::REFUSED => {
+                    again.plan(RETRY);
+                    Err(status.into())
+                }
+                _ => again.flush(),
             }
-            Ok(())
         });
         let task = Server::new(self.core).global().after(ticks);
         if task.submit("Saved", body).is_err() {
