@@ -4312,8 +4312,59 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
     }
 }
 
-/// 玩家在自己的移动后推挤相交的生物和船，受力位置是临时落点。
-/// Push intersecting mobs and boats at the player's temporary travel endpoint.
+/// 官方 `Level.getPushableEntities` 给一名玩家的名单里的实体（不含别的玩家）。
+///
+/// The entities (other players left out) on the list vanilla `Level.getPushableEntities`
+/// gives a player.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PushCrowd {
+    pub listed: usize,
+    /// 其中骑着别的实体的（`isPassenger()`）。
+    ///
+    /// Those riding another entity (`isPassenger()`).
+    pub riding: usize,
+    /// 推挤上限（`max_entity_collisions`）先到了，后面的没数。
+    ///
+    /// The push cap (`max_entity_collisions`) was hit first and the rest were not counted.
+    pub capped: bool,
+}
+
+impl PushCrowd {
+    fn add(&mut self, other: &crate::EntityPublic) {
+        self.listed += 1;
+        self.riding += usize::from(other.vehicle.is_some());
+    }
+
+    /// 不管推挤上限，从头数一遍。
+    ///
+    /// Counts from scratch, ignoring the push cap.
+    pub fn count(
+        world: &mut crate::World,
+        player: EntityUid,
+        bounds: crate::Aabb,
+        team: Option<u32>,
+    ) -> Self {
+        let mut crowd = Self::default();
+        let ctx = crate::entity::ctx::PreciseCtx::new(world, player);
+        let view = ctx.blocks();
+        let teams = PushTeams::of_team(view, || team);
+        ctx.for_each_other_in(bounds, &mut |other| {
+            if !other.removed
+                && crate::entity::minecart::is_pushable(other, view)
+                && teams.allows_entity(other, view)
+            {
+                crowd.add(other);
+            }
+        });
+        crowd
+    }
+}
+
+/// 玩家在自己的移动后推挤相交的生物和船，受力位置是临时落点。返回相交的名单有多长，挤压
+/// 伤害按它判。
+///
+/// Push intersecting mobs and boats at the player's temporary travel endpoint. Returns how
+/// long the list of touching entities is, for the cramming damage.
 pub fn push_mobs_from_player(
     world: &mut crate::World,
     player: EntityUid,
@@ -4322,26 +4373,36 @@ pub fn push_mobs_from_player(
     vehicle: Option<EntityUid>,
     team: Option<u32>,
     pushable: bool,
-) {
+) -> PushCrowd {
     let mut pushes = Vec::new();
+    let mut crowd = PushCrowd::default();
     {
         let ctx = crate::entity::ctx::PreciseCtx::new(world, player);
         let view = ctx.blocks();
         let root = root_vehicle(player, vehicle, &ctx);
         let teams = PushTeams::of_team(view, || team);
         let cap = view.block_game_rules().max_entity_collisions;
+        let mut taken = 0;
         ctx.pushable_others(
             bounds,
             if cap == 0 { usize::MAX } else { cap },
             &mut |other| {
                 if other.removed
-                    || !matches!(other.kind, KindPublic::Mob(_) | KindPublic::Boat(_))
                     || !crate::entity::minecart::is_pushable(other, view)
                     || !teams.allows_entity(other, view)
+                {
+                    return false;
+                }
+                crowd.add(other);
+                // 矿车推玩家在矿车自己的 tick 里；同一载具上的只算人数，不互相推。
+                // Minecarts push players in their own tick; those sharing the vehicle count
+                // but do not push each other.
+                if matches!(other.kind, KindPublic::Minecart(_))
                     || root_vehicle(other.uid, other.vehicle, &ctx) == root
                 {
                     return false;
                 }
+                taken += 1;
                 match &other.kind {
                     KindPublic::Mob(mob)
                         if mob.no_physics || mob.mob_type == super::MobType::Shulker =>
@@ -4359,6 +4420,7 @@ pub fn push_mobs_from_player(
                 true
             },
         );
+        crowd.capped = cap != 0 && taken >= cap;
     }
     for (uid, impulse) in pushes {
         let mut contact = false;
@@ -4376,6 +4438,7 @@ pub fn push_mobs_from_player(
             world.push_player(player, impulse);
         }
     }
+    crowd
 }
 
 fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {

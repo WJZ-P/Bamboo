@@ -258,6 +258,31 @@ impl PlayerGrid {
         found.into_iter().map(|(_, _, id)| id).collect()
     }
 
+    /// `x`、`z` 各自离得不到 `radius` 的玩家最多有几个：只加小格里的人数，不看位置。
+    ///
+    /// An upper bound on the players whose x and z are each less than `radius` away: it adds up
+    /// the small cells and looks at no positions.
+    pub(crate) fn at_most(&self, x: f64, z: f64, radius: f64) -> usize {
+        let mut count = 0;
+        self.contacts_around(x, z, radius, |_, there| count += there.len());
+        count
+    }
+
+    /// [`Self::touching`] 会给出几名玩家，不分配也不排序。
+    ///
+    /// How many players [`Self::touching`] would return, without allocating or sorting.
+    pub(crate) fn count_touching(&self, x: f64, z: f64, radius: f64) -> usize {
+        let mut count = 0;
+        self.contacts_around(x, z, radius, |_, there| {
+            for other in there {
+                let close =
+                    (other.position.x - x).abs() < radius && (other.position.z - z).abs() < radius;
+                count += usize::from(close);
+            }
+        });
+        count
+    }
+
     /// 附近的大格里人多得值得改走 [`Self::within`]：人少时大格里只有几个候选，翻几十个小格
     /// 反而慢。
     ///

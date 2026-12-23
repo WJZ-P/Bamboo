@@ -19564,6 +19564,8 @@ public final class MobOracle {
     private static int playPushOverride(Official official, Writer out, String only) throws Exception {
         String[] names = {
                 "push_override_player",
+                "push_override_player_cramming",
+                "push_override_player_cramming_few",
                 "push_override_candidate_vine",
                 "push_override_candidate_player_ladder",
                 "push_override_candidate_chunk",
@@ -19610,6 +19612,17 @@ public final class MobOracle {
                     kinds = new String[] {"cow"};
                     at = new double[][] {{0.8, 64.0, 0.6}};
                     ticked = new int[] {0};
+                }
+                case "player_cramming", "player_cramming_few" -> {
+                    // 围着玩家的牛：24 头够 `max_entity_cramming`，23 头差一头。
+                    // Cows around the player: 24 reach `max_entity_cramming`, 23 fall one short.
+                    kinds = new String[kind.equals("player_cramming") ? 24 : 23];
+                    java.util.Arrays.fill(kinds, "cow");
+                    at = new double[kinds.length][];
+                    for (int i = 0; i < at.length; i++) {
+                        at[i] = new double[] {0.3 + 0.1 * (i % 5), 64.0, 0.3 + 0.1 * (i / 5)};
+                    }
+                    ticked = new int[] {};
                 }
                 case "candidate_player_ladder" -> {
                     kinds = new String[] {"cow"};
@@ -19702,10 +19715,13 @@ public final class MobOracle {
             }
             ServerPlayer pusher = null;
             Method push = null;
-            if (kind.equals("player")) {
+            if (kind.startsWith("player")) {
                 pusher = pigPlayer(official, world);
                 pusher.setId(1);
                 pusher.setPos(0.5, 64.0, 0.5);
+                // 头两次 `nextInt(4)` 是 2 和 0：第 1 刻不掉血，第 3 刻掉。
+                // The first two `nextInt(4)` are 2 and 0: no damage in tick 1, some in tick 3.
+                setRandom(pusher, 1L);
                 world.tracked.add(pusher);
                 push = ServerPlayer.class.getDeclaredMethod("pushEntities");
                 push.setAccessible(true);
@@ -19741,6 +19757,13 @@ public final class MobOracle {
                             + Double.doubleToRawLongBits(d.x) + "," + Double.doubleToRawLongBits(d.y) + ","
                             + Double.doubleToRawLongBits(d.z));
                 }
+                if (pusher != null) {
+                    frames.add(tick + ":player:" + Float.floatToRawIntBits(pusher.getHealth()) + ","
+                            + pusher.damageCooldownTime + "," + pusher.hurtTime);
+                }
+            }
+            if (pusher != null && pusher.getHealth() != (kind.equals("player_cramming") ? 14.0F : 20.0F)) {
+                throw new IllegalStateException(name + ": player health " + pusher.getHealth());
             }
             // 覆盖自查：骑着的马、钻出的监守者、不能动的嘎枝不进名单，整场谁也不动；别的场景至少有一个
             // 实体被推动过（速度非零）。

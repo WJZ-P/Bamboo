@@ -155,7 +155,7 @@ impl ReplayPlayers {
             .map(|(id, p)| (*id, p.position()))
             .collect::<Vec<_>>();
         for (id, end) in positions {
-            crate::player_move::push_nearby_mobs(&mut self.region, id, end);
+            crate::player_move::push_entities(&mut self.region, id, end, true);
         }
         std::mem::swap(&mut self.region.entities, entities);
     }

@@ -9,12 +9,16 @@
 //! with the position the client reported. A large disagreement rubber-bands without a disconnect.
 //! Only staying airborne too long disconnects for flying.
 
+#[cfg(test)]
+mod cramming_tests;
 mod emission;
+#[cfg(test)]
+mod plaza_bench;
 
 use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{
     self, TravelSegment, enclosed_in_air,
-    mob::{DamageKind, DamageSource},
+    mob::{DamageKind, DamageSource, living::PushCrowd},
     no_block_collision, overlaps_new_blocks, sweep_movement,
 };
 use mc_bamboo_blocks::portal_travel::PortalKind;
@@ -642,10 +646,7 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         }
     }
     if FULL_TICK {
-        push_nearby_mobs(region, id, end);
-    }
-    if FULL_TICK && check_push && region.players.len() > 1 {
-        push_players(region, id, end);
+        push_entities(region, id, end, check_push);
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -683,15 +684,124 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     }
 }
 
-pub(crate) fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) {
-    if !region.global.ticking.runs_normally || region.entities.is_empty() {
-        return;
-    }
-    let Some(player) = region.players.get(&id) else {
+/// `LivingEntity.pushEntities`：推开碰到的实体和玩家，再判挤压伤害。没移动过的玩家不推别的
+/// 玩家（`check_push` 为假），但照样会被挤伤。
+///
+/// `LivingEntity.pushEntities`: push the entities and players touched, then roll the cramming
+/// damage. A player who has not moved pushes no other player (`check_push` false) but can still
+/// be crushed.
+pub(crate) fn push_entities(region: &mut Region, id: PlayerId, end: Vec3, check_push: bool) {
+    let crowd = push_nearby_mobs(region, id, end);
+    let near = (check_push && region.players.len() > 1).then(|| push_players(region, id, end));
+    cramming_damage(region, id, end, crowd, near);
+}
+
+/// `pushEntities` 里的 `max_entity_cramming`：碰到的可推实体不少于上限时抽 `nextInt(4)`，
+/// 抽中 0、其中不是乘客的也不少于上限，就受 6 点 `cramming` 伤害。
+///
+/// `crowd` 是碰到的实体，`near` 是 1 格内别的玩家数（推过人的话）。两个上界加起来不够就返回，
+/// 平时每人每刻只比一次大小。上界够了先抽签再细数，拥挤的地方四次里只细数一次；官方先数清
+/// 再抽，名单不够长时不取数，挨不挨打的概率一样。官方在推之前判伤害，这里在推之后：挤压伤害
+/// 没有击退，先后看不出来。
+///
+/// `max_entity_cramming` in `pushEntities`: with at least that many pushable entities touched
+/// it draws `nextInt(4)`, and on 0, with at least that many of them not riding, deals 6
+/// `cramming` damage.
+///
+/// `crowd` is the entities touched and `near` the other players within a block (if players
+/// were pushed). When the two upper bounds fall short this returns, one comparison per player
+/// per tick in ordinary play. Past them it draws before counting exactly, so a crowd is counted
+/// one time in four; vanilla counts first and draws nothing for a short list, which leaves the
+/// chance of damage the same. Vanilla rolls before pushing and this does after: cramming has no
+/// knockback, so the order cannot be seen.
+fn cramming_damage(
+    region: &mut Region,
+    id: PlayerId,
+    end: Vec3,
+    crowd: PushCrowd,
+    near: Option<usize>,
+) {
+    // 两人的半宽加起来是 0.6。 / The two half widths add up to 0.6.
+    const REACH: f64 = 0.61;
+    let Ok(limit) = usize::try_from(region.global.block_rules.max_entity_cramming) else {
         return;
     };
-    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+    if limit == 0
+        || (!crowd.capped && crowd.listed + region.players.len() <= limit)
+        || !region.global.ticking.runs_normally
+    {
         return;
+    }
+    let near = near.unwrap_or_else(|| region.player_grid.at_most(end.x, end.z, REACH));
+    if !crowd.capped && crowd.listed + near < limit {
+        return;
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.dead
+        || matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
+        || player.random.next_int_bounded(4) != 0
+    {
+        return;
+    }
+    if !crowd.capped
+        && crowd.listed + region.player_grid.count_touching(end.x, end.z, REACH) < limit
+    {
+        return;
+    }
+    let player = &region.players[&id];
+    let bounds = box_at(player, end);
+    let mut on_foot = 0;
+    for other in region.player_grid.touching(end.x, end.z, REACH) {
+        let Some(target) = region.players.get(&other) else {
+            continue;
+        };
+        if other != id
+            && !target.dead
+            && target.game_mode != GameMode::Spectator
+            && !target.riding.is_passenger()
+            && bounds.intersects(movement_box(target))
+            && region
+                .global
+                .scoreboard
+                .holders_can_push(&player.name, &target.name)
+            && !crate::player_glide::on_climbable_for_push(
+                target,
+                &PlayerBlocks::new(&region.chunks, &region.block_entities),
+            )
+        {
+            on_foot += 1;
+        }
+    }
+    let crowd = if crowd.capped && on_foot < limit {
+        let team = region.global.scoreboard.team_index_of(&player.name);
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        PushCrowd::count(&mut world, id.0, bounds, team)
+    } else {
+        crowd
+    };
+    if on_foot + crowd.listed - crowd.riding >= limit {
+        crate::player_hurt::hurt_player(
+            region,
+            id,
+            DamageSource::environment(DamageKind::Cramming),
+            6.0,
+            &mut None,
+        );
+    }
+}
+
+fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) -> PushCrowd {
+    if !region.global.ticking.runs_normally || region.entities.is_empty() {
+        return PushCrowd::default();
+    }
+    let Some(player) = region.players.get(&id) else {
+        return PushCrowd::default();
+    };
+    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+        return PushCrowd::default();
     }
     let bounds = box_at(player, end);
     let vehicle = player.riding.vehicle;
@@ -704,17 +814,20 @@ pub(crate) fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) {
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
     entity::mob::living::push_mobs_from_player(
         &mut world, id.0, end, bounds, vehicle, team, pushable,
-    );
+    )
 }
 
-// 每个连接在 travel 后从临时坐标推开相交玩家，后一个连接会读到前一个施加的速度。
-// Each connection pushes from its temporary travel position. Later connections see the earlier impulses.
-fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
+// 每个连接在 travel 后从临时坐标推开相交玩家，后一个连接会读到前一个施加的速度。返回水平
+// 1 格内有几个别的玩家。
+// Each connection pushes from its temporary travel position. Later connections see the earlier
+// impulses. Returns how many other players are within a block horizontally.
+fn push_players(region: &mut Region, id: PlayerId, end: Vec3) -> usize {
+    let mut near = 0;
     let Some(player) = region.players.get(&id) else {
-        return;
+        return near;
     };
     if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
-        return;
+        return near;
     }
     let bounds = box_at(player, end);
     // 两人的半宽加起来是 0.6，取 1 格一个不漏。
@@ -723,6 +836,7 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
         if id == other {
             continue;
         }
+        near += 1;
         let Some(target) = region.players.get(&other) else {
             continue;
         };
@@ -752,6 +866,7 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
             }
         }
     }
+    near
 }
 
 // 碰顶只看实体弹性。落地时才检查下落速度、脚下方块与禁止反弹标签。

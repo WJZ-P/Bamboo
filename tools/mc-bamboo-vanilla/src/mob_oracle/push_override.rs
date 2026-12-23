@@ -1,5 +1,7 @@
 //! `isPushable()` 各种覆写的推挤对拍：石地板上不跑 AI 的生物和船，按 ID 顺序只 tick 场景点名的实体，
 //! 逐刻比每个实体的位置和速度。
+//! - `push_override_player`：玩家推一头牛，第 2 刻冻结；
+//! - `push_override_player_cramming` / `_few`：24 / 23 头牛围着玩家，24 头时抽中的那一刻掉血；
 //! - `push_override_mannequin`：牛和人偶互相推（人偶没有覆写，能推也能被推）；
 //! - `push_override_parrot_ladder`：梯子里的鹦鹉和牛（`Parrot.isPushable` 恒真，爬梯子照样被自己的
 //!   推挤推开）；
@@ -13,6 +15,9 @@
 //! Pushing replays for the `isPushable()` overrides: no-AI mobs and boats on a stone floor; only
 //! the entities a scene names tick, in id order, and every entity's position and velocity are
 //! compared per tick.
+//! - `push_override_player`: a player pushes a cow, frozen in tick 2;
+//! - `push_override_player_cramming` / `_few`: 24 or 23 cows around a player, who is hurt by the
+//!   24 in the tick the draw comes up;
 //! - `push_override_mannequin`: a cow and a mannequin push each other (mannequins override
 //!   nothing, so they push and get pushed);
 //! - `push_override_parrot_ladder`: a parrot in a ladder next to a cow (`Parrot.isPushable` is
@@ -51,7 +56,10 @@ pub(super) struct PushOverrideCase {
     ticked: Vec<usize>,
     /// `[乘客, 载具]` 下标。 / `[passenger, vehicle]` indices.
     rider: Option<[usize; 2]>,
-    /// `刻:下标:x,y,z:dx,dy,dz`，原始位。 / `tick:index:x,y,z:dx,dy,dz` in raw bits.
+    /// `刻:下标:x,y,z:dx,dy,dz`，原始位；有玩家时每刻末尾一条 `刻:player:血量,无敌刻,受伤刻`。
+    ///
+    /// `tick:index:x,y,z:dx,dy,dz` in raw bits; with a player, each tick ends with
+    /// `tick:player:health,invulnerable ticks,hurt ticks`.
     frames: Vec<String>,
 }
 
@@ -103,7 +111,7 @@ impl Report {
                 .blocks
                 .insert(BlockPos::new(0, 64, 0), BlockState(blocks::LADDER));
         }
-        let mut pushers = (name == "push_override_player").then(|| {
+        let mut pushers = name.starts_with("push_override_player").then(|| {
             mc_bamboo_game::ReplayPlayers::new(
                 2,
                 &[mc_bamboo_game::ReplayPlayerSetup {
@@ -112,7 +120,7 @@ impl Report {
                     name: "Oracle0".to_owned(),
                     position: Vec3::new(0.5, 64.0, 0.5),
                     health: 20.0,
-                    seed: 7,
+                    seed: 1,
                     creative: false,
                 }],
             )
@@ -207,6 +215,10 @@ impl Report {
                     Some(entity) => frames.push(frame(tick, index, &entity)),
                     None => frames.push(format!("{tick}:{index}:gone")),
                 }
+            }
+            if let Some(pushers) = &pushers {
+                let [health, cooldown, hurt_time, ..] = pushers.state(1);
+                frames.push(format!("{tick}:player:{health},{cooldown},{hurt_time}"));
             }
         }
         for (index, (official, bamboo)) in case.frames.iter().zip(&frames).enumerate() {
