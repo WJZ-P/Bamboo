@@ -252,6 +252,7 @@ python3 $T run $A --out /tmp/day/c --autosave        # 让自动保存那一刻�
 
 同一张地图还有一个进程内的固定负载：12 名玩家、一个岛，没有网络和多岛的时序，同一份模板每次跑的指令数差
 不到 1%。`BENCH_DIGEST=1` 把收到的全部字节、实体、容器和随机源折成一个指纹，用来确认改动没有改行为。
+量完停服，把每个区块盘上的和停服前内存里的逐字段比，并打印停服时整柱写、只写实体、没写的各多少个。
 
 ```bash
 BENCH_TYPICAL_DAY=/tmp/day/template cargo test -p mc-bamboo-game --release --lib typical_day \
