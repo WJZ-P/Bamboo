@@ -21,7 +21,7 @@ def check_legacy(binary, root):
         before = {p: p.read_bytes() if p.is_file() else None for p in world.rglob("*")}
         run = subprocess.run([binary, "--server-dir", server, "127.0.0.1:0"],
                              input=b"stop\n", capture_output=True, timeout=30)
-        assert run.returncode != 0 and "旧版世界布局".encode() in run.stdout + run.stderr, run
+        assert run.returncode != 0 and "旧版 Minecraft 的存档".encode() in run.stdout + run.stderr, run
         assert {p: p.read_bytes() if p.is_file() else None for p in world.rglob("*")} == before
     print("CLI rejected all three legacy layouts without changing their contents")
 
@@ -84,8 +84,8 @@ def check(binary, directory, plugins):
         if run:
             assert marker in report, f"world data did not survive restart:\n{report}"
         if plugins:
-            for name in ("Bamboo Lands", "Bamboo Essentials", "Bamboo Welcome", "Bamboo Menus", "Wasm Host"):
-                assert f"[running] {name}" in report, report
+            for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome", "bamboo_menus", "wasm_host"):
+                assert f"[running] {name} " in report, report
             assert (directory / "plugins/bamboo_menus/config.toml").is_file()
             assert (directory / "plugins/bamboo_welcome/config.toml").is_file()
         assert (directory / "bamboo.toml").is_file()
