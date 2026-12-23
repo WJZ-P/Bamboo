@@ -44,6 +44,37 @@ pub(crate) struct Slot {
     wait_max: AtomicU64,
     timeouts: AtomicU64,
     nested_skips: AtomicU64,
+    /// 有事件等满时限也没等到的是第几次借用。 / The borrow, by number, that an event waited out in vain.
+    given_up: AtomicU64,
+}
+
+/// 实例都忙时等多久。 / How long to wait while every instance is busy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// 事件：最多 [`limits::ACQUIRE_WAIT`]。同一次借用只白等一回：占着实例的那次卡在很久的宿主调用里
+    /// 时，一刻里的上百个事件不能各等一遍，把别的岛也拖住。
+    /// Events: up to [`limits::ACQUIRE_WAIT`], and only once in vain per borrow. While the occupant is
+    /// inside a long host call, a hundred events of one tick must not each wait and stall this island
+    /// too.
+    Event,
+    /// 命令、任务、服务：最多 [`limits::ACQUIRE_WAIT`]，每次都等。它们少，跳过了也不会再来。
+    /// Commands, tasks and services: up to [`limits::ACQUIRE_WAIT`] every time. There are few and a
+    /// skipped one does not come again.
+    Call,
+    /// 登录检查：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
+    /// 和一个这样的抢。
+    /// Login checks: up to [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
+    /// the rest queued behind it, so island callbacks compete with at most one of them.
+    Login,
+}
+
+impl Wait {
+    pub(crate) fn limit(self) -> Duration {
+        match self {
+            Self::Event | Self::Call => limits::ACQUIRE_WAIT,
+            Self::Login => limits::LOGIN_WAIT,
+        }
+    }
 }
 
 /// 取实例的累计数字。 / Totals of instance borrowing.
@@ -181,6 +212,12 @@ fn pool_size() -> usize {
 fn describe(error: &wasmtime::Error, budget_ms: u64, meter: &Meter) -> String {
     let trap = error.downcast_ref::<Trap>();
     let mut reason = match trap {
+        // 自己没花多少，时间都在宿主函数里或者在等 CPU，撞上的是总时长的上限。
+        // It used little itself; the time went to host functions or to waiting for a CPU until the
+        // limit on the whole call.
+        Some(Trap::Interrupt) if meter.stalled() => {
+            format!("interrupted after {} ms in all", limits::WALL_CAP_MS)
+        }
         Some(Trap::Interrupt) => format!("interrupted after exceeding its {budget_ms} ms budget"),
         Some(trap) => format!("trapped: {trap}"),
         None => format!("failed: {}", error.root_cause()),
@@ -344,6 +381,11 @@ impl Guest {
                     ));
                 }
             }
+            // 存过的数据现在就读进来，免得第一个用到它的回调等磁盘。读不了的已经写进日志，用到时再报错。
+            // Read saved data now so the first callback using it does not wait for the disk. What
+            // cannot be read is in the log by now and fails when used.
+            instance.store.data_mut().phase = Phase::Load;
+            let _ = instance.store.data_mut().warm();
             instance.store.data_mut().phase = Phase::Run;
             Ok((manifest, instance))
         })();
@@ -379,12 +421,7 @@ impl Guest {
     /// slot, then waits a bounded time for its own; `None` when that times out. A nested
     /// call (this thread is already inside a guest) only takes free slots and never waits.
     /// An empty slot gets its instance created and `load` replayed on the spot.
-    ///
-    /// `wait` 超过 [`limits::ACQUIRE_WAIT`] 的一次只放一个去等实例，其余的在后面排队，各岛的
-    /// 回调最多和一个这样的抢。
-    /// Calls with a `wait` beyond [`limits::ACQUIRE_WAIT`] send one at a time to wait for an
-    /// instance and queue behind it, so island callbacks compete with at most one of them.
-    pub(crate) fn acquire(&self, engine: &Engine, wait: Duration) -> Result<Lease<'_>, Skip> {
+    pub(crate) fn acquire(&self, engine: &Engine, wait: Wait) -> Result<Lease<'_>, Skip> {
         let count = self.slots.len();
         let home = home() % count;
         let depth = DEPTH.get();
@@ -411,16 +448,21 @@ impl Guest {
                     .fetch_add(1, Ordering::Relaxed);
                 return Err(Skip::Nested);
             }
+            let slot = &self.slots[home];
+            let borrow = slot.calls.load(Ordering::Relaxed);
+            if wait == Wait::Event && borrow != 0 && slot.given_up.load(Ordering::Relaxed) == borrow
+            {
+                slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                return Err(Skip::Busy);
+            }
             let started = Instant::now();
-            if wait <= limits::ACQUIRE_WAIT {
-                taken = self.slots[home]
-                    .instance
-                    .try_lock_for(wait)
-                    .map(|guard| (home, guard));
-            } else if let Some(_turn) = self.patient.try_lock_for(wait) {
+            let limit = wait.limit();
+            if wait != Wait::Login {
+                taken = slot.instance.try_lock_for(limit).map(|guard| (home, guard));
+            } else if let Some(_turn) = self.patient.try_lock_for(limit) {
                 // 本线程的位置可能正巧最慢，隔一会儿就看看别的。
                 // This thread's slot may be the slowest, so look at the others now and then.
-                while taken.is_none() && started.elapsed() < wait {
+                while taken.is_none() && started.elapsed() < limit {
                     taken = self.slots[home]
                         .instance
                         .try_lock_for(limits::ACQUIRE_WAIT)
@@ -429,11 +471,14 @@ impl Guest {
                 }
             }
             let nanos = started.elapsed().as_nanos() as u64;
-            let slot = &self.slots[home];
             slot.wait_nanos.fetch_add(nanos, Ordering::Relaxed);
             slot.wait_max.fetch_max(nanos, Ordering::Relaxed);
             if taken.is_none() {
                 slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                // 等的时候换过人就不算，只是人多。 / With another occupant by now it is merely crowded.
+                if wait == Wait::Event && slot.calls.load(Ordering::Relaxed) == borrow {
+                    slot.given_up.store(borrow, Ordering::Relaxed);
+                }
                 return Err(Skip::Busy);
             }
             slot.waited.fetch_add(1, Ordering::Relaxed);

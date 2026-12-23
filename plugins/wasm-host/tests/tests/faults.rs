@@ -3,7 +3,7 @@
 //! Fault isolation: an endless loop or a trap discards just that instance, and only too many within
 //! a minute disable the guest; the others, a native plugin and `wasm_host` itself carry on.
 use bamboo_plugin::abi;
-use bamboo_plugin_test::{EventOutcome, Item, Mode, Player, World};
+use bamboo_plugin_test::{Click, EventOutcome, Face, Item, Mode, Player, World};
 use bamboo_wasm_host_tests::{
     Plugins, expect, guest_stats, loaded, logs, messages, native_guard, one_world, run,
 };
@@ -234,8 +234,8 @@ fn a_single_guest_starts_over_after_a_fault() {
     assert!(has(&lines, &["ERROR", "index out of bounds"]), "{lines:?}");
     let parts = [
         "guest solo: on-command trapped",
-        "in <bamboo_wasm::guest::Adapter<solo::Solo>",
-        "everything it kept in memory is gone",
+        "solo::Solo",
+        "everything it kept in memory is gone, and the new one runs `load` but not `enable`",
     ];
     assert!(has(&lines, &parts), "{lines:?}");
     assert_eq!(run(&mut w, alice, "solo visit"), ["visit 1"]);
@@ -249,6 +249,84 @@ fn a_single_guest_starts_over_after_a_fault() {
         (&stats["state"], &stats["faults"]),
         (&"enabled".into(), &2.into())
     );
+}
+
+/// 一次往标准输出塞几十兆要被拒绝，不能占着岛的线程慢慢写。
+/// Tens of megabytes at standard output in one write are refused instead of holding the island's thread.
+#[test]
+fn a_huge_write_to_standard_output_is_refused() {
+    let _turn = one_world();
+    logs();
+    let plugins = Plugins::new();
+    plugins.guest("flood", None);
+    let mut w = plugins.world(Mode::Lockstep);
+    let alice = w.join("Alice").unwrap();
+    w.tick(2);
+    assert_eq!(run(&mut w, alice, "flood 4096"), ["wrote true"]);
+    let started = Instant::now();
+    let answer = run(&mut w, alice, "flood 40000000");
+    assert!(
+        !answer.iter().any(|line| line.contains("wrote")),
+        "{answer:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let lines = logs();
+    let what = "more than 4096 bytes in one write";
+    assert!(lines.iter().any(|line| line.contains(what)), "{lines:?}");
+    assert_eq!(run(&mut w, alice, "flood 10"), ["wrote true"]);
+}
+
+/// 占着唯一实例的回调卡在很久的宿主调用里时，别的岛上的事件加起来只白等一回。
+/// While the only instance sits in a long host call, the events of another island wait in vain just
+/// once altogether.
+#[test]
+fn one_long_callback_does_not_stall_every_event_elsewhere() {
+    let _turn = one_world();
+    let plugins = Plugins::new();
+    plugins.guest("solo", None);
+    let mut w = plugins.world(Mode::ParallelIslands(2));
+    let (alice, bob) = (w.join("Alice").unwrap(), w.join("Bob").unwrap());
+    w.tick(5);
+    assert_ne!(w.island(alice), w.island(bob));
+    let under = |w: &World, player| {
+        let [x, y, z] = w.position(player).unwrap().map(|v| v.floor() as i32);
+        [x, y - 1, z]
+    };
+    let (hers, his) = (under(&w, alice), under(&w, bob));
+    // 两座岛要碰巧撞上，多试几次。 / The islands must happen to overlap, so try a few times.
+    for _ in 0..20 {
+        let before = guest_stats(&w, "solo");
+        run(&mut w, alice, "solo hold");
+        assert!(w.click_block(alice, hers, Face::Up, Click::Right));
+        for _ in 0..40 {
+            assert!(w.click_block(bob, his, Face::Up, Click::Right));
+        }
+        expect(&mut w, alice, "held", 5);
+        let after = guest_stats(&w, "solo");
+        let grown = |name: &str| after[name].as_u64().unwrap() - before[name].as_u64().unwrap();
+        let (skipped, waited) = (grown("timeouts"), grown("wait_nanos"));
+        println!("{skipped} skipped after {waited} ns");
+        if skipped >= 10 {
+            assert!(waited < skipped * 2_500_000, "{skipped} in {waited} ns");
+            return;
+        }
+    }
+    panic!("the islands never overlapped");
+}
+
+/// 返回 PANICKED 是主动要求停用。 / Returning PANICKED asks to be disabled.
+#[test]
+fn a_guest_can_ask_to_be_disabled() {
+    let _turn = one_world();
+    let plugins = Plugins::new();
+    plugins.guest("solo", None);
+    let mut w = plugins.world(Mode::Lockstep);
+    let alice = w.join("Alice").unwrap();
+    w.tick(2);
+    run(&mut w, alice, "solo quit");
+    let (solo, reason) = state(&w, "solo");
+    assert_eq!(solo, "disabled");
+    assert_eq!(reason, "on-command returned PANICKED");
 }
 
 /// 装不上的组件在统计里留着原因。 / Components that did not load stay listed with the reason.

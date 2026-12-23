@@ -113,3 +113,8 @@ crate-type = ["cdylib"]
 name = "tiny"
 path = "fixtures/tiny.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "flood"
+path = "fixtures/flood.rs"
+crate-type = ["cdylib"]

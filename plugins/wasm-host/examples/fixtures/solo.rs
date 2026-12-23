@@ -1,10 +1,38 @@
 //! 测试用：只有一个实例的权限提供者和服务。它自己占着实例时，别人叫不进来。
 //! Test fixture: a permission provider and a service with a single instance, so nobody gets in while
 //! it occupies that instance itself.
-use bamboo_wasm::{Manifest, PermissionSubject, Plugin, Registrar, Status, api};
+use bamboo_wasm::{
+    Area, BlockPos, Event, Manifest, PermissionSubject, Plugin, Registrar, Status, abi, api, kind,
+    priority,
+};
 
 struct Solo {
     visits: u32,
+    holding: u64,
+}
+
+/// 在宿主函数里待很久，自己几乎不花 CPU。 / Long inside host calls with hardly any CPU of its own.
+fn hold(player: u64) -> Result<(), Status> {
+    let me = api::player(player)?;
+    let (x, z) = (me.x.floor() as i32 & !15, me.z.floor() as i32 & !15);
+    let area = Area {
+        dimension: me.dimension,
+        min: BlockPos { x, y: 100, z },
+        max: BlockPos {
+            x: x + 16,
+            y: 228,
+            z: z + 16,
+        },
+    };
+    let states = [api::find_block("stone")?, api::find_block("air")?];
+    let started = std::time::Instant::now();
+    for turn in 0..64 {
+        if started.elapsed().as_millis() > 60 {
+            break;
+        }
+        api::fill_blocks(area, states[turn % 2], &[], abi::EDIT_ALL)?;
+    }
+    api::message(player, "held")
 }
 
 fn sink(depth: u64) -> u64 {
@@ -19,11 +47,23 @@ impl Plugin for Solo {
 
     fn load(_: &str, r: &Registrar) -> Result<Self, Status> {
         r.command("solo", 0, 0)?;
+        r.event(kind::USE_BLOCK, priority::NORMAL, false, 0)?;
         r.permission_node("solo.open", 0)?;
         r.permission_node("solo.closed", 4)?;
         r.permission_provider(0)?;
         api::provide_call("solo.echo", 2, 0)?;
-        Ok(Self { visits: 0 })
+        Ok(Self {
+            visits: 0,
+            holding: 0,
+        })
+    }
+
+    fn on_event(&mut self, event: &mut Event, _: u64) -> Result<(), Status> {
+        if self.holding == 0 || self.holding != event.player {
+            return Ok(());
+        }
+        self.holding = 0;
+        hold(event.player)
     }
 
     fn on_permission_query(
@@ -56,6 +96,13 @@ impl Plugin for Solo {
                 let closed = api::has_permission(player, "solo.closed")?;
                 api::message(player, &format!("{called:?} {open} {closed}"))
             }
+            // 下一次右键方块时占着实例不放。 / Occupies the instance at the next block use.
+            "hold" => {
+                self.holding = player;
+                Ok(())
+            }
+            // 主动要求停用。 / Asks to be disabled.
+            "quit" => Err(Status::PANICKED),
             "sink" => api::message(player, &sink(0).to_string()),
             "panic" => {
                 let empty: Vec<u8> = Vec::new();

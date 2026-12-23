@@ -4,7 +4,7 @@
 use crate::{
     clock, convert,
     exports::{Entry, Exports, event_name},
-    guest::{self, Guest, Lease, Skip},
+    guest::{self, Guest, Lease, Skip, Wait},
     limits,
     state::{Edits, Shared, State, SuggestOut, Warning, token_guest},
     wit,
@@ -19,7 +19,6 @@ use std::{
         OnceLock,
         atomic::{AtomicPtr, Ordering},
     },
-    time::Duration,
 };
 use wasmtime::{Config, Engine, Store};
 
@@ -142,7 +141,7 @@ fn event_result(flags: u16, code: i32) -> (u16, Status) {
     }
     let code = code.unsigned_abs();
     let vetoed = u16::from(code & FAILED_CANCELLED != 0) * abi::CANCELLED;
-    (flags | vetoed, Status((code & 0xFF).max(1) as i32))
+    (flags | vetoed, failure((code & 0xFF) as i32))
 }
 
 fn engine() -> Result<&'static Engine, String> {
@@ -626,6 +625,24 @@ fn fail(guest: &Guest, reason: &str) {
     release_tickets(guest);
 }
 
+/// 出错时给的状态码；0 说不清是什么，按约定外的值算。
+/// The status of a failure; 0 names none and counts as a value outside the contract.
+fn failure(code: i32) -> Status {
+    match code.saturating_abs() {
+        0 => Status::INVALID,
+        code => Status(code),
+    }
+}
+
+/// 和原生插件一样，回调返回 PANICKED 是主动要求停用。
+/// As for native plugins, a callback returning PANICKED asks to be disabled.
+fn heed(guest: &Guest, what: &str, status: Status) -> Status {
+    if status == Status::PANICKED {
+        fail(guest, &format!("{what} returned {status}"));
+    }
+    status
+}
+
 /// 实例出了错（越界、panic、超时）：连同它的内存丢掉，下一次调用用新的。一分钟里次数太多才停用
 /// 整个 guest。
 /// An instance went wrong (a trap, a panic, a timeout): drop it with its memory and let the next
@@ -643,8 +660,10 @@ fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
         return;
     }
     let lost = match guest.instances {
-        guest::Instances::Single => "; everything it kept in memory is gone",
-        guest::Instances::Pooled => "",
+        guest::Instances::Single => {
+            "; everything it kept in memory is gone, and the new one runs `load` but not `enable`"
+        }
+        guest::Instances::Pooled => " with its memory",
     };
     log(
         abi::LOG_ERROR,
@@ -671,11 +690,11 @@ fn release_tickets(guest: &Guest) {
 /// 借一个实例；借不到时按原因记日志或停用 guest。
 /// Borrow an instance, logging or disabling the guest when that fails.
 fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
-    lease_within(guest, limits::ACQUIRE_WAIT)
+    lease_within(guest, Wait::Call)
 }
 
-/// 同 [`lease`]，最多等 `wait`。 / As [`lease`], waiting up to `wait`.
-fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>> {
+/// 同 [`lease`]，按 `wait` 等。 / As [`lease`], waiting as `wait` says.
+fn lease_within(guest: &'static Guest, wait: Wait) -> Option<Lease<'static>> {
     if guest.shared.disabled() {
         return None;
     }
@@ -691,7 +710,7 @@ fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>>
                         "guest {}: no instance became free within {} ms, callback skipped \
                          ({} skipped so far)",
                         guest.shared.id,
-                        wait.as_millis(),
+                        wait.limit().as_millis(),
                         stats.timeouts
                     ),
                 );
@@ -733,15 +752,7 @@ fn run(
         return Status::OK;
     };
     match guest::call(lease.instance(), budget_ms, call) {
-        Ok(code) => {
-            let status = Status(code.unsigned_abs() as i32);
-            // 和原生插件一样，返回 PANICKED 是主动要求停用。
-            // As for native plugins, returning PANICKED asks to be disabled.
-            if status == Status::PANICKED {
-                fail(guest, &format!("{what} returned {status}"));
-            }
-            status
-        }
+        Ok(code) => heed(guest, what, Status(code.unsigned_abs() as i32)),
         Err(reason) => {
             fault(guest, Some(lease), &format!("{what} {reason}"));
             Status::REFUSED
@@ -765,13 +776,7 @@ fn ask(
     };
     match guest::call(lease.instance(), limits::CALL_BUDGET_MS, call) {
         Ok(Ok(text)) => Ok(text),
-        Ok(Err(code)) => {
-            let status = Status(code.saturating_abs().max(1));
-            if status == Status::PANICKED {
-                fail(guest, &format!("{what} returned {status}"));
-            }
-            Err(status)
-        }
+        Ok(Err(code)) => Err(heed(guest, what, failure(code))),
         Err(reason) => {
             fault(guest, Some(lease), &format!("{what} {reason}"));
             Err(Status::REFUSED)
@@ -866,9 +871,9 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         // Skipping other events leaves them as they were. A login check reported as done
         // without having run would let banned players in.
         let (wait, skipped) = if kind == abi::PRE_LOGIN {
-            (limits::LOGIN_WAIT, Status::REFUSED)
+            (Wait::Login, Status::REFUSED)
         } else {
-            (limits::ACQUIRE_WAIT, Status::OK)
+            (Wait::Event, Status::OK)
         };
         let Some((guest, user)) = bound(user) else {
             return skipped;
@@ -899,6 +904,10 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
             Ok(code) => {
                 let (flags, status) = event_result(flags, code);
                 unsafe { (*event).flags = flags };
+                // 名字要找，平时用不着。 / The name takes a search nobody needs otherwise.
+                if status == Status::PANICKED {
+                    heed(guest, event_name(kind).unwrap_or_default(), status);
+                }
                 status
             }
             Err(reason) => {
@@ -1040,7 +1049,7 @@ unsafe extern "C" fn suggestion(
         });
         instance.store.data_mut().suggest = None;
         match result {
-            Ok(code) => Status(code.unsigned_abs() as i32),
+            Ok(code) => heed(guest, "on-suggestion", Status(code.unsigned_abs() as i32)),
             Err(reason) => {
                 fault(guest, Some(lease), &format!("on-suggestion {reason}"));
                 Status::REFUSED
@@ -1188,7 +1197,9 @@ unsafe extern "C" fn permission(
         let Some((guest, user)) = bound(user) else {
             return Status::OK;
         };
-        let Some(mut lease) = lease(guest) else {
+        // 每个玩家的每个节点都可能问一次，和事件一样多。
+        // It may be asked for every node of every player, as often as events.
+        let Some(mut lease) = lease_within(guest, Wait::Event) else {
             return Status::OK;
         };
         let subject = unsafe { &*subject };
@@ -1208,7 +1219,11 @@ unsafe extern "C" fn permission(
                 unsafe { out.write(value as u8) };
                 Status::OK
             }
-            Ok(value) => Status(value.unsigned_abs() as i32),
+            Ok(value) => heed(
+                guest,
+                "permission-check",
+                Status(value.unsigned_abs() as i32),
+            ),
             Err(reason) => {
                 fault(guest, Some(lease), &format!("permission-check {reason}"));
                 Status::REFUSED
@@ -1246,6 +1261,7 @@ mod tests {
         const VETOED: u16 = abi::CANCELLED;
         assert_eq!(event_result(VETOED, 0), (0, Status::OK));
         assert_eq!(event_result(0, 1), (VETOED, Status::OK));
+        assert_eq!(event_result(0, -0x100), (VETOED, Status::INVALID));
         assert_eq!(event_result(VETOED, 0x8001), (VETOED, Status::INVALID));
         // 已发布的 SDK 出错只返回取负的状态码。 / Released SDKs return just the negated status.
         for flags in [0, VETOED] {
