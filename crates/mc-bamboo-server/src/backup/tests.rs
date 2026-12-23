@@ -483,8 +483,13 @@ fn a_watched_backup_reports_progress_and_stops_when_told() {
     };
     let (dir, _) = fixture("world");
     let root = dir.path();
+    // 上次被杀掉时留下的半份也清掉。 / Half a file left by a killed run goes too.
+    let half = root.join(BACKUPS).join(format!(".{}.part", "a".repeat(32)));
+    std::fs::create_dir_all(root.join(BACKUPS)).unwrap();
+    std::fs::write(&half, "half").unwrap();
     let mut all = watcher(usize::MAX);
     let made = create_if_current(root, None, &mut all).unwrap();
+    assert!(!half.exists());
     assert_eq!(all.steps, [Step::Packing]);
     assert!(all.seen.is_sorted() && !all.seen.is_empty());
     let (done, whole) = *all.seen.last().unwrap();

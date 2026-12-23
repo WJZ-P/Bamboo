@@ -551,6 +551,8 @@ pub fn create_if_current(
         return Err(e);
     }
     let backups = child(&server, BACKUPS)?;
+    // 占着世界，没有别人在写它的备份。 / With the world locked nobody else is backing it up.
+    online::remove_leftovers(server_dir);
     let name = format!("bamboo-{}-{}.zip", now_ms()?, Uuid::new_v4().simple());
     let info = archive(
         &server,

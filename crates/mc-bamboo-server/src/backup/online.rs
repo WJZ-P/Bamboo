@@ -500,9 +500,9 @@ fn prune(schedule: &Schedule) -> io::Result<()> {
 
 /// 上次被强行结束时留下的半份备份。这个目录同一时刻只做一份，动手之前删它是安全的。
 ///
-/// Half-written archives from a killed run. The server makes one backup at a time, so removing
+/// Half-written archives from a killed run. A directory has one backup made at a time, so removing
 /// them before one begins is safe.
-fn remove_leftovers(server_dir: &Path) {
+pub(super) fn remove_leftovers(server_dir: &Path) {
     let Ok(backups) = root(server_dir).and_then(|dir| child(&dir, BACKUPS)) else {
         return;
     };
