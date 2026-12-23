@@ -617,7 +617,14 @@ pub struct StatusPlayer {
 /// event.set_server_list(&listing)
 /// # }
 /// ```
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+///
+/// 以前写 `ServerList { motd, online, sample }` 的插件，换成 [`ServerList::new`]，意思不变。
+/// 没有 `Default`：空介绍和 0 人也算改了，只想改一项时从 `server_list()` 读出来的改起。
+///
+/// Plugins that wrote `ServerList { motd, online, sample }` call [`ServerList::new`] instead,
+/// with the same meaning. There is no `Default`: an empty description and zero players count as
+/// changes. To change one field, start from what `server_list()` returned.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ServerList {
     /// 介绍文字，可以用 `§` 颜色。当前的介绍是组件时，这里是它压平以后的文字。
     /// The description as text; `§` colours work. For a component, its plain text.
@@ -654,6 +661,33 @@ pub struct ServerList {
     /// 只读：客户端的 IP。 / Read-only: the client's IP.
     #[serde(skip_serializing)]
     pub address: Option<String>,
+}
+
+impl ServerList {
+    /// 换掉介绍、人数和名单，别的保持原样。
+    /// Replaces the description, the count and the sample, and leaves the rest as it was.
+    ///
+    /// ```no_run
+    /// # use bamboo_plugin::{Event, ServerList, Status};
+    /// # fn listed(event: &mut Event<'_>) -> Result<(), Status> {
+    /// event.set_server_list(&ServerList::new("§6维护中", 0, Vec::new()))
+    /// # }
+    /// ```
+    pub fn new(motd: impl Into<String>, online: i32, sample: Vec<StatusPlayer>) -> Self {
+        Self {
+            motd: motd.into(),
+            online,
+            sample,
+            description: None,
+            max: None,
+            version: None,
+            protocol: None,
+            favicon: None,
+            client_protocol: None,
+            host: None,
+            address: None,
+        }
+    }
 }
 
 /// 介绍在列表里是一段组件，给插件的是它的 JSON 文字。
@@ -2161,6 +2195,15 @@ mod tests {
             list.online = 4;
         });
         let expected = serde_json::json!({ "motd": "Hi", "online": 4, "sample": [] });
+        assert_eq!(written, Ok(expected));
+    }
+
+    /// `new` 只换旧的那三项。 / `new` replaces the three original fields only.
+    #[test]
+    fn a_new_listing_replaces_three_fields_and_keeps_the_rest() {
+        let full = r#"{"motd":"Hi","online":3,"max":20,"sample":[],"version":"26.3"}"#;
+        let written = edited(full, |list| *list = ServerList::new("Bye", 1, Vec::new()));
+        let expected = serde_json::json!({ "motd": "Bye", "online": 1, "sample": [] });
         assert_eq!(written, Ok(expected));
     }
 
