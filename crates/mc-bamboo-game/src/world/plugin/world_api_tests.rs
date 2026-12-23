@@ -197,18 +197,18 @@ impl WorldApi {
         let copy = api.copy_slot(ITEM_TARGET, 0)?;
         assert_eq!(copy.info(api)?.id, items::DIAMOND);
         assert_eq!(copy.info(api)?.count, 3);
-        assert_eq!(copy.custom_data(api)?, item_fields());
+        assert_eq!(copy.custom_data(api)?, plugin_fields());
         copy.set_count(api, 2)?;
         let original = api.copy_slot(ITEM_TARGET, 0)?;
         assert_eq!(original.info(api)?.count, 3);
-        assert_eq!(original.custom_data(api)?, item_fields());
+        assert_eq!(original.custom_data(api)?, plugin_fields());
         api.message(player, "container item copied")
     }
 
     fn write_item(&self, player: u64) -> Result<(), Status> {
         let api = self.0;
         let source = api.copy_slot(DataTarget::player(player), 0)?;
-        assert_eq!(source.custom_data(api)?, item_fields());
+        assert_eq!(source.custom_data(api)?, plugin_fields());
         assert_eq!(
             api.write_slot(DataTarget::block_entity(0, REMOTE), 0, source),
             Err(Status::NOT_OWNED)
@@ -336,6 +336,10 @@ fn chunks_joined_for_a_command_stay_foreign_to_both_kinds_of_reads() {
 
 fn item_fields() -> Vec<(String, Tag)> {
     vec![("from".into(), Tag::String("世界".into()))]
+}
+/// 插件看到的同一份，SDK 有自己的 `Tag`。 / The same as plugins see it; the SDK has its own `Tag`.
+fn plugin_fields() -> Vec<(String, bamboo_plugin::Tag)> {
+    vec![("from".into(), bamboo_plugin::Tag::String("世界".into()))]
 }
 
 fn test_item() -> ItemStack {
