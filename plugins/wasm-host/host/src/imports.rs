@@ -452,6 +452,11 @@ impl State {
             _ => self.refuse(NO_CONTEXT, "this only works during `load`"),
         }
     }
+    /// 上次没还成的模板再还一次，给新的腾地方。
+    /// Try again to free structures that could not be before, making room for a new one.
+    fn sweep(&self) {
+        host::free_structures(&self.shared, self.shared.structures.strays());
+    }
 }
 
 include!("forward.rs");
@@ -683,6 +688,7 @@ impl wit::PluginImports for State {
     fn place_structure(&mut self, structure: u64, spec: wit::PlaceSpec, user: u64) -> Done {
         let f = entry!(self.run()?, place_structure);
         self.charge_query()?;
+        self.shared.structures.used(self.id, structure);
         let native = abi::PlaceSpec {
             size: size_of::<abi::PlaceSpec>() as u32,
             dimension: spec.dimension,

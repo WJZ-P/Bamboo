@@ -8,6 +8,7 @@ use bamboo_wasm::{
 
 struct Solo {
     visits: u32,
+    structures: Vec<u64>,
     holding: u64,
 }
 
@@ -54,6 +55,7 @@ impl Plugin for Solo {
         api::provide_call("solo.echo", 2, 0)?;
         Ok(Self {
             visits: 0,
+            structures: Vec::new(),
             holding: 0,
         })
     }
@@ -100,6 +102,26 @@ impl Plugin for Solo {
             "hold" => {
                 self.holding = player;
                 Ok(())
+            }
+            // 抓四十份模板，只有自己的内存记得。 / Captures 40 structures only its memory knows.
+            "hoard" => {
+                let me = api::player(player)?;
+                let (x, y, z) = (me.x as i32, me.y as i32, me.z as i32);
+                let area = Area {
+                    dimension: me.dimension,
+                    min: BlockPos { x, y, z },
+                    max: BlockPos {
+                        x: x + 1,
+                        y: y + 1,
+                        z: z + 1,
+                    },
+                };
+                for _ in 0..40 {
+                    self.structures.push(api::capture_structure(area, false)?);
+                }
+                // 放掉的不再算。 / What is freed no longer counts.
+                api::free_structure(self.structures.pop().unwrap_or_default())?;
+                api::message(player, &format!("holding {}", self.structures.len()))
             }
             // 主动要求停用。 / Asks to be disabled.
             "quit" => Err(Status::PANICKED),

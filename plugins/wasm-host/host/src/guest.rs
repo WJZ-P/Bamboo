@@ -644,11 +644,11 @@ impl Lease<'_> {
             .expect("a lease always holds an instance")
     }
 
-    /// 丢掉这个实例和它的全部内存，归还空位；下次借到时另建一个。
+    /// 丢掉这个实例和它的全部内存，归还空位；下次借到时另建一个。返回它是第几个实例。
     /// Drop this instance with all its memory and return the empty slot; the next borrow
-    /// creates another.
-    pub(crate) fn discard(mut self) {
-        self.guard.take();
+    /// creates another. Returns the number of the instance.
+    pub(crate) fn discard(mut self) -> Option<u32> {
+        self.guard.take().map(|instance| instance.store.data().id)
     }
 }
 

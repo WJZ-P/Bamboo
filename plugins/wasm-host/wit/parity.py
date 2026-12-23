@@ -36,6 +36,12 @@ QUERIES = set("raycast_block is_free block_entities_in capture_structure decode_
               "restore_player".split())
 # 一整个玩家、实体或结构，比一般的参数大得多。 / Whole players, entities or structures are far larger.
 LARGE = {"restore_player", "spawn_entity_data", "merge_entity_data", "decode_structure"}
+# 结构模板的句柄记在拿到它的实例名下，见 `state.rs` 的 `Structures`：拿到的、用过的、放掉的。
+# Structure handles are noted under the instance that got them, see `Structures` in `state.rs`:
+# those handed out, used and freed.
+HELD = {"capture_structure": "gained(out)", "decode_structure": "gained(out)",
+        "encode_structure": "used(structure)", "structure_info": "used(structure)",
+        "free_structure": "freed(structure)"}
 BYTE_RESULTS = {"item_encode", "capture_player", "entity_data", "encode_structure"}
 # Interfaces whose shapes cannot be expressed by a simple out-pointer transformation.
 MANUAL = {
@@ -311,6 +317,8 @@ def generate(src, static, wit_name):
         # `load` 里也能问的只有这一个。 / The only one that also answers during `load`.
         phase = "self.tables(false)?" if name == "world_directory" else "self.run()?"
         native.append(f"let f=entry!({phase}, {name});")
+        if HELD.get(name, "").startswith("gained"):
+            native.append("self.sweep();")
         if name in QUERIES or name in {"can_navigate_to", "navigate_to", "return_home", "raycast_entity",
                                        "read_block_entity", "write_block_entity", "open_currency"}:
             native.append("self.charge_query()?;")
@@ -347,9 +355,11 @@ def generate(src, static, wit_name):
                 if how == "sized":
                     call.append(f"size_of::<abi::{t}>() as u32")
         native_call = f"f({','.join(call)})"
+        note = f"self.shared.structures.{HELD[name].replace('(', '(self.id,', 1)};" if name in HELD else ""
         if byte_result or text_result:
             helper = "block_buffer" if out == "ByteBuffer" else "buffer"
             native.append(f"let bytes=self.native(|| {helper}(|out|unsafe{{{native_call}}}))?;")
+            native.append(note)
             native.append("String::from_utf8(bytes).map_err(|_|INVALID)" if text_result else "Ok(bytes)")
         elif mode == "rows":
             native.append(f"let out=self.native(||list(|out,capacity,count|unsafe{{{native_call}}}))?;")
@@ -363,9 +373,10 @@ def generate(src, static, wit_name):
             # Spell the type of 1.4 results out where inference has nothing to go by.
             native.append("let mut out=Default::default();")
             native.append(f"done(self.native(||unsafe{{{native_call}}}))?;")
+            native.append(note)
             native.append("Ok(" + forward_out(src, "out", out) + ")")
         else:
-            native.append(f"done(self.native(||unsafe{{{native_call}}}))")
+            native.append(f"done(self.native(||unsafe{{{native_call}}}))" + (f"?;{note}Ok(())" if note else ""))
         native.append("}")
 
         if name in SDK_MANUAL:

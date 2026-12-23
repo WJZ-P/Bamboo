@@ -251,6 +251,37 @@ fn a_single_guest_starts_over_after_a_fault() {
     );
 }
 
+/// 只有出事的实例知道的结构模板由宿主替它放掉，不占着 256 份的名额；停用时也放。
+/// Structures only the failed instance knew are freed by the host instead of filling the 256 a
+/// plugin may hold; disabling frees them too.
+#[test]
+fn structures_of_a_lost_instance_are_freed() {
+    let _turn = one_world();
+    for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
+        let plugins = Plugins::new();
+        plugins.guest("solo", None);
+        let mut w = plugins.world(mode);
+        let (alice, _bob) = (w.join("Alice").unwrap(), w.join("Bob").unwrap());
+        w.tick(5);
+        let held = |w: &World| guest_stats(w, "solo")["structures"].as_u64().unwrap();
+        for _ in 0..2 {
+            for round in 1..=4 {
+                let answer = run(&mut w, alice, "solo hoard");
+                assert_eq!(answer, [format!("holding {}", 39 * round)]);
+                // 命令发得太快会被踢。 / Commands in quick succession get a player kicked.
+                w.tick(18);
+            }
+            assert_eq!(held(&w), 156);
+            run(&mut w, alice, "solo panic");
+            assert_eq!(held(&w), 0);
+        }
+        run(&mut w, alice, "solo hoard");
+        assert_eq!(held(&w), 39);
+        run(&mut w, alice, "solo quit");
+        assert_eq!((state(&w, "solo").0.as_str(), held(&w)), ("disabled", 0));
+    }
+}
+
 /// 一次往标准输出塞几十兆要被拒绝，不能占着岛的线程慢慢写。
 /// Tens of megabytes at standard output in one write are refused instead of holding the island's thread.
 #[test]

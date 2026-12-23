@@ -611,9 +611,9 @@ pub(crate) fn command_tree(
     })
 }
 
-/// 停用一个 guest：记日志，交回它的加载票。之后它的回调都被跳过。
-/// Disable a guest: log it and hand back its chunk tickets; its callbacks are skipped from
-/// now on.
+/// 停用一个 guest：记日志，交回它的加载票和结构模板。之后它的回调都被跳过。
+/// Disable a guest: log it and hand back its chunk tickets and structures; its callbacks are
+/// skipped from now on.
 fn fail(guest: &Guest, reason: &str) {
     if !guest.shared.disable(reason) {
         return;
@@ -622,7 +622,7 @@ fn fail(guest: &Guest, reason: &str) {
         abi::LOG_ERROR,
         &format!("guest {} disabled: {reason}", guest.shared.id),
     );
-    release_tickets(guest);
+    release_held(guest);
 }
 
 /// 出错时给的状态码；0 说不清是什么，按约定外的值算。
@@ -648,8 +648,12 @@ fn heed(guest: &Guest, what: &str, status: Status) -> Status {
 /// An instance went wrong (a trap, a panic, a timeout): drop it with its memory and let the next
 /// call use a new one. Too many within a minute disable the whole guest.
 fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
-    if let Some(lease) = lease {
-        lease.discard();
+    if let Some(instance) = lease.and_then(Lease::discard) {
+        // 只有它知道的模板，没人还得了，宿主替它还。还在它的回调里，身份是对的。
+        // Nobody else can free the structures only it knew, so the host does, still inside the
+        // component's callback and thus under its name.
+        guest.shared.structures.lost(instance);
+        free_structures(&guest.shared, guest.shared.structures.strays());
     }
     let times = guest.shared.fault();
     if times > limits::FAULTS {
@@ -676,7 +680,23 @@ fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
     );
 }
 
-fn release_tickets(guest: &Guest) {
+/// 还掉几份模板。这时还不了的（这次回调已经被放弃）留着，下次要新模板或再出错时再试。
+/// Free structures. One that cannot be freed now, when the server gave up on this callback, stays
+/// noted and is tried again at the next fault or before the next new structure.
+pub(crate) fn free_structures(shared: &Shared, structures: Vec<u64>) {
+    let Some(free) = table().and_then(|table| table.free_structure) else {
+        return;
+    };
+    for structure in structures {
+        if matches!(unsafe { free(structure) }, Status::OK | Status::NOT_FOUND) {
+            shared.structures.freed(0, structure);
+        }
+    }
+}
+
+/// 交回加载票和结构模板。 / Hand back chunk tickets and structures.
+fn release_held(guest: &Guest) {
+    free_structures(&guest.shared, guest.shared.structures.all());
     let tickets = std::mem::take(&mut *guest.shared.tickets.lock());
     if let Some(release) = table().and_then(|table| table.release_chunk_ticket) {
         for (ticket, _) in tickets.into_iter().filter(|(_, persist)| !persist) {
@@ -822,7 +842,7 @@ unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
                 limits::LIFECYCLE_BUDGET_MS,
                 |exports, store| exports.call_disable(store),
             );
-            release_tickets(guest);
+            release_held(guest);
             if crate::restart::requested(&guest.state_path)
                 && let Some(mut guard) = lease(guest)
             {
