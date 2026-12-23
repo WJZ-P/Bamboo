@@ -209,13 +209,6 @@ pub(crate) fn give_in(
     let events = change(hooks, player, |player| player.effects.add(instance));
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
-    for tick in &events.actions {
-        if let EffectAction::Absorption(amount) = tick.action
-            && let Some(player) = players.get_mut(&id)
-        {
-            player.health.absorption = player.health.absorption.max(amount);
-        }
-    }
     if events.metadata_dirty
         && let Some(player) = players.get_mut(&id)
     {
@@ -225,6 +218,13 @@ pub(crate) fn give_in(
         && let Some(player) = players.get_mut(&id)
     {
         refresh_player_limits(player);
+    }
+    for tick in &events.actions {
+        if let EffectAction::Absorption(amount) = tick.action
+            && let Some(player) = players.get_mut(&id)
+        {
+            start_absorption(player, amount);
+        }
     }
     changed
 }
@@ -530,7 +530,7 @@ fn apply_action(region: &mut Region, id: PlayerId, effect: i32, action: EffectAc
         }
         EffectAction::Absorption(amount) => {
             if let Some(player) = region.players.get_mut(&id) {
-                player.health.absorption = player.health.absorption.max(amount);
+                start_absorption(player, amount);
             }
         }
         EffectAction::AbsorptionEnded => {
@@ -651,7 +651,7 @@ fn mark_metadata_dirty(region: &mut Region, id: PlayerId) {
 /// 立即按当前效果表刷新属性修饰符并夹住血量上限（保留细雪减速修饰符避免闪烁）。
 ///
 /// Immediately refreshes transient attribute modifiers after an effect change
-/// and clamps health to the updated `MAX_HEALTH`.
+/// and clamps health to the updated `MAX_HEALTH` and absorption to `MAX_ABSORPTION`.
 fn refresh_player_limits(player: &mut Player) {
     let keep_frost = player
         .attributes
@@ -661,13 +661,35 @@ fn refresh_player_limits(player: &mut Player) {
     crate::player_attributes::rebuild_player(player, keep_frost);
     let max = max_health(player);
     player.health.health = player.health.health.min(max);
+    player.health.absorption = player.health.absorption.min(max_absorption(player));
+}
+
+/// `LivingEntity.getMaxAbsorption()`：吸收效果的修饰符每级加 4，没有效果就是 0。
+///
+/// `LivingEntity.getMaxAbsorption()`: the absorption effect's modifier adds 4 per level; without
+/// the effect it is 0.
+fn max_absorption(player: &Player) -> f32 {
+    player
+        .attributes
+        .value(mc_bamboo_data::registries::attribute::MAX_ABSORPTION) as f32
+}
+
+/// `AbsorptionMobEffect.onEffectStarted`：属性修饰符挂上之后
+/// `setAbsorptionAmount(max(现有, 4 * (等级 + 1)))`，夹到上限。
+///
+/// `AbsorptionMobEffect.onEffectStarted`: once the attribute modifiers are in,
+/// `setAbsorptionAmount(max(current, 4 * (amplifier + 1)))`, clamped to the maximum.
+fn start_absorption(player: &mut Player, amount: f32) {
+    let max = max_absorption(player);
+    player.health.absorption = player.health.absorption.max(amount).min(max);
 }
 
 /// 按效果表夹住血量 / 吸收的上限（`onEffect*` 的 `refreshDirtyAttributes`）。
-/// 生命提升消失时血量随最大血量降下来；吸收效果消失时吸收血量不立刻清零，
-/// 由 `AbsorptionMobEffect.applyEffectTick` 的到期分支处理。
+/// `LivingEntity.onAttributeUpdated`：生命提升消失时血量随最大血量降下来，吸收效果消失
+/// （到期、喝奶、`/effect clear`）时吸收血量随 `MAX_ABSORPTION` 清零。
 ///
-/// Clamps health and absorption after the effect table changes.
+/// Clamps health and absorption after the effect table changes
+/// (`LivingEntity.onAttributeUpdated`): losing the absorption effect zeroes the hearts.
 pub(crate) fn refresh_limits(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         refresh_player_limits(player);
@@ -807,5 +829,55 @@ mod tests {
         // 瞬间效果不进表，原来的效果还在。
         assert_eq!(region.players[&id].effects.len(), 1);
         assert!(region.players[&id].effects.has(mob_effect::SPEED));
+    }
+
+    /// `LivingEntity.addEffect` 每次都 `onEffectStarted`：吸收还没到期时再吃一个金苹果，
+    /// `AbsorptionMobEffect.onEffectStarted` 把被打掉的黄心补回 `4 * (等级 + 1)`，多出来的留着。
+    ///
+    /// `LivingEntity.addEffect` always runs `onEffectStarted`: a second golden apple while the
+    /// first still lasts refills the absorption lost so far to `4 * (amplifier + 1)`
+    /// (`AbsorptionMobEffect.onEffectStarted`), and keeps anything above that.
+    #[test]
+    fn absorption_is_refilled_by_another_golden_apple() {
+        let (mut region, id) = region_with_player();
+        let apple =
+            |amplifier| EffectInstance::with_amplifier(mob_effect::ABSORPTION, 2400, amplifier);
+        give(&mut region, id, apple(0));
+        assert_eq!(region.players[&id].health.absorption, 4.0);
+        region.players.get_mut(&id).unwrap().health.absorption = 1.0;
+        give(&mut region, id, apple(0));
+        assert_eq!(region.players[&id].health.absorption, 4.0);
+        // 附魔金苹果是吸收 IV。 / An enchanted golden apple is Absorption IV.
+        give(&mut region, id, apple(3));
+        assert_eq!(region.players[&id].health.absorption, 16.0);
+        give(&mut region, id, apple(0));
+        assert_eq!(region.players[&id].health.absorption, 16.0);
+    }
+
+    /// `LivingEntity.onAttributeUpdated` 把吸收血量夹到 `MAX_ABSORPTION`：效果到期或被清掉时
+    /// 修饰符没了，上限是 0，黄心跟着消失。
+    ///
+    /// `LivingEntity.onAttributeUpdated` clamps absorption to `MAX_ABSORPTION`: when the effect
+    /// expires or is cleared its modifier goes, the maximum is 0 and the hearts disappear.
+    #[test]
+    fn absorption_hearts_end_with_the_effect() {
+        for clear_it in [false, true] {
+            let (mut region, id) = region_with_player();
+            give(
+                &mut region,
+                id,
+                EffectInstance::with_amplifier(mob_effect::ABSORPTION, 2, 1),
+            );
+            assert_eq!(region.players[&id].health.absorption, 8.0);
+            if clear_it {
+                assert!(clear(&mut region, id, None));
+            } else {
+                tick(&mut region);
+                assert_eq!(region.players[&id].health.absorption, 8.0);
+                tick(&mut region);
+            }
+            assert!(!region.players[&id].effects.has(mob_effect::ABSORPTION));
+            assert_eq!(region.players[&id].health.absorption, 0.0);
+        }
     }
 }

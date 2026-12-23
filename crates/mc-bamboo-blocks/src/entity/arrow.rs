@@ -2322,7 +2322,7 @@ pub(crate) fn potion_raw_effects_and_scale(
     (out, scale)
 }
 
-pub(crate) fn potion_effect_instances(
+pub fn potion_effect_instances(
     stack: &mc_bamboo_protocol::item::ItemStack,
 ) -> Vec<crate::entity::mob::effects::EffectInstance> {
     use mc_bamboo_data::registries::data_component_type as kinds;

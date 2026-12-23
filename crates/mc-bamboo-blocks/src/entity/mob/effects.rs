@@ -14,7 +14,8 @@
 use crate::entity::hooks::{self, PotionChange};
 use std::collections::BTreeMap;
 
-use mc_bamboo_data::registries::{attribute, mob_effect};
+use mc_bamboo_data::registries::{attribute, mob_effect, particle_type};
+use mc_bamboo_protocol::packet::play::EffectParticle;
 
 use super::attributes::{Modifier, Operation};
 
@@ -553,45 +554,28 @@ pub fn is_instantaneous(effect: i32) -> bool {
     )
 }
 
-/// `minecraft:mob_effect` 注册表里的颜色，实体数据的效果粒子列表用它。
-/// 表来自 `MobEffects` 静态初始化的 `(category, color)`。
+/// `MobEffect.createParticleOptions`：带粒子参数构造的几种用自己的粒子，其余是
+/// `entity_effect` 加注册表颜色，环境效果的不透明度是 `AMBIENT_ALPHA`（38），别的是 255。
 ///
-/// The effect colour from `MobEffects`, used by the entity-data particle list.
-pub fn color(effect: i32) -> i32 {
-    match effect {
-        mob_effect::SPEED => 3_402_751,
-        mob_effect::SLOWNESS => 9_154_528,
-        mob_effect::HASTE => 14_270_531,
-        mob_effect::MINING_FATIGUE => 4_866_583,
-        mob_effect::STRENGTH => 16_762_624,
-        mob_effect::INSTANT_HEALTH | mob_effect::SATURATION => 16_262_179,
-        mob_effect::INSTANT_DAMAGE => 11_101_546,
-        mob_effect::JUMP_BOOST => 16_646_020,
-        mob_effect::NAUSEA => 5_578_058,
-        mob_effect::REGENERATION => 13_458_603,
-        mob_effect::RESISTANCE => 9_520_880,
-        mob_effect::FIRE_RESISTANCE => 14_981_690,
-        mob_effect::WATER_BREATHING => 3_032_581,
-        mob_effect::INVISIBILITY => 8_356_758,
-        mob_effect::BLINDNESS => 2_030_407,
-        mob_effect::NIGHT_VISION => 2_030_713,
-        mob_effect::HUNGER => 5_799_459,
-        mob_effect::WEAKNESS => 4_736_728,
-        mob_effect::POISON => 5_144_489,
-        mob_effect::WITHER => 3_488_199,
-        mob_effect::HEALTH_BOOST => 16_284_963,
-        mob_effect::ABSORPTION => 2_445_989,
-        mob_effect::GLOWING => 9_740_385,
-        mob_effect::LEVITATION => 13_565_951,
-        mob_effect::LUCK => 5_882_118,
-        mob_effect::UNLUCK => 3_097_253,
-        mob_effect::SLOW_FALLING => 16_773_079,
-        mob_effect::CONDUIT_POWER => 195_041,
-        mob_effect::DOLPHINS_GRACE => 1_908_845,
-        mob_effect::BAD_OMEN => 7_457_848,
-        mob_effect::HERO_OF_THE_VILLAGE => 4_547_555,
-        mob_effect::DARKNESS => 2_696_993,
-        _ => 0,
+/// `MobEffect.createParticleOptions`: the effects constructed with particle options use their
+/// own particle; the rest are `entity_effect` in the registry colour, with `AMBIENT_ALPHA` (38)
+/// for ambient effects and 255 otherwise.
+fn particle(instance: &EffectInstance) -> EffectParticle {
+    match instance.effect {
+        mob_effect::TRIAL_OMEN => EffectParticle::Plain(particle_type::TRIAL_OMEN),
+        mob_effect::RAID_OMEN => EffectParticle::Plain(particle_type::RAID_OMEN),
+        mob_effect::WIND_CHARGED => EffectParticle::Plain(particle_type::SMALL_GUST),
+        mob_effect::WEAVING => EffectParticle::Plain(particle_type::ITEM_COBWEB),
+        mob_effect::OOZING => EffectParticle::Plain(particle_type::ITEM_SLIME),
+        mob_effect::INFESTED => EffectParticle::Plain(particle_type::INFESTED),
+        effect => {
+            let alpha = if instance.ambient { 38 } else { 255 };
+            let color = mc_bamboo_data::potions::EFFECT_COLORS
+                .get(effect as usize)
+                .copied()
+                .unwrap_or(0);
+            EffectParticle::Color(alpha << 24 | color & 0xff_ffff)
+        }
     }
 }
 
@@ -748,12 +732,15 @@ impl EffectMap {
             events.changes.push(EffectChange::Added(effect));
             events.attributes_changed = true;
             events.metadata_dirty = true;
-            if effect == mob_effect::ABSORPTION {
-                events.actions.push(EffectTick {
-                    effect,
-                    action: EffectAction::Absorption(absorption_on_start(instance.amplifier)),
-                });
-            }
+        }
+        // 新增、续时还是没变，官方最后都 `onEffectStarted`：黄心补到这一份的量。
+        // Added, refreshed or unchanged, vanilla always ends with `onEffectStarted`: the
+        // absorption hearts are topped up to this instance's amount.
+        if effect == mob_effect::ABSORPTION {
+            events.actions.push(EffectTick {
+                effect,
+                action: EffectAction::Absorption(absorption_on_start(instance.amplifier)),
+            });
         }
         events
     }
@@ -949,22 +936,26 @@ impl EffectMap {
         self.generation.bump();
     }
 
-    /// 实体数据 `DATA_EFFECT_PARTICLES`：可见效果的颜色列表（按 ID 升序）。
+    /// 实体数据 `DATA_EFFECT_PARTICLES`：可见效果的粒子（按 ID 升序）。
     ///
-    /// `DATA_EFFECT_PARTICLES`: colours of visible effects, in id order.
-    pub fn particle_colors(&self) -> Vec<i32> {
+    /// `DATA_EFFECT_PARTICLES`: the particles of visible effects, in id order.
+    pub fn particles(&self) -> Vec<EffectParticle> {
         self.entries
             .values()
             .filter(|instance| instance.visible)
-            .map(|instance| color(instance.effect))
+            .map(particle)
             .collect()
     }
 
-    /// 实体数据 `DATA_EFFECT_AMBIENCE_ID`：`areAllEffectsAmbient`。
+    /// 实体数据 `DATA_EFFECT_AMBIENCE_ID`：`areAllEffectsAmbient`，只看可见的效果。
     ///
-    /// `DATA_EFFECT_AMBIENCE_ID`: `areAllEffectsAmbient`.
+    /// `DATA_EFFECT_AMBIENCE_ID`: `areAllEffectsAmbient`, which only looks at visible effects.
     pub fn all_ambient(&self) -> bool {
-        !self.entries.is_empty() && self.entries.values().all(|instance| instance.ambient)
+        !self.entries.is_empty()
+            && self
+                .entries
+                .values()
+                .all(|instance| !instance.visible || instance.ambient)
     }
 }
 
@@ -1241,17 +1232,67 @@ mod tests {
         );
     }
 
+    /// `MobEffect.createParticleOptions`（构造器里的两个 `particleFactory`）和
+    /// `LivingEntity.updateSynchronizedMobEffectParticles` / `areAllEffectsAmbient`。颜色取
+    /// `MobEffects`：速度 `0x33EBFF`、夜视 `0xC2FF66`、毒 `0x87A363`。
+    ///
+    /// `MobEffect.createParticleOptions` (the two `particleFactory` lambdas) and
+    /// `LivingEntity.updateSynchronizedMobEffectParticles` / `areAllEffectsAmbient`. Colours
+    /// come from `MobEffects`.
     #[test]
-    fn particles_and_ambience_follow_the_visible_flags() {
+    fn effect_particles_use_the_registry_colour_alpha_and_own_particle() {
         let mut map = EffectMap::new();
         let _ = give(&mut map, mob_effect::SPEED, 100, 0);
-        assert_eq!(map.particle_colors(), vec![color(mob_effect::SPEED)]);
-        assert!(!map.all_ambient());
+        let _ = give(&mut map, mob_effect::NIGHT_VISION, 100, 0);
+        let _ = give(&mut map, mob_effect::POISON, 100, 0);
+        let color = |argb: u32| EffectParticle::Color(argb as i32);
         assert_eq!(
-            give(&mut map, mob_effect::POISON, 100, 0).changes,
-            vec![EffectChange::Added(mob_effect::POISON)]
+            map.particles(),
+            [color(0xff33_ebff), color(0xffc2_ff66), color(0xff87_a363)]
         );
+        assert!(!map.all_ambient());
         map.get_mut_for_test(mob_effect::POISON).visible = false;
-        assert_eq!(map.particle_colors(), vec![color(mob_effect::SPEED)]);
+        for effect in [mob_effect::SPEED, mob_effect::NIGHT_VISION] {
+            map.get_mut_for_test(effect).ambient = true;
+        }
+        assert_eq!(map.particles(), [color(0x2633_ebff), color(0x26c2_ff66)]);
+        assert!(map.all_ambient(), "hidden effects are not looked at");
+
+        let mut omen = EffectMap::new();
+        let _ = give(&mut omen, mob_effect::OOZING, 100, 0);
+        let _ = give(&mut omen, mob_effect::TRIAL_OMEN, 100, 0);
+        assert_eq!(
+            omen.particles(),
+            [
+                EffectParticle::Plain(particle_type::TRIAL_OMEN),
+                EffectParticle::Plain(particle_type::ITEM_SLIME)
+            ]
+        );
+    }
+
+    /// `LivingEntity.addEffect` 不管有没有更新都 `onEffectStarted`，
+    /// `AbsorptionMobEffect.onEffectStarted` 把黄心补到 `4 * (等级 + 1)`。
+    ///
+    /// `LivingEntity.addEffect` calls `onEffectStarted` whether or not it updated anything, and
+    /// `AbsorptionMobEffect.onEffectStarted` tops the hearts up to `4 * (amplifier + 1)`.
+    #[test]
+    fn reapplying_absorption_starts_it_again() {
+        let mut map = EffectMap::new();
+        let started = |events: EffectEvents| {
+            events
+                .actions
+                .iter()
+                .map(|tick| tick.action)
+                .collect::<Vec<_>>()
+        };
+        for (duration, amplifier, amount) in [
+            (2400, 0, 4.0),
+            (2400, 0, 4.0),
+            (2400, 3, 16.0),
+            (100, 0, 4.0),
+        ] {
+            let events = give(&mut map, mob_effect::ABSORPTION, duration, amplifier);
+            assert_eq!(started(events), [EffectAction::Absorption(amount)]);
+        }
     }
 }

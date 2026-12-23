@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
         ComponentPatch, ComponentValue,
         cursor::Holder,
         defaults,
-        value::{ConsumeEffect, EffectDetails, MobEffectInstance, SoundEvent},
+        value::{ConsumeEffect, SoundEvent},
     },
     item::ItemStack,
 };
@@ -926,8 +926,8 @@ pub(crate) fn complete(
             );
         }
     }
-    // 物品的 `potion_contents` / `suspicious_stew_effects` 自定义效果。
-    apply_item_effects(region, id, item, &patch);
+    // 物品的 `potion_contents` / `suspicious_stew_effects`。
+    apply_item_effects(region, id, &stack, &patch);
     // 官方 `OminousBottleAmplifier`（`ConsumableListener.onConsume`）：喝不祥之瓶给
     // 120000 刻 BAD_OMEN，等级取组件值，ambient=false、visible=false、showIcon=true。
     //
@@ -1312,62 +1312,65 @@ pub(crate) fn teleport_randomly(
     }
 }
 
-/// `potion_contents` / `suspicious_stew_effects` 的自定义效果列表。
-fn apply_item_effects(region: &mut Region, id: PlayerId, item: i32, patch: &ComponentPatch) {
-    if let Some(ComponentValue::PotionContents { custom_effects, .. }) =
-        defaults::resolve(item, patch, kinds::POTION_CONTENTS)
-    {
-        for instance in custom_effects {
-            apply_custom_effect(region, id, instance);
+/// `PotionContents.onConsume` 和 `SuspiciousStewEffects.onConsume`。
+///
+/// 药水先是自带的效果，再是自定义效果，时长都乘 `potion_duration_scale`；瞬间效果当场
+/// `applyInstantaneousEffect(user, user, user, 等级, 1.0)`。炖菜一律 `addEffect`，饱和也不例外：
+/// 持续几刻就补几次。
+///
+/// A potion applies its own effects, then the custom ones, all scaled by `potion_duration_scale`;
+/// instantaneous ones run `applyInstantaneousEffect(user, user, user, amplifier, 1.0)` at once. A
+/// stew always uses `addEffect`, saturation included, which feeds once per tick it lasts.
+fn apply_item_effects(
+    region: &mut Region,
+    id: PlayerId,
+    stack: &ItemStack,
+    patch: &ComponentPatch,
+) {
+    use mc_bamboo_blocks::entity::mob::effects::{EffectInstance, is_instantaneous};
+    for effect in mc_bamboo_blocks::entity::arrow::potion_effect_instances(stack) {
+        if effect.effect == mc_bamboo_data::registries::mob_effect::INSTANT_DAMAGE {
+            drink_harming(region, id, effect.amplifier);
+        } else if is_instantaneous(effect.effect) {
+            crate::player_effects::apply_instantaneous(region, id, effect.effect, effect.amplifier);
+        } else {
+            crate::player_effects::give(region, id, effect);
         }
     }
     if let Some(ComponentValue::SuspiciousStewEffects(effects)) =
-        defaults::resolve(item, patch, kinds::SUSPICIOUS_STEW_EFFECTS)
+        defaults::resolve(stack.item, patch, kinds::SUSPICIOUS_STEW_EFFECTS)
     {
         for effect in effects {
-            apply_custom_effect(
+            crate::player_effects::give(
                 region,
                 id,
-                &MobEffectInstance {
-                    effect: effect.effect,
-                    details: EffectDetails {
-                        amplifier: 0,
-                        duration: effect.duration,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        hidden_effect: None,
-                    },
-                },
+                EffectInstance::new(effect.effect, effect.duration),
             );
         }
     }
 }
 
-fn apply_custom_effect(region: &mut Region, id: PlayerId, instance: &MobEffectInstance) {
-    use mc_bamboo_data::registries::mob_effect;
-    let d = &instance.details;
-    // 瞬间效果走 `applyInstantaneousEffect`，不进 `activeEffects`。
-    if matches!(
-        instance.effect,
-        mob_effect::INSTANT_HEALTH | mob_effect::INSTANT_DAMAGE | mob_effect::SATURATION
-    ) {
-        crate::player_effects::apply_instantaneous(region, id, instance.effect, d.amplifier);
-    } else {
-        crate::player_effects::give(
-            region,
-            id,
-            mc_bamboo_blocks::entity::mob::effects::EffectInstance {
-                effect: instance.effect,
-                duration: d.duration,
-                amplifier: d.amplifier,
-                ambient: d.ambient,
-                visible: d.show_particles,
-                show_icon: d.show_icon,
-                hidden: None,
-            },
-        );
-    }
+/// `HealOrHarmMobEffect.applyInstantaneousEffect`：喝下去的伤害药水，来源是
+/// `indirectMagic(user, user)`。
+///
+/// `HealOrHarmMobEffect.applyInstantaneousEffect` for a harming potion that was drunk: the source
+/// is `indirectMagic(user, user)`.
+fn drink_harming(region: &mut Region, id: PlayerId, amplifier: i32) {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let source = DamageSource {
+        attacker: Some(id.0),
+        direct: Some(id.0),
+        attacker_is_player: true,
+        creative_player: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative,
+        position: Some(player.position()),
+        attacker_uuid: Some(*player.uuid.as_bytes()),
+        ..DamageSource::environment(DamageKind::IndirectMagic)
+    };
+    let amount = 6_i32.wrapping_shl(amplifier as u32) as f32;
+    crate::player_hurt::hurt_player(region, id, source, amount, &mut None);
 }
 
 fn take_used(
@@ -1931,5 +1934,150 @@ mod tests {
             region.players[&id].effects.amplifier(mob_effect::BAD_OMEN),
             Some(0)
         );
+    }
+
+    /// 手里这瓶药水，`custom` 是 `/give` 那种自定义效果，`scale` 是 `potion_duration_scale`。
+    ///
+    /// A held potion; `custom` are `/give`-style custom effects and `scale` is
+    /// `potion_duration_scale`.
+    fn drink(potion: i32, custom: Vec<(i32, i32)>, scale: Option<f32>) -> Player {
+        use mc_bamboo_protocol::components::{
+            PatchEntry,
+            value::{EffectDetails, MobEffectInstance},
+        };
+        let (mut region, id) = region_with_item(items::POTION, 1);
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::POTION_CONTENTS,
+            PatchEntry::Set(ComponentValue::PotionContents {
+                potion: Some(potion),
+                custom_color: None,
+                custom_effects: custom
+                    .into_iter()
+                    .map(|(effect, duration)| MobEffectInstance {
+                        effect,
+                        details: EffectDetails {
+                            amplifier: 0,
+                            duration,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            hidden_effect: None,
+                        },
+                    })
+                    .collect(),
+                custom_name: None,
+            }),
+        );
+        if let Some(scale) = scale {
+            patch.put(
+                kinds::POTION_DURATION_SCALE,
+                PatchEntry::Set(ComponentValue::PotionDurationScale(scale)),
+            );
+        }
+        let (added, removed) = patch.to_opaque();
+        let player = region.players.get_mut(&id).unwrap();
+        player.motion.mark_loaded();
+        player.health.health = 10.0;
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot].added = added;
+        player.inventory.slots[slot].removed = removed;
+        assert!(start(&mut region, id, Hand::Main));
+        for _ in 0..32 {
+            tick(&mut region);
+        }
+        let player = *region.players.remove(&id).unwrap();
+        assert_eq!(
+            player.inventory.held(Hand::Main).item,
+            items::GLASS_BOTTLE,
+            "喝完留下玻璃瓶"
+        );
+        player
+    }
+
+    /// `PotionContents.onConsume` → `applyToLivingEntity`：喝药水先得到药水自带的效果
+    /// （`Potions` 里的时长和等级），再是自定义效果，时长都乘 `potion_duration_scale`；治疗
+    /// 当场加 `4 << 等级` 点，伤害当场扣 `6 << 等级` 点（`HealOrHarmMobEffect`）。
+    ///
+    /// `PotionContents.onConsume` → `applyToLivingEntity`: drinking gives the potion's own
+    /// effects (durations and levels from `Potions`), then the custom ones, all scaled by
+    /// `potion_duration_scale`; healing adds `4 << amplifier` at once and harming takes
+    /// `6 << amplifier` (`HealOrHarmMobEffect`).
+    #[test]
+    fn drinking_a_potion_gives_its_own_effects() {
+        use mc_bamboo_data::registries::potion;
+        let effects = |player: &Player| {
+            let mut list: Vec<_> = player
+                .effects
+                .iter()
+                .map(|effect| (effect.effect, effect.duration, effect.amplifier))
+                .collect();
+            list.sort_unstable();
+            list
+        };
+
+        let swift = drink(potion::SWIFTNESS, Vec::new(), None);
+        assert_eq!(effects(&swift), [(mob_effect::SPEED, 3600, 0)]);
+
+        let turtle = drink(potion::TURTLE_MASTER, Vec::new(), None);
+        let mut expected = [
+            (mob_effect::SLOWNESS, 400, 3),
+            (mob_effect::RESISTANCE, 400, 2),
+        ];
+        expected.sort_unstable();
+        assert_eq!(effects(&turtle), expected);
+
+        let scaled = drink(
+            potion::SWIFTNESS,
+            vec![(mob_effect::HASTE, 1000)],
+            Some(0.25),
+        );
+        assert_eq!(
+            effects(&scaled),
+            [(mob_effect::SPEED, 900, 0), (mob_effect::HASTE, 250, 0)]
+        );
+
+        assert_eq!(drink(potion::HEALING, Vec::new(), None).health.health, 14.0);
+        assert_eq!(drink(potion::HARMING, Vec::new(), None).health.health, 4.0);
+        assert_eq!(effects(&drink(potion::WATER, Vec::new(), None)), []);
+    }
+
+    /// `SuspiciousStewEffects.onConsume` 一律 `addEffect`：蒲公英炖菜的饱和是 7 刻
+    /// （`Blocks` 里 `new FlowerBlock(SATURATION, 0.35F, …)`），`SaturationMobEffect` 每刻
+    /// `eat(1, 1.0)`，一共补 7 点饥饿。
+    ///
+    /// `SuspiciousStewEffects.onConsume` always uses `addEffect`: a dandelion stew's saturation
+    /// lasts 7 ticks (`new FlowerBlock(SATURATION, 0.35F, …)` in `Blocks`) and
+    /// `SaturationMobEffect` runs `eat(1, 1.0)` each tick, 7 points of food in all.
+    #[test]
+    fn a_saturation_stew_feeds_for_every_tick_it_lasts() {
+        use mc_bamboo_protocol::components::{PatchEntry, value::StewEffect};
+        let (mut region, id) = region_with_item(items::SUSPICIOUS_STEW, 1);
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::SUSPICIOUS_STEW_EFFECTS,
+            PatchEntry::Set(ComponentValue::SuspiciousStewEffects(vec![StewEffect {
+                effect: mob_effect::SATURATION,
+                duration: 7,
+            }])),
+        );
+        let (added, removed) = patch.to_opaque();
+        {
+            let player = region.players.get_mut(&id).unwrap();
+            player.health.food.food_level = 2;
+            let slot = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[slot].added = added;
+            player.inventory.slots[slot].removed = removed;
+        }
+        assert!(start(&mut region, id, Hand::Main));
+        for _ in 0..32 {
+            tick(&mut region);
+        }
+        // 炖菜本身 6 点。 / The stew itself is 6 points.
+        assert_eq!(region.players[&id].health.food.food_level, 8);
+        for _ in 0..20 {
+            crate::player_effects::tick(&mut region);
+        }
+        assert_eq!(region.players[&id].health.food.food_level, 15);
     }
 }

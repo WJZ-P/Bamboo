@@ -950,6 +950,38 @@ fn sneaking_changes_the_flag_and_the_pose_in_one_packet() {
     assert!(!stage.player().sync.is_crouching());
 }
 
+/// `Player.DATA_PLAYER_ABSORPTION_ID`（index 17，FLOAT）和 `Player.DATA_SCORE_ID`（index 18，
+/// INT）：客户端的黄心和死亡界面上的分数只看这两项。
+///
+/// `Player.DATA_PLAYER_ABSORPTION_ID` (index 17, FLOAT) and `Player.DATA_SCORE_ID` (index 18,
+/// INT): the client draws its absorption hearts and the score on the death screen from these.
+#[test]
+fn absorption_and_score_reach_the_client() {
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+
+    stage.player().health.absorption = 4.0;
+    stage.player().score = 5;
+    stage.step();
+
+    let sent = frame(
+        clientbound::SET_ENTITY_DATA,
+        "07 11 03 40 80 00 00 12 01 05 ff",
+    );
+    assert_eq!(stage.take_received(), std::slice::from_ref(&sent));
+    assert_eq!(stage.flush_own(), [sent]);
+
+    stage.player().health.absorption = 0.0;
+    stage.step();
+    assert_eq!(
+        stage.take_received(),
+        [frame(
+            clientbound::SET_ENTITY_DATA,
+            "07 11 03 00 00 00 00 ff"
+        )]
+    );
+}
+
 #[test]
 fn shift_while_flying_keeps_the_pose_until_the_player_lands() {
     let mut stage = Stage::at(POSITION);

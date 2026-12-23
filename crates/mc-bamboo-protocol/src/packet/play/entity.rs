@@ -212,6 +212,16 @@ pub enum Pose {
     UsingTongue = 9,
 }
 
+/// 一个可见效果的粒子：`ColorParticleOption(entity_effect, ARGB)`，或不带参数的粒子 ID。
+///
+/// The particle of one visible effect: `ColorParticleOption(entity_effect, ARGB)`, or the id of a
+/// particle without options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectParticle {
+    Color(i32),
+    Plain(i32),
+}
+
 /// 玩家实体或物品实体的一项元数据。
 ///
 /// 序列化器和 index 对不上时客户端会断线，所以每个 index 一个变体，不接受任意组合。
@@ -293,10 +303,10 @@ pub enum EntityData {
     /// index 9，FLOAT。
     Health(f32),
     /// index 10，PARTICLES。`LivingEntity.DATA_EFFECT_PARTICLES`：
-    /// 可见效果的颜色列表（`entity_effect` 粒子，VarInt 数量 + 每项 VarInt 粒子 ID + int ARGB）。
+    /// 可见效果的粒子列表（VarInt 数量，每项 VarInt 粒子 ID，`entity_effect` 再跟 int ARGB）。
     ///
-    /// index 10, PARTICLES: `DATA_EFFECT_PARTICLES`, the colours of visible effects.
-    EffectParticles(Vec<i32>),
+    /// index 10, PARTICLES: `DATA_EFFECT_PARTICLES`, the particles of visible effects.
+    EffectParticles(Vec<EffectParticle>),
     /// index 11，BOOLEAN。`LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     EffectAmbience(bool),
     /// 活体身上插着的箭数，index 12，INT（`LivingEntity.DATA_ARROW_COUNT_ID`）。
@@ -343,6 +353,15 @@ pub enum EntityData {
     ///
     /// index 15, BYTE. `Mob.DATA_MOB_FLAGS_ID`: no AI, left-handed, aggressive.
     MobFlags(u8),
+    /// index 17，FLOAT。`Player.DATA_PLAYER_ABSORPTION_ID`：吸收血量，客户端照它画黄心。
+    ///
+    /// index 17, FLOAT. `Player.DATA_PLAYER_ABSORPTION_ID`: the client draws the yellow hearts
+    /// from it.
+    PlayerAbsorption(f32),
+    /// index 18，INT。`Player.DATA_SCORE_ID`：死亡界面上的分数。
+    ///
+    /// index 18, INT. `Player.DATA_SCORE_ID`: the score on the death screen.
+    PlayerScore(i32),
     /// `Player.DATA_SHOULDER_PARROT_LEFT`（index 19）/ `RIGHT`（index 20），
     /// OPTIONAL_UNSIGNED_INT：肩膀上鹦鹉的品种 ID，空肩是 `None`。
     ///
@@ -952,6 +971,8 @@ impl EntityData {
             }
             Self::RabbitVariant(_) => mc_bamboo_data::entity_types::RABBIT_VARIANT,
             Self::CowSoundVariant(_) => 19,
+            Self::PlayerAbsorption(_) => 17,
+            Self::PlayerScore(_) => 18,
             Self::ShoulderParrotLeft(_) => 19,
             Self::ShoulderParrotRight(_) => 20,
             Self::CreeperSwellDir(_) => mc_bamboo_data::entity_types::CREEPER_SWELL_DIR,
@@ -1224,6 +1245,14 @@ impl EntityData {
                 write_data_header(out, 6, SERIALIZER_POSE);
                 write_varint(out, *pose as i32);
             }
+            Self::PlayerAbsorption(value) => {
+                write_data_header(out, self.index(), SERIALIZER_FLOAT);
+                write_f32(out, *value);
+            }
+            Self::PlayerScore(value) => {
+                write_data_header(out, self.index(), SERIALIZER_INT);
+                write_varint(out, *value);
+            }
             Self::Health(health) => {
                 write_data_header(out, 9, SERIALIZER_FLOAT);
                 write_f32(out, *health);
@@ -1243,15 +1272,20 @@ impl EntityData {
                     write_f32(out, *value);
                 }
             }
-            Self::EffectParticles(colors) => {
+            Self::EffectParticles(particles) => {
                 write_data_header(out, 10, SERIALIZER_PARTICLES);
-                write_varint(out, colors.len() as i32);
-                for &color in colors {
-                    write_varint(
-                        out,
-                        mc_bamboo_data::registries::particle_type::ENTITY_EFFECT,
-                    );
-                    out.extend_from_slice(&color.to_be_bytes());
+                write_varint(out, particles.len() as i32);
+                for particle in particles {
+                    match particle {
+                        EffectParticle::Color(argb) => {
+                            write_varint(
+                                out,
+                                mc_bamboo_data::registries::particle_type::ENTITY_EFFECT,
+                            );
+                            out.extend_from_slice(&argb.to_be_bytes());
+                        }
+                        EffectParticle::Plain(particle) => write_varint(out, *particle),
+                    }
                 }
             }
             Self::EffectAmbience(ambient) => {
@@ -2447,12 +2481,17 @@ mod tests {
 
     #[test]
     fn effect_metadata_uses_the_particles_and_boolean_serializers() {
-        let particles = EntityData::EffectParticles(vec![3_402_751, 9_154_528]);
+        let particles = EntityData::EffectParticles(vec![
+            EffectParticle::Color(3_402_751),
+            EffectParticle::Color(9_154_528),
+            EffectParticle::Plain(62),
+        ]);
         assert_eq!(particles.index(), 10);
-        let mut expected = hex("07 0a 11 02 1c");
+        let mut expected = hex("07 0a 11 03 1c");
         expected.extend_from_slice(&3_402_751_i32.to_be_bytes());
         expected.push(28);
         expected.extend_from_slice(&9_154_528_i32.to_be_bytes());
+        expected.push(62);
         expected.push(0xff);
         assert_eq!(
             body(&SetEntityData {

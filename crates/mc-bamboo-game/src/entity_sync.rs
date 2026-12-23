@@ -11,11 +11,12 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
         ABILITY_FLAG_FLYING, AddEntity, BundleDelimiter, ClientInformation,
-        ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_SHIFT_KEY_DOWN, ENTITY_FLAG_SPRINTING, EntityData,
-        EntityPositionSync, EquipmentSlot, GameMode, HumanoidArm, INPUT_FLAG_SHIFT, MoveEntityPos,
-        MoveEntityPosRot, MoveEntityRot, PlayerCommandKind, Pose, PositionDelta, PositionPath,
-        RemoveEntities, RotateHead, SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation,
-        SwingAnimationType, VecDelta, pack_degrees,
+        ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_SHIFT_KEY_DOWN, ENTITY_FLAG_SPRINTING,
+        EffectParticle, EntityData, EntityPositionSync, EquipmentSlot,
+        GameMode, HumanoidArm, INPUT_FLAG_SHIFT, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
+        PlayerCommandKind, Pose, PositionDelta, PositionPath, RemoveEntities, RotateHead,
+        SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation, SwingAnimationType, VecDelta,
+        pack_degrees,
     },
 };
 
@@ -56,8 +57,12 @@ struct Metadata {
     weapon_use_flags: u8,
     main_hand: HumanoidArm,
     model_customisation: u8,
-    /// `LivingEntity.DATA_EFFECT_PARTICLES` 的颜色列表。
-    effect_particles: Vec<i32>,
+    /// `Player.DATA_PLAYER_ABSORPTION_ID`。
+    absorption: f32,
+    /// `Player.DATA_SCORE_ID`。
+    score: i32,
+    /// `LivingEntity.DATA_EFFECT_PARTICLES` 的粒子列表。
+    effect_particles: Vec<EffectParticle>,
     /// `LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     effect_ambience: bool,
     arrows: i32,
@@ -77,6 +82,8 @@ impl Metadata {
         weapon_use_flags: 0,
         main_hand: HumanoidArm::Right,
         model_customisation: 0,
+        absorption: 0.0,
+        score: 0,
         effect_particles: Vec::new(),
         effect_ambience: false,
         arrows: 0,
@@ -105,7 +112,9 @@ impl Metadata {
                 | crate::player_auto_spin::living_flag(player),
             main_hand: player.client.main_hand,
             model_customisation: player.client.model_customisation,
-            effect_particles: player.effects.particle_colors(),
+            absorption: player.health.absorption,
+            score: player.score,
+            effect_particles: player.effects.particles(),
             effect_ambience: player.effects.all_ambient(),
             arrows: player.arrows.count,
             stingers: player.stingers.count,
@@ -135,6 +144,9 @@ impl Metadata {
             health.then_some(EntityData::Health(self.health)),
             main_hand.then_some(EntityData::MainHand(self.main_hand)),
             model.then_some(EntityData::ModelCustomisation(self.model_customisation)),
+            (self.absorption != previous.absorption)
+                .then_some(EntityData::PlayerAbsorption(self.absorption)),
+            (self.score != previous.score).then_some(EntityData::PlayerScore(self.score)),
             particles.then_some(EntityData::EffectParticles(self.effect_particles.clone())),
             ambience.then_some(EntityData::EffectAmbience(self.effect_ambience)),
             (self.arrows != previous.arrows).then_some(EntityData::ArrowCount(self.arrows)),

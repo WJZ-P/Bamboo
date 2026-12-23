@@ -2764,30 +2764,17 @@ fn default_data_for_type(
 /// 僵尸/尸壳的元数据。官方 `ClassTreeIdRegistry` 按类树导出：
 /// 16 `ZombieBaby`(BOOL)、17 `SpecialType`(INT)、18 `DrownedConverting`(BOOL)，
 /// 和牛的 `AgeableMob.Baby`(16) 不是同一个字段。
-/// `LivingEntity.DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID`：可见效果的颜色列表和
-/// 是否有环境效果。只发有内容的项。
+/// `LivingEntity.DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID`：可见效果的粒子列表和
+/// 是否全是环境效果。只发有内容的项。
 ///
 /// `LivingEntity.DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID`: the visible effects'
-/// colours and whether any effect is ambient. Only non-empty values are sent.
+/// particles and whether they are all ambient. Only non-empty values are sent.
 fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut impl DataOut) {
-    let colors: Vec<i32> = mob
-        .status_effects
-        .iter()
-        .filter(|effect| effect.visible)
-        .map(|effect| {
-            // `DustParticleOptions` 把颜色补成不透明的 ARGB。
-            // `DustParticleOptions` makes the colour opaque ARGB.
-            mc_bamboo_data::potions::EFFECT_COLORS
-                .get(effect.effect as usize)
-                .copied()
-                .unwrap_or(0)
-                | -16_777_216
-        })
-        .collect();
-    if !colors.is_empty() {
-        out.push(EntityData::EffectParticles(colors));
+    let particles = mob.status_effects.particles();
+    if !particles.is_empty() {
+        out.push(EntityData::EffectParticles(particles));
     }
-    if mob.status_effects.iter().any(|effect| effect.ambient) {
+    if mob.status_effects.all_ambient() {
         out.push(EntityData::EffectAmbience(true));
     }
 }

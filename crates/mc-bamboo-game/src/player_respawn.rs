@@ -666,14 +666,26 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
         return;
     };
     // 官方 `ServerEntity.sendPairingData` 从 `entityData.packDirty` 起，
-    // 新玩家全部元数据都算脏：Health（按当前最大生命）、主手、模型层。
-    let items = [
+    // 新玩家全部元数据都算脏：Health（按当前最大生命）、主手、模型层，留下来的吸收和分数。
+    let mut items = vec![
         mc_bamboo_protocol::packet::play::EntityData::Health(player.health.health),
         mc_bamboo_protocol::packet::play::EntityData::MainHand(player.client.main_hand),
         mc_bamboo_protocol::packet::play::EntityData::ModelCustomisation(
             player.client.model_customisation,
         ),
     ];
+    if player.health.absorption != 0.0 {
+        items.push(
+            mc_bamboo_protocol::packet::play::EntityData::PlayerAbsorption(
+                player.health.absorption,
+            ),
+        );
+    }
+    if player.score != 0 {
+        items.push(mc_bamboo_protocol::packet::play::EntityData::PlayerScore(
+            player.score,
+        ));
+    }
     region.links.send(
         id,
         &SetEntityData {
