@@ -785,6 +785,14 @@ struct Case {
     /// Thorns scenes: per-tick hurt, death and thorns sounds; see [`hurt_sounds`].
     #[serde(default)]
     hurt_sounds: Option<Vec<Vec<[i64; 7]>>>,
+    /// `hurt_sounds` 记的是全部音效，没有筛选。 / `hurt_sounds` holds every sound, unfiltered.
+    #[serde(default)]
+    all_sounds: bool,
+    /// 僵尸类场景：逐刻的 `sendParticles`，见 [`sent_particles`]。
+    ///
+    /// Zombie-style scenes: the `sendParticles` calls per tick, see [`sent_particles`].
+    #[serde(default)]
+    sent_particles: Option<Vec<Vec<[i64; 10]>>>,
     /// 盔甲场景：每刻 0 号玩家四个盔甲槽的 (物品, 耐久损耗, 数量) 和护甲属性值的位。
     ///
     /// Armour scenes: player 0's four armour slots (item, damage, count) and the armour
@@ -3814,6 +3822,7 @@ impl Report {
                 ("camel_voice", "camel_husk_sound_"),
                 ("camel_voice", "camel_sound_"),
                 ("slime_splash", "slime_resize_"),
+                ("sent_particles", "zombie_turtle_eggs_"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
                 ("sniffer_drop", "sniffer_"),
@@ -5734,7 +5743,7 @@ impl Report {
                 if let Some(expected) = case.hurt_sounds.as_ref().and_then(|all| all.get(index)) {
                     let camel = case.name.starts_with("camel_husk_sound_")
                         || case.name.starts_with("camel_sound_");
-                    let mut ours = hurt_sounds(&events, &tick_effects, camel);
+                    let mut ours = hurt_sounds(&events, &tick_effects, case.all_sounds);
                     if camel && self.break_test.as_deref() == Some("camel_voice") {
                         ours.clear();
                     }
@@ -5747,6 +5756,22 @@ impl Report {
                     if ours != expected && self.mismatches.len() < self.show {
                         self.mismatches.push(format!(
                             "{} tick {index} hurt sounds: official {expected:?} bamboo {ours:?}",
+                            case.name
+                        ));
+                    }
+                }
+                if let Some(expected) = case.sent_particles.as_ref().and_then(|all| all.get(index))
+                {
+                    let mut ours = sent_particles(&events, &tick_effects);
+                    let mut expected = expected.clone();
+                    if self.break_test.as_deref() == Some("sent_particles") {
+                        ours.clear();
+                    }
+                    ours.sort_unstable();
+                    expected.sort_unstable();
+                    if ours != expected && self.mismatches.len() < self.show {
+                        self.mismatches.push(format!(
+                            "{} tick {index} particles: official {expected:?} bamboo {ours:?}",
                             case.name
                         ));
                     }
@@ -8143,6 +8168,64 @@ fn compare_spawns(
         ));
         return;
     }
+}
+
+/// 这一刻的 `sendParticles`，格式和 Java `FakeLevel.particleLog` 一样：[类型, 物品或
+/// 方块状态（没有是 -1）,
+/// 数量, x, y, z 的原始位, 三个偏移的原始位, 速度的原始位]。
+///
+/// This tick's `sendParticles` calls in the format of Java `FakeLevel.particleLog`: [type, item or
+/// block state (-1 for none), count, raw x, y, z bits, raw bits of the three offsets, raw speed bits].
+fn sent_particles(
+    events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
+    effects: &[mc_bamboo_blocks::Effect],
+) -> Vec<[i64; 10]> {
+    let row = |particle: i32, item: Option<i32>, at: Vec3, offset: Vec3, speed: f32, count: i32| {
+        let float = |value: f64| i64::from((value as f32).to_bits() as i32);
+        [
+            i64::from(particle),
+            i64::from(item.unwrap_or(-1)),
+            i64::from(count),
+            at.x.to_bits() as i64,
+            at.y.to_bits() as i64,
+            at.z.to_bits() as i64,
+            float(offset.x),
+            float(offset.y),
+            float(offset.z),
+            i64::from(speed.to_bits() as i32),
+        ]
+    };
+    let from_mobs = events
+        .iter()
+        .flat_map(|(_, events)| events)
+        .filter_map(|event| {
+            let mc_bamboo_blocks::entity::mob::MobEvent::Particles {
+                particle,
+                item,
+                position,
+                offset,
+                speed,
+                count,
+            } = event
+            else {
+                return None;
+            };
+            Some(row(*particle, *item, *position, *offset, *speed, *count))
+        });
+    let from_world = effects.iter().filter_map(|effect| {
+        let mc_bamboo_blocks::Effect::Particles {
+            particle,
+            position,
+            offset,
+            speed,
+            count,
+        } = effect
+        else {
+            return None;
+        };
+        Some(row(*particle, None, *position, *offset, *speed, *count))
+    });
+    from_mobs.chain(from_world).collect()
 }
 
 /// 荆棘场景比的音效，和 Java `FakeLevel.hurtSoundFilter` 同一个筛选：非玩家声源的受伤音、

@@ -6104,7 +6104,7 @@ public final class MobOracle {
                 scenes.add(sneeze);
             }
             for (boolean baby : new boolean[] {true, false}) {
-                Scene age = new Scene("panda_dandelion_" + (baby ? "baby" : "adult")).ticks(50);
+                Scene age = new Scene("panda_dandelion_" + (baby ? "baby" : "adult")).ticks(50).packets();
                 ground(age, 8);
                 age.panda(0.5,64,0.5,0F,501L,baby ? -1200 : 0,0,0,Items.AIR);
                 age.player(2.5,64,0.5,Items.AIR);
@@ -6555,6 +6555,19 @@ public final class MobOracle {
                 dodge.player(11.5, 64.0, 0.5, Items.AIR);
                 dodge.hurts.add(new double[] {5, 0, 4.0, -1});
                 scenes.add(dodge);
+                // 上面几个场景脚下是基岩（`#enderman_does_not_teleport_to`），传送总是失败；这里是石头，
+                // 真的传送走。
+                // The scenes above stand on bedrock (`#enderman_does_not_teleport_to`), where every
+                // teleport fails. This one stands on stone and does teleport.
+                Scene hop = new Scene("enderman_teleport").ticks(80).difficulty(2);
+                hop.clockStart = 18000;
+                hop.raining = true;
+                hop.rain = 1.0F;
+                hop.fill(-33, 63, -33, 33, 63, 33, Blocks.STONE.defaultBlockState());
+                hop.mob(43, 0.5, 64.0, 0.5, 0.0F, 41L, 0);
+                hop.player(11.5, 64.0, 0.5, Items.AIR);
+                hop.hurts.add(new double[] {5, 0, 4.0, -1});
+                scenes.add(hop);
                 // 地上全是泥土：捡起方块；搬着方块时再放回原处。
                 // A dirt floor: it picks a block up, then puts it back down.
                 Scene carry = new Scene("enderman_blocks").ticks(30000).difficulty(2).gameEvents();
@@ -7775,7 +7788,7 @@ public final class MobOracle {
                 feed.player(1.5, 64.0, 0.5, Items.AIR);
                 feed.interact(2, 0, 0, BuiltInRegistries.ITEM.getId(Items.WHEAT), 0);
                 scenes.add(feed);
-                Scene baby = new Scene("interact_baby").ticks(80).drops();
+                Scene baby = new Scene("interact_baby").ticks(80).drops().packets();
                 ground(baby, 6);
                 baby.cow(0.5, 64.0, 0.5, 0.0F, 62L, -24000);
                 baby.player(1.5, 64.0, 0.5, Items.AIR);
@@ -9559,6 +9572,17 @@ public final class MobOracle {
 
     // ---- 运行 ----
 
+    /**
+     * 逐刻比全部音效的僵尸类场景：末影人（含传送）、溺尸下水、僵尸踩海龟蛋。
+     *
+     * Zombie-style scenes that compare every sound per tick: endermen (teleports included), drowned
+     * in water, zombies trampling turtle eggs.
+     */
+    private static boolean everySound(String name) {
+        return name.startsWith("enderman_") || name.startsWith("zombie_turtle_eggs_")
+                || name.startsWith("drowned_day_") || name.startsWith("drowned_water_");
+    }
+
     private static void play(Official official, Writer out, Scene scene) throws Exception {
         // 只有名字以 `_no_grief` 结尾的场景关掉 `mobGriefing`，每个场景都重设一次。
         // Only scenes named `*_no_grief` turn `mobGriefing` off; every scene resets it.
@@ -9640,7 +9664,7 @@ public final class MobOracle {
         level.blocks.putAll(scene.blocks);
         level.dropUuids = scene.drops;
         // 攻击场景也要粒子包：暴击 / 横扫 / 伤害指示都靠 `sendParticles` 发出去。
-        level.particlePackets = scene.name.startsWith("player_attack_");
+        level.particlePackets = scene.packets && !scene.name.startsWith("mooshroom_shear_");
         // 哞菇喂花：`SMOKE` / `EFFECT` 走带三个速度的 `sendParticles`（`ALTERNATIVE_WITH_SPEED`）。
         // Mooshroom flower feeding: `SMOKE` / `EFFECT` use the per-axis-speed `sendParticles`.
         level.alternativeParticlePackets = scene.name.equals("mooshroom_flower");
@@ -44841,15 +44865,18 @@ public final class MobOracle {
         StringBuilder hurtSoundsJson = new StringBuilder("[[");
         boolean frogBreed = scene.name.startsWith("frog_breed");
         boolean camelSounds = scene.name.startsWith("camel_husk_sound_") || scene.name.startsWith("camel_sound_");
-        boolean recordSounds = scene.hurtSounds || frogBreed || camelSounds;
+        boolean allSounds = camelSounds || everySound(scene.name);
+        boolean recordSounds = scene.hurtSounds || frogBreed || allSounds;
         var camelVoices = new java.util.HashSet<String>();
         int laySounds = 0;
         int thornsHits = 0;
         int thornsSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT);
         if (recordSounds) {
             level.soundLog = new ArrayList<>();
-            level.hurtSoundFilter = !camelSounds;
+            level.hurtSoundFilter = !allSounds;
         }
+        StringBuilder particlesJson = new StringBuilder("[[");
+        level.particleLog = new ArrayList<>();
         java.util.List<int[]> worldEvents = new java.util.ArrayList<>();
         level.zombieLevelEvents = worldEvents::add;
         level.shapeUpdates = true;
@@ -45991,6 +46018,9 @@ public final class MobOracle {
                 }
                 level.soundLog.clear();
             }
+            particlesJson.append("],[").append(level.particleLog.stream().map(Arrays::toString)
+                    .collect(java.util.stream.Collectors.joining(",")).replace(" ", ""));
+            level.particleLog.clear();
             takesJson.append("],[");
             for (int i = 0; i < takeList.size(); i++) {
                 int[] take = takeList.get(i);
@@ -46317,13 +46347,18 @@ public final class MobOracle {
         line.append(",\"mobEventPackets\":").append(mobEvents).append("]]");
         if (recordSounds) {
             line.append(",\"hurtSounds\":").append(hurtSoundsJson).append("]]");
+            line.append(",\"allSounds\":").append(allSounds);
         }
+        line.append(",\"sentParticles\":").append(particlesJson).append("]]");
         if (!scene.mobArmor.isEmpty()) {
             line.append(",\"mobArmor\":").append(scene.mobArmor.stream().map(Arrays::toString)
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")).replace(" ", ""));
         }
         line.append(",\"takes\":").append(takesJson).append("]]");
         line.append(",\"sleepResult\":").append(jsonString(sleepResult));
+        if (scene.name.equals("enderman_teleport") && levelEventsJson.indexOf("[0,2018,") < 0) {
+            throw new AssertionError(scene.name + " never teleported");
+        }
         line.append(",\"levelEvents\":").append(levelEventsJson).append("]]");
         line.append(",\"spawns\":");
         appendSpawns(line, spawns);
@@ -53484,6 +53519,18 @@ public final class MobOracle {
             if (fishingParticles != null) {
                 fishingParticles.add(BuiltInRegistries.PARTICLE_TYPE.getId(particle.getType()));
             }
+            if (particleLog != null) {
+                particleLog.add(new long[] {
+                        BuiltInRegistries.PARTICLE_TYPE.getId(particle.getType()),
+                        particle instanceof net.minecraft.core.particles.ItemParticleOption item
+                                ? BuiltInRegistries.ITEM.getId(item.getItem().item().value())
+                                : particle instanceof net.minecraft.core.particles.BlockParticleOption block
+                                        ? Block.getId(block.getState()) : -1,
+                        count, Double.doubleToRawLongBits(x), Double.doubleToRawLongBits(y),
+                        Double.doubleToRawLongBits(z), Float.floatToRawIntBits((float) xd),
+                        Float.floatToRawIntBits((float) yd), Float.floatToRawIntBits((float) zd),
+                        Float.floatToRawIntBits((float) speed)});
+            }
             if (particlePackets && packets != null) {
                 packets.accept(new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(
                         particle, false, false, x, y, z, (float) xd, (float) yd, (float) zd, (float) speed, count));
@@ -53491,6 +53538,14 @@ public final class MobOracle {
             return 0;
         }
 
+        /**
+         * 僵尸类场景：逐刻的 `sendParticles`，每项是类型、物品或方块状态（没有是 -1）、数量、位置、
+         * 偏移和速度的原始位。
+         *
+         * Zombie-style scenes: each `sendParticles` call as type, item or block state (-1 for none), count and the raw
+         * bits of the position, offset and speed.
+         */
+        List<long[]> particleLog;
         /** 鱿鱼场景：把 `sendParticles` 的粒子包也记进包序列。 */
         boolean particlePackets;
         /** 哞菇喂花场景：带三个速度的 `sendParticles` 也记进包序列。 */
