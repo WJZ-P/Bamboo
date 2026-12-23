@@ -73,16 +73,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         }
         Action::Backup => {
             let info = mc_bamboo_server::backup::create(&directory).map_err(plain)?;
-            remember(
-                &directory,
-                &Event::Backup {
-                    ok: true,
-                    auto: false,
-                    name: Some(info.name.clone()),
-                    bytes: info.size,
-                    error: None,
-                },
-            );
+            remember(&directory, &Event::backup(false, &Ok(info.clone())));
             println!(
                 "World backup: {} ({} bytes)",
                 directory.join("backups").join(info.name).display(),
@@ -91,7 +82,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             return Ok(ExitCode::SUCCESS);
         }
         Action::Verify(name) => {
-            let check = mc_bamboo_server::backup::verify(&directory, &name).map_err(plain)?;
+            let check =
+                mc_bamboo_server::backup::verify(&directory, &name, &mut ()).map_err(plain)?;
             println!(
                 "Verified {name}: {} files, {} bytes uncompressed",
                 check.files, check.uncompressed_bytes
@@ -99,7 +91,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             return Ok(ExitCode::SUCCESS);
         }
         Action::Restore(name) => {
-            let done = mc_bamboo_server::backup::restore(&directory, &name, None).map_err(plain)?;
+            let done = mc_bamboo_server::backup::restore(&directory, &name, None, &mut ())
+                .map_err(plain)?;
             remember(
                 &directory,
                 &Event::Restored {

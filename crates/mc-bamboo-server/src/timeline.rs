@@ -40,6 +40,7 @@ use tracing::warn;
 
 use crate::{
     LagCause, Roster,
+    backup::{BackupInfo, Reason},
     claim::{Claim, claim},
     run_marker::{self, Lost, RunMarker},
 };
@@ -158,7 +159,7 @@ pub enum Event {
         auto: bool,
         name: Option<String>,
         bytes: u64,
-        error: Option<String>,
+        error: Option<Reason>,
     },
     Restored {
         name: String,
@@ -190,6 +191,20 @@ pub enum Event {
         by: Who,
         text: String,
     },
+}
+
+impl Event {
+    /// 一次备份的成败。 / How a backup went.
+    pub fn backup(auto: bool, made: &io::Result<BackupInfo>) -> Self {
+        let file = made.as_ref().ok();
+        Self::Backup {
+            ok: file.is_some(),
+            auto,
+            name: file.map(|file| file.name.clone()),
+            bytes: file.map_or(0, |file| file.size),
+            error: made.as_ref().err().map(Reason::of),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

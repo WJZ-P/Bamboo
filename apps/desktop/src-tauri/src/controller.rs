@@ -527,6 +527,11 @@ impl ServerController {
             })
     }
 
+    /// 停着的世界正在备份或恢复。 / The stopped world is being backed up or restored.
+    pub fn world_claimed(&self) -> bool {
+        self.backup.try_lock().is_err()
+    }
+
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
     /// 先在日志里回显一行 `> 命令`，界面和 `logs/latest.log` 里都看得到发过什么；
     /// 命令自己的输出由世界线程打进日志。

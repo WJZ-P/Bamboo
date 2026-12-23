@@ -61,7 +61,9 @@ fn names(root: &Path) -> Vec<String> {
 fn refused(root: &Path, name: &str, expected: Option<&str>) -> String {
     let before = tree(root);
     let directories = names(root);
-    let error = restore(root, name, expected).unwrap_err().to_string();
+    let error = restore(root, name, expected, &mut ())
+        .unwrap_err()
+        .to_string();
     let mut after = tree(root);
     after.remove(&Path::new(BACKUPS).join(LOCK));
     let mut before = before;
@@ -83,7 +85,7 @@ fn a_restore_puts_the_backup_in_place_and_keeps_the_old_world() {
     fs::write(path.join("notes.txt"), "not part of backups").unwrap();
     let played = tree(&path);
 
-    let done = restore(root, &backup.name, Some("我的世界")).unwrap();
+    let done = restore(root, &backup.name, Some("我的世界"), &mut ()).unwrap();
     let kept = done.kept.unwrap();
     assert!(kept.starts_with("我的世界-before-restore-"), "{kept}");
     assert!(safe_name(&kept) && !excluded(&kept));
@@ -107,7 +109,10 @@ fn a_restore_puts_the_backup_in_place_and_keeps_the_old_world() {
     assert_eq!(names(root), expected);
 
     // 再恢复一次，两份旧世界都在。 / Restoring again keeps both old worlds.
-    let again = restore(root, &backup.name, None).unwrap().kept.unwrap();
+    let again = restore(root, &backup.name, None, &mut ())
+        .unwrap()
+        .kept
+        .unwrap();
     assert!(tree(&path) == saved);
     assert!(tree(&root.join(again)) == saved);
 }
@@ -121,7 +126,7 @@ fn a_backup_of_another_world_goes_into_the_configured_one() {
     fs::write(old.join("data/deep/marker.dat"), "old, played on").unwrap();
     world(&root.join("new"), "the new world");
     assert!(refused(root, &backup.name, Some("old")).contains("世界名称已有更新"));
-    let done = restore(root, &backup.name, Some("new")).unwrap();
+    let done = restore(root, &backup.name, Some("new"), &mut ()).unwrap();
     assert_eq!((done.world.as_str(), done.source.as_str()), ("new", "old"));
     assert_eq!(marker(&root.join("new")), "backed up");
     assert_eq!(marker(&root.join(done.kept.unwrap())), "the new world");
@@ -134,10 +139,16 @@ fn a_missing_world_or_one_never_opened_can_be_restored() {
     let root = dir.path();
     let backup = create(root).unwrap();
     fs::remove_file(path.join("session.lock")).unwrap();
-    let kept = restore(root, &backup.name, None).unwrap().kept.unwrap();
+    let kept = restore(root, &backup.name, None, &mut ())
+        .unwrap()
+        .kept
+        .unwrap();
     assert_eq!(marker(&root.join(kept)), "backed up");
     fs::remove_dir_all(&path).unwrap();
-    assert_eq!(restore(root, &backup.name, None).unwrap().kept, None);
+    assert_eq!(
+        restore(root, &backup.name, None, &mut ()).unwrap().kept,
+        None
+    );
     assert_eq!(marker(&path), "backed up");
 }
 
@@ -154,16 +165,20 @@ fn a_world_in_use_is_left_alone() {
     // Windows 上别的句柄读不了锁住的文件，这里只比名字。
     // Another handle cannot read a locked file on Windows, so only names are compared.
     let before = names(root);
-    let error = restore(root, &backup.name, None).unwrap_err().to_string();
+    let error = restore(root, &backup.name, None, &mut ())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("请先停服"), "{error}");
     assert_eq!(names(root), before);
     drop(running);
     let holder = fs::File::open(root.join(BACKUPS).join(LOCK)).unwrap();
     holder.try_lock().unwrap();
-    let error = restore(root, &backup.name, None).unwrap_err().to_string();
+    let error = restore(root, &backup.name, None, &mut ())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("另一个恢复"), "{error}");
     drop(holder);
-    restore(root, &backup.name, None).unwrap();
+    restore(root, &backup.name, None, &mut ()).unwrap();
 }
 
 #[test]
@@ -199,7 +214,7 @@ fn a_broken_backup_changes_nothing() {
         refused(root, name, None);
     }
     refused(root, &backup.name.replace("bamboo-", "bamboo-1"), None);
-    restore(root, &backup.name, None).unwrap();
+    restore(root, &backup.name, None, &mut ()).unwrap();
 }
 
 fn archive_with(root: &Path, write: impl FnOnce(&mut Archive) -> io::Result<()>) -> String {
@@ -250,7 +265,7 @@ fn archive_paths_cannot_leave_the_world() {
         Ok(())
     });
     refused(root, &link, None);
-    restore(root, &with("world/data/fine.dat"), None).unwrap();
+    restore(root, &with("world/data/fine.dat"), None, &mut ()).unwrap();
     assert_eq!(fs::read(path.join("data/fine.dat")).unwrap(), b"escaped");
 }
 
@@ -359,7 +374,7 @@ fn a_restore_cut_off_by_a_power_loss_is_finished_or_cleaned_up() {
     fs::write(root.join(STAGING).join("level.dat"), "half").unwrap();
     finish(root, "world").unwrap();
     assert_eq!(marker(&path), "backed up");
-    restore(root, &backup.name, None).unwrap();
+    restore(root, &backup.name, None, &mut ()).unwrap();
     assert!(!root.join(STAGING).exists());
     // 断在两次改名之间。 / Cut off between the two renames.
     let ready = root.join(format!("{READY}world"));

@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mc_bamboo_server::backup::{Step, Watch};
 use serde::Serialize;
 
 use crate::{
@@ -40,7 +41,6 @@ pub enum JobKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum JobStep {
-    #[expect(dead_code, reason = "开着服备份还没接上")]
     Saving,
     Packing,
     Unpacking,
@@ -156,7 +156,6 @@ impl JobHandle {
             .map(|entry| entry.job.clone())
     }
 
-    #[expect(dead_code, reason = "给备份的打包、存盘两步用")]
     pub fn step(&mut self, step: JobStep) {
         self.change(true, |job| {
             job.step = step;
@@ -164,7 +163,6 @@ impl JobHandle {
         });
     }
 
-    #[expect(dead_code, reason = "给会报进度的备份和检查用")]
     pub fn progress(&mut self, part: u64, whole: u64) {
         let due = self.sent.elapsed() >= PROGRESS_EVERY;
         self.change(due, |job| {
@@ -172,7 +170,6 @@ impl JobHandle {
         });
     }
 
-    #[expect(dead_code, reason = "给能中途停下的步骤用")]
     pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
@@ -201,6 +198,23 @@ impl JobHandle {
             self.sent = Instant::now();
             let _ = emit(&self.host, JOB_EVENT, entry.job.clone());
         }
+    }
+}
+
+impl Watch for JobHandle {
+    fn step(&mut self, step: Step) {
+        self.step(match step {
+            Step::Saving => JobStep::Saving,
+            Step::Packing => JobStep::Packing,
+        });
+    }
+
+    fn progress(&mut self, done: u64, whole: u64) {
+        self.progress(done, whole);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled()
     }
 }
 

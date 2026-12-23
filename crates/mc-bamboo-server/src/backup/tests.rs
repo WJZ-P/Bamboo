@@ -90,7 +90,7 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
     assert_eq!(fs::metadata(&path).unwrap().len(), backup.size);
     assert_eq!(read_zip(&path), expected);
     assert_eq!(list(root).unwrap(), std::slice::from_ref(&backup));
-    let check = verify(root, &backup.name).unwrap();
+    let check = verify(root, &backup.name, &mut ()).unwrap();
     assert_eq!(check.files, expected.len());
     assert_eq!(
         check.uncompressed_bytes,
@@ -107,10 +107,10 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
 #[test]
 fn never_silently_snapshots_a_different_world_or_empty_level() {
     let (dir, world) = fixture("world");
-    assert!(create_if_current(dir.path(), Some("other")).is_err());
+    assert!(create_if_current(dir.path(), Some("other"), &mut ()).is_err());
     assert!(!dir.path().join(BACKUPS).exists());
     fs::write(world.join("level.dat"), b"").unwrap();
-    assert!(create_if_current(dir.path(), Some("world")).is_err());
+    assert!(create_if_current(dir.path(), Some("world"), &mut ()).is_err());
     assert!(!dir.path().join(BACKUPS).exists());
 }
 
@@ -125,7 +125,7 @@ fn verification_reads_even_the_last_entry_and_leaves_the_world_alone() {
     // Verification still works with the original world unavailable.
     fs::rename(&world, root.join("parked")).unwrap();
     fs::remove_file(root.join("server.properties")).unwrap();
-    assert_eq!(verify(root, &backup.name).unwrap().files, 2);
+    assert_eq!(verify(root, &backup.name, &mut ()).unwrap().files, 2);
     assert!(!world.exists());
     assert!(!root.join("server.properties").exists());
     let mut bytes = fs::read(&path).unwrap();
@@ -139,14 +139,14 @@ fn verification_reads_even_the_last_entry_and_leaves_the_world_alone() {
     fs::write(&path, &bytes).unwrap();
     assert_eq!(list(root).unwrap(), std::slice::from_ref(&backup));
     assert!(
-        verify(root, &backup.name)
+        verify(root, &backup.name, &mut ())
             .unwrap_err()
             .to_string()
             .contains("data/a.dat")
     );
     assert_eq!(fs::read(&path).unwrap(), bytes);
     fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
-    assert!(verify(root, &backup.name).is_err());
+    assert!(verify(root, &backup.name, &mut ()).is_err());
 }
 
 #[test]
@@ -155,12 +155,12 @@ fn verification_accepts_only_a_single_bamboo_basename_and_regular_file() {
     let root = dir.path();
     let backup = create(root).unwrap();
     for prefix in ["../backups/", "backups/", "./", "/tmp/", "..\\backups\\"] {
-        assert!(verify(root, &format!("{prefix}{}", backup.name)).is_err());
+        assert!(verify(root, &format!("{prefix}{}", backup.name), &mut ()).is_err());
     }
-    assert!(verify(root, "manual.zip").is_err());
+    assert!(verify(root, "manual.zip", &mut ()).is_err());
     let file = root.join(BACKUPS).join(&backup.name);
     fs::hard_link(&file, root.join("link.zip")).unwrap();
-    assert!(verify(root, &backup.name).is_err());
+    assert!(verify(root, &backup.name, &mut ()).is_err());
     assert!(timestamp("bamboo-999999999999999999-00000000000000000000000000000000.zip").is_none());
 }
 
@@ -188,7 +188,10 @@ fn verification_checks_the_world_root_and_file_scope() {
             Ok(())
         })
         .unwrap();
-        assert!(verify(temp.path(), &name).is_err(), "{first}, {second}");
+        assert!(
+            verify(temp.path(), &name, &mut ()).is_err(),
+            "{first}, {second}"
+        );
     }
 }
 
@@ -319,21 +322,23 @@ fn lists_only_finished_archives_newest_first_across_worlds() {
             Uuid::new_v4().simple()
         ))
     };
-    for i in 1..=53 {
+    let count = LISTED as u64 + 3;
+    for i in 1..=count {
         fs::copy(&path, file(i)).unwrap();
     }
-    fs::write(file(54), b"PK\x05\x06").unwrap();
-    fs::write(file(55), b"broken").unwrap();
+    fs::write(file(count + 1), b"PK\x05\x06").unwrap();
+    fs::write(file(count + 2), b"broken").unwrap();
     fs::copy(&path, out.join("manual.zip")).unwrap();
     fs::copy(&path, out.join("unfinished.part")).unwrap();
     fs::write(dir.path().join("server.properties"), "level-name=new\n").unwrap();
     let listed = list(dir.path()).unwrap();
-    assert_eq!(listed.len(), 50);
+    assert_eq!(listed.len(), LISTED);
+    assert!(listed.iter().all(|info| !info.auto));
     for (index, info) in listed.iter().enumerate() {
         assert_eq!(info.world, "old");
         assert_eq!(
             info.created_at_ms,
-            original.created_at_ms + 53 - index as u64
+            original.created_at_ms + count - index as u64
         );
     }
 }
@@ -365,4 +370,145 @@ fn never_follows_links_or_reads_special_files() {
     symlink(&world, root.join("alias")).unwrap();
     fs::write(root.join("server.properties"), "level-name=alias\n").unwrap();
     assert!(create(root).is_err());
+}
+
+/// 删除、下载、校验、恢复都只认列表里的名字，一字不差。
+/// Deleting, downloading, checking and restoring all take only a listed name, letter for letter.
+#[test]
+fn only_a_listed_name_reaches_a_file() {
+    let (dir, _) = fixture("world");
+    let root = dir.path();
+    let kept = create(root).unwrap();
+    let gone = create(root).unwrap();
+    let out = root.join(BACKUPS);
+    let outside = root.join(&kept.name);
+    fs::copy(out.join(&kept.name), &outside).unwrap();
+    // 名字像、内容不是的，不在列表里，也就删不掉。
+    // One that only looks right is not on the list and so cannot be deleted.
+    let fake = format!("bamboo-1-{}.zip", Uuid::new_v4().simple());
+    fs::write(out.join(&fake), b"notes").unwrap();
+    let mut wrong = vec![
+        fake.clone(),
+        String::new(),
+        ".".to_owned(),
+        "..".to_owned(),
+        "../server.properties".to_owned(),
+        format!("../{}", kept.name),
+        format!("./{}", kept.name),
+        format!("../{BACKUPS}/{}", kept.name),
+        format!("{}/", kept.name),
+        format!("{}\0", kept.name),
+        kept.name.to_uppercase(),
+        kept.name.replace("bamboo", "Bamboo"),
+        outside.to_str().unwrap().to_owned(),
+    ];
+    // 只有编号的字母大小写不同：在不分大小写的盘上打开的是同一个文件。
+    // Only the case of the id differs, which opens the same file on some disks.
+    let (head, id) = kept.name.rsplit_once('-').unwrap();
+    let id = id.strip_suffix(".zip").unwrap();
+    if id != id.to_uppercase() {
+        wrong.push(format!("{head}-{}.zip", id.to_uppercase()));
+    }
+    #[cfg(unix)]
+    {
+        let link = format!("bamboo-2-{}.zip", Uuid::new_v4().simple());
+        std::os::unix::fs::symlink(&outside, out.join(&link)).unwrap();
+        wrong.push(link);
+        let hard = format!("bamboo-3-{}.zip", Uuid::new_v4().simple());
+        fs::hard_link(&outside, out.join(&hard)).unwrap();
+        wrong.push(hard);
+    }
+    let before = fs::read_dir(&out).unwrap().count();
+    for name in &wrong {
+        assert!(delete(root, name).is_err(), "{name}");
+        assert!(open(root, name).is_err(), "{name}");
+        assert!(path(root, name).is_err(), "{name}");
+        assert!(verify(root, name, &mut ()).is_err(), "{name}");
+        assert!(restore(root, name, None, &mut ()).is_err(), "{name}");
+    }
+    assert_eq!(fs::read_dir(&out).unwrap().count(), before);
+    assert!(outside.exists() && root.join("server.properties").exists());
+
+    let (mut file, info) = open(root, &gone.name).unwrap();
+    assert_eq!(info, gone);
+    assert_eq!(io::copy(&mut file, &mut io::sink()).unwrap(), gone.size);
+    drop(file);
+    delete(root, &gone.name).unwrap();
+    let error = delete(root, &gone.name).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(Reason::of(&error).en.contains("no such backup"));
+    assert_eq!(list(root).unwrap(), [kept]);
+}
+
+/// 整个 `backups` 是个链接时，外面那个目录里的一样都不碰。
+/// With `backups` itself a link, nothing in the folder it points to is touched.
+#[cfg(unix)]
+#[test]
+fn a_linked_backup_folder_is_refused() {
+    let (dir, _) = fixture("world");
+    let root = dir.path();
+    let made = create(root).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let real = elsewhere.path().join("real");
+    fs::rename(root.join(BACKUPS), &real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join(BACKUPS)).unwrap();
+    assert!(delete(root, &made.name).is_err() && open(root, &made.name).is_err());
+    assert!(real.join(&made.name).exists());
+}
+
+/// 看着的人能一直看到进度，叫停之后不留半个文件，旧的还在。
+/// Progress reaches the end, and stopping leaves the old backup and no half file.
+#[test]
+fn a_watched_backup_reports_progress_and_stops_when_told() {
+    struct Watcher {
+        steps: Vec<Step>,
+        seen: Vec<(u64, u64)>,
+        stop_after: usize,
+    }
+    impl Watch for Watcher {
+        fn step(&mut self, step: Step) {
+            self.steps.push(step);
+        }
+        fn progress(&mut self, done: u64, whole: u64) {
+            self.seen.push((done, whole));
+        }
+        fn cancelled(&self) -> bool {
+            self.seen.len() >= self.stop_after
+        }
+    }
+    let watcher = |stop_after| Watcher {
+        steps: Vec::new(),
+        seen: Vec::new(),
+        stop_after,
+    };
+    let (dir, _) = fixture("world");
+    let root = dir.path();
+    let mut all = watcher(usize::MAX);
+    let made = create_if_current(root, None, &mut all).unwrap();
+    assert_eq!(all.steps, [Step::Packing]);
+    assert!(all.seen.is_sorted() && !all.seen.is_empty());
+    let (done, whole) = *all.seen.last().unwrap();
+    assert!(done > 0 && done <= whole, "{done} {whole}");
+    let mut check = watcher(usize::MAX);
+    verify(root, &made.name, &mut check).unwrap();
+    let (done, whole) = *check.seen.last().unwrap();
+    assert_eq!(done, whole);
+
+    let before = fs::read(root.join("world/level.dat")).unwrap();
+    for stop_after in 0..all.seen.len() {
+        let error = create_if_current(root, None, &mut watcher(stop_after)).unwrap_err();
+        assert_eq!(Reason::of(&error).en, "Cancelled");
+    }
+    for stop_after in 0..check.seen.len() {
+        assert!(verify(root, &made.name, &mut watcher(stop_after)).is_err());
+        assert!(restore(root, &made.name, None, &mut watcher(stop_after)).is_err());
+    }
+    let files: Vec<_> = fs::read_dir(root.join(BACKUPS))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != ".restore.lock")
+        .collect();
+    assert_eq!(files, [made.name]);
+    assert_eq!(fs::read(root.join("world/level.dat")).unwrap(), before);
+    assert!(!root.join(".bamboo-restore-part").exists());
 }

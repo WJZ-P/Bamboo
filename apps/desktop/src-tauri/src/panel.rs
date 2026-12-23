@@ -80,6 +80,10 @@ mod host {
     pub fn old_settings_path(_: &AppHandle) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
+    /// 把一份备份交给用户：给一个下载地址。 / Hand a backup over as an address to download from.
+    pub fn hand_over(server: &std::path::Path, name: &str) -> Answer<Option<String>> {
+        Ok(Some(download::issue(server, name)?))
+    }
     pub fn emit(
         app: &AppHandle,
         name: &str,

@@ -4,8 +4,9 @@
 //! Text for the user in both languages; the UI shows one. Errors come this way. Events and
 //! states are data only and the UI words them.
 
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, io};
 
+use mc_bamboo_server::backup::Reason;
 use serde::Serialize;
 
 /// 一句话，中英各一份。请求没做成时返回它。
@@ -40,6 +41,19 @@ impl From<String> for Text {
 impl From<&'static str> for Text {
     fn from(text: &'static str) -> Self {
         Self::new(text, text)
+    }
+}
+
+/// 备份、恢复没做成的原因自己带着两种说法。 / A failed backup or restore brings both halves.
+impl From<Reason> for Text {
+    fn from(reason: Reason) -> Self {
+        Self::new(reason.zh, reason.en)
+    }
+}
+
+impl From<io::Error> for Text {
+    fn from(error: io::Error) -> Self {
+        Reason::of(&error).into()
     }
 }
 

@@ -5,10 +5,7 @@
 //! the world first and only then trades names with it. The current world is renamed, never
 //! deleted, and survives a failure or power loss at any point.
 
-use super::{
-    auto::{RESERVE, free_space},
-    *,
-};
+use super::*;
 use mc_bamboo_storage::world_dir::{LevelSource, WorldDir, load_level_data};
 use std::collections::BTreeSet;
 
@@ -38,28 +35,29 @@ pub struct RestoreInfo {
     pub uncompressed_bytes: u64,
 }
 
-fn context(text: &str, error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{text}：{error}"))
-}
-
 /// 恢复 `backups/` 里的一份备份。它总是放进配置里的 `level-name`，和备份的世界名无关，这样
 /// 接着开服打开的就是它。`expected` 是界面上写给用户看的世界名，对不上就不动手。
 ///
 /// Restore one archive of `backups/`. It always goes into the configured `level-name`,
 /// whatever world it was taken of, so that the next start opens it. `expected` is the world
 /// name the user was shown; a mismatch changes nothing.
-pub fn restore(server_dir: &Path, name: &str, expected: Option<&str>) -> io::Result<RestoreInfo> {
+pub fn restore(
+    server_dir: &Path,
+    name: &str,
+    expected: Option<&str>,
+    watch: &mut dyn Watch,
+) -> io::Result<RestoreInfo> {
     let world = crate::config_files::read(server_dir)?.official.level_name;
     if expected.is_some_and(|name| name != world) {
-        return Err(invalid("世界名称已有更新，请到设置页重新读取后再恢复。"));
-    }
-    if !safe_name(&world) || excluded(&world) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "level-name 必须是单个安全的世界目录名",
+        return Err(invalid(
+            "世界名称已有更新，请到设置页重新读取后再恢复。",
+            "The world name has changed. Reload the settings page before restoring.",
         ));
     }
-    let (backups, file, info) = verify::open(server_dir, name)?;
+    if !safe_name(&world) || excluded(&world) {
+        return Err(bad_world_name());
+    }
+    let (backups, file, info) = listed(server_dir, name)?;
     let server = root(server_dir)?;
     let mut options = OpenOptions::new();
     options
@@ -68,19 +66,31 @@ pub fn restore(server_dir: &Path, name: &str, expected: Option<&str>) -> io::Res
         .truncate(false)
         .follow(FollowSymlinks::No);
     let only = backups.open_with(LOCK, &options)?.into_std();
-    only.try_lock()
-        .map_err(|e| context("另一个恢复还没做完", e.into()))?;
+    only.try_lock().map_err(|e| {
+        Reason::before(
+            "另一个恢复还没做完",
+            "Another restore is still running",
+            &e.into(),
+        )
+    })?;
     finish(server_dir, &world)?;
 
     let current = Current::open(&server, &world)?;
     let staged = Staging::new(&server)?;
-    let files = staged.extract(server_dir, file, &info)?;
+    let files = staged.extract(server_dir, file, &info, watch)?;
     staged.check(server_dir)?;
 
     if let Some(current) = &current {
         current.unchanged(&server, &world)?;
     } else if exists(&server, &world)? {
-        return Err(invalid("恢复期间有别的程序建了这个世界，没有恢复。"));
+        return Err(invalid(
+            "恢复期间有别的程序建了这个世界，没有恢复。",
+            "Another program created this world during the restore. Nothing was restored.",
+        ));
+    }
+    // 换上去之后就不能反悔了。 / There is no going back once it is in place.
+    if watch.cancelled() {
+        return Err(cancelled());
     }
     let kept = current.is_some().then(|| kept_name(&server, &world));
     let kept = kept.transpose()?;
@@ -157,7 +167,13 @@ impl Current {
         if !exists(server, world)? {
             return Ok(None);
         }
-        let dir = child(server, world).map_err(|e| context("当前世界的目录不能恢复", e))?;
+        let dir = child(server, world).map_err(|e| {
+            Reason::before(
+                "当前世界的目录不能恢复",
+                "The folder of the current world cannot be restored",
+                &e,
+            )
+        })?;
         let lock = match regular(&dir, "session.lock") {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(Self { lock: None })),
@@ -166,9 +182,10 @@ impl Current {
         let id = identity(&lock.metadata()?);
         let lock = lock.into_std();
         lock.try_lock().map_err(|e| {
-            context(
+            Reason::before(
                 "这个世界正被服务器或别的程序打开着，请先停服再恢复",
-                e.into(),
+                "This world is open in a server or another program; stop the server first",
+                &e.into(),
             )
         })?;
         Ok(Some(Self {
@@ -184,7 +201,10 @@ impl Current {
             Err(e) => return Err(e),
         };
         if now != self.lock.as_ref().map(|(_, id)| *id) {
-            return Err(invalid("恢复期间有别的程序打开过这个世界，没有恢复。"));
+            return Err(invalid(
+                "恢复期间有别的程序打开过这个世界，没有恢复。",
+                "Another program opened this world during the restore. Nothing was restored.",
+            ));
         }
         Ok(())
     }
@@ -224,9 +244,13 @@ impl<'a> Staging<'a> {
     fn new(server: &'a Dir) -> io::Result<Self> {
         // 上次断电留下的半份。 / Half a copy left behind by a power loss.
         if exists(server, STAGING)? {
-            server
-                .remove_dir_all(STAGING)
-                .map_err(|e| context("清不掉上次没做完的恢复", e))?;
+            server.remove_dir_all(STAGING).map_err(|e| {
+                Reason::before(
+                    "清不掉上次没做完的恢复",
+                    "Cannot clear away an earlier unfinished restore",
+                    &e,
+                )
+            })?;
         }
         server.create_dir(STAGING)?;
         Ok(Self { server })
@@ -235,23 +259,16 @@ impl<'a> Staging<'a> {
     /// 解压并核对每个文件的长度和 CRC，写完就落盘。
     ///
     /// Extract, checking every length and CRC, with each file synced once written.
-    fn extract(&self, server_dir: &Path, file: File, info: &BackupInfo) -> io::Result<BackupCheck> {
+    fn extract(
+        &self,
+        server_dir: &Path,
+        file: File,
+        info: &BackupInfo,
+        watch: &mut dyn Watch,
+    ) -> io::Result<BackupCheck> {
         let dir = child(self.server, STAGING)?;
         let mut dirs = BTreeSet::new();
-        let enough = |total: u64| {
-            let needed = total.saturating_add(RESERVE);
-            match free_space(server_dir) {
-                Some(free) if free < needed => Err(io::Error::new(
-                    io::ErrorKind::StorageFull,
-                    format!(
-                        "磁盘空间不够，需要约 {} MiB，剩余 {} MiB",
-                        needed >> 20,
-                        free >> 20
-                    ),
-                )),
-                _ => Ok(()),
-            }
-        };
+        let enough = |total: u64| require_space(server_dir, total);
         let mut create = |path: &str, directory: bool| {
             // `read` 已经查过每一段名字，不会有 `..`、绝对路径和盘符；cap-std 再保证不越出
             // 这个目录。备份里的符号链接在这之前就拒绝了。
@@ -279,8 +296,13 @@ impl<'a> Staging<'a> {
             options.write(true).create_new(true);
             dir.open_with(path, &options).map(Some)
         };
-        let (check, _) = verify::read(file, info, enough, &mut create)
-            .map_err(|e| context("这份备份没能解开，当前世界没有动", e))?;
+        let (check, _) = verify::read(file, info, watch, enough, &mut create).map_err(|e| {
+            Reason::before(
+                "这份备份没能解开，当前世界没有动",
+                "This backup could not be unpacked; the current world is untouched",
+                &e,
+            )
+        })?;
         for path in &dirs {
             sync(&dir.open_dir(path)?)?;
         }
@@ -294,15 +316,17 @@ impl<'a> Staging<'a> {
         if load_level_data(&WorldDir::new(&path)).source == LevelSource::Fresh {
             return Err(invalid(
                 "这份备份里的 level.dat 读不出来，没有恢复，当前世界没有动",
+                "The level.dat in this backup cannot be read. Nothing was restored and the current world is untouched",
             ));
         }
         mc_bamboo_game::save_session::check_world(&path).map_err(|e| {
             let reason = e
                 .to_string()
                 .replace(&path.display().to_string(), "这份备份");
-            invalid(&format!(
-                "Bamboo 打不开这份备份里的存档，没有恢复，当前世界没有动。原因：{reason}"
-            ))
+            invalid(
+                &format!("Bamboo 打不开这份备份里的存档，没有恢复，当前世界没有动。原因：{reason}"),
+                &format!("Bamboo cannot open the world in this backup. Nothing was restored and the current world is untouched. Reason: {reason}"),
+            )
         })?;
         Ok(())
     }
@@ -313,7 +337,7 @@ impl<'a> Staging<'a> {
     /// world is never missing; otherwise it takes two.
     fn replace(&self, world: &str, kept: Option<&str>) -> io::Result<()> {
         let server = self.server;
-        let untouched = |e| context("没能换上备份，当前世界没有动", e);
+        let untouched = |e| untouched(&e);
         let Some(kept) = kept else {
             rename(server, STAGING, world).map_err(untouched)?;
             return sync(server);
@@ -342,7 +366,7 @@ impl<'a> Staging<'a> {
     ) -> io::Result<()> {
         let server = self.server;
         let ready = format!("{READY}{world}");
-        let untouched = |e| context("没能换上备份，当前世界没有动", e);
+        let untouched = |e| untouched(&e);
         if exists(server, &ready)? {
             server.remove_dir_all(&ready).map_err(untouched)?;
         }
@@ -362,12 +386,17 @@ impl<'a> Staging<'a> {
         if let Err(e) = rename(&ready, world) {
             if rename(kept, world).is_err() {
                 // 解好的留着，下次开服前 `finish` 会再试。 / `finish` retries before a start.
-                return Err(context(
+                return Err(Reason::before(
                     &format!(
                         "备份已经解好，但没能换上。原来的世界完好，现在叫「{kept}」；\
                          想接着用它，把它改名成「{world}」"
                     ),
-                    e,
+                    &format!(
+                        "The backup was unpacked but could not be put in place. The previous \
+                         world is intact and now called \"{kept}\"; to go on with it, rename it \
+                         to \"{world}\""
+                    ),
+                    &e,
                 ));
             }
             discard();
@@ -375,6 +404,14 @@ impl<'a> Staging<'a> {
         }
         sync(server)
     }
+}
+
+fn untouched(error: &io::Error) -> io::Error {
+    Reason::before(
+        "没能换上备份，当前世界没有动",
+        "The backup could not be put in place; the current world is untouched",
+        error,
+    )
 }
 
 /// Windows 上刚写完的目录常被杀毒软件占着一小会儿，等等再试。

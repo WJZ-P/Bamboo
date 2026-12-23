@@ -89,6 +89,16 @@ impl BackupHold {
         self.broken.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// 让这一份作废。要在动文件之前说。 / Void this copy; say so before touching a file.
+    pub fn void(&self) {
+        self.broken
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn released(&self) -> bool {
+        self.released.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn active(&self) -> bool {
         !self.released.load(std::sync::atomic::Ordering::Acquire) && !self.broken()
     }
@@ -659,8 +669,7 @@ impl SaveSession {
         if let Some(hold) = self.backup.take()
             && hold.active()
         {
-            hold.broken
-                .store(true, std::sync::atomic::Ordering::Release);
+            hold.void();
         }
     }
 

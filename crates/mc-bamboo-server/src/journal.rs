@@ -372,7 +372,7 @@ impl Journal {
         });
     }
 
-    fn record(&self, event: &Event) {
+    pub(crate) fn record(&self, event: &Event) {
         if let Some(timeline) = &self.timeline {
             timeline.record(event);
         }

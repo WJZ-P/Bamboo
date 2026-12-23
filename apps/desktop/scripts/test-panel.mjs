@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -92,7 +92,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.deepEqual([started.problem, started.waiting, started.restartPlanned], [null, [], false]);
   assert.equal(started.host.kind, "panel");
   assert.match(started.bambooVersion, /^\d+\.\d+\.\d+/);
-  await rejected("create_backup", { world: settings.levelName });
+  assert.match(await rejected("create_backup", { world: "stale" }), /正在跑的世界是/);
   assert.deepEqual(await rpc("list_backups"), []);
   const waitForSample = async (matches) => {
     for (let i = 0; i < 100; ++i) {
@@ -307,14 +307,9 @@ test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async
 
   // Another program on the same world: the start fails with the reason instead of reporting a
   // server that stops right away.
-  const file = join(dir, "server.properties");
-  const taken = createServer().listen(0, "127.0.0.1");
-  await once(taken, "listening");
-  const free = taken.address().port;
-  taken.close();
-  await once(taken, "close");
-  await writeFile(file, (await readFile(file, "utf8")).replace(/^server-port=.*$/m, "server-port=" + free));
-  const other = await startPanel(t, [], dir);
+  // Another panel cannot open the same directory, so the other one gets to the world by a link.
+  const other = await startPanel(t, []);
+  await symlink(join(dir, "world"), join(other.dir, "world"), "junction");
   const reason = await other.rejected("start_server", { settings: await other.rpc("load_settings") });
   assert.match(reason, /打不开世界.*另一个程序正开着这个世界/);
   const snapshot = await other.rpc("get_snapshot");

@@ -1,4 +1,5 @@
 import type { LagCause, LagPlace, LagSpot } from "./performance";
+import type { Text } from "./text";
 import { invoke, listen } from "./transport";
 
 /**
@@ -64,7 +65,7 @@ export type TimelineEvent = { id: number; atMs: number } & (
     }
   | { kind: "hitch"; ms: number; place: LagPlace }
   | { kind: "islandDead"; dim: string; x: number; z: number; players: string[]; report: string | null }
-  | { kind: "backup"; ok: boolean; auto: boolean; name: string | null; bytes: number; error: string | null }
+  | { kind: "backup"; ok: boolean; auto: boolean; name: string | null; bytes: number; error: Text | null }
   | { kind: "restored"; name: string; keptAs: string | null; by: Who }
   /** `what` 是设置项、游戏规则或世界项的名字。 */
   | { kind: "changed"; by: Who; area: "settings" | "rule" | "world"; what: string; from: string; to: string }

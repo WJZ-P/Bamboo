@@ -217,6 +217,68 @@ pub fn open_url(url: &str) -> Result<(), String> {
     open_with(program, url.as_ref()).map_err(|error| format!("打不开浏览器：{error}"))
 }
 
+/// 打开文件所在的文件夹并选中它。 / Open the folder of a file with the file selected.
+#[cfg(feature = "desktop")]
+pub fn select_file(path: &Path) -> std::io::Result<()> {
+    // 相对路径各家都不认。 / None of them takes a relative path.
+    let path = std::path::absolute(path)?;
+    #[cfg(target_os = "macos")]
+    return open_with(&["open", "-R"], path.as_os_str());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer 自己拆命令行，引号只能包住路径，不能包住整个参数。
+        // explorer splits the command line itself: only the path may be quoted, not the argument.
+        let mut target = std::ffi::OsString::from("/select,\"");
+        target.push(&path);
+        target.push("\"");
+        std::process::Command::new("explorer")
+            .raw_arg(target)
+            .spawn()
+            .map(drop)
+    }
+    // 多数桌面的文件管理器认这个接口；没有的就只打开文件夹。
+    // Most desktops' file managers answer this call; where none does, just open the folder.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let shown = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=5000",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:{}", file_uri(&path)))
+            .arg("string:")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if shown.is_ok_and(|status| status.success()) {
+            return Ok(());
+        }
+        open_with(SYSTEM_OPEN, path.parent().unwrap_or(&path).as_os_str())
+    }
+}
+
+/// `file://` 地址，字母数字和 `/-_.~` 之外的都转义：逗号在 `dbus-send` 里是分隔符。
+/// A `file://` address with everything but letters, digits and `/-_.~` escaped, since a comma
+/// separates items for `dbus-send`.
+#[cfg(all(feature = "desktop", unix, any(test, not(target_os = "macos"))))]
+fn file_uri(path: &Path) -> String {
+    use std::{fmt::Write, os::unix::ffi::OsStrExt};
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            uri.push(byte.into());
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
 #[cfg(feature = "desktop")]
 const SYSTEM_OPEN: &[&str] = if cfg!(target_os = "macos") {
     &["open"]
@@ -286,6 +348,13 @@ mod tests {
             async_calls: 2,
             stats: String::new(),
         }
+    }
+
+    #[cfg(all(feature = "desktop", unix))]
+    #[test]
+    fn a_file_address_escapes_what_would_split_it() {
+        let uri = file_uri(Path::new("/srv/我 a,b/x-1_2.zip"));
+        assert_eq!(uri, "file:///srv/%E6%88%91%20a%2Cb/x-1_2.zip");
     }
 
     #[test]

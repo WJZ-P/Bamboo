@@ -1,7 +1,9 @@
 //! Native paths and event dispatch. The headless binary supplies its own host.
 use crate::{
     controller::{HostInfo, OS},
+    plugins,
     settings::OLD_SETTINGS_FILE,
+    text::{Answer, text},
 };
 use mc_bamboo_server::timeline::Who;
 use std::{
@@ -81,6 +83,14 @@ pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join(SERVER_SUBDIRECTORY);
     fs::create_dir_all(&directory).map_err(|error| format!("创建服务器目录失败：{error}"))?;
     Ok(directory)
+}
+
+/// 把一份备份交给用户：在文件夹里选中它。 / Hand a backup over by selecting it in its folder.
+pub fn hand_over(server: &Path, name: &str) -> Answer<Option<String>> {
+    let path = mc_bamboo_server::backup::path(server, name)?;
+    plugins::select_file(&path)
+        .map_err(|error| text!("打不开文件夹：{error}", "Cannot open the folder: {error}"))?;
+    Ok(None)
 }
 
 /// 桌面端随程序放插件，不放在用户配置目录。
