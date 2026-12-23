@@ -106,6 +106,7 @@ export const LinkButton = styled.button`
   background: none;
   color: ${({ theme }) => theme.color.textDim};
   ${focusRing}
+  @media (pointer: coarse) { min-height: 40px; }
 
   &:hover {
     color: ${({ theme }) => theme.color.gold};

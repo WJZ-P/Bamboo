@@ -126,7 +126,6 @@ const Share = styled(LinkButton)`
   cursor: copy;
 
   &:hover { border-color: currentColor; }
-  @media (pointer: coarse) { min-height: 40px; }
 `;
 
 /** 连不上时的排查步骤在网站上。面板用普通链接，桌面窗口交给系统浏览器。 */

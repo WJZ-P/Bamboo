@@ -229,6 +229,7 @@ const Directory = styled.button`
   @media (max-width: 720px) {
     /* 这么窄只看得到路径的最后一两个字，不如不写；悬停和读屏都还有全的。 */
     code { display: none; }
+    min-height: 40px;
   }
 `;
 
