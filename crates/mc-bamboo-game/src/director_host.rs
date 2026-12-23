@@ -2552,6 +2552,7 @@ impl DirectorHost {
         self.save_retry_after = 0;
         for island in islands.iter_mut() {
             island.region.block_entities.mark_timers_unsaved();
+            island.region.dirty.release_growth();
         }
         let changes = drain_all_save_changes(islands);
         let judged = self.judge_dirty(changes, true);

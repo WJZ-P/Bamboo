@@ -2410,7 +2410,7 @@ impl Island {
             .map(|(pos, result)| {
                 let portals = if matches!(result, Some(Ok(_))) {
                     // 整柱快照里已经有实体那一份，这一轮不用再单编。
-                    region.dirty.entity_round_done(pos);
+                    region.dirty.encoded_whole(pos);
                     Some(crate::portal_index::portals_in_store(&region.poi, pos))
                 } else {
                     None

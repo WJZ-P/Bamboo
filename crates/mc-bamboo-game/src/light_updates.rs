@@ -34,12 +34,18 @@ pub(crate) fn run_light_updates(region: &mut Region) {
     region.chunks.run_tick_light_updates(LIGHT_BUDGET);
     let changes = region.chunks.take_light_changes();
     // `ChunkHolder.sectionLightChanged` 把区块标成待存：光照可能是从邻区块传过来的，这个区块自己
-    // 没有别的改动；漏掉的话，崩溃重启后边界上会留一道旧光照。
+    // 没有别的改动；漏掉的话，崩溃重启后边界上会留一道旧光照。自然生长引起的跟着生长一起等。
     // `ChunkHolder.sectionLightChanged` marks the chunk unsaved: the light may come from next
     // door with nothing else changed here, and a crash would then leave a seam of old light.
+    // Light changed by growth waits along with the growth.
     for &pos in changes.keys() {
-        region.chunks.mark_changed(pos);
+        if !region.dirty.only_growth_near(pos) {
+            region.chunks.mark_changed(pos);
+        } else if !region.chunks.is_pristine(pos) {
+            region.dirty.mark_growth(pos);
+        }
     }
+    region.dirty.light_done();
     merge_changes(&mut region.light_changes, changes);
 }
 
@@ -150,6 +156,37 @@ mod tests {
         assert!(changed.contains(&ChunkPos::new(0, 0)));
         assert!(changed.contains(&ChunkPos::new(1, 0)));
         assert!(!changed.contains(&ChunkPos::new(3, 0)));
+    }
+
+    /// 自然生长引起的光照变化跟着生长一起等，不把区块拉回每刻的存盘；附近同一刻还有别的
+    /// 改动时照旧。
+    ///
+    /// Light changed by growth waits with the growth; with another change nearby in the same
+    /// tick it is saved as usual.
+    #[test]
+    fn light_from_growth_waits_with_it() {
+        let (mut server, _client) = settled();
+        let region = server.region();
+        let lit = ChunkPos::new(1, 0);
+        for edited in [false, true] {
+            let _ = region.dirty.take();
+            region.dirty.release_growth();
+            let _ = region.dirty.take();
+            region.dirty.set_growing(true);
+            let state = [blocks::GLOWSTONE, blocks::STONE][usize::from(edited)];
+            region.chunks.set_block(BlockPos::new(15, -60, 8), state);
+            region.dirty.mark(ChunkPos::new(0, 0));
+            region.dirty.set_growing(false);
+            if edited {
+                region.dirty.mark(ChunkPos::new(0, 1));
+                let _ = region.dirty.take();
+            }
+            let _ = region.chunks.take_changed_chunks();
+            run_light_updates(region);
+            assert_eq!(region.dirty.growth().contains(&lit), !edited);
+            let changed = region.chunks.take_changed_chunks();
+            assert_eq!(changed.contains(&lit), edited);
+        }
     }
 
     #[test]

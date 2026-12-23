@@ -852,6 +852,12 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
+    // 从这里到末尾写的方块、排的刻都算自然生长，等自动保存那一刻再存；在此之前排的刻先记成
+    // 平常的改动。官方的计划刻增删本来不标脏。
+    // Blocks written and ticks scheduled from here to the end are growth, saved at the autosave
+    // tick; ticks scheduled earlier are first recorded as ordinary changes.
+    note_tick_changes(region);
+    region.dirty.set_growing(true);
     // 整个阶段只建一个方块世界，效果攒到阶段末尾一起发（计划刻阶段同样如此）：
     // 每个区块各建一次 `RegionLevel` / `World` 是这一段的大头固定开销。取数顺序不变。
     // One block world for the whole phase, effects sent once at its end (like
@@ -872,6 +878,15 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::tick_chunks(&mut level, ticks, &chunks, speed);
     send_effects(region, None, &outcome.effects);
+    note_tick_changes(region);
+    region.dirty.set_growing(false);
+}
+
+/// 把计划刻增删过的区块记进改动标记。 / Record chunks whose scheduled ticks changed.
+fn note_tick_changes(region: &mut Region) {
+    for pos in region.block_ticks.take_dirty() {
+        region.dirty.mark(pos);
+    }
 }
 
 /// 已加载模式跑逐区块 tick 的区块：能跑方块逻辑、且模拟等级 ≤31（`random` 集合）。

@@ -7039,6 +7039,9 @@ mod game_event_listener_tests;
 #[cfg(test)]
 #[path = "world/gametest_tests.rs"]
 mod gametest_tests;
+#[cfg(test)]
+#[path = "world/growth_save_tests.rs"]
+mod growth_save_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]

@@ -1031,7 +1031,7 @@ impl Region {
             .into_iter()
             .map(|(pos, part)| {
                 let mut column = part.finish();
-                column.entities_changed = self.dirty.forget_entities(pos);
+                column.entities_changed = self.dirty.forget_unloaded(pos);
                 (pos, column)
             })
             .collect())
