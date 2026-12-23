@@ -5845,14 +5845,15 @@ impl World {
             }
         }
         if let Some(island) = self.islands.get_mut(id) {
-            let sounds = std::mem::take(&mut island.region.pending_global_sounds);
-            if !sounds.is_empty() {
+            let mut tasks = std::mem::take(&mut island.region.pending_global_sounds);
+            tasks.append(&mut island.region.links.take_for_others());
+            if !tasks.is_empty() {
                 for island in self.islands.parked_mut() {
-                    for send in &sounds {
+                    for send in &tasks {
                         send(&mut island.region);
                     }
                 }
-                let deliveries = sounds
+                let deliveries = tasks
                     .into_iter()
                     .map(crate::links::FanOut::Run)
                     .collect::<Vec<_>>();

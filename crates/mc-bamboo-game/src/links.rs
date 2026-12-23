@@ -270,6 +270,11 @@ pub(crate) struct Links {
     /// While set, what cannot be written here (frames for everyone, frames for
     /// players who are away) is recorded in order.
     absent: Option<Absent>,
+    /// 岛自己的一刻里要说给别的岛上的人听的，交回时由主控投递（[`Self::tell_others`]）。
+    ///
+    /// What this island's own tick has to tell players of other islands, delivered by the master
+    /// at hand-back ([`Self::tell_others`]).
+    for_others: Vec<IslandTask>,
     links: BTreeMap<PlayerId, Link>,
     /// 多人共用的定长实体事件帧，第一次广播才分配。
     /// Allocate the fixed-size event frame on the first multicast.
@@ -442,6 +447,38 @@ impl Links {
         }
     }
 
+    /// 说给全服听的话，这里的人（`here`）已经收到了：正在收集时和 [`Self::fan_out`] 一样记下，否则
+    /// （岛在跑自己的一刻）等交回时发给别的岛上的人。`tell` 发给一个岛上的人，跳过名单里的；拆合岛
+    /// 和搬家可能让收到过的人换了岛，所以带着名单。
+    ///
+    /// Something everyone on the server should hear and the players here (`here`) have: recorded
+    /// like [`Self::fan_out`] while collecting, otherwise (the island runs its own tick) kept for
+    /// the other islands at hand-back. `tell` tells one island's players except those listed;
+    /// splits, merges and moves may put someone who has heard it on another island.
+    pub(crate) fn tell_others(
+        &mut self,
+        here: std::collections::BTreeSet<PlayerId>,
+        tell: impl Fn(&mut crate::region::Region, &std::collections::BTreeSet<PlayerId>)
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        if self.muted() {
+            return;
+        }
+        let task: IslandTask = Arc::new(move |region| tell(region, &here));
+        if self.absent.is_some() {
+            self.fan_out(|| task);
+        } else {
+            self.for_others.push(task);
+        }
+    }
+
+    /// 取走 [`Self::tell_others`] 留下的。 / Take what [`Self::tell_others`] kept.
+    pub(crate) fn take_for_others(&mut self) -> Vec<IslandTask> {
+        std::mem::take(&mut self.for_others)
+    }
+
     /// 正在收集并且这名玩家在不在场的岛上。
     fn is_absent(&self, id: PlayerId) -> bool {
         self.absent
@@ -492,6 +529,7 @@ impl Links {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
         debug_assert!(other.depth == 0 && other.mail.is_empty(), "出站信箱还开着");
         other.settle_here();
+        self.for_others.append(&mut other.for_others);
         for (id, mut link) in other.links {
             link.reader = self.multicasts.join();
             let previous = self.links.insert(id, link);

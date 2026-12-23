@@ -17,8 +17,8 @@
 `Player` 上，随玩家整行在岛之间搬动，触发发生在玩家所在的岛线程上。命令给别的岛上的玩家触发的
 事件跟着他回到自己的岛，在他的下一刻派发；当场就判的（`/recipe`、`/give`）遇到带 `player` 谓词的
 判据也留到那时再判，因为谓词要看他脚下的方块和群系。公告走
-`chat::broadcast_system_message` 的跨岛广播。`/advancement` 只读写玩家状态和出站链路，
-借岛规划器把它归到 `Players` 类，不会一律退回全拼。
+`chat::broadcast_system_message` 的跨岛广播：自己岛上的人当场收到，别的岛上的人在这个岛交回时收到
+（`Links::tell_others`，死亡消息同此）。`/advancement` 只读写玩家状态和出站链路，借岛规划器把它归到 `Players` 类，不会一律退回全拼。
 
 ## 和官方的对应
 

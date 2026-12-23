@@ -566,27 +566,35 @@ pub(crate) fn broadcast_system_frames(
     frames: &[u8],
     except: Option<PlayerId>,
 ) {
-    let ids: Vec<PlayerId> = players
-        .iter()
-        .filter(|(id, player)| {
-            Some(**id) != except && accepts_system_messages(player.client.chat_visibility, false)
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    for id in ids {
-        #[cfg(feature = "oracle-samples")]
-        oracle_feedback::record_broadcast(frames);
-        links.send_frames(id, frames);
-    }
-    // 不在主控手里的岛上的接收者：那个岛落地时照同样的条件自己发（计划 5.5.3）。
-    // Receivers on islands that are away: the island sends under the same
-    // rule when it lands (plan 5.5.3).
-    links.fan_out(|| {
-        let frames: std::sync::Arc<[u8]> = frames.into();
-        std::sync::Arc::new(move |region: &mut Region| {
-            broadcast_system_message(region, &frames, except);
-        })
+    let skipped = except.into_iter().collect();
+    send_system_frames(players, links, frames, &skipped);
+    // 别的岛上的接收者：照同样的条件在他们自己的岛上发（计划 5.5.3）。
+    // Receivers on other islands are sent to there under the same rule (plan 5.5.3).
+    let mut here = skipped;
+    here.extend(players.keys());
+    let frames: std::sync::Arc<[u8]> = frames.into();
+    links.tell_others(here, move |region, heard| {
+        send_system_frames(&region.players, &mut region.links, &frames, heard);
     });
+}
+
+/// 只发给这一份玩家表里收系统消息的人，跳过 `except`：调用方自己逐个岛走一遍时用。
+///
+/// Send only to the players of this table who take system messages, leaving out `except`: for
+/// callers that go through the islands themselves.
+pub(crate) fn send_system_frames(
+    players: &crate::player::PlayerMap,
+    links: &mut Links,
+    frames: &[u8],
+    except: &std::collections::BTreeSet<PlayerId>,
+) {
+    for (&id, player) in players {
+        if !except.contains(&id) && accepts_system_messages(player.client.chat_visibility, false) {
+            #[cfg(feature = "oracle-samples")]
+            oracle_feedback::record_broadcast(frames);
+            links.send_frames(id, frames);
+        }
+    }
 }
 
 #[cfg(test)]

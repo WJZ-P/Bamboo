@@ -136,6 +136,7 @@ const HEARD: &[i32] = &[
     clientbound::SOUND_ENTITY,
     clientbound::LEVEL_PARTICLES,
     clientbound::LEVEL_EVENT,
+    clientbound::SYSTEM_CHAT,
     clientbound::RECIPE_BOOK_ADD,
     clientbound::RECIPE_BOOK_REMOVE,
     clientbound::UPDATE_MOB_EFFECT,
@@ -208,6 +209,9 @@ impl Stage {
         };
         console(&stage.scene, "scoreboard objectives add won dummy");
         console(&stage.scene, "gamemode survival @a");
+        // 掉落往哪边飞是随机的，谁捡到也就不一定。
+        // Drops scatter at random, and so does who picks them up.
+        console(&stage.scene, "gamerule mob_drops false");
         // 生物都不动、不出声；每组脚边一头，编号按组排。
         // The mobs neither move nor sound; one beside each group, tagged by group.
         for group in 0..3 {
@@ -368,6 +372,12 @@ const LINES: &[(&str, &[&str])] = &[
     ),
     (
         "loot give FAR loot minecraft:blocks/iron_ore",
+        &["inventory_changed"],
+    ),
+    // 「获得了进度」是在他自己的岛上算出来的，全服都看得到。
+    // The advancement is earned on their own island and announced to the whole server.
+    (
+        "loot give FAR loot minecraft:blocks/diamond_ore",
         &["inventory_changed"],
     ),
     (
@@ -546,6 +556,55 @@ fn functions_and_command_blocks_lose_no_triggers() {
                             );
                         }
                     }
+                }
+            }
+        }
+    });
+}
+
+/// 玩家在自己的岛上死掉，死亡消息全服都看得到，一人一条；队伍规则照旧。
+/// A player dying on their own island: everyone on the server reads the death message once, and
+/// team rules still apply.
+#[test]
+fn everyone_reads_a_death_message_from_another_island() {
+    with_stack(|| {
+        for threads in [None, Some(0), Some(2)] {
+            for hidden in [false, true] {
+                let mut stage = Stage::new(threads);
+                if hidden {
+                    console(&stage.scene, "team add quiet");
+                    console(
+                        &stage.scene,
+                        "team modify quiet deathMessageVisibility hideForOtherTeams",
+                    );
+                    console(&stage.scene, &format!("team join quiet {}", stage.names[1]));
+                    console(&stage.scene, &format!("team join quiet {}", stage.names[2]));
+                }
+                stage.settle(4);
+                let victim = first_of(&stage.scene, 2);
+                let mate = first_of(&stage.scene, 1);
+                let region = region_of_player(&mut stage.scene.server.world, victim.id);
+                let player = region.players.get_mut(&victim.id).expect("在这个岛上");
+                player.health.health = 0.5;
+                stage.heard.clear();
+                console(
+                    &stage.scene,
+                    &format!("effect give {} minecraft:wither 5 10", stage.names[2]),
+                );
+                stage.settle(12);
+                let states = stage.states();
+                assert!(states[&stage.names[2]].place.1, "{threads:?}：死了");
+                for (_, client) in stage.scene.clients.clone() {
+                    let state = &states[&name_of(&mut stage.scene, &client)];
+                    let read = state.heard.get(&clientbound::SYSTEM_CHAT).copied();
+                    // 同队的规则不发给死者自己。 / The team rule leaves out the victim.
+                    let wanted = !hidden || client.id == mate.id;
+                    assert_eq!(
+                        read.unwrap_or(0),
+                        usize::from(wanted),
+                        "{threads:?} {hidden}：{:?}",
+                        client.id
+                    );
                 }
             }
         }

@@ -141,9 +141,19 @@ impl World {
                     }
                 }
                 GlobalEffect::PluginMessage { target, content } => {
-                    self.route_plugin_delivery(Arc::new(move |r| {
-                        crate::plugin::deliver(r, target, &content)
-                    }));
+                    self.route_plugin_delivery(match target {
+                        Some(id) => Arc::new(move |r| {
+                            crate::chat::send_system_message(r, id, &content, false);
+                        }),
+                        None => {
+                            let frames = crate::chat::system_frames(&content);
+                            Arc::new(move |r| {
+                                let Region { players, links, .. } = r;
+                                let nobody = Default::default();
+                                crate::chat::send_system_frames(players, links, &frames, &nobody);
+                            })
+                        }
+                    });
                 }
                 GlobalEffect::PluginKick { target, reason } => {
                     self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
