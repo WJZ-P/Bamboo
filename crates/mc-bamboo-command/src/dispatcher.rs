@@ -766,6 +766,22 @@ impl CommandGraph {
         }
     }
 
+    /// 光标在末尾时要补全的那条命令：最后一次重定向（`execute … run`、`return run`）之后的部分，
+    /// 没有重定向时就是整行。官方 `SuggestionProvider` 拿到的参数只有这一段的。
+    ///
+    /// The command being completed with the cursor at the end: what follows the last redirect
+    /// (`execute … run`, `return run`), or the whole line without one. An official
+    /// `SuggestionProvider` only gets the arguments of this part.
+    pub fn completed_command<'a>(&self, input: &'a str, permission_level: u8) -> &'a str {
+        let raw = self.parse_raw(input, permission_level);
+        let mut context = &raw.context;
+        while let Some(child) = &context.child {
+            context = child;
+        }
+        let start = input.char_indices().nth(context.range.0);
+        start.map_or("", |(start, _)| &input[start..])
+    }
+
     fn find_suggestion_context(&self, context: &Context, cursor: usize) -> SuggestionTarget {
         let arguments = context.arguments.clone();
         if context.range.0 > cursor {
@@ -849,6 +865,26 @@ mod tests {
             Some(crate::GameMode::Creative)
         );
         assert_eq!(parsed.cursor, 17);
+    }
+
+    #[test]
+    fn the_completed_command_follows_the_last_redirect() {
+        let (mut graph, _) = game_mode_graph();
+        let root = graph.root();
+        let redirect = graph.literal(root, "redirect", 0);
+        graph.redirect(redirect, root);
+        let named = graph.literal(root, "named", 0);
+        let name = graph.argument(named, "name", ArgumentType::String(StringKind::Quotable), 0);
+        graph.redirect(name, root);
+        for (line, wanted) in [
+            ("gamemode ", "gamemode "),
+            ("redirect", "redirect"),
+            ("redirect ", ""),
+            ("redirect redirect gamemode c", "gamemode c"),
+            ("named \"竹 redirect \" gamemode c", "gamemode c"),
+        ] {
+            assert_eq!(graph.completed_command(line, 2), wanted, "{line}");
+        }
     }
 
     #[test]

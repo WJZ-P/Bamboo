@@ -668,8 +668,7 @@ impl World {
             .parked()
             .find(|island| Some(island.id) == home)
             .is_some_and(|home| {
-                let level = crate::command::source::level(&home.region, player);
-                crate::command::completion_selects_entities(line, level)
+                crate::command::completion_selects_entities(&home.region, player, line)
             })
     }
 

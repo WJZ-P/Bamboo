@@ -560,3 +560,90 @@ fn is_red(tag: &Tag, name: &str, hover: &str, what: &str) {
         "`{what}`"
     );
 }
+
+/// 重定向之后（`execute … run`、`return run`）的补全和单独写那条命令一样：Brigadier 把最后那段
+/// 上下文交给 `SuggestionProvider`，来源还是敲字的人，`execute as` 这时没有执行。
+///
+/// Completion behind a redirect (`execute … run`, `return run`) is that of the command alone:
+/// Brigadier hands the last context to the `SuggestionProvider`, whose source is still the
+/// person typing, as `execute as` has not run.
+#[test]
+fn completions_behind_a_redirect_are_those_of_the_command() {
+    on_every_drive(|scene| {
+        scene.run("tag Keeper add mine");
+        for before in [
+            "execute run ",
+            "execute as @e[type=cow] at @s run ",
+            "execute if entity @s run execute in minecraft:the_nether run ",
+            "return run ",
+        ] {
+            let mut tags = scene.suggestions(&format!("/{before}tag @e[tag=herd] remove "));
+            tags.sort();
+            assert_eq!(tags, ["herd", "kept0", "kept1"], "{before}");
+            let own = scene.suggestions(&format!("/{before}tag @s remove m"));
+            assert_eq!(own, ["mine"], "{before}");
+        }
+        scene.run(
+            "attribute @e[type=cow,limit=1] minecraft:max_health modifier add t:extra 2 add_value",
+        );
+        assert_eq!(
+            scene.suggestions(
+                "/execute as @e run attribute @e[type=cow,limit=1] minecraft:max_health modifier remove "
+            ),
+            ["t:extra"]
+        );
+        // 引号里的 `run tag` 不是命令。 / A quoted `run tag` is no command.
+        assert!(
+            scene
+                .suggestions(r#"/execute as @e[name="run tag @s remove "] run tag @s add "#)
+                .is_empty()
+        );
+    });
+}
+
+/// `ScoreboardCommand.suggestTriggers`：只列 `trigger` 准则的目标，并且选中的人里至少一个还没有
+/// 分数或者还锁着；选不到人时没有候选。
+///
+/// `ScoreboardCommand.suggestTriggers`: only objectives of the `trigger` criterion that at least
+/// one of the selected holders has no score in or still has locked; nothing without a holder.
+#[test]
+fn enabling_offers_the_triggers_someone_still_has_locked() {
+    on_every_drive(|scene| {
+        for line in [
+            "scoreboard objectives add open trigger",
+            "scoreboard objectives add shut trigger",
+            "scoreboard objectives add plain dummy",
+            "scoreboard players enable @a open",
+            "scoreboard players enable Keeper shut",
+        ] {
+            scene.run(line);
+        }
+        for (targets, wanted) in [
+            ("Keeper", &[][..]),
+            ("AwayKeeper", &["shut"]),
+            ("@a", &["shut"]),
+            ("@s", &[]),
+            ("*", &["shut"]),
+            ("nobody", &["open", "shut"]),
+            ("@e[type=cow]", &["open", "shut"]),
+            ("@e[type=bat]", &[]),
+        ] {
+            for before in ["", "execute as @e run "] {
+                let line = format!("/{before}scoreboard players enable {targets} ");
+                assert_eq!(scene.suggestions(&line), wanted, "`{line}`");
+            }
+        }
+        assert_eq!(
+            scene.suggestions("/scoreboard players enable nobody SH"),
+            ["shut"]
+        );
+        let region = scene.h.player_region(&scene.keeper);
+        let keeper = region.players.get_mut(&scene.keeper.id);
+        keeper.expect("在世界里").permission_level = 0;
+        assert!(
+            scene
+                .suggestions("/scoreboard players enable AwayKeeper ")
+                .is_empty()
+        );
+    });
+}

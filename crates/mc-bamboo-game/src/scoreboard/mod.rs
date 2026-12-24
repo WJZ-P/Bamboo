@@ -866,6 +866,24 @@ impl Scoreboard {
             .collect()
     }
 
+    /// 官方 `ScoreboardCommand.suggestTriggers`：`holders` 里至少一个还没有分数或者还锁着的
+    /// `trigger` 目标，按目标创建顺序。
+    ///
+    /// Official `ScoreboardCommand.suggestTriggers`: the `trigger` objectives that at least one
+    /// of `holders` has no score in or still has locked, in creation order.
+    pub(crate) fn locked_triggers(&self, holders: &[String]) -> Vec<String> {
+        self.objectives
+            .iter()
+            .filter(|objective| objective.criteria == "trigger")
+            .filter(|objective| {
+                holders
+                    .iter()
+                    .any(|holder| !self.is_primed(holder, &objective.name))
+            })
+            .map(|objective| objective.name.clone())
+            .collect()
+    }
+
     pub(crate) fn set_score_display(
         &mut self,
         holder: &Holder,

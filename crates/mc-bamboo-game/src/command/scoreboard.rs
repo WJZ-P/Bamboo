@@ -3,9 +3,14 @@
 //! 语法和反馈按官方 `ScoreboardCommand`：等级 2，`CommandResponseTracker` 按目标数量
 //! 选 single/multiple 的翻译键，目标只有被显示出来才开始广播包。
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock},
+};
 
-use mc_bamboo_command::{ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value};
+use mc_bamboo_command::{
+    ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value, argument::matches_sub_str,
+};
 use mc_bamboo_protocol::{
     packet::play::NumberFormat,
     text::{Component, TranslateArg},
@@ -169,23 +174,87 @@ fn holders(
         .get(name)
         .and_then(Value::as_score_holder)
         .ok_or_else(|| fail("command.failed"))?;
+    Ok(Holders {
+        names: names_of(global.scoreboard(), region, id, spec)?,
+        selected: matches!(spec, ScoreHolderSpec::Selector(_)),
+        wildcard: matches!(spec, ScoreHolderSpec::Wildcard),
+    })
+}
+
+/// 官方 `ScoreHolderArgument.getNamesWithDefaultWildcard`：一个都没有时报错。
+///
+/// Official `ScoreHolderArgument.getNamesWithDefaultWildcard`, which fails when there is none.
+fn names_of(
+    board: &Scoreboard,
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    spec: &ScoreHolderSpec,
+) -> Result<Vec<String>, CommandFail> {
     let level = super::source::level(region, id);
     let names = match spec {
-        ScoreHolderSpec::Wildcard => global.scoreboard().tracked_players(),
+        ScoreHolderSpec::Wildcard => board.tracked_players(),
         ScoreHolderSpec::Text(text) => vec![text.clone()],
         ScoreHolderSpec::Selector(selector) => {
-            let found = select::score_holders(region, global.scoreboard(), id, level, selector)?;
+            let found = select::score_holders(region, board, id, level, selector)?;
             crate::command::command_world::holder_names(region, &found)
         }
     };
     if names.is_empty() {
         return Err(fail("argument.scoreHolder.empty"));
     }
-    Ok(Holders {
-        names,
-        selected: matches!(spec, ScoreHolderSpec::Selector(_)),
-        wildcard: matches!(spec, ScoreHolderSpec::Wildcard),
-    })
+    Ok(names)
+}
+
+thread_local! {
+    /// 一次补全计算期间 `players enable <targets>` 的候选。补全函数拿不到世界，所以在请求进来时
+    /// 按这一行先算好。
+    ///
+    /// Candidates of `players enable <targets>` during one suggestion computation. The
+    /// suggestion function cannot reach the world, so they are computed from the line when the
+    /// request arrives.
+    static SUGGESTING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 在一次补全计算期间准备 [`suggest_triggers`] 的候选：`line` 是要补全的那条命令。
+///
+/// Prepare the candidates of [`suggest_triggers`] for one suggestion computation; `line` is the
+/// command being completed.
+pub(crate) fn while_suggesting<T>(
+    world: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    line: &str,
+    compute: impl FnOnce() -> T,
+) -> T {
+    let candidates = line
+        .strip_prefix("scoreboard players enable ")
+        .and_then(|rest| {
+            let mut reader = mc_bamboo_command::StringReader::new(rest);
+            let holders = mc_bamboo_command::ArgumentType::ScoreHolder { multiple: true }
+                .parse(&mut reader)
+                .ok()?;
+            if !reader.can_read() {
+                return None;
+            }
+            let board = &world.here().global.scoreboard;
+            let names = names_of(board, world, id, holders.as_score_holder()?).ok()?;
+            Some(board.locked_triggers(&names))
+        })
+        .unwrap_or_default();
+    SUGGESTING.with(|cell| *cell.borrow_mut() = candidates);
+    let result = compute();
+    SUGGESTING.with(|cell| cell.borrow_mut().clear());
+    result
+}
+
+/// 官方 `ScoreboardCommand.suggestTriggers`。 / Official `ScoreboardCommand.suggestTriggers`.
+pub(crate) fn suggest_triggers(_: &[(String, Value)], lower: &str, out: &mut Vec<String>) {
+    SUGGESTING.with(|cell| {
+        for name in cell.borrow().iter() {
+            if matches_sub_str(lower, &name.to_lowercase()) {
+                out.push(name.clone());
+            }
+        }
+    });
 }
 
 fn holder_of(

@@ -1165,17 +1165,41 @@ pub(crate) fn on_suggestion(
     prepare_suggestions(world, id, transaction, command, snapshot, false);
 }
 
-/// 这一行的补全要不要在全部岛上选实体：`tag … remove`、`attribute … modifier …` 的候选取自
-/// 选中的实体，官方照执行时的规则去选。选不了的人（没有权限）不为他看别的岛。
+/// 这一行的补全要不要在全部岛上选实体：`tag … remove`、`attribute … modifier …`、`scoreboard
+/// players enable …` 的候选取自选中的实体，官方照执行时的规则去选。选不了的人（没有权限）不为他
+/// 看别的岛。
 ///
 /// Whether completing this line selects entities on every island: the candidates of
-/// `tag … remove` and `attribute … modifier …` come from the selected entities, which vanilla
-/// selects as execution does. Other islands are not looked at for someone without permission.
-pub(crate) fn completion_selects_entities(line: &str, level: u8) -> bool {
+/// `tag … remove`, `attribute … modifier …` and `scoreboard players enable …` come from the
+/// selected entities, which vanilla selects as execution does. Other islands are not looked at
+/// for someone without permission.
+pub(crate) fn completion_selects_entities(region: &Region, id: PlayerId, line: &str) -> bool {
     let line = line.strip_prefix('/').unwrap_or(line);
-    let named = (line.starts_with("tag ") && line.contains(" remove "))
-        || (line.starts_with("attribute ") && line.contains(" modifier "));
-    named && may_use_root(line, level)
+    let named = |line: &str| {
+        (line.starts_with("tag ") && line.contains(" remove "))
+            || (line.starts_with("attribute ") && line.contains(" modifier "))
+            || line.starts_with("scoreboard players enable @")
+    };
+    // 每敲一个字都会问，先看有没有可能，再解析。
+    // Asked on every keystroke: parse only when it can matter.
+    let mut tails = line.match_indices(' ').map(|(at, _)| &line[at + 1..]);
+    if !named(line) && !tails.any(named) {
+        return false;
+    }
+    let level = level_of(region, id);
+    let line = completed_command(region, id, level, line);
+    named(line) && may_use_root(line, level)
+}
+
+/// 见 [`CommandGraph::completed_command`]。 / See [`CommandGraph::completed_command`].
+fn completed_command<'a>(region: &Region, id: PlayerId, level: u8, line: &'a str) -> &'a str {
+    if !line.starts_with("execute ") && !line.starts_with("return ") {
+        return line;
+    }
+    region
+        .global
+        .data
+        .with_parser(|| player_graph(region, id, level).completed_command(line, level))
 }
 
 pub(crate) fn prepare_suggestions(
@@ -1212,38 +1236,50 @@ pub(crate) fn prepare_suggestions(
         let names: Vec<&str> = names.into_values().collect();
         // 官方 `TriggerCommand.suggestObjectives` 要读来源玩家的分数。
         // Official `TriggerCommand.suggestObjectives` reads the source player's scores.
+        let completed = completed_command(region, id, level, body);
         let asker = region.players.get(&id).map_or("", |player| &player.name);
         trigger::while_suggesting(&region.global.scoreboard, asker, || {
             // 数据包补全的候选由主控拷成快照带进来，岛上的函数指针只在这次计算里读到它。
             // Data pack candidates arrive as a master-side snapshot; the island's
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
-                tag::while_suggesting(world, id, body, || {
-                    attribute::while_suggesting(world, id, body, || {
-                        region.global.data.with_parser(|| {
-                            player_graph(region, id, level).suggestions_with(
-                                body,
-                                cursor,
-                                level,
-                                &names,
-                                |(tree, node), values, remaining| {
-                                    let Some(session) = session else {
-                                        return;
-                                    };
-                                    if let Ok(args) =
-                                        plugin_tree::arguments(region, id, level, values, |name| {
-                                            plugin_tree::argument_kind(
-                                                &session.hooks,
+                tag::while_suggesting(world, id, completed, || {
+                    attribute::while_suggesting(world, id, completed, || {
+                        scoreboard::while_suggesting(world, id, completed, || {
+                            region.global.data.with_parser(|| {
+                                player_graph(region, id, level).suggestions_with(
+                                    body,
+                                    cursor,
+                                    level,
+                                    &names,
+                                    |(tree, node), values, remaining| {
+                                        let Some(session) = session else {
+                                            return;
+                                        };
+                                        if let Ok(args) = plugin_tree::arguments(
+                                            region,
+                                            id,
+                                            level,
+                                            values,
+                                            |name| {
+                                                plugin_tree::argument_kind(
+                                                    &session.hooks,
+                                                    tree,
+                                                    node,
+                                                    name,
+                                                )
+                                            },
+                                        ) {
+                                            providers.push((
                                                 tree,
                                                 node,
-                                                name,
-                                            )
-                                        })
-                                    {
-                                        providers.push((tree, node, args, remaining.to_owned()));
-                                    }
-                                },
-                            )
+                                                args,
+                                                remaining.to_owned(),
+                                            ));
+                                        }
+                                    },
+                                )
+                            })
                         })
                     })
                 })
