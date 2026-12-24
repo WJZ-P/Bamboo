@@ -165,6 +165,55 @@ pub const PLACE_ENTITY: Mask = 1 << 63;
 /// 玩家取出或种入盆栽 / Player emptying or planting a pot.
 pub const FLOWER_POT: Mask = 1 << 64;
 
+/// 方块是因为什么变的，给插件的变化记录用。
+/// Why blocks change, for the record of changes given to plugins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// 方块自己那一套：计划刻、方块事件、方块实体。原因从新旧状态看出来，所以红石缓存重放和真跑
+    /// 一遍记得一样；只有不进缓存的地方才能用别的。
+    /// The blocks' own workings: scheduled ticks, block events and block entities. The cause is told
+    /// from the states, so a redstone cache replay records the same as a real run. The others are
+    /// only for places the cache never covers.
+    #[default]
+    Blocks,
+    Player,
+    /// 没了依托掉下来。[`Self::Blocks`] 里不用说，看得出来。
+    /// Lost its support. Needs no saying within [`Self::Blocks`], where it can be told.
+    Drop,
+    Fluid,
+    Fire,
+    Explosion,
+    Entity,
+    /// 随机刻。 / Random ticks.
+    Growth,
+    Plugin,
+    Command,
+    /// 监听器不许，写回原样：记过的一笔勾销。
+    /// A listener refused and the old state is written back, which cancels the record.
+    Undo,
+}
+
+/// 是谁改的。 / Who changes blocks.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Who {
+    /// 还是现在这一个 / The current one stays.
+    Same,
+    /// 没有人 / Nobody.
+    #[default]
+    Nobody,
+    /// 这个实体或玩家 / This entity or player.
+    Is(crate::entity::hooks::Subject),
+}
+
+/// 原因和是谁。 / The cause and who did it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Blame {
+    /// 原因 / Cause.
+    pub cause: Cause,
+    /// 是谁 / Who.
+    pub actor: Who,
+}
+
 /// 展示框动作 / Item frame action.
 #[derive(Clone, Copy)]
 pub enum FrameAction {
@@ -333,6 +382,20 @@ pub struct ItemMove {
 
 /// 一次待定的方块变化。返回拒绝时调用方不写方块。 / A pending block change.
 pub enum BlockChange<'a> {
+    /// 玩家或生物的死亡掉落算好、生成之前。物品和经验可改，不能拒绝。只看
+    /// [`crate::entity::hooks::DROPS`]，没有自己的位。
+    /// Death drops of a player or mob, computed but not spawned. Items and experience are
+    /// editable; no veto. Gated by [`crate::entity::hooks::DROPS`] rather than a bit here.
+    DeathDrops {
+        /// 死者 / Who died.
+        subject: crate::entity::hooks::Subject,
+        /// 致命伤害 / The killing blow.
+        source: &'a crate::entity::mob::DamageSource,
+        /// 物品 / Items.
+        stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+        /// 经验 / Experience.
+        experience: &'a mut i32,
+    },
     /// `ServerExplosion.interactWithBlocks` 之前。监听方可以删列表里的格，清空等于拒绝。
     /// Before `interactWithBlocks`; listeners may drop positions.
     Explode {
@@ -1115,6 +1178,8 @@ impl BlockChange<'_> {
     /// 这次变化对应的监听位。 / The subscription bit for this change.
     pub const fn bit(&self) -> Mask {
         match self {
+            // 问不问由实体事件的位决定。 / Gated by the entity event bit.
+            Self::DeathDrops { .. } => 0,
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
             Self::Flow { .. } => FLOW,
@@ -1185,6 +1250,7 @@ impl BlockChange<'_> {
     /// 决定归属的那一格。 / The cell that decides ownership.
     pub fn anchor(&self) -> BlockPos {
         match self {
+            Self::DeathDrops { subject, .. } => BlockPos::containing(subject.position),
             Self::Explode { center, .. } => BlockPos::containing(*center),
             Self::Piston { pos, .. } => *pos,
             Self::Flow { to, .. } => *to,
@@ -1639,13 +1705,16 @@ impl crate::world::World<'_> {
         })
     }
 
-    /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`。返回真表示拒绝。
+    /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`，多给的放进 `extra`。
+    /// 返回真表示拒绝。
     ///
-    /// Ask before a crafter ejects its result; listeners may rewrite or clear it. True vetoes.
+    /// Ask before a crafter ejects its result; listeners may rewrite or clear it, and `extra`
+    /// takes whatever they add. True vetoes.
     pub(crate) fn vetoes_craft(
         &self,
         pos: BlockPos,
         result: &mut mc_bamboo_protocol::item::ItemStack,
+        extra: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
     ) -> bool {
         if !self.watches(CRAFT) {
             return false;
@@ -1655,9 +1724,11 @@ impl crate::world::World<'_> {
             pos,
             result: &mut list,
         });
+        let mut list = list.into_iter();
         *result = list
-            .pop()
+            .next()
             .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+        extra.extend(list);
         vetoed
     }
 
@@ -2235,17 +2306,51 @@ impl crate::world::World<'_> {
         (result, changed)
     }
 
+    /// 这一段写的方块算在 `cause` 头上，是谁沿用外面的。
+    /// Put the blocks written by `work` down to `cause`, keeping who did it.
+    pub fn causing<R>(&mut self, cause: Cause, work: impl FnOnce(&mut Self) -> R) -> R {
+        let actor = Who::Same;
+        self.blamed(Blame { cause, actor }, work)
+    }
+
+    /// 同 [`Self::causing`]，是谁也一起换。 / Like [`Self::causing`], naming who as well.
+    pub fn blamed<R>(&mut self, blame: Blame, work: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.level_mut().blame(blame);
+        let result = work(self);
+        self.level_mut().blame(outer);
+        result
+    }
+
+    /// 从现在起写的方块算在这个实体头上。 / Blocks written from now on are put down to this entity.
+    #[cold]
+    pub(crate) fn blame_entity(&mut self, entity: &crate::entity::Entity) {
+        // 下落的沙子落地是掉落那一回事的后一半。
+        // Falling sand coming to rest is the second half of losing its support.
+        let cause = if matches!(entity.kind, crate::entity::EntityKind::FallingBlock(_)) {
+            Cause::Drop
+        } else {
+            Cause::Entity
+        };
+        let actor = crate::entity::hooks::Subject::of(entity, entity.kind.entity_type());
+        self.level_mut().blame(Blame {
+            cause,
+            actor: Who::Is(actor),
+        });
+    }
+
     /// 倒着写回被拒绝或删掉的格，不再触发连锁。 / Write back refused or dropped cells.
     fn restore(&mut self, changed: &[(BlockPos, BlockState)], all: bool, kept: &[BlockPos]) {
-        for &(at, old) in changed.iter().rev() {
-            if all || !kept.contains(&at) {
-                self.set_block(
-                    at,
-                    old,
-                    crate::world::UPDATE_CLIENTS | crate::world::UPDATE_SKIP_ALL_SIDEEFFECTS,
-                );
+        self.causing(Cause::Undo, |world| {
+            for &(at, old) in changed.iter().rev() {
+                if all || !kept.contains(&at) {
+                    world.set_block(
+                        at,
+                        old,
+                        crate::world::UPDATE_CLIENTS | crate::world::UPDATE_SKIP_ALL_SIDEEFFECTS,
+                    );
+                }
             }
-        }
+        });
     }
 }
 

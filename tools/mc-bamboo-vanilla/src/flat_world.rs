@@ -232,7 +232,7 @@ fn compare_blocks(
             .get(id)
             .copied()
             .ok_or_else(|| format!("flat {input}: palette index {id} out of range"))?;
-        let mut bamboo = generated.blocks[index / 256][index % 256];
+        let mut bamboo = u32::from(generated.blocks[index / 256][index % 256]);
         if corrupt {
             // 自检：把第一个方块改坏，确认下面会报不一致。
             // Self-test: corrupt the first block so the comparison must fail.
@@ -326,7 +326,7 @@ fn compare_decoration(
             for (_, state, count) in &mut witnesses {
                 *count += usize::from(*state == id);
             }
-            if got != id {
+            if u32::from(got) != id {
                 let bx = (x + index as i32 % 3 - 1) * 16 + (cell as i32 % 256) / 16;
                 let bz = (z + index as i32 / 3 - 1) * 16 + cell as i32 % 16;
                 let by = cell as i32 / 256 - 64;

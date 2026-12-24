@@ -871,6 +871,17 @@ static CLIENT_SYNCABLE_ATTRIBUTE_MASK: LazyLock<u64> = LazyLock::new(|| {
         .fold(0, |mask, (id, _)| mask | 1 << id)
 });
 
+/// 生成期的方块层用 16 位存状态 ID，一份地形约 200 KiB 而不是 400；状态总数放得下。
+///
+/// A state id as the 16-bit cell that worldgen block layers store, which halves a
+/// terrain snapshot to about 200 KiB; every state fits.
+#[inline]
+pub const fn state_cell(state: u32) -> u16 {
+    const { assert!(blocks::TOTAL_STATES <= 1 << 16) };
+    debug_assert!(state < 1 << 16);
+    state as u16
+}
+
 /// 每个状态所属方块的注册表 ID，编译期从 [`blocks::BLOCKS`] 的连续区间展开，
 /// 让热路径上的 [`block_id_of_state`] 变成一次下标访问。
 ///
@@ -911,6 +922,27 @@ pub fn state_count(block_id: usize) -> u32 {
         .get(block_id + 1)
         .map_or(blocks::TOTAL_STATES, |block| block.first_state);
     next - blocks::BLOCKS[block_id].first_state
+}
+
+/// 把一个属性改成给定值以后的状态 ID；属性名或者值不存在时返回 `None`。状态 ID 是属性值的
+/// 笛卡尔积，按官方 `StateDefinition` 的属性顺序，最后一个变化最快。
+///
+/// The state id with one property set to the given value, or `None` when the property or value does
+/// not exist. State ids are the Cartesian product of the property values in the order of vanilla
+/// `StateDefinition`, the last one changing fastest.
+pub fn state_with_property(state: u32, name: &str, value: &str) -> Option<u32> {
+    let block = block_of_state(state)?;
+    let mut stride = 1;
+    for property in block.properties.iter().rev() {
+        let count = property.values.len() as u32;
+        if property.name == name {
+            let index = property.values.iter().position(|&v| v == value)? as u32;
+            let current = (state - block.first_state) / stride % count;
+            return Some(state - current * stride + index * stride);
+        }
+        stride *= count;
+    }
+    None
 }
 
 /// 状态的事实，位的含义见 [`facts`]。状态 ID 不存在时 panic。

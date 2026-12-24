@@ -3597,7 +3597,37 @@ public final class ChunkgenOracle {
             // empty in CARVERS, filled by markPosForPostProcessing in FEATURES.
             if (chunk instanceof ProtoChunk) {
                 line.add("postProcessing", postProcessingJson(chunk));
+                line.add("blockTicks", ticksJson(((ProtoChunk) chunk).getBlockTicks(),
+                        net.minecraft.core.registries.BuiltInRegistries.BLOCK));
+                line.add("fluidTicks", ticksJson(((ProtoChunk) chunk).getFluidTicks(),
+                        net.minecraft.core.registries.BuiltInRegistries.FLUID));
             }
+        }
+
+        /**
+         * `ProtoChunkTicks` 按记下的先后输出，每条 [名字, x, y, z]。延迟恒为 0、优先级恒为
+         * NORMAL，不是这样就报错。
+         *
+         * `ProtoChunkTicks` in recording order, one [name, x, y, z] each. The delay is always
+         * 0 and the priority always NORMAL; anything else is an error.
+         */
+        private static <T> JsonArray ticksJson(net.minecraft.world.ticks.TickContainerAccess<T> access,
+                net.minecraft.core.Registry<T> registry) {
+            JsonArray out = new JsonArray();
+            for (net.minecraft.world.ticks.SavedTick<T> tick
+                    : ((net.minecraft.world.ticks.ProtoChunkTicks<T>) access).scheduledTicks()) {
+                if (tick.delay() != 0
+                        || tick.priority() != net.minecraft.world.ticks.TickPriority.NORMAL) {
+                    throw new IllegalStateException("unexpected generation tick " + tick);
+                }
+                JsonArray row = new JsonArray();
+                row.add(registry.getKey(tick.type()).toString());
+                row.add(tick.pos().getX());
+                row.add(tick.pos().getY());
+                row.add(tick.pos().getZ());
+                out.add(row);
+            }
+            return out;
         }
 
         /** ProtoChunk 的 `PostProcessing` 按段打包输出；空列表也照样输出。 */

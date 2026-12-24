@@ -1258,7 +1258,13 @@ pub(crate) fn teleport_randomly(
         let Some(landing) = landing else {
             continue;
         };
-        if crate::plugin::refuses_teleport(region, id, region.dim, landing) {
+        if crate::plugin::refuses_teleport(
+            region,
+            id,
+            region.dim,
+            landing,
+            mc_bamboo_plugin::abi::TELEPORT_BY_CHORUS_FRUIT,
+        ) {
             return;
         }
         let now = region.tick;

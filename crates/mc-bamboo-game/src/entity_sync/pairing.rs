@@ -82,6 +82,8 @@ struct Key {
     view: Option<ChunkView>,
     /// 配对之外改过 `seen_by` 的次数（离开、换维度）。
     epoch: u32,
+    /// 插件让他隐了哪几位、他看不看得见隐身的人。 / Hidden bits and whether he sees hidden players.
+    vanish: u8,
 }
 
 impl Key {
@@ -93,6 +95,7 @@ impl Key {
             chunk: player.chunk_pos(),
             view: player.chunks.view(),
             epoch: player.sync.pairing_epoch,
+            vanish: player.vanish,
         }
     }
 }
@@ -455,10 +458,8 @@ fn find_seat<'s, 'p>(
 /// within [`MARGIN`] of the range, so it must be judged again next tick).
 fn judge(viewer: &Seat<'_>, target: &Seat<'_>) -> (bool, bool) {
     if viewer.id == target.id
-        || viewer.player.hidden.has(
-            mc_bamboo_plugin::abi::DATA_PLAYER,
-            target.player.uuid.as_bytes(),
-        )
+        || viewer.player.hidden.has(target.player.uuid.as_bytes())
+        || target.player.veiled_from(viewer.player)
     {
         return (false, false);
     }

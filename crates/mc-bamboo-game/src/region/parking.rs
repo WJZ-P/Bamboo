@@ -33,6 +33,11 @@ impl Parking {
         self.columns.remove(&pos)
     }
 
+    /// 看一眼，不取走。 / Look without taking it out.
+    pub(crate) fn get(&self, pos: ChunkPos) -> Option<&RegionColumn> {
+        self.columns.get(&pos).map(|column| &**column)
+    }
+
     /// 有没有这个位置的盒子，不取走。
     pub(crate) fn contains(&self, pos: ChunkPos) -> bool {
         self.columns.contains_key(&pos)

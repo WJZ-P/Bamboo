@@ -752,6 +752,13 @@ impl<C: ChunkBundle> Director<C> {
         self.now_tick
     }
 
+    /// 这个位置没有在途或待派的任务。 / Whether this position has no task in flight or queued.
+    pub fn is_idle(&self, pos: ChunkPos) -> bool {
+        self.chunks
+            .get(&pos)
+            .is_none_or(|record| record.task.is_none())
+    }
+
     /// 还有没有在途任务或待派任务。关服时用它判断能不能收尾。
     pub fn is_settled(&self) -> bool {
         self.in_flight.is_empty()

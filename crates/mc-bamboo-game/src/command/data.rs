@@ -470,63 +470,6 @@ fn modify_path(
     Ok(changed)
 }
 
-/// 规划时已有全部输入的实体数据写入。
-/// An entity data edit whose inputs are available to the planner.
-pub(super) enum LiteralEntityEdit<'a> {
-    Merge(&'a Tag),
-    Remove(NbtPath),
-    Modify(NbtPath, &'static str, &'a Tag),
-}
-
-impl<'a> LiteralEntityEdit<'a> {
-    /// 从已解析的数据命令取字面量写入。 / Extract a literal edit from a parsed data command.
-    pub(super) fn from_command(parsed: &'a ParsedCommand, words: &[String]) -> Option<Self> {
-        if words.iter().any(|word| word == "modify") {
-            let value = parsed.get("value")?.as_nbt()?;
-            let path = NbtPath::parse(parsed.get("targetPath")?.as_str()?).ok()?;
-            Some(Self::Modify(path, modify_operation(words)?, value))
-        } else if words.iter().any(|word| word == "remove") {
-            let path = NbtPath::parse(parsed.get("path")?.as_str()?).ok()?;
-            Some(Self::Remove(path))
-        } else {
-            Some(Self::Merge(parsed.get("nbt")?.as_nbt()?))
-        }
-    }
-
-    /// 判断写入是否可能改变这个种类的位置。 / Whether this edit may move the entity type.
-    pub(super) fn may_move(&self, entity_type: i32) -> bool {
-        use mc_bamboo_data::registries::entity_type as types;
-        let position_key = |key: &str| match entity_type {
-            types::PAINTING => matches!(key, "Pos" | "block_pos" | "facing" | "variant"),
-            types::ITEM_FRAME | types::GLOW_ITEM_FRAME => {
-                matches!(key, "Pos" | "block_pos" | "Facing")
-            }
-            _ => key == "Pos",
-        };
-        match self {
-            Self::Merge(Tag::Compound(fields)) => fields.iter().any(|(key, _)| position_key(key)),
-            Self::Merge(_) => true,
-            Self::Remove(path) | Self::Modify(path, ..) => path.root_key().is_none_or(position_key),
-        }
-    }
-
-    /// 在规划用的标签副本上应用写入。 / Apply the edit to the planner’s copy of the tag.
-    pub(super) fn apply(&self, root: &mut Tag) -> bool {
-        match self {
-            Self::Merge(patch) => {
-                let old = root.clone();
-                root.merge_from(patch);
-                *root != old
-            }
-            Self::Remove(path) => path.remove(root) > 0,
-            Self::Modify(path, operation, value) => {
-                modify_path(root, path, operation, std::slice::from_ref(*value))
-                    .is_ok_and(|changed| changed > 0)
-            }
-        }
-    }
-}
-
 /// `compute` 的上下文来源：`default`、`block <computePos>` 或 `entity <computeTarget>`。
 ///
 /// The context source of `compute`: `default`, `block <computePos>` or
@@ -579,7 +522,8 @@ fn compute(
                 .and_then(Value::as_block_pos)
                 .ok_or_else(|| fail("command.failed"))?;
             let pos = BlockPos::containing(source::position(coords, command_source));
-            block = Some(crate::command::blocks::loaded_block(region, pos)?);
+            let ground = region.ground(region.current(), pos);
+            block = Some(crate::command::blocks::loaded_block(ground, pos)?);
         }
         ComputeContext::Entity => {
             let selector = parsed
@@ -600,28 +544,29 @@ fn compute(
         Some(Value::Nbt(tag)) => tag_to_json(tag, None),
         _ => return Err(fail("command.failed")),
     };
-    let here = region.here();
+    let sight = region.sight(region.current());
     let this_entity = command_source
         .entity
-        .and_then(|entity| entity_view(region.holder(entity), entity, 0));
-    let target_entity = target.and_then(|entity| entity_view(region.holder(entity), entity, 0));
-    let level = CommandLevel::new(here);
+        .and_then(|entity| entity_view(sight, entity, 0));
+    let target_entity = target.and_then(|entity| entity_view(sight, entity, 0));
+    let level = CommandLevel::over(sight);
     let origin = command_source.position;
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
     params.this_entity = this_entity;
     params.target_entity = target_entity;
     if let Some(pos) = block {
-        params.block_state = here.chunks.block(pos).map(mc_bamboo_blocks::BlockState);
-        params.block_entity = crate::block_drops::collect_from_region(here, pos);
+        let ground = sight.under(pos);
+        params.block_state = ground.chunks.block(pos).map(mc_bamboo_blocks::BlockState);
+        params.block_entity = crate::block_drops::collect_from_region(ground, pos);
     }
-    let random = here.random.source();
+    let random = sight.hat.random.source();
     let context = LootContext::new(&params, random);
     let failed = |_| fail("argument.resource_or_id.failed_to_parse");
     // 按名字的提供器和内联值里的引用都看世界当前那一代。
     // A provider by name and the references inside an inline value both resolve in the
     // world's current generation.
-    let data = &here.global.data.loot;
+    let data = &sight.hat.global.data.loot;
     if float {
         let provider = data
             .scope(|| mc_bamboo_loot::parse_float_provider(&json, "provider"))
@@ -1450,7 +1395,7 @@ mod tests {
 
 #[cfg(test)]
 mod block_entity_tests {
-    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_core::BlockPos;
     use mc_bamboo_data::blocks;
     use mc_bamboo_protocol::item::ItemStack;
 
@@ -1527,7 +1472,7 @@ mod block_entity_tests {
         region.chunks.set_block(at, blocks::LECTERN);
         region.lecterns.books.insert(
             at,
-            crate::lectern::Book::from_archive(ItemStack::empty(), 0, Direction::North),
+            crate::lectern::Book::from_archive(ItemStack::empty(), 0),
         );
         on_command(
             &mut global,

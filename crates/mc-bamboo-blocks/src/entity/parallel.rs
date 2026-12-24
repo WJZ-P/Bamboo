@@ -2474,6 +2474,9 @@ fn is_conversion(command: &Command) -> bool {
 
 #[cold]
 fn commit_departed(mut me: Entity, buffer: &mut CommandBuffer, world: &mut World<'_>) {
+    if world.level().logs_writes() {
+        world.blame_entity(&me);
+    }
     let converting = buffer.commands.iter().any(is_conversion);
     for command in buffer.commands.drain(..) {
         apply_parallel_command(command, &mut me, world);
@@ -2621,6 +2624,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         let mut batch = TargetBatch::new(uids.len());
         let mut pending_game_events: Vec<(GameEvent, Vec3, EventContext)> = Vec::new();
         let has_listeners = world.level().game_event_listeners().is_some();
+        let logs = world.level().logs_writes();
 
         for (source_dense, result) in results.iter_mut().enumerate() {
             if result.commands.commands.is_empty() {
@@ -2776,6 +2780,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         flush_game_events(&mut pending_game_events, world);
                     }
                     if let Some(mut me) = world.entities_mut().take_entity(uid) {
+                        if logs {
+                            world.blame_entity(&me);
+                        }
                         apply_parallel_command(first_barrier, &mut me, world);
                         for rest in commands {
                             apply_parallel_command(rest, &mut me, world);

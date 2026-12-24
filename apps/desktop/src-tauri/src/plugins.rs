@@ -11,7 +11,8 @@ use std::{
 
 use mc_bamboo_server::{
     PluginDependency, PluginFacts, PluginInfo, PluginSource, PluginState, SkipReason,
-    shelf::{Compared, Draft, Pending, Stray},
+    plugin_words::Stray,
+    shelf::{Compared, Draft, Pending},
 };
 use serde::Serialize;
 
@@ -128,6 +129,10 @@ pub struct PluginView {
     async_nanos: u64,
     /// `run_async` 任务的次数。 / Number of `run_async` tasks.
     async_calls: u64,
+    /// 回调返回错误的次数，插件没有因此停下。 / Callbacks that failed without stopping it.
+    errors: u64,
+    /// 最近一次出的错，没有时为空。 / The latest of those errors, or empty.
+    last_error: String,
     ms_per_tick: f64,
     /// 登记了 `reload` 命令，改完配置不用重启。 / It has a `reload` command for its config.
     can_reload: bool,
@@ -302,6 +307,8 @@ impl From<PluginInfo> for PluginView {
             callback_calls: info.callback_calls,
             async_nanos: info.async_nanos,
             async_calls: info.async_calls,
+            errors: info.errors,
+            last_error: info.last_error,
             ms_per_tick: 0.0,
             pending: None,
             pending_version: None,
@@ -462,6 +469,8 @@ mod tests {
             datapack: Some("plugin/demo".into()),
             callback_nanos: 1_500,
             callback_calls: 3,
+            errors: 0,
+            last_error: String::new(),
             async_nanos: 64_000,
             async_calls: 2,
             stats: String::new(),

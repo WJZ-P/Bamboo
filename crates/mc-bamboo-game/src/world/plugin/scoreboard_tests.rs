@@ -24,6 +24,8 @@ const COMMANDS: &[&str] = &[
     "team modify blue nametagVisibility never",
     "team leave Bob",
     "team join blue Bob",
+    "team modify blue collisionRule pushOtherTeams",
+    "team modify blue seeFriendlyInvisibles false",
     "team remove blue",
 ];
 
@@ -68,10 +70,16 @@ impl Plugin for ScorePlugin {
             13 => FriendlyFire("blue", false),
             14 => Visibility("blue", 1),
             15 => Leave("Bob"),
-            17 => RemoveTeam("blue"),
+            17 => Collision("blue", 2),
+            18 => SeeInvisible("blue", false),
+            19 => RemoveTeam("blue"),
             _ => return Err(Status::INVALID),
         };
         self.0.edit_scoreboard(edit)?;
+        assert_eq!(
+            self.0.edit_scoreboard(Collision("blue", 4)),
+            Err(Status::INVALID)
+        );
         match step {
             0 => assert_eq!(self.0.objective("kills"), Err(Status::NOT_FOUND)),
             1 => {
@@ -202,8 +210,13 @@ fn sequence(
                 Some(3)
             );
         }
+        let board = h.world.master.global.scoreboard();
         if step == 14 {
-            assert!(h.world.master.global.scoreboard().team_exists("blue"));
+            assert!(board.team_exists("blue"));
+        }
+        if step == 18 {
+            assert_eq!(board.team_collision("blue"), Some(2));
+            assert_eq!(board.team_flag("blue", false), Some(false));
         }
     }
     if threads != 0 && plugin.is_some() {

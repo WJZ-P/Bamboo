@@ -706,6 +706,14 @@ impl BlockEntity for CreakingHeartEntity {
         self.remove_protector(world);
     }
 
+    /// 只存绑定的嘎枝，官方也只在换绑和解绑时 `setChanged`。
+    /// Only the bound creaking is saved, as vanilla's `setChanged` calls have it.
+    fn saved_stamp(&self) -> Option<u64> {
+        use std::hash::BuildHasher;
+        let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
+        Some(hasher.hash_one(self.creaking))
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

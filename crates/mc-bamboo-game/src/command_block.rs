@@ -398,10 +398,16 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
         //
         // Official `setBlock(..., 2)`, which is `UPDATE_CLIENTS`; when the kind changed, the
         // entity the chunk created is replaced by the old one through `setBlockEntity`.
+        let chunk = region.chunks.chunk(pos.chunk());
+        let name = "minecraft:command_block";
+        let tag = crate::region::block_entity_cell::preserved(chunk, pos, name).cloned();
         with_packet_world(region, |world| {
             world.set_block(pos, next, UPDATE_CLIENTS);
         });
         region.command_blocks.insert(pos, kept);
+        if let Some(tag) = tag {
+            region.chunks.set_preserved_block_entity(pos, tag);
+        }
     }
     if let Some(record) = region.command_blocks.get_mut(&pos) {
         // `setCommand` 把 `successCount` 清零。
@@ -472,13 +478,13 @@ fn set_automatic(region: &mut Region, pos: BlockPos, automatic: bool) {
     }
 }
 
-/// 世界里的 `CommandBlockEntity.loadAdditional`（`/data merge block`、`/place` 的结构这些，
+/// 世界里的 `CommandBlockEntity.loadAdditional`（`/data merge block`、`/clone`、`/place` 的结构这些，
 /// 读盘时没有世界，不走这里）：最后的 `setAutomatic(auto)` 从假变成真、没通电、不是连锁型时
 /// 排刻。`/data` 随后的 `setChanged` 由 `block_entity_cell::set_data` 统一做。`was_automatic`
 /// 是读之前的 `auto`。
 ///
-/// `CommandBlockEntity.loadAdditional` inside a world (`/data merge block`, `/place`
-/// templates; a disk load has no world and does not come here): its final
+/// `CommandBlockEntity.loadAdditional` inside a world (`/data merge block`, `/clone`,
+/// `/place` templates; a disk load has no world and does not come here): its final
 /// `setAutomatic(auto)` schedules a tick when going from false to true, unpowered and not a
 /// chain block. The `setChanged` that follows for `/data` is done by
 /// `block_entity_cell::set_data` for every block entity. `was_automatic` is `auto` before the
@@ -500,46 +506,6 @@ pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool
     {
         with_packet_world(region, |world| schedule_command_tick(world, pos));
     }
-}
-
-/// `/clone` 放完方块后给新建的命令方块实体 `loadCustomOnly`（`CloneCommands.clone` 第三段）：
-/// 里面的 `setAutomatic(auto)` 从新实体的假变成真、没通电、不是连锁型时 `scheduleTick()`，
-/// 即先 `markConditionMet` 再排 1 刻。复制期间命令方块表从 `Region` 里拿出来了，条件和记录都
-/// 读写 `records`。
-///
-/// After `/clone` places the blocks, each new command block entity runs `loadCustomOnly`
-/// (stage three of `CloneCommands.clone`): its `setAutomatic(auto)` goes from the fresh
-/// entity's false to true and, unpowered and not a chain block, calls `scheduleTick()`, that is
-/// `markConditionMet` and then a one-tick schedule. The command block table is out of the
-/// `Region` during the copy, so the condition and the record go through `records`.
-pub(crate) fn after_clone_load(
-    world: &mut World,
-    records: &mut crate::pos_map::PosMap<CommandBlockData>,
-    pos: BlockPos,
-) {
-    let state = world.block_state(pos);
-    if !is_command_block(state) || command_mode(state) == CommandMode::Sequence {
-        return;
-    }
-    if !records
-        .get(&pos)
-        .is_some_and(|record| record.automatic && !record.powered)
-    {
-        return;
-    }
-    let met = if is_conditional(state) {
-        let behind = pos.relative(facing(state).opposite());
-        is_command_block(world.block_state(behind))
-            && records
-                .get(&behind)
-                .is_some_and(|record| record.success_count > 0)
-    } else {
-        true
-    };
-    if let Some(record) = records.get_mut(&pos) {
-        record.set_condition_met(met);
-    }
-    world.schedule_tick(pos, state.block(), 1);
 }
 
 /// 读之前的 `auto`，给 [`after_load`]。没有记录时按刚建好的实体（连锁型是真）。

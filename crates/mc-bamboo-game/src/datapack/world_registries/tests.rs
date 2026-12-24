@@ -2415,9 +2415,12 @@ fn named_material_conditions_select_the_exact_vertical_boundary() {
         .unwrap();
     let layers = generator.terrain(0, 0, Stage::Surface).unwrap();
     assert_eq!(generator.level_min_y(), -64);
-    assert_eq!(layers[0], [blocks::GOLD_BLOCK; 256]);
+    assert_eq!(
+        layers[0],
+        [mc_bamboo_data::state_cell(blocks::GOLD_BLOCK); 256]
+    );
     let log = BlockState(blocks::OAK_LOG).with(AXIS, Axis::X).0;
-    assert_eq!(layers[1], [log; 256]);
+    assert_eq!(layers[1], [mc_bamboo_data::state_cell(log); 256]);
 }
 
 #[test]
@@ -2685,7 +2688,7 @@ fn pack_template_pools_apply_named_processors_when_placing_a_village() {
                 .iter()
                 .flatten()
                 .flatten()
-                .filter(|&&b| b == id)
+                .filter(|&&b| u32::from(b) == id)
                 .count()
         })
     };
@@ -3076,12 +3079,15 @@ fn placed_features_bind_new_features_and_named_providers_before_decoration() {
         // One offset from the lowest section's origin (0,-64,0). No candidates for zero count.
         let center = &result.blocks[CENTER];
         assert!(!result.unsupported);
-        assert_eq!(center[7][3 * 16 + 5] == blocks::DIAMOND_BLOCK, count == 1);
+        assert_eq!(
+            center[7][3 * 16 + 5] == mc_bamboo_data::state_cell(blocks::DIAMOND_BLOCK),
+            count == 1
+        );
         assert_eq!(
             center
                 .iter()
                 .flatten()
-                .filter(|&&id| id == blocks::DIAMOND_BLOCK)
+                .filter(|&&id| u32::from(id) == blocks::DIAMOND_BLOCK)
                 .count(),
             count as usize
         );

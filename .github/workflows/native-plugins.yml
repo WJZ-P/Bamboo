@@ -14,6 +14,8 @@ on:
       - "crates/mc-bamboo-plugin-abi/**"
       - "crates/mc-bamboo-server/tests/plugin_welcome.rs"
       - "plugins/bamboo-*/**"
+      - "plugins/wasm-host/Cargo.*"
+      - "plugins/wasm-host/host/**"
       - "plugins/catalog.json"
       - "tools/package-plugins.py"
       - "tools/plugin-template/package.py"
@@ -66,9 +68,11 @@ jobs:
       - name: Test bundled plugins
         run: |
           cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome -p bamboo-menus
-          cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat --test navigation --test services
+          cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat --test navigation --test services --test economy
       - name: Test manifest resolution and native plugin reporting
         run: cargo test --locked -p mc-bamboo-plugin --lib
+      - name: Check the C header with this platform's compiler
+        run: cargo test --locked -p mc-bamboo-plugin-abi --test c_layout
       - name: Build the bundled native ZIPs
         run: python tools/package-plugins.py --target ${{ matrix.target }}
       - name: Exercise the actual ZIPs through the native loader

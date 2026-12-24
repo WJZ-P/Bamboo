@@ -82,6 +82,30 @@ impl TaskQueue {
         self.forming.blocks.push((pos, state));
     }
 
+    /// [`Self::block_changing`] 的成段写法，`chunk` 是改之前的样子。
+    /// [`Self::block_changing`] for many cells; `chunk` is its state before them.
+    pub(super) fn section_changing(
+        &mut self,
+        chunk: &Chunk,
+        pos: ChunkPos,
+        changes: impl Iterator<Item = (BlockPos, u32)>,
+    ) {
+        if !self.running && self.rounds.is_empty() {
+            return;
+        }
+        self.past.entry(pos).or_insert_with(|| chunk.clone());
+        self.forming.blocks.extend(changes);
+    }
+
+    /// 一起变的格子排在同一轮里，满了也等它们全进来才收。
+    /// Queue cells that changed together in one round, closing it only once all are in.
+    pub(super) fn push_together(&mut self, tasks: impl Iterator<Item = Task>) {
+        self.forming.tasks.extend(tasks);
+        if self.forming.tasks.len() >= TASKS_PER_BATCH {
+            self.close_round();
+        }
+    }
+
     /// `tryScheduleUpdate`：到了两个 tick 之间，剩下的任务排成一轮。
     ///
     /// 官方没有任务时还看 `hasLightWork`。这里的任务要到算的时候才执行，一轮算完引擎里不会剩下工作，

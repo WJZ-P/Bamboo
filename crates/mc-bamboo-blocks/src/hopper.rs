@@ -348,7 +348,7 @@ pub(crate) fn query<R>(
 pub fn push_items_tick(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) {
     let now = block_entity_clock();
     entity.begin_tick(now);
-    entity.cooldown_time -= 1;
+    entity.cooldown_time = entity.cooldown_time.wrapping_sub(1);
     // 官方每刻写 `tickedGameTime = level.getGameTime()`，会读一次世界时间。
     // 这里只记相对量：读路径按当前刻还原，录制层不再看到这次时间读。
     entity.note_tick(now);
@@ -1894,6 +1894,23 @@ mod tests {
             );
             assert_eq!(heard.0.load(Ordering::Relaxed), asked);
         }
+    }
+
+    /// 存档和插件写得进任何冷却值；最小的再减一照 Java 绕回去，不能让服务器停下来。
+    ///
+    /// A save or a plugin can hold any cooldown; one less than the smallest wraps as in Java
+    /// instead of taking the server down.
+    #[test]
+    fn the_smallest_cooldown_wraps_like_java() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.set(POS, BlockState(blocks::HOPPER));
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut hopper = HopperEntity::new(POS);
+        hopper.set_cooldown_from_archive(i32::MIN);
+        world.set_block_entity(Box::new(hopper));
+        world.tick_block_entities();
+        assert_eq!(cooldown(&world, POS), i32::MAX);
     }
 
     #[test]

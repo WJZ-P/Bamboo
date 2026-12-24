@@ -1,12 +1,17 @@
 //! 界面递来的请求（[`crate::management::panel`]）在世界这一头怎么办。
 //! The world's side of requests from the admin UI, see [`crate::management::panel`].
 
+use mc_bamboo_data::world_data;
 use mc_bamboo_world::director::HOME_REGION;
 
 use super::World;
 use crate::{
     island::{Borrow, BorrowClass, dim_of},
-    management::panel::{Ask, Counts, Kind, SaveEnd, View, rule_values},
+    management::{
+        carried::Carried,
+        panel::{Ask, Counts, Kind, SaveEnd, View, rule_values},
+    },
+    player_save,
 };
 
 impl World {
@@ -33,8 +38,34 @@ impl World {
                 reply(view);
             }
             Kind::Rules(reply) => reply(rule_values(&self.master.global)),
-            Kind::Work(..) | Kind::Save(_) => {}
+            Kind::Carried(..) | Kind::Work(..) | Kind::Save(_) => {}
         }
+    }
+
+    /// 一个人身上的东西。他的岛还在外面跑就把请求还回来。不借岛：停放着的直接看就行。
+    /// What someone carries, or the request back while their island is still running. Nothing is
+    /// borrowed, since a parked island can simply be read.
+    pub(super) fn answer_carried(&self, ask: Ask) -> Result<(), Ask> {
+        let Kind::Carried(uuid, reply) = ask.0 else {
+            return Err(ask);
+        };
+        let found = self.master.global.player_with_uuid(uuid);
+        let home = found.and_then(|id| Some((id, self.islands.island_of_player(id)?)));
+        let player = match home {
+            Some((_, island)) if !self.islands.is_parked(island) => {
+                return Err(Ask(Kind::Carried(uuid, reply)));
+            }
+            Some((id, island)) => self
+                .islands
+                .parked()
+                .find(|parked| parked.id == island)
+                .and_then(|parked| parked.region.players.get(&id))
+                .map(|player| Box::new(player_save::snapshot_without_recipes(player))),
+            None => None,
+        };
+        let world = world_data::current().unwrap_or_default();
+        reply(Carried { world, player });
+        Ok(())
     }
 
     /// 要改的和存盘。全部岛这时一定停放着。
@@ -42,10 +73,13 @@ impl World {
     pub(super) fn answer_panel(&mut self, ask: Ask) {
         match ask.0 {
             Kind::Work(everywhere, work) => {
-                // 只碰玩家和全局的不用拼岛，和同类命令一样。
-                // What only touches players and global state joins no islands, like such commands.
+                // 只碰玩家和全局的借玩家就够；要看人脚下的地、要换地方的让全部岛坐着，谁也不先拼，
+                // 都和同类命令一样。
+                // Players suffice for what only touches them and global state. What looks at the
+                // ground under someone or moves them gets every island seated with none joined up
+                // front. Commands of either kind do the same.
                 let borrow = if everywhere {
-                    Borrow::World(BorrowClass::Other)
+                    Borrow::Seats(BorrowClass::Other)
                 } else {
                     Borrow::All
                 };
@@ -75,7 +109,7 @@ impl World {
                 });
                 self.save_all_then(true, crate::command::console::SOURCE, Some(done));
             }
-            Kind::Look(_) | Kind::Rules(_) => {}
+            Kind::Look(_) | Kind::Rules(_) | Kind::Carried(..) => {}
         }
     }
 

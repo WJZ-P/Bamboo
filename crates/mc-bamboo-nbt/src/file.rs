@@ -25,9 +25,14 @@ pub const UNCOMPRESSED_QUOTA: u64 = 104_857_600;
 
 /// 一次解压最多产出的字节数。
 ///
-/// 一个区块的 NBT 通常几十 KB，官方允许最大的区块也就 1 MiB 左右；
-/// 这个上限比官方未压缩配额小，坏文件不会让解码器吃掉上百 MB。
-pub const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+/// 区块通常几十 KB，塞满成书的仓库区块能到几十 MB，官方读区块、玩家档和 `data/` 都不设上限。
+/// 读不出来就等于丢档，所以这里只挡坏文件把内存吃光，远大于真的会存出来的东西。
+///
+/// Bytes one decompression may produce. A chunk is usually tens of KB, a storage room full of
+/// written books tens of MB, and vanilla reads chunks, players and `data/` without a limit.
+/// Failing to read loses the save, so this only keeps a damaged file from eating the memory and
+/// is far above anything that really gets saved.
+pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 文件读写的失败原因。
 #[derive(Debug, thiserror::Error)]
@@ -70,16 +75,17 @@ fn io_error(error: io::Error) -> FileError {
 
 /// 只解一层压缩外壳，不解析标签。返回值不会超过 [`MAX_DECOMPRESSED_BYTES`]。
 pub fn decompress(input: &[u8], compression: Compression) -> Result<Vec<u8>, FileError> {
-    inflate(input, compression)
+    inflate(input, compression, MAX_DECOMPRESSED_BYTES)
 }
 
-/// 解一层压缩外壳。返回值不会超过 [`MAX_DECOMPRESSED_BYTES`]。
-fn inflate(input: &[u8], compression: Compression) -> Result<Vec<u8>, FileError> {
+/// 解一层压缩外壳。返回值不会超过 `limit` 字节。
+/// Undo one compression wrapper, producing at most `limit` bytes.
+fn inflate(input: &[u8], compression: Compression, limit: u64) -> Result<Vec<u8>, FileError> {
     if compression == Compression::None {
         let length = u64::try_from(input.len()).unwrap_or(u64::MAX);
-        if length > MAX_DECOMPRESSED_BYTES {
+        if length > limit {
             return Err(FileError::Compression(format!(
-                "uncompressed NBT is larger than {MAX_DECOMPRESSED_BYTES} bytes"
+                "uncompressed NBT is larger than {limit} bytes"
             )));
         }
         return Ok(input.to_vec());
@@ -87,7 +93,7 @@ fn inflate(input: &[u8], compression: Compression) -> Result<Vec<u8>, FileError>
 
     // 一个 Reader 只把上限内的字节交出来，超限时再多读一个字节来确认，避免把
     // 恰好等于上限的合法文件误判成炸弹。
-    let limited = input.take(MAX_DECOMPRESSED_BYTES + 1);
+    let limited = input.take(limit + 1);
     let decoder: Box<dyn Read> = match compression {
         Compression::Gzip => Box::new(GzDecoder::new(limited)),
         Compression::Zlib => Box::new(ZlibDecoder::new(limited)),
@@ -95,12 +101,12 @@ fn inflate(input: &[u8], compression: Compression) -> Result<Vec<u8>, FileError>
     };
     let mut out = Vec::new();
     decoder
-        .take(MAX_DECOMPRESSED_BYTES + 1)
+        .take(limit + 1)
         .read_to_end(&mut out)
         .map_err(io_error)?;
-    if out.len() as u64 > MAX_DECOMPRESSED_BYTES {
+    if out.len() as u64 > limit {
         return Err(FileError::Compression(format!(
-            "decompressed NBT is larger than {MAX_DECOMPRESSED_BYTES} bytes"
+            "decompressed NBT is larger than {limit} bytes"
         )));
     }
     Ok(out)
@@ -156,7 +162,7 @@ pub fn read_compressed(
     compression: Compression,
     quota: Accounter,
 ) -> Result<(String, Vec<(String, Tag)>), FileError> {
-    let plain = inflate(input, compression)?;
+    let plain = decompress(input, compression)?;
     read_named(&plain, quota)
 }
 
@@ -282,34 +288,23 @@ mod tests {
         ));
     }
 
+    /// 一整段 0 压缩后只有几 KB，解出来却很大：到上限就停，不把整段读进内存。刚好等于上限的照收。
+    ///
+    /// A long run of zeros compresses to a few KB and inflates to a lot: stop at the limit instead
+    /// of reading all of it into memory. Exactly the limit still fits.
     #[test]
-    fn a_compression_bomb_is_stopped_before_it_allocates() {
-        // 一整段 0 压缩后只有几十字节，解压出来却有 128 MiB。
-        let zeros = vec![0u8; 128 * 1024 * 1024];
-        let mut encoder = GzEncoder::new(Vec::new(), ZlibLevel::default());
-        encoder.write_all(&zeros).expect("写压缩流");
-        let bomb = encoder.finish().expect("收尾");
-        assert!(bomb.len() < 1024 * 1024);
-        let result = read_compressed(&bomb, Compression::Gzip, Accounter::unlimited());
-        assert!(
-            matches!(result, Err(FileError::Compression(_))),
-            "炸弹应该被解压上限挡住"
-        );
-    }
-
-    #[test]
-    fn decompressed_bytes_can_reach_the_limit() {
-        // 上限是一个硬边界，恰好等于它的未压缩文件仍可读。
-        let mut bytes = Vec::new();
-        write_named(
-            "",
-            &Tag::Compound(vec![("a".to_owned(), Tag::Byte(1))]),
-            &mut bytes,
-        );
-        bytes.resize(MAX_DECOMPRESSED_BYTES as usize, 0);
-        // 末尾填的 0 是复合标签的额外字段类型，这个文件本身不合法，
-        // 但不能因为字节数刚好到上限就被当成压缩炸弹。
-        let error = read_named(&bytes, Accounter::unlimited()).unwrap_err();
-        assert!(!matches!(error, FileError::Compression(_)));
+    fn a_compression_bomb_stops_at_the_limit() {
+        let limit = 1 << 20;
+        for (size, fits) in [(limit, true), (limit + 1, false), (16 * limit, false)] {
+            let zeros = vec![0; size];
+            for compression in Compression::ALL {
+                let packed = deflate(&zeros, compression).expect("压缩成功");
+                match inflate(&packed, compression, limit as u64) {
+                    Ok(bytes) => assert!(fits && bytes == zeros, "{compression:?} {size}"),
+                    Err(FileError::Compression(_)) => assert!(!fits, "{compression:?} {size}"),
+                    Err(other) => panic!("{compression:?} {size}: {other}"),
+                }
+            }
+        }
     }
 }

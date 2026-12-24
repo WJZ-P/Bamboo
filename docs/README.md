@@ -13,12 +13,13 @@
 | [features.md](features.md) | 现在能玩什么：逐项功能、对拍方法和已知限制 |
 | [architecture.md](architecture.md) | crate 划分、依赖方向、线程模型简述 |
 | [upgrading.md](upgrading.md) | 升级游戏版本、重新生成版本数据、各对拍命令的用法 |
-| [plugin-reference.md](plugin-reference.md) | 按用途查 224 个宿主接口、原生 Rust 调用示例及错误处理 |
+| [plugin-reference.md](plugin-reference.md) | 按用途查 349 个宿主接口、原生 Rust 调用示例及错误处理 |
 | [plugin-ecosystem.md](plugin-ecosystem.md) | 菜单、权限、变量和生物行为：现有能力、示例与缺口 |
 | [plugin-api-comparison.md](plugin-api-comparison.md) | 对照 Spigot、Paper 26.3 的公开方法、事件和玩法缺口 |
 | [plugin-guide.md](plugin-guide.md) | 插件作者入门：模板、测试、打包、WASM 组件插件 |
+| [plugin-kit.md](plugin-kit.md) | 原生 Rust 插件的高层写法：类型化事件、任务和流程、命令、菜单、物品、存储 |
 | [plugin-api.md](plugin-api.md) | 原生插件和 WASM 组件插件的接口说明 |
-| [plugin-api-1.3.md](plugin-api-1.3.md) | C ABI 1.3 开发版、WIT 1.3.0 与 SDK 示例 |
+| [plugin-api-1.3.md](plugin-api-1.3.md) | C ABI 1.3 的接口约定、WIT 1.3.0 与 SDK 示例 |
 
 ## 总约定
 

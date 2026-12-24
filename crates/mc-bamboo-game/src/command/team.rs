@@ -51,7 +51,7 @@ fn formatted(global: &Global, name: &str) -> Result<Component, CommandFail> {
 
 fn component(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     parsed: &ParsedCommand,
     name: &str,
@@ -94,7 +94,12 @@ fn members(
 /// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`).
 /// `selected` marks an entity picked by a selector, shown by its display name in team
 /// format; a typed name shows the bare name.
-fn display_of(global: &Global, region: &Region, name: &str, selected: bool) -> Component {
+fn display_of(
+    global: &Global,
+    region: &impl crate::command::command_world::Dims,
+    name: &str,
+    selected: bool,
+) -> Component {
     if !selected {
         return Component::text(name);
     }
@@ -255,7 +260,6 @@ pub(crate) fn join(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let name = team(global, parsed)?;
     let shown = formatted(global, &name)?;
     let (names, selected) = members(global, region, id, parsed, "members")?;
@@ -272,14 +276,12 @@ pub(crate) fn join(
     // Official `CommandResponseTracker` has no onZero handler, so zero changes
     // still produce the multiple message.
     if changed == 1 {
+        let member = display_of(global, region, &only, selected);
         ok(
             region,
             id,
             "commands.team.join.success.single",
-            args([
-                display_of(global, region, &only, selected).into(),
-                shown.into(),
-            ]),
+            args([member.into(), shown.into()]),
             true,
         );
     } else {
@@ -305,7 +307,6 @@ pub(crate) fn leave(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let region: &mut Region = region;
     let (names, selected) = members(global, region, id, parsed, "members")?;
     let mut changed: i32 = 0;
     let mut only = String::new();
@@ -319,11 +320,12 @@ pub(crate) fn leave(
     //
     // Same as above: zero changes still produce the multiple message.
     if changed == 1 {
+        let member = display_of(global, region, &only, selected);
         ok(
             region,
             id,
             "commands.team.leave.success.single",
-            args([display_of(global, region, &only, selected).into()]),
+            args([member.into()]),
             true,
         );
     } else {

@@ -19,7 +19,7 @@ use mc_bamboo_nbt::Tag;
 use tracing::error;
 
 use crate::command::{
-    Action, commands,
+    Action, Commands, commands,
     feedback::{CommandFail, fail_with},
 };
 
@@ -58,9 +58,13 @@ pub(crate) struct Entry {
 ///
 /// Whether a parsed command is a custom executor.
 pub(crate) fn kind_of(parsed: &ParsedCommand) -> EntryKind {
-    let graph = &commands().graph;
+    // 插件的命令都不是执行器，名字一样也不是。 / No plugin command is one, whatever its name.
+    if crate::command::is_plugin(parsed) {
+        return EntryKind::Plain;
+    }
+    let action = commands().graph.node(parsed.action);
     let chain_root = matches!(
-        &graph.node(parsed.action).kind,
+        &action.kind,
         NodeKind::Literal(name) if name == "execute" || name == "return"
     );
     let root = parsed.input.split(' ').next().unwrap_or("");
@@ -71,19 +75,30 @@ pub(crate) fn kind_of(parsed: &ParsedCommand) -> EntryKind {
     }
 }
 
-/// 把一行命令编译成 [`Entry`]（官方 `CommandFunction.parseCommand`）。
-///
-/// Compile one command line into an [`Entry`] (official `CommandFunction.parseCommand`).
-fn compile(line: &str, permission: u8) -> Result<Entry, mc_bamboo_command::ParseFailure> {
-    let commands = commands();
-    let parsed = commands.graph.parse(line, permission)?;
-    let action = commands.actions.get(parsed.action).copied().flatten();
-    let kind = kind_of(&parsed);
-    Ok(Entry {
-        parsed,
-        action,
-        kind,
-    })
+/// 函数按哪棵命令树、什么等级编译。 / The command tree and level functions are compiled with.
+#[derive(Clone)]
+pub(crate) struct Compiler {
+    /// 装了插件时含插件的命令，`None` 是原版那棵。
+    /// Includes plugin commands when there are any; `None` is the vanilla tree.
+    pub commands: Option<Arc<Commands>>,
+    pub permission: u8,
+}
+
+impl Compiler {
+    /// 把一行命令编译成 [`Entry`]（官方 `CommandFunction.parseCommand`）。
+    ///
+    /// Compile one command line into an [`Entry`] (official `CommandFunction.parseCommand`).
+    fn compile(&self, line: &str) -> Result<Entry, mc_bamboo_command::ParseFailure> {
+        let commands = self.commands.as_deref().unwrap_or_else(|| commands());
+        let parsed = commands.graph.parse(line, self.permission)?;
+        let action = commands.actions.get(parsed.action).copied().flatten();
+        let kind = kind_of(&parsed);
+        Ok(Entry {
+            parsed,
+            action,
+            kind,
+        })
+    }
 }
 
 enum MacroEntry {
@@ -105,7 +120,7 @@ enum MacroEntry {
 pub(crate) struct MacroBody {
     entries: Vec<MacroEntry>,
     parameters: Vec<String>,
-    permission: u8,
+    compiler: Compiler,
     /// 最近用的在后面；满了丢最前面的（官方 `getAndMoveToLast` / `removeFirst`）。
     ///
     /// Most recently used last; the first is evicted when full (official
@@ -217,7 +232,7 @@ impl MacroBody {
                     mc_bamboo_protocol::text::Component::text(reason),
                 )
             })?;
-            match compile(&command, self.permission) {
+            match self.compiler.compile(&command) {
                 Ok(entry) => entries.push(entry),
                 Err(failure) => {
                     // 官方第三个参数是 `CommandSyntaxException.getMessage()` 的字符串。
@@ -297,14 +312,14 @@ fn decimal(value: f64) -> String {
 ///
 /// Official `FunctionBuilder`: the first macro line turns the whole function into a
 /// macro function.
-fn build(id: &str, text: &str, permission: u8) -> Result<Function, String> {
+fn build(id: &str, text: &str, compiler: &Compiler) -> Result<Function, String> {
     let mut entries = Vec::new();
     let mut parameters: Vec<String> = Vec::new();
     let mut has_macro = false;
     for line in source::read_lines(text)? {
         match line.kind {
             LineKind::Command(command) => {
-                let entry = compile(&command, permission).map_err(|failure| {
+                let entry = compiler.compile(&command).map_err(|failure| {
                     format!(
                         "Whilst parsing command on line {}: {} at position {}",
                         line.number, failure.error.key, failure.cursor
@@ -335,7 +350,7 @@ fn build(id: &str, text: &str, permission: u8) -> Result<Function, String> {
         Body::Macro(MacroBody {
             entries,
             parameters,
-            permission,
+            compiler: compiler.clone(),
             cache: Mutex::new(VecDeque::with_capacity(MAX_CACHE_ENTRIES)),
         })
     } else {
@@ -373,11 +388,11 @@ impl FunctionLibrary {
     ///
     /// Official `ServerFunctionLibrary.reload`: a function that does not compile is
     /// logged and dropped.
-    pub(crate) fn load(resources: &ResourceManager, permission: u8) -> std::io::Result<Self> {
+    pub(crate) fn load(resources: &ResourceManager, compiler: &Compiler) -> std::io::Result<Self> {
         let mut functions = HashMap::new();
         for resource in resources.list(source::DIRECTORY, source::EXTENSION) {
             let id = resource.id(source::DIRECTORY, source::EXTENSION);
-            let built = build(&id, &String::from_utf8_lossy(&resource.read()?), permission);
+            let built = build(&id, &String::from_utf8_lossy(&resource.read()?), compiler);
             match built {
                 Ok(function) => {
                     functions.insert(id, Arc::new(function));
@@ -443,10 +458,15 @@ impl FunctionLibrary {
     /// For tests: build a library straight from source text, without the disk.
     #[cfg(test)]
     pub(crate) fn from_sources(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Self {
+        let compiler = Compiler {
+            commands: None,
+            permission: 2,
+        };
         let functions: HashMap<String, Arc<Function>> = sources
             .iter()
             .map(|(id, text)| {
-                let function = build(id, text, 2).unwrap_or_else(|reason| panic!("{id}: {reason}"));
+                let function =
+                    build(id, text, &compiler).unwrap_or_else(|reason| panic!("{id}: {reason}"));
                 ((*id).to_owned(), Arc::new(function))
             })
             .collect();
@@ -467,6 +487,13 @@ impl FunctionLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vanilla(permission: u8) -> Compiler {
+        Compiler {
+            commands: None,
+            permission,
+        }
+    }
 
     #[test]
     fn decimals_follow_java_decimal_format() {
@@ -502,26 +529,31 @@ mod tests {
 
     #[test]
     fn plain_functions_compile_once_and_bad_lines_void_them() {
-        let function = build("a:b", "say hi\n# note\nsay again", 2).expect("函数有效");
+        let function = build("a:b", "say hi\n# note\nsay again", &vanilla(2)).expect("函数有效");
         let Body::Plain(entries) = &function.body else {
             panic!("没有宏行就是普通函数");
         };
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| entry.kind == EntryKind::Plain));
         assert!(entries[0].action.is_some());
-        let error = build("a:b", "say hi\nnosuchcommand 1", 2)
+        let error = build("a:b", "say hi\nnosuchcommand 1", &vanilla(2))
             .err()
             .expect("解析不了");
         assert!(error.contains("line 2"), "{error}");
         // 权限不够的命令在编译时就解析不了。
         // A command above the compile permission does not parse.
-        assert!(build("a:b", "stop", 2).is_err());
-        assert!(build("a:b", "stop", 4).is_ok());
+        assert!(build("a:b", "stop", &vanilla(2)).is_err());
+        assert!(build("a:b", "stop", &vanilla(4)).is_ok());
     }
 
     #[test]
     fn execute_tails_are_parsed_at_compile_time() {
-        let function = build("a:b", "execute if score a b matches 1 run say hi", 2).expect("有效");
+        let function = build(
+            "a:b",
+            "execute if score a b matches 1 run say hi",
+            &vanilla(2),
+        )
+        .expect("有效");
         let Body::Plain(entries) = &function.body else {
             panic!("普通函数");
         };
@@ -532,7 +564,8 @@ mod tests {
 
     #[test]
     fn macros_cache_eight_instances_by_argument_values() {
-        let function = build("a:m", "say fixed\n$say $(x) $(y) $(x)", 2).expect("函数有效");
+        let function =
+            build("a:m", "say fixed\n$say $(x) $(y) $(x)", &vanilla(2)).expect("函数有效");
         assert!(function.is_macro());
         let arguments = |x: i32, y: &str| {
             Tag::Compound(vec![
@@ -563,8 +596,12 @@ mod tests {
 
     #[test]
     fn macro_instantiation_reports_the_official_errors() {
-        let function =
-            build("a:m", "$say $(x)\n$scoreboard players set a b $(v)", 2).expect("有效");
+        let function = build(
+            "a:m",
+            "$say $(x)\n$scoreboard players set a b $(v)",
+            &vanilla(2),
+        )
+        .expect("有效");
         let key = |result: Result<Arc<[Entry]>, CommandFail>| {
             let failure = result.err().expect("应该失败");
             format!("{:?}", failure.message.tag())

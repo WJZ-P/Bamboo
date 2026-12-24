@@ -121,7 +121,7 @@ fn force_mode(global: &mut Global, region: &mut Region) {
         if crate::command::set_mode(region, id, mode)
             && let Some(frames) = global.set_game_mode(id, mode)
         {
-            region.links.broadcast(&frames);
+            frames.broadcast(region);
         }
     }
 }

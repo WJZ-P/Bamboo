@@ -13,7 +13,7 @@ use mc_bamboo_blocks::{
     BlockState, LecternFacts, World, reset_lectern, signal_lectern_page,
     state::{self, HAS_BOOK},
 };
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, Hand};
 use mc_bamboo_data::{blocks, items, registries::menu, tags::item_tags};
 use mc_bamboo_protocol::{
     item::ItemStack,
@@ -91,6 +91,21 @@ impl Tables {
         self.pending.extend(other.pending);
     }
 
+    /// 见 [`crate::pos_map::PosMap::take_touched`]。
+    /// See [`crate::pos_map::PosMap::take_touched`].
+    pub(crate) fn take_touched(&mut self, chunk: mc_bamboo_core::ChunkPos) -> bool {
+        self.books.take_touched(chunk)
+    }
+
+    /// 和另一个岛对调跟着玩家走的两张表，书留在原处（`Region::swap_hat`）。
+    ///
+    /// Trade the two player-following tables with another island; the books stay
+    /// (`Region::swap_hat`).
+    pub(crate) fn swap_players(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.views, &mut other.views);
+        std::mem::swap(&mut self.pending, &mut other.pending);
+    }
+
     /// 测试专用：直接给一名玩家排上一份待发格子。
     #[cfg(test)]
     pub(crate) fn insert_pending_for_test(
@@ -141,27 +156,21 @@ impl Tables {
 /// 放在讲台上的那一本。`page` 为 -1 只出现在总页数是 0 的夹取之后。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Book {
-    stack: ItemStack,
+    pub(crate) stack: ItemStack,
     page: i32,
     page_count: i32,
     has_content: bool,
-    /// 放书时的朝向。拆掉以后方块状态没了，`preRemoveSideEffects` 还要用它算落点。
-    ///
-    /// Facing when the book was placed. The block state is gone after a break, and
-    /// `preRemoveSideEffects` still needs it for the drop position.
-    facing: Direction,
 }
 
 impl Book {
-    /// 存档解码用；`page_count` / `has_content` 由书重新算，`facing` 从方块状态推。
-    pub fn from_archive(stack: ItemStack, page: i32, facing: Direction) -> Self {
+    /// 存档解码用；`page_count` / `has_content` 由书重新算。
+    pub fn from_archive(stack: ItemStack, page: i32) -> Self {
         let facts = crate::book::placed_book(&stack);
         Self {
             stack,
             page: page.clamp(0, facts.page_count.saturating_sub(1).max(0)),
             page_count: facts.page_count,
             has_content: facts.has_content,
-            facing,
         }
     }
 
@@ -183,7 +192,6 @@ impl Book {
             page,
             page_count,
             has_content,
-            facing: Direction::North,
         }
     }
 }
@@ -380,7 +388,6 @@ pub(crate) fn complete_use(
             page: 0,
             page_count,
             has_content,
-            facing: lectern_facing(region, pos),
         },
     );
     if creative {
@@ -417,7 +424,7 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool {
         return false;
     }
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
-        && crate::plugin::container_open(region, id, menu::LECTERN)
+        && crate::menu::ask_open(region, id, menu::LECTERN, crate::plugin::Place::Block(pos))
     {
         return false;
     }
@@ -438,6 +445,11 @@ pub(crate) fn close_for_other_menu(region: &mut Region, id: PlayerId) {
     close_view(region, id, true);
 }
 
+/// 这名玩家看着的讲台菜单的编号。 / The container id of the lectern this player views.
+pub(crate) fn view_id(region: &Region, id: PlayerId) -> Option<i32> {
+    region.lecterns.views.get(&id).map(|view| view.container_id)
+}
+
 /// 客户端自己关了菜单，不再回 `container_close`。
 pub(crate) fn on_player_close(region: &mut Region, id: PlayerId) {
     close_view(region, id, false);
@@ -446,6 +458,13 @@ pub(crate) fn on_player_close(region: &mut Region, id: PlayerId) {
 /// 玩家离开。连接已经拆了，不发包。书留在讲台上。
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     close_view(region, id, false);
+    region.lecterns.pending.remove(&id);
+}
+
+/// 玩家要去别的岛，讲台留在这里：关掉他的菜单，告诉客户端。
+/// The player leaves for another island and the lectern stays: close their menu and tell them.
+pub(crate) fn close_for_crossing(region: &mut Region, id: PlayerId) {
+    close_view(region, id, true);
     region.lecterns.pending.remove(&id);
 }
 
@@ -490,27 +509,11 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
     sync_page(region, id);
 }
 
-/// 先同步还开着的菜单，再丢掉已经不是讲台的书，最后补发物品栏。
+/// 先同步还开着的菜单，再补发物品栏。
 pub(crate) fn tick(region: &mut Region) {
     let viewers: Vec<PlayerId> = region.lecterns.views.keys().copied().collect();
     for id in viewers {
         sync_view(region, id);
-    }
-    let stale: Vec<BlockPos> = region
-        .lecterns
-        .books
-        .keys()
-        .copied()
-        .filter(|pos| !block_keeps_book(region, *pos))
-        .collect();
-    for pos in stale {
-        region.touch(pos);
-        let Some(book) = region.lecterns.books.remove(&pos) else {
-            continue;
-        };
-        // `LecternBlockEntity.preRemoveSideEffects`：朝向偏移 0.25，高度在方块顶上。
-        // `LecternBlockEntity.preRemoveSideEffects`: 0.25 along the facing, one block above.
-        spawn_lectern_book(region, pos, book.facing, book.stack);
     }
     flush_pending(region);
 }
@@ -680,33 +683,8 @@ fn ensure_book(region: &mut Region, pos: BlockPos) {
             page,
             page_count,
             has_content,
-            facing: lectern_facing(region, pos),
         },
     );
-}
-
-/// 讲台朝向。方块已经没了时按北，和默认状态一样。
-///
-/// Lectern facing. North matches the default state once the block is gone.
-fn lectern_facing(region: &Region, pos: BlockPos) -> Direction {
-    lectern_state(region, pos)
-        .map(|block| block.get(state::HORIZONTAL_FACING))
-        .unwrap_or(Direction::North)
-}
-
-/// `LecternBlockEntity.preRemoveSideEffects` 的落点。不取 `level.random`。
-///
-/// The drop position from `LecternBlockEntity.preRemoveSideEffects`. It does not draw `level.random`.
-fn spawn_lectern_book(region: &mut Region, pos: BlockPos, facing: Direction, stack: ItemStack) {
-    let (step_x, _, step_z) = facing.normal();
-    let at = Vec3::new(
-        f64::from(pos.x) + 0.5 + f64::from(0.25_f32 * step_x as f32),
-        f64::from(pos.y) + 1.0,
-        f64::from(pos.z) + 0.5 + f64::from(0.25_f32 * step_z as f32),
-    );
-    let (mut level, ticks) = region.block_level();
-    let mut world = World::new(&mut level, ticks);
-    world.spawn_at_location(at, stack);
 }
 
 fn send_open(region: &mut Region, id: PlayerId, pos: BlockPos, container_id: i32) {
@@ -845,12 +823,36 @@ fn resend_book(region: &mut Region, id: PlayerId, pos: BlockPos, container_id: i
         );
     }
 }
+/// 服务端关掉讲台窗口。 / Close the lectern window from the server.
+pub(crate) fn close(region: &mut Region, id: PlayerId) {
+    close_view(region, id, true);
+}
+
+/// 这一格的讲台方块实体被换掉了：关掉看着它的菜单。
+///
+/// The lectern block entity in this cell was replaced: close the menus on it.
+pub(crate) fn block_entity_removed(region: &mut Region, pos: BlockPos) {
+    if region.lecterns.views.is_empty() {
+        return;
+    }
+    let views = &region.lecterns.views;
+    let ids: Vec<PlayerId> = views
+        .iter()
+        .filter(|(_, view)| view.pos == pos)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        close_view(region, id, true);
+    }
+}
+
 fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
     let Some(view) = region.lecterns.views.remove(&id) else {
         return;
     };
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_CLOSE) != 0 {
-        crate::plugin::container_close(region, id, view.container_id);
+        let place = crate::plugin::Place::Block(view.pos);
+        crate::plugin::container_close(region, id, view.container_id, place);
     }
     if notify {
         region.links.send(

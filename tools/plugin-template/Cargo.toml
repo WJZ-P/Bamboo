@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 bamboo-plugin = { path = "../../crates/bamboo-plugin" }
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 bamboo-plugin-test = { path = "../../crates/bamboo-plugin-test" }

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
+import { t } from "../i18n";
 import { attention } from "../state/attention";
 import { drawFallback } from "./fallback";
 import { WorldRenderer } from "./WorldRenderer";
@@ -32,7 +33,7 @@ const Canvas = styled.canvas<{ $ready: boolean }>`
   display: block;
   image-rendering: pixelated;
   opacity: ${({ $ready }) => ($ready ? 1 : 0)};
-  transition: opacity ${({ theme }) => theme.motion.slow}ms ${({ theme }) => theme.motion.ease};
+  transition: opacity 300ms var(--out);
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -45,13 +46,13 @@ interface WorldBackdropProps {
   day: number;
   /** 总览页：世界没被面板盖住。 */
   front: boolean;
-  /** 用户在标题栏关掉了动画。 */
+  /** 用户在设置里关掉了动画。 */
   still: boolean;
   /** 没有显卡、改画静态天空时调用。 */
   onStatic: () => void;
 }
 
-export function WorldBackdrop({ day, front, still: paused, onStatic }: WorldBackdropProps) {
+export const WorldBackdrop = memo(function WorldBackdrop({ day, front, still: paused, onStatic }: WorldBackdropProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackRef = useRef<HTMLCanvasElement>(null);
@@ -77,7 +78,7 @@ export function WorldBackdrop({ day, front, still: paused, onStatic }: WorldBack
       return;
     }
     const fail = (reason: unknown) => {
-      console.warn("背景世界退回静态画面：", reason);
+      console.warn(t("背景世界退回静态画面：", "The backdrop fell back to a still picture:"), reason);
       setFallback(true);
       onStatic();
     };
@@ -140,4 +141,4 @@ export function WorldBackdrop({ day, front, still: paused, onStatic }: WorldBack
         : <Canvas key="world" ref={canvasRef} $ready={ready} />}
     </Frame>
   );
-}
+});

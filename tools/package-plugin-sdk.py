@@ -82,7 +82,10 @@ def package(out):
         subprocess.run(["cargo", "tree", "--depth", "0"], cwd=target, check=True,
                        stdout=subprocess.DEVNULL)
         readme = target / "README.md"
-        readme.write_bytes((ROOT / "tools/plugin-sdk.md").read_bytes().replace(b"{{version}}", version.encode()))
+        # The component contract keeps its own version, see plugins/wasm-host/wit/pending.py.
+        wit = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "plugins/wasm-host/Cargo.toml").read_text(encoding="utf-8"))[1]
+        readme.write_bytes((ROOT / "tools/plugin-sdk.md").read_bytes()
+                           .replace(b"{{version}}", version.encode()).replace(b"{{wit}}", wit.encode()))
         included.append(readme)
         archive = Path(temp) / (name + ".zip")
         with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:

@@ -221,7 +221,7 @@ pub(crate) fn projectile_pot(
 /// 从尚未交付的柱或活区块读出同一份带元数据的标签。
 ///
 /// Read identical full metadata from a pending column or a live region.
-pub(super) fn read_parts(
+pub(crate) fn read_parts(
     cell: &impl BlockEntityParts,
     pos: BlockPos,
     name: &str,

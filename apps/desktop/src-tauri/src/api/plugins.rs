@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use mc_bamboo_server::{
+    plugin_words,
     shelf::{self, ConfigFile, Installed, Shelf, ShelfError},
     timeline::{Event, PluginChange},
 };
@@ -65,7 +66,7 @@ pub async fn list(cx: Context<'_>) -> Answer<PluginsView> {
                 0.0
             }
         };
-        let strays = shelf.strays();
+        let strays = plugin_words::strays(&directory);
         let view = PluginsView::new(running, dev_restart, &directory, plugins, strays, cost);
         Ok(view)
     })

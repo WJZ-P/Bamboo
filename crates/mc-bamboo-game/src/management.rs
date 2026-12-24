@@ -1,6 +1,7 @@
 //! 已认证的管理请求只在主控借齐玩家之后执行。
 //! Authenticated management calls run on the master with all players borrowed.
 
+pub mod carried;
 pub(crate) mod lists;
 pub mod panel;
 pub mod roster;

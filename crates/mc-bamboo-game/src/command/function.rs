@@ -14,7 +14,7 @@ use mc_bamboo_protocol::text::Component;
 use crate::command::CommandWorld;
 use crate::{
     command::{
-        self, commands,
+        self,
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
         select, source,
@@ -168,7 +168,7 @@ fn data_target(
 /// The function arguments: none, an inline compound, or read from a data source by
 /// `with` (official `FunctionCustomExecutor.arguments`).
 fn arguments(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Option<Tag>, CommandFail> {
@@ -179,7 +179,7 @@ fn arguments(
         return Ok(None);
     };
     let target = data_target(region, id, value)?;
-    let whole = data_source::read_view(&region.global, region, &target).map_err(fail)?;
+    let whole = data_source::read_view_in(region, &target).map_err(fail)?;
     let Some(path_text) = parsed.get("path").and_then(Value::as_str) else {
         return Ok(Some(whole));
     };
@@ -420,7 +420,7 @@ pub(crate) fn return_run(
     let tail: &ParsedCommand = match (&parsed.run_parsed, parsed.run_command.as_deref()) {
         (Some(tail), _) => tail,
         (None, Some(line)) => {
-            reparsed = commands()
+            reparsed = command::region_commands(region)
                 .graph
                 .parse(line, source::level(region, id))
                 .map_err(|failure| feedback::fail_parse(line, &failure.error, failure.cursor))?;
@@ -429,7 +429,8 @@ pub(crate) fn return_run(
         (None, None) => return Err(fail("command.unknown.command")),
     };
     let custom = library::kind_of(tail) == EntryKind::Custom;
-    let action = commands().actions.get(tail.action).copied().flatten();
+    let actions = &command::region_commands(region).actions;
+    let action = actions.get(tail.action).copied().flatten();
     let mode = TailMode {
         returning: true,
         ..exec::tail_mode()

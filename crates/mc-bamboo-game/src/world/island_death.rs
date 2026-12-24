@@ -384,6 +384,12 @@ impl World {
              its chunks will be reloaded from their last save, and every change to those chunks \
              and those players since their last save is lost"
         );
+        for (plugin, callback, count) in mc_bamboo_plugin::running_callbacks() {
+            error!(
+                plugin,
+                callback, count, "this plugin callback had not returned"
+            );
+        }
         // 判死日志的内容再落一份到 crash-reports/，后面附上所有岛的信标；APP 关掉后也有据可查。
         // Persist the death log plus every island's beacon to crash-reports/ so
         // the clue survives even after the APP is closed.

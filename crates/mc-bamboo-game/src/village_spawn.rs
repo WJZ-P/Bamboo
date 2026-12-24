@@ -22,7 +22,6 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_data::dimension::DimId;
-use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{PlayerId, island::Islands, region::Region};
 
@@ -145,7 +144,7 @@ impl Schedule {
                     break;
                 }
                 let pos = mc_bamboo_core::BlockPos::containing(player.position());
-                if player.game_mode != GameMode::Spectator
+                if !player.absent()
                     && region.poi.is_close_to_village(pos, 1)
                     && !mc_bamboo_blocks::entity::mob::village_spawners::without_sieges(
                         crate::biome_lookup::LevelBiomes::new(
@@ -299,7 +298,7 @@ pub(crate) fn tick(region: &mut Region) {
             .into_iter()
             .map(|p| SiegePlayer {
                 position: p.position(),
-                spectator: p.game_mode == GameMode::Spectator,
+                spectator: p.absent(),
             })
             .collect::<Vec<_>>()
     } else {
@@ -308,7 +307,7 @@ pub(crate) fn tick(region: &mut Region) {
             .values()
             .map(|p| SiegePlayer {
                 position: p.position(),
-                spectator: p.game_mode == GameMode::Spectator,
+                spectator: p.absent(),
             })
             .collect()
     };
@@ -377,7 +376,7 @@ mod tests {
             super::PlayerId(id as i32),
             uuid::Uuid::from_u128(u128::from(id)),
             format!("Viewer{id}"),
-            super::GameMode::Survival,
+            mc_bamboo_protocol::packet::play::GameMode::Survival,
             Default::default(),
             mc_bamboo_core::Vec3::new(x, 64.0, 0.0),
         )

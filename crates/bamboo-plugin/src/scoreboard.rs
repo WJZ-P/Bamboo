@@ -72,6 +72,10 @@ pub enum ScoreboardEdit<'a> {
     FriendlyFire(&'a str, bool),
     /// 设置名牌可见性。 / Set name tag visibility.
     Visibility(&'a str, u8),
+    /// 设置碰撞规则，`NAME_TAG_*`。 / Set the collision rule, `NAME_TAG_*`.
+    Collision(&'a str, u8),
+    /// 设置能否看见隐身的队友。 / Set whether invisible teammates are visible.
+    SeeInvisible(&'a str, bool),
 }
 
 impl Api {
@@ -153,6 +157,8 @@ impl Api {
             Color(id, color) => (abi::TEAM_COLOR, id, "", color.map_or(-1, i32::from), ""),
             FriendlyFire(id, enabled) => (abi::TEAM_FRIENDLY_FIRE, id, "", i32::from(enabled), ""),
             Visibility(id, visibility) => (abi::TEAM_VISIBILITY, id, "", i32::from(visibility), ""),
+            Collision(id, rule) => (abi::TEAM_COLLISION, id, "", i32::from(rule), ""),
+            SeeInvisible(id, sees) => (abi::TEAM_SEE_INVISIBLE, id, "", i32::from(sees), ""),
         };
         result(unsafe {
             f(

@@ -7,14 +7,14 @@ use mc_bamboo_blocks::{
     world::{UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
-use mc_bamboo_data::{blocks, registries};
+use mc_bamboo_data::{blocks, registries, state_cell};
 use mc_bamboo_world::chunk::HeightmapKind;
 use mc_bamboo_worldgen::{
     feature::{FeatureChunks, FeatureResult, Heightmaps, world::FeatureWorld},
     random::{Random, WorldgenRandom},
 };
 
-use crate::{inbound::PlayerId, interaction, region::Region};
+use crate::{inbound::PlayerId, interaction, plugin::block_log::COMMAND, region::Region};
 
 /// 取中心和 8 个相邻区块的当前方块、群系与高度图（按这个岛所在维度的世界高度）。
 ///
@@ -27,7 +27,7 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
     let blocks = std::array::from_fn(|index| {
         let chunk = chunk_at(center, index);
         if !region.chunks.is_loaded(chunk) {
-            return vec![vec![blocks::AIR; 256]; level.height() as usize];
+            return vec![vec![state_cell(blocks::AIR); 256]; level.height() as usize];
         }
         let chunk = region.chunks.chunk(chunk);
         for x in 0..16 {
@@ -52,7 +52,7 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
         (level.min_y()..level.top_y())
             .map(|y| {
                 (0..16)
-                    .flat_map(|x| (0..16).map(move |z| chunk.block(x, y, z)))
+                    .flat_map(|x| (0..16).map(move |z| state_cell(chunk.block(x, y, z))))
                     .collect()
             })
             .collect()
@@ -121,6 +121,7 @@ pub(super) fn apply(
 ) {
     let center = ChunkPos::new(input.center_x, input.center_z);
     let min_y = input.min_y;
+    let outer = region.block_changes.blame(COMMAND);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -139,7 +140,11 @@ pub(super) fn apply(
                             min_y + y as i32,
                             z0 + (xz % 16) as i32,
                         );
-                        world.set_block(pos, BlockState(new), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+                        world.set_block(
+                            pos,
+                            BlockState(u32::from(new)),
+                            UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
+                        );
                     }
                 }
             }
@@ -158,6 +163,7 @@ pub(super) fn apply(
         }
         world.into_effects()
     };
+    region.block_changes.blame(outer);
     interaction::send_effects(region, Some(id), &effects);
     for ((x, y, z), nbt) in result.block_entities {
         let pos = BlockPos::new(x, y, z);

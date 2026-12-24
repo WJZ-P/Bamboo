@@ -61,6 +61,16 @@ pub(crate) fn use_air(r: &mut Region, id: PlayerId, hand: Hand) -> bool {
 #[cold]
 #[inline(never)]
 pub(crate) fn use_entity(r: &mut Region, id: PlayerId, entity: i32, pos: Vec3, hand: Hand) -> bool {
+    let clicked = PlayerId(entity);
+    let target = abi::DataTarget {
+        owner: handle(clicked),
+        kind: if r.players.contains_key(&clicked) {
+            abi::DATA_PLAYER
+        } else {
+            abi::DATA_ENTITY
+        },
+        ..Default::default()
+    };
     dispatch(
         r,
         abi::UseEntity {
@@ -71,6 +81,7 @@ pub(crate) fn use_entity(r: &mut Region, id: PlayerId, entity: i32, pos: Vec3, h
             entity,
             hand: hand as u8,
             item: r.players[&id].inventory.held(hand).item,
+            target,
         },
     )
 }
@@ -83,21 +94,52 @@ pub(crate) fn sign_edit(
     pos: BlockPos,
     side: SignTextSlot,
     lines: &[String; 4],
-) -> bool {
-    dispatch(
-        r,
-        abi::SignEdit {
-            header: header::<abi::SignEdit>(),
-            player: handle(id),
-            dimension: r.dim.index() as u64,
-            pos: position(pos),
-            side: side as u8,
-            first: abi::Str::borrowed(&lines[0]),
-            second: abi::Str::borrowed(&lines[1]),
-            third: abi::Str::borrowed(&lines[2]),
-            fourth: abi::Str::borrowed(&lines[3]),
-        },
-    )
+) -> (bool, Option<[Component; 4]>) {
+    let mut event = abi::SignEdit {
+        header: header::<abi::SignEdit>(),
+        player: handle(id),
+        dimension: r.dim.index() as u64,
+        pos: position(pos),
+        side: side as u8,
+        first: abi::Str::borrowed(&lines[0]),
+        second: abi::Str::borrowed(&lines[1]),
+        third: abi::Str::borrowed(&lines[2]),
+        fourth: abi::Str::borrowed(&lines[3]),
+    };
+    let draft = scoped(r, |session, ctx, lease| {
+        ctx.editing(abi::SIGN_EDIT, |ctx| unsafe {
+            session.hooks.dispatch(&mut event, ctx, lease);
+        })
+    });
+    let cancelled = event.header.flags & abi::CANCELLED != 0;
+    (cancelled, draft.and_then(|draft| draft.lines))
+}
+
+/// 点了自定义动作，只告诉命名空间那个插件。 / A custom action was clicked; only the plugin it names hears.
+pub(crate) fn custom_click(
+    r: &mut Region,
+    id: PlayerId,
+    action: &mc_bamboo_protocol::packet::dialog::CustomClickAction,
+) {
+    let mut payload = Vec::new();
+    if let Some(tag) = &action.payload {
+        tag.write_network(&mut payload);
+    }
+    let space = action
+        .id
+        .split_once(':')
+        .map_or("minecraft", |(space, _)| space);
+    let mut event = abi::CustomClick {
+        header: header::<abi::CustomClick>(),
+        player: handle(id),
+        id: abi::Str::borrowed(&action.id),
+        payload: abi::Bytes::borrowed(&payload),
+    };
+    scoped(r, |session, ctx, lease| unsafe {
+        let plugins = session.hooks.plugins();
+        let to = |plugin: usize, _: &mut abi::CustomClick| plugins[plugin].id() == space;
+        session.hooks.dispatch_to(to, &mut event, ctx, lease);
+    });
 }
 
 pub(super) fn subject_event<E: Event>(
@@ -119,13 +161,13 @@ pub(super) fn dispatch_subject<E: Event>(
 ) -> bool {
     dispatch_player(local, now, player, event, amount, None)
 }
-fn dispatch_player<E: Event>(
+pub(super) fn dispatch_player<E: Event>(
     local: &IslandPlugins,
     now: i64,
     player: &Player,
     mut event: E,
     amount: Option<block_events::Amount<'_>>,
-    damage: Option<&mut combat::DamageEdit>,
+    damage: Option<combat::Fight<'_>>,
 ) -> bool {
     let listed = amount.is_some();
     let mut call = Call {
@@ -133,7 +175,9 @@ fn dispatch_player<E: Event>(
         access: Access::Subject(player, amount),
         now,
         chat: None,
+        server: None,
         damage,
+        stacks: None,
         effects: Vec::new(),
     };
     unsafe {
@@ -182,7 +226,7 @@ pub(crate) fn mend(
 pub(crate) fn equipment_damage(
     local: &IslandPlugins,
     player: &Player,
-    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    slot: u8,
     item: i32,
     original: i32,
     loss: &mut i32,
@@ -195,7 +239,7 @@ pub(crate) fn equipment_damage(
             header: header::<abi::PlayerItemDamage>(),
             player: handle(player.id),
             item,
-            hand: slot as u8,
+            hand: slot,
             original,
         },
         Some(block_events::Amount::new(loss, 0..=i32::MAX)),
@@ -204,12 +248,7 @@ pub(crate) fn equipment_damage(
 
 #[cold]
 #[inline(never)]
-pub(crate) fn equipment_break(
-    local: &IslandPlugins,
-    player: &Player,
-    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
-    item: i32,
-) {
+pub(crate) fn equipment_break(local: &IslandPlugins, player: &Player, slot: u8, item: i32) {
     dispatch_subject(
         local,
         local.bridge.now(),
@@ -218,7 +257,7 @@ pub(crate) fn equipment_break(
             header: header::<abi::PlayerItemBreak>(),
             player: handle(player.id),
             item,
-            hand: slot as u8,
+            hand: slot,
         },
         None,
     );
@@ -235,7 +274,7 @@ pub(crate) fn hurt(
     let Some((p, local)) = parts.players.get(&id).zip(parts.plugins.as_deref()) else {
         return false;
     };
-    let mut damage = combat::DamageEdit::new(source, *amount, true);
+    let mut damage = combat::DamageEdit::new(&local.session, source, *amount, true);
     dispatch_player(
         local,
         *parts.now,
@@ -247,31 +286,13 @@ pub(crate) fn hurt(
             amount: *amount,
         },
         None,
-        Some(&mut damage),
+        Some(combat::Fight::damage(&mut damage, &|| {
+            entities::attacking_item(parts.players, parts.entities, source)
+        })),
     ) || damage.apply(amount)
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn death(
-    local: &mut Option<Box<IslandPlugins>>,
-    now: i64,
-    p: &Player,
-    source: &mc_bamboo_blocks::entity::mob::DamageSource,
-) {
-    subject_event(
-        local,
-        now,
-        p,
-        abi::PlayerDeath {
-            header: header::<abi::PlayerDeath>(),
-            player: handle(p.id),
-            damage_type: source.kind.registry_id().unwrap_or(0),
-        },
-    );
-}
-
-fn location(dim: DimId, pos: Vec3) -> abi::Location {
+pub(super) fn location(dim: DimId, pos: Vec3) -> abi::Location {
     abi::Location {
         dimension: dim.index() as u64,
         x: pos.x,
@@ -312,16 +333,28 @@ pub(crate) fn player_move(
     )
 }
 
+/// 骑手换格之前有没有插件要问。 / Whether any plugin is asked before riders change cells.
+#[inline]
+pub(crate) fn hears_steps(r: &Region) -> bool {
+    r.hook_mask & STEPS != 0 || r.extended_hooks.contains(abi::REGION_CROSS)
+}
+
+/// 玩家自己走，或者被坐骑带着，从 `from` 到了另一格的 `to`。返回真表示不许去。
+/// A player walked, or was carried by a mount, from `from` to `to` in another cell. True
+/// refuses it.
 #[cold]
 #[inline(never)]
 pub(crate) fn crossing(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
     p: &Player,
+    from: Vec3,
     to: Vec3,
     mask: mc_bamboo_plugin::HookMask,
 ) -> bool {
-    let from = location(p.dim, p.position());
+    let chunk = |at: Vec3| mc_bamboo_core::ChunkPos::containing(at.x, at.z);
+    let new_chunk = chunk(from) != chunk(to);
+    let from = location(p.dim, from);
     let to = location(p.dim, to);
     let player = handle(p.id);
     if mask & (1 << abi::MOVE_BLOCK) != 0
@@ -340,7 +373,7 @@ pub(crate) fn crossing(
         return true;
     }
     mask & (1 << abi::MOVE_CHUNK) != 0
-        && p.chunk_pos() != mc_bamboo_core::ChunkPos::containing(to.x, to.z)
+        && new_chunk
         && subject_event(
             local,
             now,
@@ -462,14 +495,26 @@ pub(crate) fn experience_change(
 }
 
 #[inline]
-pub(crate) fn refuses_teleport(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+pub(crate) fn refuses_teleport(
+    r: &mut Region,
+    id: PlayerId,
+    to_dim: DimId,
+    to: Vec3,
+    cause: u32,
+) -> bool {
+    hears_teleports(r) && teleport_events(r, id, to_dim, to, cause)
+}
+
+/// 传送之前有没有插件要问。 / Whether any plugin is asked before a teleport.
+#[inline]
+pub(crate) fn hears_teleports(r: &Region) -> bool {
     r.hook_mask & ((1 << abi::PLAYER_TELEPORT) | (1 << abi::CHANGE_DIMENSION)) != 0
-        && teleport_events(r, id, to_dim, to)
+        || r.extended_hooks.contains(abi::REGION_CROSS)
 }
 
 #[cold]
 #[inline(never)]
-fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> bool {
+fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3, cause: u32) -> bool {
     let Some(p) = r.players.get(&id) else {
         return false;
     };
@@ -486,13 +531,24 @@ fn teleport_events(r: &mut Region, id: PlayerId, to_dim: DimId, to: Vec3) -> boo
                 player,
                 from,
                 to,
+                cause,
+                ..Default::default()
             },
         )
     {
         return true;
     }
-    from.dimension != to.dimension
-        && r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
+    if from.dimension == to.dimension {
+        // 换维度拦不了区域，到了以后再报。
+        // Regions cannot stop a dimension change; it is reported on arrival.
+        let to = Vec3::new(to.x, to.y, to.z);
+        return r.extended_hooks.contains(abi::REGION_CROSS)
+            && r.players.get_mut(&id).is_some_and(|p| {
+                let now = r.global.time.0;
+                regions::refuses_region(&r.plugins, now, p, to, abi::CROSS_TELEPORT)
+            });
+    }
+    r.hook_mask & (1 << abi::CHANGE_DIMENSION) != 0
         && subject_event(
             &mut r.plugins,
             r.global.time.0,
@@ -512,6 +568,7 @@ pub(crate) fn refuses_passenger_teleport(
     r: &mut Region,
     root: i32,
     shift: Vec3,
+    cause: u32,
     depth: u8,
 ) -> bool {
     if depth > 64 {
@@ -519,13 +576,13 @@ pub(crate) fn refuses_passenger_teleport(
     }
     crate::riding::passengers(r, root).into_iter().any(|rider| {
         if rider >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
-            return refuses_passenger_teleport(r, rider, shift, depth + 1);
+            return refuses_passenger_teleport(r, rider, shift, cause, depth + 1);
         }
         let id = PlayerId(rider);
         let Some(pos) = r.players.get(&id).map(|player| player.position()) else {
             return false;
         };
-        teleport_events(r, id, r.dim, pos.add(shift))
+        teleport_events(r, id, r.dim, pos.add(shift), cause)
     })
 }
 
@@ -602,7 +659,7 @@ pub(crate) fn refuses_bucket_capture(
     }
     let pos = target.block_position();
     let dimension = r.dim.index() as u64;
-    let (allowed, effects) = super::with_block_dispatch(r, |mut w, listener| {
+    let (allowed, effects) = super::with_block_dispatch(r, id, |mut w, listener| {
         let state = u64::from(w.block_state(pos).0);
         let allowed = listener.allows(
             &mut w,
@@ -894,6 +951,7 @@ pub(crate) fn refuses_spawn(
     p: &Player,
     spawn: crate::world_state::RespawnData,
     cause: u8,
+    forced: bool,
 ) -> bool {
     subject_event(
         local,
@@ -907,7 +965,7 @@ pub(crate) fn refuses_spawn(
             yaw: spawn.yaw,
             pitch: spawn.pitch,
             cause,
-            forced: u8::from(cause == abi::SET_SPAWN_COMMAND),
+            forced: u8::from(forced),
         },
     )
 }

@@ -507,7 +507,7 @@ impl Sampler {
             self.feed.take_surveys(&mut self.surveys);
         }
         if asked & ROSTER != 0 && self.roster != Some(global.roster_version()) {
-            let online = Arc::new(global.online());
+            let online = Arc::new(global.online_players());
             if self.feed.put(|latest| latest.roster = online) {
                 self.roster = Some(global.roster_version());
             }

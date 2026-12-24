@@ -130,6 +130,23 @@ pub trait BlockEntity: Any + Send + Sync {
     /// 读盘时按 `id` 造回具体类型，见 [`crate::archive::block_entity`]。
     fn write_additional(&self) -> Result<Vec<(String, Tag)>, crate::archive::Error>;
 
+    /// 自己的 `tick` 改没改要存的内容：跑之前和之后各问一次，两次相同就是没改，这个区块
+    /// 不因为它变脏。`None`（默认）是说不准，跑过一次就当改了。
+    ///
+    /// 口径照官方的 `setChanged`：只是计时器走了一格不算。刷怪笼的 `Delay`、蜂在巢里待的刻数
+    /// 官方也不为它标脏，别的改动标脏时才一起存下。`tick` 以外的改动不用管，拿可变引用、
+    /// 放进和删除都会标脏。
+    ///
+    /// Whether its own `tick` changed anything to be saved: asked before and after the run,
+    /// and two equal answers mean it did not, so the chunk stays clean. `None`, the default,
+    /// means unknown and counts as changed.
+    ///
+    /// This follows vanilla `setChanged`: a timer moving on is no change. Changes outside
+    /// `tick` need nothing here, since mutable access, insertion and removal all mark the chunk.
+    fn saved_stamp(&self) -> Option<u64> {
+        None
+    }
+
     /// 这一刻的 `tick` 跑完之后，下一次**必须真跑**的绝对 `gameTime`。
     ///
     /// `None` = 每刻都跑（默认）；`Some(i64::MAX)` = 睡到外部叫醒。返回 `Some` 的实现
@@ -229,6 +246,12 @@ pub struct BlockEntities {
     shape_stamp: std::cell::Cell<u64>,
     /// 正在 tick、已经从表里拿出来的实体，值是它的编号。
     taken: CellMap<u64>,
+    /// 正在跑自己的 `tick` 的那一个：编号和跑之前的 [`BlockEntity::saved_stamp`]。
+    /// The one running its own `tick`: its id and its [`BlockEntity::saved_stamp`] before that.
+    running: Option<(u64, Option<u64>)>,
+    /// 方块实体改过、还没存的区块，由 [`Self::take_unsaved`] 取走。
+    /// Chunks whose block entities changed since the last [`Self::take_unsaved`].
+    unsaved: BTreeSet<ChunkPos>,
     /// tick 里被删掉的编号，放回去的时候直接扔掉。
     removed_while_taken: HashSet<u64>,
     /// 空出来的槽位，见 [`BlockEntities::begin_tick`]。
@@ -291,6 +314,8 @@ impl Default for BlockEntities {
             entities: CellMap::default(),
             shape_stamp: std::cell::Cell::new(0),
             taken: CellMap::default(),
+            running: None,
+            unsaved: BTreeSet::new(),
             removed_while_taken: HashSet::new(),
             slots: Vec::new(),
             order: Vec::new(),
@@ -417,10 +442,53 @@ impl BlockEntities {
         !self.ticking && self.taken.is_empty() && self.removed_while_taken.is_empty()
     }
 
+    /// 有计时器正在走的（睡到某一刻的炉子、酿造台、营火、漏斗）都当作改过：全量存盘时叫一次，
+    /// 重启以后进度接得上。平时存盘不管它们，官方的计时器走动也不标脏。
+    ///
+    /// Count every running timer (a furnace, brewing stand, campfire or hopper asleep until some
+    /// tick) as changed. Called for a full save, so progress survives a restart; paced saves
+    /// ignore them, as vanilla does.
+    pub fn mark_timers_unsaved(&mut self) {
+        for (_, ordinals) in self.sleeping.range(..i64::MAX) {
+            for ordinal in ordinals {
+                if let Some(ticker) = self.ordinals.get(ordinal).and_then(|&i| self.slots[i]) {
+                    self.unsaved.insert(ticker.pos.chunk());
+                }
+            }
+        }
+    }
+
+    /// 这个区块卸载时要不要当成改过：方块实体改过，或者有计时器正在走（见
+    /// [`Self::mark_timers_unsaved`]），不存的话重新加载以后进度就倒回去了。
+    ///
+    /// Whether an unloading chunk counts as changed: a block entity changed, or a timer is
+    /// running (see [`Self::mark_timers_unsaved`]) and would fall back without a save.
+    pub fn owes_save(&self, chunk: ChunkPos) -> bool {
+        self.unsaved.contains(&chunk)
+            || self.by_chunk.get(&chunk).is_some_and(|positions| {
+                positions.iter().any(|pos| {
+                    self.positions
+                        .get(pos)
+                        .and_then(|&index| self.slots[index]?.wake_at)
+                        .is_some_and(|at| at != i64::MAX)
+                })
+            })
+    }
+
+    /// 取走方块实体改过的区块。 / Take the chunks whose block entities changed.
+    pub fn take_unsaved(&mut self) -> BTreeSet<ChunkPos> {
+        std::mem::take(&mut self.unsaved)
+    }
+
     /// `Level.setBlockEntity`：放进这一格并登记 ticker。
     ///
     /// 调用方要保证这一格的状态有方块实体，官方也只在这种情况下才放。
-    pub fn insert(&mut self, mut entity: Box<dyn BlockEntity>) {
+    pub fn insert(&mut self, entity: Box<dyn BlockEntity>) {
+        self.unsaved.insert(entity.pos().chunk());
+        self.place(entity);
+    }
+
+    fn place(&mut self, mut entity: Box<dyn BlockEntity>) {
         entity.bind_recipes(&self.recipes);
         self.bump_shape_stamp();
         let pos = entity.pos();
@@ -506,6 +574,7 @@ impl BlockEntities {
         let pos = entity.pos();
         if let Some(stored) = self.entities.get_mut(&pos) {
             stored.entity = entity;
+            self.unsaved.insert(pos.chunk());
         }
     }
 
@@ -516,11 +585,10 @@ impl BlockEntities {
     pub fn get_mut<T: BlockEntity>(&mut self, pos: BlockPos) -> Option<&mut T> {
         self.bump_shape_stamp();
         set_block_entity_clock(self.now);
-        self.entities
-            .get_mut(&pos)?
-            .entity
-            .as_any_mut()
-            .downcast_mut()
+        let entity = self.entities.get_mut(&pos)?.entity.as_any_mut();
+        let entity = entity.downcast_mut()?;
+        self.unsaved.insert(pos.chunk());
+        Some(entity)
     }
 
     /// 这一格有没有方块实体。被拿出去、还没被删掉的那一个也算。
@@ -543,6 +611,11 @@ impl BlockEntities {
     /// 实体正在 tick 时（已经从表里拿出来）调用它表示把自己删掉：返回值是 `None`，
     /// 放回去的时候会扔掉。删掉之后 [`BlockEntities::contains`] 也不再算这一格。
     pub fn remove(&mut self, pos: BlockPos) -> Option<Box<dyn BlockEntity>> {
+        self.unsaved.insert(pos.chunk());
+        self.detach(pos)
+    }
+
+    fn detach(&mut self, pos: BlockPos) -> Option<Box<dyn BlockEntity>> {
         self.bump_shape_stamp();
         if let Some(&index) = self.positions.get(&pos)
             && let Some(old) = self.slots[index]
@@ -564,22 +637,32 @@ impl BlockEntities {
         self.bump_shape_stamp();
         let stored = self.entities.remove(&pos)?;
         self.taken.insert(pos, stored.id);
+        self.unsaved.insert(pos.chunk());
         Some((stored.id, stored.entity))
     }
 
-    /// 把这一格正在 tick 的实体拿出来，编号对不上时不动它。
+    /// 把这一格的实体拿出来跑它自己的 tick，编号对不上时不动它。放回时按
+    /// [`BlockEntity::saved_stamp`] 判断区块脏没脏。
     pub fn take(&mut self, pos: BlockPos, id: u64) -> Option<Box<dyn BlockEntity>> {
         self.bump_shape_stamp();
         if self.entities.get(&pos).is_none_or(|stored| stored.id != id) {
             return None;
         }
-        self.take_at(pos).map(|(_, entity)| entity)
+        let entity = self.entities.remove(&pos)?.entity;
+        self.taken.insert(pos, id);
+        self.running = Some((id, entity.saved_stamp()));
+        Some(entity)
     }
 
     /// 把 [`BlockEntities::take`] 拿出来的实体放回去。它在这期间被删掉或者被顶替时扔掉。
     pub fn put(&mut self, pos: BlockPos, id: u64, entity: Box<dyn BlockEntity>) {
         self.bump_shape_stamp();
         self.taken.remove(&pos);
+        if let Some((_, before)) = self.running.take_if(|(running, _)| *running == id)
+            && (before.is_none() || before != entity.saved_stamp())
+        {
+            self.unsaved.insert(pos.chunk());
+        }
         if self.removed_while_taken.remove(&id) || self.entities.contains_key(&pos) {
             return;
         }
@@ -774,6 +857,19 @@ impl BlockEntities {
         }
     }
 
+    /// 睡着的条目被提前叫醒或者停住：正在走的计时器走到了哪里从此记在实体里，不再能从
+    /// [`Self::owes_save`] 的日程里看出来，算作改过。
+    ///
+    /// A sleeper is woken or paused early. From here on the entity itself holds how far its
+    /// timer got and the schedule no longer shows it ([`Self::owes_save`]), so it counts as
+    /// changed.
+    fn end_sleep(&mut self, ticker: Ticker) {
+        self.unschedule(ticker.ordinal, ticker.wake_at);
+        if ticker.wake_at.is_some_and(|at| at != i64::MAX) {
+            self.unsaved.insert(ticker.pos.chunk());
+        }
+    }
+
     /// 外部变化叫醒这一格。实体正在被拿着时（它自己的 tick 里写方块）跳过，
     /// 免得 tick 自己的写入把自己叫醒；别的实体这一刻写它时会叫醒。
     ///
@@ -794,7 +890,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -954,7 +1050,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -976,7 +1072,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -990,7 +1086,9 @@ impl BlockEntities {
         }
     }
 
-    /// 所有方块实体的位置，给游戏层的改动标记用（宁多勿少）。
+    /// 所有 ticker 的位置，压测工具比对存档字段用。
+    /// The position of every ticker, for the load tools.
+    #[doc(hidden)]
     pub fn ticker_positions(&self) -> impl Iterator<Item = (BlockPos, u64)> + '_ {
         self.positions
             .iter()
@@ -1143,6 +1241,7 @@ impl BlockEntities {
             .partition(|(chunk, _)| chunks.contains(chunk));
         self.by_chunk = by_chunk;
         out.by_chunk = out_by_chunk;
+        out.unsaved = take_chunks(&mut self.unsaved, chunks);
 
         // 槽位表按位置分派：两边各自留原来的 Vec 下标结构和 ordinal。
         let mut slot_map = vec![None; self.slots.len()];
@@ -1283,6 +1382,7 @@ impl BlockEntities {
                 out.unloaded_slots.insert(*chunk, positions);
             }
         }
+        out.unsaved = take_chunks(&mut self.unsaved, chunks);
         moved_positions.sort_unstable();
         moved_positions.dedup();
         for pos in &moved_positions {
@@ -1550,6 +1650,7 @@ impl BlockEntities {
         for (pos, id) in other.taken.drain() {
             self.taken.insert(pos, id);
         }
+        self.unsaved.append(&mut other.unsaved);
         for (pos, index) in other.positions.drain() {
             self.positions.insert(pos, base + index);
         }
@@ -1682,7 +1783,7 @@ impl BlockEntities {
                     at.saturating_sub(self.now)
                 })
             });
-            if let Some(mut entity) = self.remove(pos) {
+            if let Some(mut entity) = self.detach(pos) {
                 if remaining.is_some() {
                     entity.materialize(self.now);
                 }
@@ -1707,7 +1808,7 @@ impl BlockEntities {
 
     /// 把盒子里的方块实体放回表里。只在 tick 边界调用。
     ///
-    /// 等价于按盒子里的顺序逐个 [`Self::insert`]。重新登记的 ticker 追加到运行顺序
+    /// 等价于按盒子里的顺序逐个 [`Self::insert`]，只是不标脏：内容和盘上（或搬走前）一样。重新登记的 ticker 追加到运行顺序
     /// 末尾，和官方区块重新加载时把 ticker 加进列表末尾一致。
     /// 调用方保证表里已经没有 `chunk` 的方块实体。
     pub fn insert_chunk(&mut self, entities: ChunkBlockEntities) {
@@ -1729,9 +1830,18 @@ impl BlockEntities {
                 // 相对延迟换算到目标时钟；下一次 tick 会重新算出真实日程。
                 entity.resleep(self.now, self.now.saturating_add(remaining));
             }
-            self.insert(entity);
+            self.place(entity);
         }
     }
+}
+
+/// 从 `from` 里分出 `chunks` 的那部分。 / Split the part inside `chunks` off `from`.
+fn take_chunks(from: &mut BTreeSet<ChunkPos>, chunks: &BTreeSet<ChunkPos>) -> BTreeSet<ChunkPos> {
+    let (moved, kept) = std::mem::take(from)
+        .into_iter()
+        .partition(|chunk| chunks.contains(chunk));
+    *from = kept;
+    moved
 }
 
 /// 一个区块的全部方块实体，按位置排序。
@@ -2007,6 +2117,63 @@ fn pop_jukebox(world: &mut World, pos: BlockPos, stack: ItemStack) {
     world.spawn_at_location(at, stack);
 }
 
+/// `LecternBlockEntity.preRemoveSideEffects`：`HAS_BOOK` 为真才掉书，落点朝讲台正面偏 0.25，
+/// 高一格。`ItemEntity` 用实体自己的 `RandomSource`，不取 `level.random`。
+///
+/// `LecternBlockEntity.preRemoveSideEffects`: the book drops only when `HAS_BOOK` is set, 0.25
+/// towards the front and one block up. The item entity uses its own `RandomSource`, not
+/// `level.random`.
+fn drop_lectern_book(state: BlockState, world: &mut World, pos: BlockPos) {
+    if !state.get(crate::state::HAS_BOOK) {
+        return;
+    }
+    let Some(book) = world.take_lectern_book(pos) else {
+        return;
+    };
+    let (step_x, _, step_z) = state.get(crate::state::HORIZONTAL_FACING).normal();
+    let at = Vec3::new(
+        f64::from(pos.x) + 0.5 + f64::from(0.25_f32 * step_x as f32),
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 0.5 + f64::from(0.25_f32 * step_z as f32),
+    );
+    world.spawn_at_location(at, book);
+}
+
+/// 这种方块的方块实体在游戏层有内容或者菜单要跟着去掉，见 [`crate::Level::clear_container`]。
+/// 红石机器里不停换来换去的移动活塞、比较器没有这些，不必问。
+///
+/// Whether this block's entity has contents or menus in the game layer that go with it, see
+/// [`crate::Level::clear_container`]. The moving pistons and comparators that redstone keeps
+/// replacing have none and need not ask.
+pub(crate) fn holds_contents(state: BlockState) -> bool {
+    use registries::block_entity_type as E;
+    matches!(
+        state.block().block_entity_type,
+        Some(
+            E::CHEST
+                | E::TRAPPED_CHEST
+                | E::ENDER_CHEST
+                | E::BARREL
+                | E::SHULKER_BOX
+                | E::FURNACE
+                | E::SMOKER
+                | E::BLAST_FURNACE
+                | E::BREWING_STAND
+                | E::HOPPER
+                | E::DISPENSER
+                | E::DROPPER
+                | E::CRAFTER
+                | E::SHELF
+                | E::DECORATED_POT
+                | E::CAMPFIRE
+                | E::CHISELED_BOOKSHELF
+                | E::JUKEBOX
+                | E::LECTERN
+                | E::BEACON
+        )
+    )
+}
+
 /// `BlockEntity.preRemoveSideEffects`。`stacks` 是这一格自己那张物品表。
 ///
 /// `BlockEntity.preRemoveSideEffects`. `stacks` is this block entity's own item list.
@@ -2065,12 +2232,7 @@ pub(crate) fn pre_remove_side_effects(
                 stacks.first().cloned().unwrap_or_else(ItemStack::empty),
             );
         }
-        // `LecternBlockEntity.preRemoveSideEffects` 生成的 `ItemEntity` 用实体自己的
-        // `RandomSource`，不取 `level.random`。书在游戏层，这里不掉落、不取数。
-        //
-        // The item entity uses its own `RandomSource`, not `level.random`. The book
-        // itself lives in the game layer, so this arm neither drops it nor draws.
-        E::LECTERN => {}
+        E::LECTERN => drop_lectern_book(state, world, pos),
         // 潜影盒把 `preRemoveSideEffects` 覆盖成空的。
         _ => {}
     }
@@ -2105,7 +2267,7 @@ pub(crate) fn removed_side_effects(state: BlockState, world: &mut World, pos: Bl
 }
 
 /// `state.shouldChangedStateKeepBlockEntity(old)`：新状态的方块决定旧的方块实体留不留。
-pub(crate) fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
+pub fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
     match state.class() {
         BlockClass::CopperChestBlock | BlockClass::WeatheringCopperChestBlock => {
             old.is_tagged(block_tags::COPPER_CHESTS)
@@ -2152,6 +2314,80 @@ mod tests {
         fn write_additional(&self) -> Result<Vec<(String, Tag)>, crate::archive::Error> {
             Ok(Vec::new())
         }
+    }
+
+    /// 哪些动作让区块要存：放进、拿可变引用、删除都算；只读、读盘装入和说得清没改的 tick 不算。
+    #[test]
+    fn only_real_changes_leave_a_chunk_unsaved() {
+        /// 数值变了才算改过；`tick` 由外面替它做。
+        struct Stamped(i32);
+        impl BlockEntity for Stamped {
+            fn pos(&self) -> BlockPos {
+                A1
+            }
+            fn tick(&mut self, _world: &mut World) {}
+            fn saved_stamp(&self) -> Option<u64> {
+                Some(self.0 as u64)
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+            fn write_additional(&self) -> Result<Vec<(String, Tag)>, crate::archive::Error> {
+                Ok(Vec::new())
+            }
+        }
+        fn tick(table: &mut BlockEntities, change: i32) -> bool {
+            table.begin_tick(1);
+            while let Some((pos, id)) = table.next_ticker() {
+                let mut entity = table.take(pos, id).expect("在表里");
+                if let Some(stamped) = entity.as_any_mut().downcast_mut::<Stamped>() {
+                    stamped.0 += change;
+                }
+                table.put(pos, id, entity);
+            }
+            table.end_tick();
+            !table.take_unsaved().is_empty()
+        }
+
+        let mut table = BlockEntities::default();
+        table.insert_chunk(ChunkBlockEntities::from_entities(vec![Box::new(Stamped(
+            1,
+        ))]));
+        assert!(table.take_unsaved().is_empty(), "读盘装入");
+        assert!(!tick(&mut table, 0), "tick 没改");
+        assert!(tick(&mut table, 1), "tick 改了");
+        assert!(table.get::<Stamped>(A1).is_some());
+        assert!(table.take_unsaved().is_empty(), "只读");
+        assert!(table.get_mut::<Stamped>(A1).is_some());
+        assert_eq!(table.take_unsaved(), [CHUNK_A].into(), "可变引用");
+        let (id, entity) = table.take_at(A1).expect("在表里");
+        table.put(A1, id, entity);
+        assert_eq!(table.take_unsaved(), [CHUNK_A].into(), "拿出去再放回");
+        // 睡到某一刻的只在全量存盘时算，等外部叫醒的不算。
+        table.schedule_wake(A1, Some(i64::MAX));
+        table.mark_timers_unsaved();
+        assert!(table.take_unsaved().is_empty(), "没有计时器");
+        table.schedule_wake(A1, Some(40));
+        assert!(!tick(&mut table, 1), "还没到点");
+        table.mark_timers_unsaved();
+        // 拆出去的那一半带着自己的标记走。
+        let mut split = table
+            .split_off_island(&[CHUNK_A].into())
+            .expect("不在 tick");
+        assert!(table.take_unsaved().is_empty());
+        assert_eq!(split.take_unsaved(), [CHUNK_A].into(), "计时器跟着拆走");
+        split.insert(Dummy::boxed(B1, 1));
+        table.absorb_island(split);
+        assert_eq!(table.take_unsaved(), [B1.chunk()].into(), "合并");
+        table.remove(A1);
+        assert_eq!(table.take_unsaved(), [CHUNK_A].into(), "删除");
+        // 说不清的，跑过就算改了。
+        table.insert(Dummy::boxed(A1, 1));
+        table.take_unsaved();
+        assert!(tick(&mut table, 0));
     }
 
     const CHUNK_A: ChunkPos = ChunkPos::new(0, 0);
@@ -2216,8 +2452,8 @@ mod tests {
             .collect();
         let wanted: BTreeSet<ChunkPos> = [CHUNK_A].into_iter().collect();
         let unit = split.split_off(&wanted, 1).unwrap();
-        assert_eq!(unit.ticker_positions().count(), 2);
-        assert_eq!(split.ticker_positions().count(), 2);
+        assert_eq!(unit.positions.len(), 2);
+        assert_eq!(split.positions.len(), 2);
         assert_eq!(unit.awake_chunks(), wanted);
         assert_eq!(split.awake_chunks(), [B1.chunk()].into_iter().collect());
 

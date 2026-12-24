@@ -132,12 +132,12 @@ fn spawn_in_dimension(
     let rows = with_generator(config, |generator| {
         let chunk = column.chunk_column().chunk();
         let height = chunk.height();
-        let blocks: Vec<Vec<u32>> = (height.min_y()..height.top_y())
+        let blocks: Vec<Vec<u16>> = (height.min_y()..height.top_y())
             .map(|y| {
-                let mut layer = vec![0_u32; 256];
+                let mut layer = vec![0_u16; 256];
                 for x in 0..16 {
                     for z in 0..16 {
-                        layer[x * 16 + z] = chunk.block(x, y, z);
+                        layer[x * 16 + z] = mc_bamboo_data::state_cell(chunk.block(x, y, z));
                     }
                 }
                 layer

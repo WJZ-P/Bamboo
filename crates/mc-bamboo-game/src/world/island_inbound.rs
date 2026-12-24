@@ -42,6 +42,7 @@
 
 use std::collections::BTreeSet;
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::packet::play::{ClientCommandKind, PlayRequest};
@@ -152,7 +153,9 @@ pub(crate) fn run(region: &mut Region) -> usize {
         // A kicked player stays until `Leave`; their requests are ignored meanwhile.
         if region.links.is_open(player) {
             crate::command::admin::note_action(region, player, &request);
+            region.links.act_for(player);
             on_region_request(region, player, request);
+            region.links.act_openly();
             handled += 1;
         }
         drop(in_flight);
@@ -229,6 +232,12 @@ impl super::World {
 /// A request that touches only the player's island; the master and the
 /// islands share this one copy. Callers check [`needs_master`] first.
 pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: PlayRequest) {
+    region.blamed(Cause::Player, Some(player), |region| {
+        take_request(region, player, request);
+    });
+}
+
+fn take_request(region: &mut Region, player: PlayerId, request: PlayRequest) {
     debug_assert!(
         !needs_master(region, player, &request),
         "这条请求要交给主控"
@@ -369,7 +378,7 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             inventory::on_set_carried_item(region, player, slot);
         }
         PlayRequest::SetCreativeModeSlot { slot, stack } => {
-            if menu::virtual_chest::active(region, player) {
+            if menu::virtual_chest::plugin_menu(region, player) {
                 return;
             }
             inventory::on_set_creative_mode_slot(region, player, slot, stack);
@@ -508,9 +517,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::ResourcePack { id, action } => {
             crate::plugin::resource_pack_status(region, player, id, action)
         }
-        PlayRequest::KeepAlive(_)
-        | PlayRequest::PingRequest(_)
-        | PlayRequest::CustomClickAction(_)
-        | PlayRequest::Other(_) => {}
+        PlayRequest::CustomClickAction(action) => {
+            crate::plugin::custom_click(region, player, &action)
+        }
+        PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
     }
 }

@@ -64,6 +64,14 @@ impl CompressedCell {
     }
 }
 
+/// 从表头里去掉的那一项，偏移为零是本来就没有。
+/// An entry taken out of the header; a zero offset means there was none.
+#[derive(Clone, Copy)]
+pub(crate) struct Unlisted {
+    offset: i32,
+    timestamp: i32,
+}
+
 impl RegionCompression {
     pub const ALL: [Self; 3] = [Self::Gzip, Self::Zlib, Self::None];
 
@@ -156,6 +164,11 @@ pub enum AnvilError {
     TooLarge(usize),
     #[error("chunk record is truncated or has an invalid length")]
     Truncated,
+    /// 表项指着的扇区里没有记录，长度是 0 或负数：断电时常见，头写下去了，数据没有。
+    /// The entry points at sectors holding no record (zero or negative length), typical of a
+    /// power cut that kept the header but lost the data.
+    #[error("the chunk is allocated in the header but its data is blank")]
+    Blank,
     #[error("external chunk file is missing")]
     MissingExternal,
     #[error("region file has a truncated header")]
@@ -249,13 +262,16 @@ pub struct RegionFile {
     timestamps: [i32; ENTRIES],
     sectors: Sectors,
     compression: RegionCompression,
-    /// 坏表项被清零的个数，供日志和检查用。
+    /// 指到文件外面、当成没有的坏表项个数。只在内存里清掉，盘上的头等下一次写区块才换，
+    /// 之前来得及留副本。
+    /// Bad header entries treated as absent. They are cleared in memory only; the header on
+    /// disk is replaced by the next chunk write, leaving time to keep a copy.
     pub repaired: usize,
-    /// 头本身没读够 8192 字节，官方只 warn，这里也记下来。
+    /// 文件不空，头却没有 8192 字节。 / Not an empty file, yet the header is short of 8192 bytes.
     pub short_header: bool,
-    /// 上次成功落盘以来改过文件（写、删区块，修头，新建）。没改过的文件不用再落盘。
-    /// Modified since the last successful sync (chunk writes or deletes, a
-    /// repaired header, a new file); untouched files need no sync.
+    /// 上次成功落盘以来改过文件（写、删区块，新建）。没改过的文件不用再落盘。
+    /// Modified since the last successful sync (chunk writes or deletes, a new
+    /// file); untouched files need no sync.
     dirty: bool,
 }
 
@@ -414,7 +430,7 @@ impl RegionFile {
         // Header first, then the length. A writer puts a payload down before the header that points
         // to it, so the other way round takes chunks added in between for damaged entries.
         let size = file.metadata()?.len() as usize;
-        let short_header = read < HEADER_BYTES;
+        let short_header = (1..HEADER_BYTES).contains(&read);
         let mut offsets = [0i32; ENTRIES];
         let mut timestamps = [0i32; ENTRIES];
         for index in 0..ENTRIES {
@@ -461,15 +477,17 @@ impl RegionFile {
             short_header,
             dirty: false,
         };
-        if writable && repaired > 0 {
-            region.dirty = true;
-            region.write_header()?;
-        }
-        if writable && size < HEADER_BYTES {
+        if writable && size == 0 {
             region.dirty = true;
             region.file.set_len(HEADER_BYTES as u64)?;
         }
         Ok(region)
+    }
+
+    /// 打开时头就是坏的：有表项指到文件外面，或者头没写全。
+    /// Whether the header was damaged when opened: entries outside the file, or cut short.
+    pub(crate) fn damaged(&self) -> bool {
+        self.repaired > 0 || self.short_header
     }
 
     /// 这个区块在区域文件里有没有表项。
@@ -516,7 +534,7 @@ impl RegionFile {
         }
         let raw_length = i32::from_be_bytes(payload[..4].try_into().expect("四个字节"));
         if raw_length <= 0 {
-            return Ok(None);
+            return Err(AnvilError::Blank);
         }
         let id = payload[4];
         if id & EXTERNAL_FLAG != 0 {
@@ -570,6 +588,53 @@ impl RegionFile {
         }
     }
 
+    /// 把一个区块从表头里去掉，数据还留在原处：[`Self::relist`] 能原样放回去，
+    /// [`Self::release`] 才真的放掉。写不成表头时内存里的也还原。
+    ///
+    /// Take a chunk out of the header and leave its data where it is: [`Self::relist`] restores
+    /// it exactly and only [`Self::release`] lets the data go. When the header cannot be written
+    /// the one in memory is put back too.
+    pub(crate) fn unlist(&mut self, pos: ChunkPos, timestamp: i32) -> Result<Unlisted, AnvilError> {
+        let index = offset_index(pos)?;
+        let unlisted = Unlisted {
+            offset: self.offsets[index],
+            timestamp: self.timestamps[index],
+        };
+        if unlisted.offset != 0 {
+            self.dirty = true;
+            self.offsets[index] = 0;
+            self.timestamps[index] = timestamp;
+            self.write_header().inspect_err(|_| {
+                self.offsets[index] = unlisted.offset;
+                self.timestamps[index] = unlisted.timestamp;
+            })?;
+        }
+        Ok(unlisted)
+    }
+
+    /// 见 [`Self::unlist`]。 / See [`Self::unlist`].
+    pub(crate) fn relist(&mut self, pos: ChunkPos, unlisted: Unlisted) -> Result<(), AnvilError> {
+        if unlisted.offset == 0 {
+            return Ok(());
+        }
+        let index = offset_index(pos)?;
+        self.offsets[index] = unlisted.offset;
+        self.timestamps[index] = unlisted.timestamp;
+        self.write_header()
+    }
+
+    /// 见 [`Self::unlist`]。 / See [`Self::unlist`].
+    pub(crate) fn release(&mut self, pos: ChunkPos, unlisted: Unlisted) {
+        if unlisted.offset != 0 {
+            let _ = fs::remove_file(self.external_path(pos));
+            let (sector, count) = (
+                sector_number(unlisted.offset),
+                sector_count(unlisted.offset),
+            );
+            self.sectors.set(sector, count, false);
+        }
+    }
+
     /// 写一段已经按这个文件的压缩方式（[`Self::compression`]）压好的区块数据；
     /// `None` 等于删除。压缩可以在别的线程上先做好，这里只落盘。
     ///
@@ -584,16 +649,8 @@ impl RegionFile {
     ) -> Result<(), AnvilError> {
         let index = offset_index(pos)?;
         let Some(compressed) = compressed else {
-            if self.offsets[index] != 0 {
-                self.dirty = true;
-                let old = self.offsets[index];
-                self.offsets[index] = 0;
-                self.timestamps[index] = timestamp;
-                self.write_header()?;
-                let _ = fs::remove_file(self.external_path(pos));
-                self.sectors
-                    .set(sector_number(old), sector_count(old), false);
-            }
+            let unlisted = self.unlist(pos, timestamp)?;
+            self.release(pos, unlisted);
             return Ok(());
         };
         let payload_len = compressed
@@ -1359,6 +1416,28 @@ mod tests {
             assert_eq!(reopened.offsets[index], 0);
         }
         assert_eq!(reopened.read(good, 1 << 20), Ok(Some(data)));
+        // 盘上的头等到下一次写才换。 / The header on disk waits for the next write.
+        let bad_on_disk = |path: &Path| fs::read(path).unwrap()[4..16].iter().any(|&b| b != 0);
+        let path = dir.0.join("r.0.0.mca");
+        assert!(reopened.damaged() && bad_on_disk(&path));
+        reopened.write(good, Some(&sample(5)), 2).expect("再写一次");
+        assert!(!bad_on_disk(&path));
+    }
+
+    /// 表项还在、扇区全是 0（断电没落盘）要报错，不能当成从没生成过。
+    /// An entry whose sectors are all zeros (lost to a power cut) is an error, not a chunk that
+    /// was never generated.
+    #[test]
+    fn an_allocated_but_blank_chunk_is_an_error() {
+        let dir = TempDir::new("blank");
+        let pos = ChunkPos::new(0, 0);
+        let mut region = open_region(&dir.0, RegionPos::of(pos), RegionCompression::None).unwrap();
+        assert!(!region.damaged(), "a new file is fine");
+        region.write(pos, Some(&sample(4)), 1).unwrap();
+        let start = sector_number(region.offsets[0]) as u64 * SECTOR_BYTES as u64;
+        write_at(&mut region.file, start, &[0; SECTOR_BYTES]).unwrap();
+        assert_eq!(region.read(pos, 1 << 20), Err(AnvilError::Blank));
+        assert_eq!(region.read(ChunkPos::new(1, 0), 1 << 20), Ok(None));
     }
 
     #[test]

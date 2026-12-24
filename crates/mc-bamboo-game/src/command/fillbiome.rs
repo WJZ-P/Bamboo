@@ -58,14 +58,14 @@ fn fill_biomes(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let source = source::of(region, id);
-    let corner = |name| {
-        let pos = loaded_block(
-            region,
-            block_position(required_block_pos(parsed, name)?, source),
-        )?;
+    let corner = |name| Ok(block_position(required_block_pos(parsed, name)?, source));
+    let (from, to) = (corner("from")?, corner("to")?);
+    region.stand_on(region.current(), from, to);
+    let quart = |pos| {
+        let pos = loaded_block(region, pos)?;
         Ok(BlockPos::new(pos.x & !3, pos.y & !3, pos.z & !3))
     };
-    let (from, to) = (corner("from")?, corner("to")?);
+    let (from, to) = (quart(from)?, quart(to)?);
     let min = BlockPos::new(from.x.min(to.x), from.y.min(to.y), from.z.min(to.z));
     let max = BlockPos::new(from.x.max(to.x), from.y.max(to.y), from.z.max(to.z));
     let volume = (i64::from(max.x - min.x) + 1)
@@ -147,7 +147,7 @@ fn fill_biomes(
     Ok(())
 }
 
-fn resend_biomes(region: &mut Region, chunks: &[ChunkPos]) {
+pub(crate) fn resend_biomes(region: &mut Region, chunks: &[ChunkPos]) {
     let data: Vec<_> = chunks
         .iter()
         .copied()

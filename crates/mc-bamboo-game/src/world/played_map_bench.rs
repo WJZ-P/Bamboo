@@ -53,7 +53,7 @@ const BOTS: usize = 20;
 /// High enough above the route's hills and trees.
 const HOVER_Y: f64 = 160.0;
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(super) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("建临时存档目录");
     for entry in std::fs::read_dir(from).expect("读存档目录") {
         let entry = entry.expect("读存档目录项");
@@ -92,7 +92,7 @@ fn acknowledge(server: &Harness, clients: &[Client]) -> usize {
 /// Wait until chunk IO has finished every request and posted its replies,
 /// then tick. Without this, the tick a read reply lands in depends on the IO
 /// thread's speed, and the load would differ from run to run.
-fn tick_after_io(server: &mut Harness) {
+pub(super) fn tick_after_io(server: &mut Harness) {
     for host in server.world.master.host.iter() {
         while host.io().is_some_and(|io| io.in_flight_requests() > 0) {
             std::thread::sleep(std::time::Duration::from_micros(200));

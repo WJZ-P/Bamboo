@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
-"""Create a native Bamboo plugin from this workspace's starter. Python 3.11+.
+"""Create a native Bamboo plugin from the starter. Python 3.11+.
 
-    python3 tools/new-plugin.py my_greeter --name "My Greeter" --author "Alex"
+A project of its own, for any directory and repository:
+    python3 tools/new-plugin.py my_greeter --dir ../my-greeter --name "My Greeter" --author "Alex"
+
+A project inside this workspace, for work on Bamboo itself:
+    python3 tools/new-plugin.py my_greeter
 """
+
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(
+        "需要 Python 3.11 以上，现在是 %d.%d；装一个新的，再用 python3.11 之类的名字运行。\n"
+        "Python 3.11 or newer is required, this is %d.%d; install one and run it as e.g. python3.11."
+        % (sys.version_info[:2] * 2)
+    )
 
 import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,11 +44,15 @@ def label(field, value):
     return value
 
 
-def check_name(key, package, name):
+def check_id(key):
     if len(key) > 64 or not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", key):
         raise ValueError("ID must start with a lowercase letter; use a–z, 0–9 and single internal underscores (max 64)")
     if key in RESERVED or re.fullmatch(r"(?:com|lpt)[1-9]", key):
         raise ValueError(f"reserved Rust, Cargo or device name: {key}")
+
+
+def check_name(key, package, name):
+    check_id(key)
     if any(child.name.casefold() == package for child in TOOLS.iterdir()):
         raise ValueError(f"destination already exists: tools/{package}")
 
@@ -96,6 +114,98 @@ def starter(key, package, name, author):
     return files
 
 
+STANDALONE = """
+# 自成一个工作区，放在别的 Cargo 项目里面也编得过。
+# A workspace of its own, so it also builds inside the folder of another Cargo project.
+[workspace]
+
+# 发给别人的那份：去掉符号，跨 crate 优化，体积小一截。
+# The published library: no symbols and optimised across crates, which makes it a good deal smaller.
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+"""
+
+
+def revision(tag, rev):
+    """Which Bamboo the project builds against: `tag = "..."` or `rev = "..."`."""
+    if tag or rev:
+        return ("tag", tag) if tag else ("rev", rev)
+    release = "v" + read_toml(ROOT / "Cargo.toml")["workspace"]["package"]["version"]
+    # An SDK archive belongs to its release. A checkout between releases is pinned to its commit, or the
+    # project would get an older SDK than the starter was written for.
+    if (ROOT / ".git").exists():
+        def git(*args):
+            return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True).stdout.split()
+
+        if release not in git("tag", "--points-at", "HEAD"):
+            head = git("rev-parse", "HEAD")
+            if head:
+                return "rev", head[0]
+    return "tag", release
+
+
+def standalone(files, git, pin):
+    """Turn the workspace starter into a project that builds anywhere."""
+    kind, value = pin
+    cargo = files["Cargo.toml"].decode("utf-8")
+    source = f"git = {json.dumps(git)}, {kind} = {json.dumps(value)}"
+    cargo, count = re.subn(r'path = "\.\./\.\./crates/[\w-]+"', lambda _: source, cargo)
+    if count != 2 or "path =" in cargo:
+        raise ValueError("unexpected Cargo.toml template")
+    cargo = cargo.rstrip() + "\n" + STANDALONE
+    tomllib.loads(cargo)
+    files["Cargo.toml"] = cargo.encode("utf-8")
+    template = TOOLS / "plugin-template"
+    files["pack.py"] = (template / "pack.py").read_bytes()
+    files[".github/workflows/plugin.yml"] = (template / "ci/plugin.yml").read_bytes()
+    files[".gitignore"] = b"/target/\n/dist/\n/release/\n"
+    return files
+
+
+def write_new(destination, files):
+    """Write a project into a directory that is not there yet or empty, or leave nothing behind."""
+    made = not destination.exists()
+    if not made and (not destination.is_dir() or any(destination.iterdir())):
+        raise ValueError(f"destination is not an empty directory: {destination}")
+    destination.mkdir(parents=True, exist_ok=True)
+    created = []
+    try:
+        for filename, data in files.items():
+            path = destination / filename
+            for parent in reversed(path.relative_to(destination).parents[:-1]):
+                folder = destination / parent
+                if not folder.exists():
+                    folder.mkdir()
+                    created.append(folder)
+            with path.open("xb") as f:
+                created.append(path)
+                f.write(data)
+    except OSError:
+        for path in reversed(created):
+            path.rmdir() if path.is_dir() else path.unlink(missing_ok=True)
+        if made:
+            destination.rmdir()
+        raise
+
+
+def create_standalone(key, name, author, destination, git, pin):
+    name = label("name", name if name is not None else key.replace("_", " ").title())
+    if author is not None:
+        label("author", author)
+    check_id(key)
+    package = key.replace("_", "-")
+    if any(package == taken["name"] for taken in read_toml(ROOT / "Cargo.lock")["package"]):
+        raise ValueError(f"Bamboo or one of its dependencies already has this name: {package}")
+    git = git or read_toml(ROOT / "Cargo.toml")["workspace"]["package"]["repository"]
+    write_new(destination, standalone(starter(key, package, name, author), git, pin))
+    print(f"Created {destination}, building against {pin[0]} {pin[1]} of {git}. In that directory, run:")
+    print("  cargo test")
+    print("  python3 package.py")
+    print(f"Install target/plugin-packages/{key}.zip, then try /{key}:hello Bamboo")
+
+
 def create(key, name, author):
     package = key.replace("_", "-")
     name = label("name", name if name is not None else key.replace("_", " ").title())
@@ -132,8 +242,18 @@ if __name__ == "__main__":
     parser.add_argument("id", help="plugin ID, e.g. my_greeter")
     parser.add_argument("--name", help="display name, defaults to the title-cased ID")
     parser.add_argument("--author", help="author or team")
+    parser.add_argument("--dir", type=Path, help="create a project of its own in this new or empty directory")
+    parser.add_argument("--git", help="where that project gets Bamboo from, defaults to the official repository")
+    pin = parser.add_mutually_exclusive_group()
+    pin.add_argument("--tag", help="the Bamboo release it builds against, defaults to this one")
+    pin.add_argument("--rev", help="a Bamboo commit instead of a release")
     args = parser.parse_args()
+    if args.dir is None and (args.git or args.tag or args.rev):
+        parser.error("--git, --tag and --rev only apply to a project created with --dir")
     try:
-        create(args.id, args.name, args.author)
+        if args.dir is None:
+            create(args.id, args.name, args.author)
+        else:
+            create_standalone(args.id, args.name, args.author, args.dir, args.git, revision(args.tag, args.rev))
     except (OSError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")

@@ -61,7 +61,7 @@ jobs:
           work=$(mktemp -d "$RUNNER_TEMP/bamboo-install.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           tar -xzf target/linux/bamboo-linux-x86_64.tar.gz -C "$work"
-          for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus; do
+          for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus wasm_host; do
             cmp "target/plugin-packages/$id.zip" "$work/bamboo-linux-x86_64/optional-plugins/$id.zip"
           done
           python3 tools/test-portable.py "$work/bamboo-linux-x86_64"
