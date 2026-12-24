@@ -1,4 +1,5 @@
 import { go, replace, useRoute } from "../../app/route";
+import { lively } from "../../ui";
 
 /** 地址里写着的：展开哪个岛、回到哪一刻、打开哪份报告。 / What the address of this page can say. */
 export interface Here {
@@ -23,6 +24,9 @@ export const move = (here: Here, next: Partial<Here>) => replace("perf", ...part
 export function visit(here: Here, at: number) {
   if (here.at !== null) move(here, { at });
   else go("perf", ...parts({ ...here, at }));
-  document.getElementById("perf-past")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  showPast();
 }
+/** 把历史那一块滚到眼前。 */
+export const showPast = (gently = lively()) =>
+  document.getElementById("perf-past")?.scrollIntoView({ block: "start", behavior: gently ? "smooth" : "auto" });
 export const mapLink = (dim: string, x: number, z: number) => ["world", { dim, x: String(Math.round(x)), z: String(Math.round(z)) }] as const;

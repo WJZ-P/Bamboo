@@ -32,9 +32,9 @@ const More = styled.div`
 function Remedy({ cause }: { cause: LagCause }) {
   const cost = cause.kind === "work" ? cause.cost : null;
   if (cause.kind === "plugin" || cost === "plugins") return <Link tone="stone" size="small" icon="plugin" {...linkTo("plugins")}>{t("去看插件", "Open plugins")}</Link>;
-  if (cause.kind === "generating" || cost === "chunks" || cost === "sending") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "basic")}>{t("去调视距", "Change the view distance")}</Link>;
-  if (cost === "growth") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "play")}>{t("去调模拟距离", "Change the simulation distance")}</Link>;
-  if (cost === "other") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "logging")}>{t("去调日志级别", "Change the log level")}</Link>;
+  if (cause.kind === "generating" || cost === "chunks" || cost === "sending") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "basic", "viewDistance")}>{t("去调视距", "Change the view distance")}</Link>;
+  if (cost === "growth") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "play", "simulationDistance")}>{t("去调模拟距离", "Change the simulation distance")}</Link>;
+  if (cost === "other") return <Link tone="stone" size="small" icon="gear" {...linkTo("settings", "logging", "logLevel")}>{t("去调日志级别", "Change the log level")}</Link>;
   return null;
 }
 

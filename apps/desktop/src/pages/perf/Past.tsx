@@ -8,7 +8,7 @@ import { historyOf } from "../../state/performance";
 import { timelineOf } from "../../state/timeline";
 import { usePhone } from "../../theme";
 import { Button, Chart, type ChartLane, type ChartSpan, Choices, Dim, Empty, Facts, Fold, Line, Link, Skeleton, Unseen, Window } from "../../ui";
-import { type Here, mapLink, move } from "./address";
+import { type Here, mapLink, move, showPast } from "./address";
 import { dimensionName, explain, placeName, spotAt, spotSays } from "./words";
 
 const SPAN: Readonly<Record<HistoryRange, number>> = { "10m": 600_000, "1h": 3_600_000, "24h": 86_400_000, "7d": 604_800_000 };
@@ -239,7 +239,8 @@ export function Past({ here }: { here: Here }) {
   // 选中的那件事总要列出来。 / The chosen one is always listed.
   const chosen = at === null ? undefined : list.find((event) => Math.abs(event.atMs - at) < 1000);
   const shown = list.slice(0, Math.max(many, chosen ? list.indexOf(chosen) + 1 : 0));
-  const showChart = () => document.getElementById("perf-past")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  // 别的页的「看那一刻」进来，直接落在这一块。 / A link to a moment lands here, not on top.
+  useLayoutEffect(() => { if (at !== null) showPast(false); }, []);
 
   return (
     <Window
@@ -263,7 +264,7 @@ export function Past({ here }: { here: Here }) {
           <Empty bad title={t("没读出来", "Could not read them")} note={errorText(seen.error)}><Button onClick={() => void events.refresh()}>{t("再读一次", "Try again")}</Button></Empty>
         ) : !seen.ready ? <Skeleton rows={3} rowHeight={52} />
           : !list.length ? <Dim>{t("一次都没有", "None so far")}</Dim>
-          : shown.map((event) => <Happened key={event.id} event={event} here={here} open={event === chosen} chart={showChart} />)}
+          : shown.map((event) => <Happened key={event.id} event={event} here={here} open={event === chosen} chart={() => showPast()} />)}
         {(shown.length < list.length || seen.more) && list.length > 0 && (
           <Line style={{ marginTop: 10 }}>
             <Button size="small" busy={seen.loading} onClick={() => { if (shown.length + 20 > list.length) void events.older(); setMany(shown.length + 20); }}>{t("更早的", "Older")}</Button>
