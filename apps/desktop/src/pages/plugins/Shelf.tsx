@@ -34,8 +34,6 @@ const Pack = styled.li`
   min-height: 84px;
   padding: 6px 10px 6px 6px;
   border: 2px solid transparent;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 84px;
 
   ${media.mouse} {
     &:hover {
@@ -122,6 +120,11 @@ const Above = styled.div`
   position: relative;
   z-index: 1;
   flex: none !important;
+
+  /* 窄的时候点整行进去，配置就在里面。 / On a phone the row itself leads there. */
+  ${media.phone} {
+    display: none;
+  }
 `;
 
 const PAGE = 60;
@@ -130,7 +133,7 @@ const PAGE = 60;
 const follow = (file: string) =>
   requestAnimationFrame(() => {
     if (document.activeElement && document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(file)}"]`)?.focus();
+    document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(file)}"]`)?.focus({ preventScroll: true });
   });
 
 function Row({ plugin, all }: { plugin: PluginView; all: PluginView[] }) {

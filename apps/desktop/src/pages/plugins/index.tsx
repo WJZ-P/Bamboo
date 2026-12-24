@@ -8,7 +8,7 @@ import { errorText, t } from "../../i18n";
 import { plugins } from "../../state/lists";
 import { players } from "../../state/players";
 import { server, usePhase } from "../../state/server";
-import { ask, Button, ConfirmDialog, Dim, Empty, Grow, Line, media, MenuButton, Notice, SearchInput, Skeleton, Unseen, Window } from "../../ui";
+import { ask, Button, ConfirmDialog, Dim, Empty, Grow, Line, media, MenuButton, Notice, SearchInput, Skeleton, Stack, Unseen, Window } from "../../ui";
 import { Detail } from "./Detail";
 import { useInstall } from "./Install";
 import { Shelf } from "./Shelf";
@@ -72,14 +72,14 @@ export default function PluginsPage() {
     <Page>
       <Unseen><h1>{t("插件", "Plugins")}</h1></Unseen>
       {plugin ? <div /> : (
-        <div>
+        <Stack>
           {Boolean(error) && <Notice tone="bad" action={<Button size="small" onClick={() => void plugins.refresh()}>{t("再试一次", "Try again")}</Button>}>{t("下面可能是旧的：", "This may be out of date: ")}{errorText(error)}</Notice>}
           {asked !== undefined && <Notice action={<Button size="small" onClick={() => go("plugins")}>{t("知道了", "All right")}</Button>}>{t(`没有「${asked}」这个插件了。`, `There is no plugin "${asked}" any more.`)}</Notice>}
           <Line>
             {many && <SearchInput label={t("找插件、命令、作者", "Find a plugin, command or author")} value={search} onChange={setSearch} style={{ maxWidth: 320 }} />}
             <Grow><Dim>{drops && t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
           </Line>
-        </div>
+        </Stack>
       )}
       {plugin
         ? <Detail key={plugin.file} plugin={plugin} view={value} files={part === "files"} />

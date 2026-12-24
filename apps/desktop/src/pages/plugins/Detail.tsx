@@ -86,10 +86,20 @@ export function Detail({ plugin, view, files }: { plugin: PluginView; view: Plug
   const name = nameOf(plugin);
   const broken = plugin.state === "skipped" && inTrouble(plugin);
   const configurable = plugin.reason !== "manifest" && plugin.reason !== "duplicateId" && Boolean(plugin.id);
-  // 从列表点进来，焦点落在返回上；点的是「配置」就直接到配置那块。 / Where focus lands on opening.
+  // 从列表点进来从头看起，焦点落在返回上；点的是「配置」就直接到配置那块。回去时还在原来那一行。
+  // Opens at the top with focus on Back, or at the settings; going back returns to the same row.
   useEffect(() => {
-    if (files && paper.current) paper.current.scrollIntoView({ block: "start" });
+    const main = back.current?.closest("main");
+    const was = main?.scrollTop ?? 0;
+    if (files) paper.current?.scrollIntoView({ block: "start" });
+    else main?.scrollTo(0, 0);
     (files ? paper : back).current?.querySelector<HTMLElement>("button, a, textarea")?.focus({ preventScroll: true });
+    return () => {
+      main?.scrollTo(0, was);
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLElement>(`#main a[href="${CSS.escape(hrefTo("plugins", plugin.file))}"]`)?.focus();
+      }
+    };
   }, [plugin.file, files]);
   const remove = plugin.pending !== "remove";
   return (
