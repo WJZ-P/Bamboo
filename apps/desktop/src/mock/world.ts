@@ -19,8 +19,8 @@ let spawn: WorldInfo["spawn"] = { dim: DIMS[0], x: 24, y: 71, z: 40 };
 let borders: WorldInfo["borders"] = DIMS.map((dim) => ({ dim, x: 0, z: 0, size: 59_999_968, targetSize: 59_999_968, leftMs: 0 }));
 
 const ruleOn = (id: string) => rules.find((rule) => rule.id === `minecraft:${id}`)?.value === true;
-const timeRunning = () => running() && !quiet && ruleOn("advance_time") && crowd().length > 0;
-const now = () => ticks + (timeRunning() ? Math.floor((Date.now() - setAt) / 50) : 0);
+const timeRunning = () => running() && ruleOn("advance_time") && crowd().length > 0;
+const now = () => ticks + (timeRunning() && !quiet ? Math.floor((Date.now() - setAt) / 50) : 0);
 
 export function worldInfo(): WorldInfo {
   const on = running();

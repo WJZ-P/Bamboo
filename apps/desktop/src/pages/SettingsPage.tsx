@@ -255,6 +255,8 @@ const SheetScroll = styled.div`
   min-height: 0;
   padding: var(--gap) var(--inset) var(--inset);
   overflow-y: auto;
+  /* 窗口再宽，标签和它的控件也离得不远，一眼对得上。 / Keeps a label close to its control. */
+  & > * { max-width: 860px; }
   animation: ${fadeIn} ${({ theme }) => theme.motion.enter}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {

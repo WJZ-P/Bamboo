@@ -1,12 +1,21 @@
 import { createGlobalStyle } from "styled-components";
 
 import fusionPixelUrl from "../assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2?url";
+import zeroUrl from "../assets/fonts/zero.ttf?url";
 
 export const GlobalStyle = createGlobalStyle`
   @font-face {
     font-family: "Fusion Pixel";
     src: url(${fusionPixelUrl}) format("woff2");
     font-display: swap;
+  }
+
+  /* 只换「0」：原来的中间有斜杠，正文大小时和「8」分不清。见 scripts/make-zero.mjs。 / Only the zero. */
+  @font-face {
+    font-family: "Fusion Pixel";
+    src: url(${zeroUrl}) format("truetype");
+    font-display: swap;
+    unicode-range: U+30;
   }
 
   *, *::before, *::after {
