@@ -45,7 +45,7 @@
 //! generation happens here and no landing is computed from unloaded columns.
 
 use mc_bamboo_blocks::entity::JavaRandom;
-use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::{blocks, collision_shape, registries, state_fluid};
 #[cfg(any(test, feature = "oracle-samples"))]
 use mc_bamboo_data::{facts, state_facts};
@@ -573,6 +573,24 @@ fn fixup_spawn_height_loaded(chunks: &ChunkStore, is_flat: bool, start: BlockPos
         y -= 1;
     }
     BlockPos::new(start.x, y + 1, start.z)
+}
+
+/// 界面「回出生点」落在哪：出生点那一列能站的高度，和重生在那一格一样。区块不在内存里时照存的那格，
+/// 只有超平坦没改过的默认出生点按模板取地面，它的 y 只是占位，照着落会摔下去。
+///
+/// Where the admin UI's "back to spawn" lands: the height one can stand at in the spawn's column, as
+/// respawning on that block would. With the chunk not in memory the saved block is used as is, except
+/// for a superflat world's untouched default spawn: its y is a placeholder to fall from, so the
+/// ground comes from the template.
+pub(crate) fn above_ground(region: &crate::region::Region, spawn: BlockPos) -> Vec3 {
+    let is_flat = region.dim == DimId::Overworld && region.global.world_gen.level_type.is_flat();
+    let known = region.chunks.is_loaded(spawn.chunk())
+        || is_flat && spawn == crate::world_state::DEFAULT_SPAWN_POS;
+    bottom_center(if known {
+        fixup_spawn_height_loaded(&region.chunks, is_flat, spawn)
+    } else {
+        spawn
+    })
 }
 
 /// `Region` 上取一次搜索输入，世界出生点用存档里的那一份（进服的 `PrepareSpawnTask`

@@ -658,7 +658,11 @@ fn act(
                 Destination::Place(dim, position) => Some((dim, position)),
                 Destination::Spawn => {
                     let spawn = global.state().spawn;
-                    Some((spawn.dim, crate::spawn_landing::bottom_center(spawn.pos)))
+                    let at = world.with_dim(spawn.dim, |world| {
+                        world.stand_at(spawn.dim, spawn.pos);
+                        crate::spawn_landing::above_ground(world, spawn.pos)
+                    });
+                    Some((spawn.dim, at))
                 }
             }
             .ok_or(Why::NoPlace)?;

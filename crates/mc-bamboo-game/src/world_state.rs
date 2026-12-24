@@ -22,7 +22,7 @@ pub(crate) const WORLD_SEED: i64 = 0;
 const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Easy;
 
 /// 默认出生点：超平坦世界 (0, 0) 区块的中心，y 和高度无关，进服时另取地面。
-const DEFAULT_SPAWN_POS: BlockPos = BlockPos::new(8, 0, 8);
+pub(crate) const DEFAULT_SPAWN_POS: BlockPos = BlockPos::new(8, 0, 8);
 
 /// 官方 `Difficulty`，枚举值就是 `getId()` 和网络包里的字节。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

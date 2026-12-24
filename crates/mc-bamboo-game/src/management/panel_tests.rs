@@ -366,6 +366,36 @@ fn words_never_turn_into_commands_and_missing_people_do_not_stop_the_rest() {
     assert_eq!(scene.region.players[&scene.id(0)].position(), at);
 }
 
+/// 超平坦世界存的出生点高度只是占位，「回出生点」要落在地面上，不能从半空摔下去；出生点上盖了东西
+/// 就站到它上面。
+///
+/// The height a superflat world keeps for its spawn is a placeholder: going back to spawn lands on
+/// the ground, not in the air above it, and on top of whatever was built there.
+#[test]
+fn going_back_to_spawn_lands_on_the_ground() {
+    let mut scene = scene(&[("Alex", 0)]);
+    let spawn = scene.global.state().spawn.pos;
+    assert_eq!(spawn.y, 0);
+    let land = |scene: &mut Scene| {
+        let to = PlayerAction::Teleport(Destination::Spawn);
+        assert_eq!(act(scene, &[0], to).failed, []);
+        scene.region.players[&scene.id(0)].position()
+    };
+    let ground = Vec3::new(8.5, -60.0, 8.5);
+    assert_eq!(land(&mut scene), ground);
+
+    for y in -60..=5 {
+        let at = BlockPos::new(spawn.x, y, spawn.z);
+        assert!(
+            scene
+                .region
+                .chunks
+                .set_block(at, mc_bamboo_data::blocks::STONE)
+        );
+    }
+    assert_eq!(land(&mut scene), Vec3::new(8.5, 6.0, 8.5));
+}
+
 #[test]
 fn a_ban_takes_the_reason_the_time_and_the_address_along() {
     let mut scene = scene(&[("Alex", 0), ("Steve", 0), ("Other", 0)]);
