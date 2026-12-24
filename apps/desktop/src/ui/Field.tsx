@@ -128,7 +128,6 @@ const Box = styled.span`
   --shadow: 2px 2px 0 #383838;
   box-shadow: inset 2px 2px 0 #1a1a1a;
   cursor: text;
-  transition: border-color 100ms;
 
   & > svg {
     flex: none;

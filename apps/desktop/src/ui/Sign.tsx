@@ -62,7 +62,7 @@ const board = css`
   }
 
   &[data-tone="bad"] > b {
-    color: #7c0f08;
+    color: #5e0a04;
   }
 `;
 

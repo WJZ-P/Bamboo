@@ -94,7 +94,9 @@ export interface RowsProps<T> {
   style?: CSSProperties;
 }
 
+/** 标题行多高；手机上要点得到。 */
 const HEAD = 36;
+const PHONE_HEAD = 44;
 /** 行和行之间露出一条缝，一行一张卡片。 */
 const SEAM = 4;
 /** 上下各多画几行，滚得快也不露白。 */
@@ -130,6 +132,11 @@ const Head = styled.div`
   align-items: center;
   height: ${HEAD}px;
   padding: 0 12px;
+
+  ${media.phone} {
+    height: ${PHONE_HEAD}px;
+  }
+
   background: #1a1d26;
   box-shadow: inset 0 -2px 0 #000000;
   color: var(--dim);
@@ -152,6 +159,9 @@ const Head = styled.div`
 
   & > div > button {
     height: ${HEAD}px;
+    ${media.phone} {
+      height: ${PHONE_HEAD}px;
+    }
 
     ${media.mouse} {
       &:hover {
@@ -380,7 +390,7 @@ export function Rows<T>({
   const two = phone && columns.some((column) => column.phone === "under");
   const height = two ? 64 : Math.max(rowHeight ?? 60, phone ? 48 : 0);
   /** 没有能排序的列就不画标题那一行，读屏还是念得到。 */
-  const head = onSort && columns.some((column) => column.sortable) ? HEAD : 0;
+  const head = onSort && columns.some((column) => column.sortable) ? (phone ? PHONE_HEAD : HEAD) : 0;
   const shown = phone ? visible(columns) : columns;
   const sortable = shown.filter((column) => column.sortable && onSort);
   const chosen = selected === null ? -1 : items.findIndex((item) => id(item) === selected);
