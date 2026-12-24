@@ -1,5 +1,4 @@
 import type { KnownPlayer, LivePlayerRow, PlayerAction, PlayerDetail, PlayerInfo, PlayersFrame, RosterChange, Rosters } from "../api";
-import { inventoryOf, noInventory } from "./inventories";
 import { log } from "./logs";
 import { requireRunning, left as serverLeft, running } from "./server";
 import { DIMS, type Site, siteAt, SLOW } from "./sites";
@@ -271,11 +270,6 @@ export const players = {
     return { players: found.slice(from, next), next: next < found.length ? String(next) : null, total: found.length };
   },
   player_detail: ({ uuid }: { uuid: string }) => detail(uuid),
-  player_inventory({ uuid }: { uuid: string }) {
-    const player = everyone().find((each) => each.uuid === uuid);
-    if (!player) throw noInventory();
-    return inventoryOf(player);
-  },
   player_action: ({ uuids, action }: { uuids: string[]; action: PlayerAction }) => act(uuids, action),
   rosters: ({ change: edit }: { change: RosterChange | null }) => change(edit),
 };
