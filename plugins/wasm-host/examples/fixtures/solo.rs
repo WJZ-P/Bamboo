@@ -2,8 +2,8 @@
 //! Test fixture: a permission provider and a service with a single instance, so nobody gets in while
 //! it occupies that instance itself.
 use bamboo_wasm::{
-    Area, BlockPos, Event, Manifest, PermissionSubject, Plugin, Registrar, Status, abi, api, kind,
-    priority,
+    Area, BlockPos, DataTarget, Event, Manifest, PermissionSubject, Plugin, Registrar, Status, abi,
+    api, kind, priority,
 };
 
 struct Solo {
@@ -34,6 +34,20 @@ fn hold(player: u64) -> Result<(), Status> {
         api::fill_blocks(area, states[turn % 2], &[], abi::EDIT_ALL)?;
     }
     api::message(player, "held")
+}
+
+/// 用别的组件打开的存档，每条路都试一遍。 / Try the save another component opened every way there is.
+fn peek(player: u64, save: u64) -> Result<(), Status> {
+    let target = DataTarget::player_file(save);
+    let diamond = api::registry_id(abi::REGISTRY_ITEM, "minecraft:diamond")?;
+    let tried = [
+        api::count_items(target, api::new_item(diamond, 1)?).err(),
+        api::give_item(target, api::new_item(diamond, 1)?, 1, 0).err(),
+        api::capture_player(save, abi::PART_INVENTORY).err(),
+        api::close_player(save, true).err(),
+    ];
+    let tried = tried.map(|status| status.map_or(0, |status| status.0));
+    api::message(player, &format!("peeked {tried:?}"))
 }
 
 fn sink(depth: u64) -> u64 {
@@ -130,7 +144,10 @@ impl Plugin for Solo {
                 let empty: Vec<u8> = Vec::new();
                 api::message(player, &empty[self.visits as usize].to_string())
             }
-            _ => Err(Status::INVALID),
+            _ => {
+                let save = args.strip_prefix("peek ").ok_or(Status::INVALID)?;
+                peek(player, save.parse().map_err(|_| Status::INVALID)?)
+            }
         }
     }
 }

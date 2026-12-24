@@ -382,7 +382,7 @@ fn raycast_entity(
 }
 fn attribute(&mut self, target: wit::DataTarget, attribute: i32) -> Done<wit::AttributeInfo> {
     let f = entry!(self.run()?, attribute);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, attribute, &mut out) }))?;
 
@@ -397,12 +397,12 @@ fn attribute(&mut self, target: wit::DataTarget, attribute: i32) -> Done<wit::At
 }
 fn set_attribute_base(&mut self, target: wit::DataTarget, attribute: i32, base: f64) -> Done<()> {
     let f = entry!(self.run()?, set_attribute_base);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, attribute, base) }))
 }
 fn reset_attribute_base(&mut self, target: wit::DataTarget, attribute: i32) -> Done<()> {
     let f = entry!(self.run()?, reset_attribute_base);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, attribute) }))
 }
 fn attribute_modifier(
@@ -412,7 +412,7 @@ fn attribute_modifier(
     key: String,
 ) -> Done<wit::ModifierValue> {
     let f = entry!(self.run()?, attribute_modifier);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let key = self.text(&key)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, attribute, key, &mut out) }))?;
@@ -430,7 +430,7 @@ fn set_attribute_modifier(
     modifier: wit::ModifierValue,
 ) -> Done<()> {
     let f = entry!(self.run()?, set_attribute_modifier);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let key = self.text(&key)?;
     done(self.native(|| unsafe {
         f(
@@ -451,13 +451,13 @@ fn remove_attribute_modifier(
     key: String,
 ) -> Done<()> {
     let f = entry!(self.run()?, remove_attribute_modifier);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let key = self.text(&key)?;
     done(self.native(|| unsafe { f(target, attribute, key) }))
 }
 fn clear_attribute_modifiers(&mut self, target: wit::DataTarget, attribute: i32) -> Done<u32> {
     let f = entry!(self.run()?, clear_attribute_modifiers);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, attribute, &mut out) }))?;
 
@@ -491,7 +491,7 @@ fn set_mob_flag(&mut self, entity: u64, flag: u32, enabled: bool) -> Done<()> {
 }
 fn air_supply(&mut self, target: wit::DataTarget) -> Done<i32> {
     let f = entry!(self.run()?, air_supply);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -499,12 +499,12 @@ fn air_supply(&mut self, target: wit::DataTarget) -> Done<i32> {
 }
 fn set_air_supply(&mut self, target: wit::DataTarget, value: i32) -> Done<()> {
     let f = entry!(self.run()?, set_air_supply);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn freeze_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
     let f = entry!(self.run()?, freeze_ticks);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -512,12 +512,12 @@ fn freeze_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
 }
 fn set_freeze_ticks(&mut self, target: wit::DataTarget, value: i32) -> Done<()> {
     let f = entry!(self.run()?, set_freeze_ticks);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn fire_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
     let f = entry!(self.run()?, fire_ticks);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -525,12 +525,12 @@ fn fire_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
 }
 fn set_fire_ticks(&mut self, target: wit::DataTarget, value: i32) -> Done<()> {
     let f = entry!(self.run()?, set_fire_ticks);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn damage_cooldown(&mut self, target: wit::DataTarget) -> Done<i32> {
     let f = entry!(self.run()?, damage_cooldown);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -538,12 +538,12 @@ fn damage_cooldown(&mut self, target: wit::DataTarget) -> Done<i32> {
 }
 fn set_damage_cooldown(&mut self, target: wit::DataTarget, value: i32) -> Done<()> {
     let f = entry!(self.run()?, set_damage_cooldown);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn absorption(&mut self, target: wit::DataTarget) -> Done<f32> {
     let f = entry!(self.run()?, absorption);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -551,12 +551,12 @@ fn absorption(&mut self, target: wit::DataTarget) -> Done<f32> {
 }
 fn set_absorption(&mut self, target: wit::DataTarget, value: f32) -> Done<()> {
     let f = entry!(self.run()?, set_absorption);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn fall_distance(&mut self, target: wit::DataTarget) -> Done<f64> {
     let f = entry!(self.run()?, fall_distance);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -564,12 +564,12 @@ fn fall_distance(&mut self, target: wit::DataTarget) -> Done<f64> {
 }
 fn set_fall_distance(&mut self, target: wit::DataTarget, value: f64) -> Done<()> {
     let f = entry!(self.run()?, set_fall_distance);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(target, value) }))
 }
 fn is_grounded(&mut self, target: wit::DataTarget) -> Done<bool> {
     let f = entry!(self.run()?, is_grounded);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -577,7 +577,7 @@ fn is_grounded(&mut self, target: wit::DataTarget) -> Done<bool> {
 }
 fn hurt_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
     let f = entry!(self.run()?, hurt_ticks);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -585,7 +585,7 @@ fn hurt_ticks(&mut self, target: wit::DataTarget) -> Done<i32> {
 }
 fn last_damage(&mut self, target: wit::DataTarget) -> Done<f32> {
     let f = entry!(self.run()?, last_damage);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -593,7 +593,7 @@ fn last_damage(&mut self, target: wit::DataTarget) -> Done<f32> {
 }
 fn eye_location(&mut self, target: wit::DataTarget) -> Done<wit::Location> {
     let f = entry!(self.run()?, eye_location);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -601,7 +601,7 @@ fn eye_location(&mut self, target: wit::DataTarget) -> Done<wit::Location> {
 }
 fn entity_bounds(&mut self, target: wit::DataTarget) -> Done<wit::CollisionBounds> {
     let f = entry!(self.run()?, entity_bounds);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, &mut out) }))?;
 
@@ -872,17 +872,17 @@ fn set_border_warning(&mut self, dim: u64, blocks: i32, seconds: i32) -> Done<()
 }
 fn hide_from(&mut self, viewer: u64, target: wit::DataTarget) -> Done<()> {
     let f = entry!(self.run()?, hide_from);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(viewer, target) }))
 }
 fn show_to(&mut self, viewer: u64, target: wit::DataTarget) -> Done<()> {
     let f = entry!(self.run()?, show_to);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe { f(viewer, target) }))
 }
 fn is_hidden_from(&mut self, viewer: u64, target: wit::DataTarget) -> Done<bool> {
     let f = entry!(self.run()?, is_hidden_from);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(viewer, target, &mut out) }))?;
 
@@ -890,7 +890,7 @@ fn is_hidden_from(&mut self, viewer: u64, target: wit::DataTarget) -> Done<bool>
 }
 fn is_hidden_by_me(&mut self, viewer: u64, target: wit::DataTarget) -> Done<bool> {
     let f = entry!(self.run()?, is_hidden_by_me);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(viewer, target, &mut out) }))?;
 
@@ -1206,14 +1206,14 @@ fn respawn(&mut self, player: u64, at: Option<wit::Location>) -> Done<()> {
 }
 fn effects(&mut self, target: wit::DataTarget) -> Done<Vec<wit::MobEffect>> {
     let f = entry!(self.run()?, effects);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let out =
         self.native(|| list(|out, capacity, count| unsafe { f(target, out, capacity, count) }))?;
     Ok(out.into_iter().map(convert::effect).collect())
 }
 fn capture_player(&mut self, player: u64, parts: u32) -> Done<Vec<u8>> {
     let f = entry!(self.run()?, capture_player);
-    self.save(player);
+    self.save(player)?;
     self.charge_query()?;
     let bytes = self.native(|| buffer(|out| unsafe { f(player, parts, out) }))?;
 
@@ -1221,7 +1221,7 @@ fn capture_player(&mut self, player: u64, parts: u32) -> Done<Vec<u8>> {
 }
 fn restore_player(&mut self, player: u64, data: Vec<u8>, parts: u32, user: u64) -> Done<()> {
     let f = entry!(self.run()?, restore_player);
-    self.save(player);
+    self.save(player)?;
     self.charge_query()?;
     self.large(data.len())?;
     self.receipt(user, |user| unsafe {
@@ -1474,7 +1474,7 @@ fn set_entity_rotation(&mut self, entity: u64, yaw: f32, pitch: f32, head_yaw: f
 }
 fn damage(&mut self, target: wit::DataTarget, amount: f32, spec: wit::DamageSpec) -> Done<f32> {
     let f = entry!(self.run()?, damage);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let spec = abi::DamageSpec {
         damage_type: spec.damage_type,
         attacker: spec.attacker,
@@ -1493,7 +1493,7 @@ fn damage(&mut self, target: wit::DataTarget, amount: f32, spec: wit::DamageSpec
 }
 fn push(&mut self, target: wit::DataTarget, by: wit::Velocity) -> Done<()> {
     let f = entry!(self.run()?, push);
-    let target = self.target(target);
+    let target = self.target(target)?;
     done(self.native(|| unsafe {
         f(
             target,
@@ -1529,7 +1529,7 @@ fn raycast_block(
 fn is_free(&mut self, body: wit::DataTarget, at: wit::Location) -> Done<bool> {
     let f = entry!(self.run()?, is_free);
     self.charge_query()?;
-    let body = self.target(body);
+    let body = self.target(body)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(body, self::location(at), &mut out) }))?;
 
@@ -1545,7 +1545,7 @@ fn teleport(
     user: u64,
 ) -> Done<()> {
     let f = entry!(self.run()?, teleport);
-    let who = self.target(who);
+    let who = self.target(who)?;
     self.receipt(user, |user| unsafe {
         f(
             who,
@@ -1561,12 +1561,12 @@ fn teleport(
 }
 fn mount(&mut self, rider: wit::DataTarget, vehicle: u64) -> Done<()> {
     let f = entry!(self.run()?, mount);
-    let rider = self.target(rider);
+    let rider = self.target(rider)?;
     done(self.native(|| unsafe { f(rider, vehicle) }))
 }
 fn vehicle_of(&mut self, rider: wit::DataTarget) -> Done<u64> {
     let f = entry!(self.run()?, vehicle_of);
-    let rider = self.target(rider);
+    let rider = self.target(rider)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(rider, &mut out) }))?;
 
@@ -1580,14 +1580,14 @@ fn passengers_of(&mut self, vehicle: u64) -> Done<Vec<wit::DataTarget>> {
 }
 fn leashed_by(&mut self, holder: wit::DataTarget) -> Done<Vec<u64>> {
     let f = entry!(self.run()?, leashed_by);
-    let holder = self.target(holder);
+    let holder = self.target(holder)?;
     let out =
         self.native(|| list(|out, capacity, count| unsafe { f(holder, out, capacity, count) }))?;
     Ok(out)
 }
 fn give_item(&mut self, target: wit::DataTarget, item: u64, count: i32, flags: u8) -> Done<i32> {
     let f = entry!(self.run()?, give_item);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, item, count, flags, &mut out) }))?;
 
@@ -1595,7 +1595,7 @@ fn give_item(&mut self, target: wit::DataTarget, item: u64, count: i32, flags: u
 }
 fn take_items(&mut self, target: wit::DataTarget, sample: u64, count: i32, flags: u8) -> Done<i32> {
     let f = entry!(self.run()?, take_items);
-    let target = self.target(target);
+    let target = self.target(target)?;
     let mut out = Default::default();
     done(self.native(|| unsafe { f(target, sample, count, flags, &mut out) }))?;
 

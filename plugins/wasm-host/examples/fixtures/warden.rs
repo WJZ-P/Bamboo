@@ -38,6 +38,12 @@ impl Plugin for Warden {
         r.permission_provider(0)?;
         assert_eq!(api::set_hidden(1, 0), Err(Status::NO_CONTEXT));
         assert!(api::last_error()?.contains("`load` can only register"));
+        // 原生宿主拒绝登记时原因进日志，更早的那句说的不是它。
+        // When the native host refuses a registration the log has the reason; the one above is not it.
+        // 后来的实例重放 `load`，登记都直接成功。 / Later instances replay `load`, where all succeed.
+        if r.override_command("nowhere").is_err() {
+            assert_eq!(api::last_error(), Err(Status::NOT_FOUND));
+        }
         Ok(Self)
     }
 
@@ -72,6 +78,11 @@ impl Plugin for Warden {
                     ("Vip", abi::VERDICT_BANNED) => {
                         assert!(event.cancelled() && login.reason.contains("banned"));
                         event.set_cancelled(false);
+                    }
+                    // 查到一半出错，放行也不算。 / Failing halfway, letting them in does not count.
+                    ("Shaky" | "Rogue", _) => {
+                        event.set_cancelled(false);
+                        return Err(Status::REFUSED);
                     }
                     _ => {}
                 }

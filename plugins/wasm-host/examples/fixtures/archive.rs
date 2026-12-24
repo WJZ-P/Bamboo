@@ -20,6 +20,8 @@ const REGENERATE: u64 = 5;
 const ARRIVED: u64 = 6;
 const SPEAK: u64 = 7;
 const LEFT_OPEN: u64 = 100;
+/// 读来的一块带着这个数就出错。 / A chunk read with this number makes it fail.
+const UNLUCKY: u64 = 13;
 
 #[derive(Default)]
 struct Archive {
@@ -109,6 +111,7 @@ impl Plugin for Archive {
                 assert_eq!(api::close_player(self.save, true), Err(Status::NOT_FOUND));
                 api::reply("dropped")
             }
+            "handle" => api::reply(&format!("handle {}", self.save)),
             "panic" => panic!("asked to"),
             "quit" => Err(Status::PANICKED),
             "changes" => {
@@ -120,14 +123,15 @@ impl Plugin for Archive {
                 api::read_chunk(dim, number(1)?, number(2)?, flags, number(4)? as u64)
             }
             "discard" => api::regenerate_chunk(dim, number(1)?, number(2)?, REGENERATE),
-            // 往箱子里塞近 1 MiB 的数据。 / Fill a chest with nearly 1 MiB of data.
+            // 往箱子里塞近 512 KB 的数据，再多就顶着 5 ms 的预算了。
+            // Fill a chest with some 512 KB of data; more would come close to the 5 ms budget.
             "stuff" => {
                 let pos = BlockPos {
                     x: number(1)?,
                     y: number(2)?,
                     z: number(3)?,
                 };
-                let bulk = vec![7i8; 1000 << 10];
+                let bulk = vec![7i8; 500 << 10];
                 let data = Tag::Compound(
                     [("bulk".to_owned(), Tag::ByteArray(bulk))]
                         .into_iter()
@@ -185,6 +189,7 @@ impl Plugin for Archive {
 
     fn on_chunk(&mut self, chunk: Option<ChunkCopy>, user: u64) -> Result<(), Status> {
         assert!(api::world_stats().is_err());
+        assert_ne!(user, UNLUCKY, "asked to");
         SAID.set(&match chunk {
             Some(chunk) => describe(&chunk, user)?,
             None => "no chunk".to_owned(),

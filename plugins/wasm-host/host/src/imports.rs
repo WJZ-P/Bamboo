@@ -15,6 +15,7 @@ type Done<T = ()> = Result<T, i32>;
 const NO_CONTEXT: i32 = Status::NO_CONTEXT.0;
 const INVALID: i32 = Status::INVALID.0;
 const REFUSED: i32 = Status::REFUSED.0;
+const NOT_FOUND: i32 = Status::NOT_FOUND.0;
 const TOO_OLD: i32 = Status::TOO_OLD.0;
 const UNAVAILABLE: i32 = Status::UNAVAILABLE.0;
 
@@ -445,27 +446,44 @@ impl State {
     }
     fn register(&self, call: impl FnOnce() -> Done) -> Done {
         match self.phase {
-            Phase::Load => call(),
+            Phase::Load => {
+                let result = call();
+                if result.is_err() {
+                    // 同 [`Self::native`]：更早的原因说的不是这一次。
+                    // As in [`Self::native`]: an earlier reason is not about this call.
+                    self.said.take();
+                }
+                result
+            }
             Phase::Replay => Ok(()),
             _ => self.refuse(NO_CONTEXT, "this only works during `load`"),
         }
     }
-    /// 离线存档也能当玩家传，句柄的高 32 位不是 0。记下用过它。
-    /// An offline save can stand for a player; its handle has high bits set. Note its use.
-    fn save(&self, player: u64) {
+    /// 离线存档也能当玩家传，句柄的高 32 位不是 0。记下用过它；不是这个组件打开的不许用，原生宿主
+    /// 读写时不查是谁的。
+    /// An offline save can stand for a player; its handle has high bits set. Note its use and refuse
+    /// one this component did not open, as the native host does not ask whose it is.
+    fn save(&self, player: u64) -> Done {
         if player >> 32 != 0 {
-            self.shared.saves.used(self.id, player);
+            self.open_save(player)?;
         }
+        Ok(())
     }
-    fn target(&self, t: wit::DataTarget) -> abi::DataTarget {
-        if t.kind == abi::DATA_PLAYER_FILE {
-            self.save(t.owner);
+    fn open_save(&self, save: u64) -> Done {
+        if self.shared.saves.used(self.id, save) {
+            return Ok(());
         }
-        abi::DataTarget {
+        self.refuse(NOT_FOUND, "this component has no such save open")
+    }
+    fn target(&self, t: wit::DataTarget) -> Done<abi::DataTarget> {
+        if t.kind == abi::DATA_PLAYER_FILE {
+            self.open_save(t.owner)?;
+        }
+        Ok(abi::DataTarget {
             owner: t.owner,
             pos: pos(t.pos),
             kind: t.kind,
-        }
+        })
     }
 }
 
@@ -516,7 +534,7 @@ impl wit::PluginImports for State {
         self.text(&name)?;
         match self.phase {
             Phase::Replay => Ok(()),
-            Phase::Load => host::provide_call(&self.shared, &name, version, user),
+            Phase::Load => self.register(|| host::provide_call(&self.shared, &name, version, user)),
             _ => {
                 self.run()?;
                 let shared = self.shared.clone();
@@ -630,7 +648,7 @@ impl wit::PluginImports for State {
     fn count_items(&mut self, of: wit::DataTarget, sample: u64) -> Done<wit::ItemStock> {
         let f = entry!(self.run()?, count_items);
         let (mut count, mut room) = (0, 0);
-        let of = self.target(of);
+        let of = self.target(of)?;
         done(self.native(|| unsafe { f(of, sample, &mut count, &mut room) }))?;
         Ok(wit::ItemStock { count, room })
     }
@@ -835,7 +853,9 @@ impl wit::PluginImports for State {
     }
     fn network_reply(&mut self, content: String) -> Done {
         self.run()?;
-        let reply = self.reply.ok_or(Status::UNAVAILABLE.0)?;
+        let Some(reply) = self.reply else {
+            return self.refuse(Status::UNAVAILABLE.0, "this event takes no reply");
+        };
         let content = self.text(&content)?;
         done(self.native(|| unsafe { reply(content) }))
     }
@@ -1085,7 +1105,7 @@ impl wit::PluginImports for State {
             })
             .collect();
         let mut conflict = 0;
-        let to = self.target(to);
+        let to = self.target(to)?;
         done(
             self.native(|| unsafe { write(to, edits.as_ptr(), edits.len() as u32, &mut conflict) }),
         )?;
@@ -1136,7 +1156,7 @@ impl wit::PluginImports for State {
     }
     fn persistent_keys(&mut self, of: wit::DataTarget) -> Done<Vec<String>> {
         let read = entry!(self.run()?, persistent_keys);
-        let of = self.target(of);
+        let of = self.target(of)?;
         let bytes = self.native(|| buffer(|out| unsafe { read(of, out) }))?;
         guest_keys(&bytes, &self.shared.id)
     }
@@ -1286,7 +1306,7 @@ impl wit::PluginImports for State {
                 .chunk_tickets()
                 .is_ok_and(|own| own.iter().any(|own| own.ticket == ticket))
         {
-            return Err(Status::NOT_FOUND.0);
+            return self.refuse(NOT_FOUND, "this component holds no such chunk ticket");
         }
         done(self.native(|| unsafe { release(ticket) }))?;
         // 没放成的还占着名额。 / One that could not be released still counts.
@@ -1309,14 +1329,14 @@ impl wit::PluginImports for State {
     fn item_from_slot(&mut self, from: wit::DataTarget, slot: i32) -> Done<u64> {
         let copy = entry!(self.run()?, item_from_slot);
         let mut out = 0;
-        let from = self.target(from);
+        let from = self.target(from)?;
         done(self.native(|| unsafe { copy(from, slot, &mut out) }))?;
         Ok(out)
     }
 
     fn item_to_slot(&mut self, to: wit::DataTarget, slot: i32, item: u64) -> Done {
         let write = entry!(self.run()?, item_to_slot);
-        let to = self.target(to);
+        let to = self.target(to)?;
         done(self.native(|| unsafe { write(to, slot, item) }))
     }
 
@@ -1359,7 +1379,7 @@ impl wit::PluginImports for State {
     fn persistent_get(&mut self, of: wit::DataTarget, key: String, kind: u8) -> Done<Vec<u8>> {
         let read = entry!(self.run()?, persistent_get);
         let key = self.key(&key)?;
-        let of = self.target(of);
+        let of = self.target(of)?;
         self.native(|| buffer(|out| unsafe { read(of, abi::Str::borrowed(&key), kind, out) }))
     }
 
@@ -1373,7 +1393,7 @@ impl wit::PluginImports for State {
         let write = entry!(self.run()?, persistent_set);
         let key = self.key(&key)?;
         self.short(data.len())?;
-        let of = self.target(of);
+        let of = self.target(of)?;
         done(self.native(|| unsafe {
             write(
                 of,
@@ -1387,7 +1407,7 @@ impl wit::PluginImports for State {
     fn persistent_remove(&mut self, of: wit::DataTarget, key: String) -> Done {
         let remove = entry!(self.run()?, persistent_remove);
         let key = self.key(&key)?;
-        let of = self.target(of);
+        let of = self.target(of)?;
         done(self.native(|| unsafe { remove(of, abi::Str::borrowed(&key)) }))
     }
 
@@ -1395,7 +1415,7 @@ impl wit::PluginImports for State {
         let has = entry!(self.run()?, persistent_has);
         let key = self.key(&key)?;
         let mut out = 0;
-        let of = self.target(of);
+        let of = self.target(of)?;
         done(self.native(|| unsafe { has(of, abi::Str::borrowed(&key), &mut out) }))?;
         Ok(out != 0)
     }
@@ -1510,7 +1530,9 @@ impl wit::PluginImports for State {
     }
 
     fn add_suggestion(&mut self, value: String) -> Done {
-        let out = self.suggest.ok_or(NO_CONTEXT)?;
+        let Some(out) = self.suggest else {
+            return self.refuse(NO_CONTEXT, "this only works while completing a command");
+        };
         let value = self.text(&value)?;
         done(self.native(|| unsafe { (out.add)(out.output, value) }))
     }

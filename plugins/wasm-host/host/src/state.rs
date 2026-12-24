@@ -186,13 +186,17 @@ impl Held {
     pub(crate) fn gained(&self, instance: u32, handle: u64) {
         self.0.lock().insert(handle, instance);
     }
-    /// 一个实例用了一份。 / An instance used one.
-    pub(crate) fn used(&self, instance: u32, handle: u64) {
-        if let Some(holder) = self.0.lock().get_mut(&handle)
-            && *holder != instance
-        {
+    /// 一个实例用了一份。返回它是不是这个组件的。
+    /// An instance used one. Returns whether it is this component's.
+    pub(crate) fn used(&self, instance: u32, handle: u64) -> bool {
+        let mut held = self.0.lock();
+        let Some(holder) = held.get_mut(&handle) else {
+            return false;
+        };
+        if *holder != instance {
             *holder = COMMON;
         }
+        true
     }
     /// 放掉了一份。 / One was freed.
     pub(crate) fn freed(&self, _: u32, handle: u64) {
@@ -492,13 +496,13 @@ mod tests {
         for (instance, handle) in [(1, 10), (1, 11), (1, 12), (2, 20)] {
             held.gained(instance, handle);
         }
-        held.used(1, 10);
+        assert!(held.used(1, 10));
         // 二号实例用过 11，它就不随一号走。 / The second instance used 11, so it outlives the first.
         held.used(2, 11);
         held.used(1, 11);
         held.freed(2, 12);
         // 别的组件的、早没了的。 / Foreign or long gone.
-        held.used(1, 99);
+        assert!(!held.used(1, 99));
         assert!(held.strays().is_empty());
         held.lost(1);
         assert_eq!(held.strays(), [10]);

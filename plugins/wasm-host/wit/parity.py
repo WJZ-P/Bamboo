@@ -329,7 +329,7 @@ def generate(src, static, wit_name):
         phase = "self.tables(false)?" if name == "world_directory" else "self.run()?"
         native.append(f"let f=entry!({phase}, {name});")
         if name in SAVES:
-            native.append("self.save(player);")
+            native.append("self.save(player)?;")
         if name in QUERIES or name in {"can_navigate_to", "navigate_to", "return_home", "raycast_entity",
                                        "read_block_entity", "write_block_entity", "open_currency"}:
             native.append("self.charge_query()?;")
@@ -341,7 +341,7 @@ def generate(src, static, wit_name):
                 if t == "Bytes":
                     native.append(f"self.{'large' if name in LARGE else 'short'}({k}.len())?;")
                 if t == "DataTarget":
-                    native.append(f"let {k}=self.target({k});")
+                    native.append(f"let {k}=self.target({k})?;")
                     call.append(k)
                 else:
                     call.append(forward_in(src, k, t))

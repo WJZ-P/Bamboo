@@ -39,6 +39,7 @@ fn logins_are_denied_and_let_through() {
     each("warden", |w| {
         w.console("ban Vip");
         w.console("ban Eve");
+        w.console("ban Rogue");
         let denied = |w: &mut World, name: &str| w.try_login(name).expect_err(name);
         assert_eq!(w.try_login("Alice"), Ok(()));
         // 登录前就拒，查出错的那次也不放行。 / Turned away early; a failed check lets nobody in.
@@ -50,6 +51,10 @@ fn logins_are_denied_and_let_through() {
         // 原版拒掉的：没意见就还是原版的话，放行的真的进得来。
         // Refused by vanilla: it keeps its words without an opinion, and one let through gets in.
         assert!(denied(w, "Eve").contains("banned"));
+        // 查出错的谁也不放行，监听器说过放行也一样。
+        // A failed check lets nobody in, whatever the listener said before failing.
+        assert!(denied(w, "Shaky").contains("wasm.warden"));
+        denied(w, "Rogue");
         assert_eq!(w.try_login("Vip"), Ok(()));
         w.join_with("Vip", |join| join).unwrap();
         w.tick(2);

@@ -1771,6 +1771,7 @@ fn ban(name: &str) -> Result<(), Status> {
 - 组件 `shop` 写入的持久键 `kills` 存成 `wasm.shop:kills`。读取键列表时只返回本组件的相对路径。不会导入旧的共享身份数据。
 - 岛内值：每个组件拥有独立的完整 `u64` 槽号空间。
 - 任务令牌和加载票：只能由登记它的 guest 使用和释放。
+- 结构模板和离线存档的句柄：只有拿到它的 guest 能用，别人的返回 `NOT_FOUND`。
 - 命令使用 `wasm.<id>:<命令>` 限定。两个组件登记同名命令时，先成功装载的组件取得该名字，后一个返回 `REFUSED`。
 - 对话框自定义点击的编号用 `wasm.<id>:<名字>`，只有这个命名空间的 `CustomClick` 发给它。
 - 服务请求以独立身份校验发送者。货币账本仅允许提供者写入，宿主保存到 `plugins/wasm_host/components/<id>/ledger/wasm.<id>/`。详见[账本约束](plugin-api-1.3.md#经济账本)。

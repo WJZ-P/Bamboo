@@ -126,15 +126,47 @@ fn a_save_left_open_by_a_lost_instance_is_kept_and_closed() {
         assert_eq!(stat(w, "open_saves"), 0);
         assert_eq!(ask(w, alice, "count Bob", "holds"), "holds 3 3");
 
+        // 在后台线程上出错，那里关不了存档，下一次叫到组件时关。
+        // It fails on a background thread, where no save can be closed; the next callback does it.
         assert_eq!(ask(w, alice, "keep Bob", "open"), "open 4 4");
+        assert!(w.command(alice, "archive read 0 0 0 13"));
+        w.wait_until("the chunk to arrive", 200, |w| stat(w, "faults") == 3);
+        assert_eq!(stat(w, "open_saves"), 1);
+        assert_eq!(ask(w, alice, "count Bob", "holds"), "holds 4 4");
+        assert_eq!(stat(w, "open_saves"), 0);
+
+        assert_eq!(ask(w, alice, "keep Bob", "open"), "open 5 5");
         run(w, alice, "archive quit");
         assert_eq!(guest_stats(w, "archive")["state"], "disabled");
         assert_eq!(stat(w, "open_saves"), 0);
         w.tick(5);
         let bob = enter(w, "Bob");
         w.tick(5);
-        assert_eq!(diamonds(w, bob), 4);
+        assert_eq!(diamonds(w, bob), 5);
     });
+}
+
+/// 句柄只是个数，猜到别的组件的也用不了。
+/// A handle is a mere number, but guessing another component's gets nowhere.
+#[test]
+fn another_component_cannot_use_an_open_save() {
+    let _turn = one_world();
+    logs();
+    for mode in MODES {
+        let plugins = Plugins::new();
+        plugins.guest("archive", None).guest("solo", None);
+        let w = &mut plugins.saved_world(mode);
+        let alice = enter(w, "Alice");
+        away(w, "Bob");
+        assert_eq!(ask(w, alice, "keep Bob", "open"), "open 1 1");
+        let handle = ask(w, alice, "handle", "handle");
+        let save = handle.strip_prefix("handle ").unwrap();
+        // 4 是 NOT_FOUND。 / 4 is NOT_FOUND.
+        let peeked = run(w, alice, &format!("solo peek {save}"));
+        assert_eq!(peeked, ["peeked [4, 4, 4, 4]"]);
+        assert_eq!(ask(w, alice, "more", "now"), "now 2 2");
+        assert_eq!((stat(w, "open_saves"), stat(w, "faults")), (1, 0));
+    }
 }
 
 #[test]
@@ -155,6 +187,20 @@ fn block_changes_name_the_cause_and_who_did_it() {
             ask(w, alice, "changes", "1"),
             format!("11 true minecraft:dirt {place}; 1 true minecraft:air {place}")
         );
+        // 换了实例照样收得到，停用以后不再叫它。
+        // A new instance still receives them; once disabled the component is not called.
+        run(w, alice, "archive panic");
+        assert!(w.command(alice, &format!("setblock {} {y} {z} stone", x + 1)));
+        w.tick(3);
+        assert_eq!(
+            ask(w, alice, "changes", "11"),
+            format!("11 true minecraft:stone {place}")
+        );
+        run(w, alice, "archive quit");
+        let calls = stat(w, "calls");
+        assert!(w.break_block(alice, at));
+        w.tick(3);
+        assert_eq!((stat(w, "calls"), stat(w, "faults")), (calls, 1));
     });
 }
 
@@ -209,14 +255,14 @@ fn a_chunk_too_large_for_a_component_is_handed_over_in_part() {
         w.tick(5);
         let [x, y, z] = w.position(alice).unwrap().map(|v| v.floor() as i32);
         let (cx, cz) = (x >> 4, z >> 4);
-        for i in 0..5 {
-            let at = [cx * 16 + 2 * i, y + 3, cz * 16];
+        for i in 0..9 {
+            let at = [cx * 16 + 2 * (i % 5), y + 3, cz * 16 + 2 * (i / 5)];
             assert!(w.set_block(at, "minecraft:chest"));
             let [x, y, z] = at;
             ask(w, alice, &format!("stuff {x} {y} {z}"), "stuffed");
         }
         let line = ask(w, alice, &format!("read {cx} {cz} 0 1"), "chunk");
-        assert!(line.contains("chests 4 1"), "{line}");
+        assert!(line.contains("chests 8 1"), "{line}");
         assert_eq!(stat(w, "faults"), 0, "{:?}", logs());
     });
 }
