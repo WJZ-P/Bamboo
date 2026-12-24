@@ -29,6 +29,9 @@ const PAGES = [
   { name: "shell-offline", path: "/?scene=offline&host=panel&quiet=1", ready: "[role=alert]", nodes: 1200 },
   { name: "shell-backup", path: "/?scene=backup&host=panel&quiet=1", ready: "[role=progressbar]", nodes: 1200 },
   { name: "login", path: "/?scene=login&host=panel&quiet=1", ready: "form", nodes: 200 },
+  { name: "players", path: "/?scene=packed&host=panel&quiet=1", hash: "#/players", ready: "[role=grid] [role=row] img", nodes: 1800 },
+  { name: "players-lists", path: "/?scene=running&host=panel&quiet=1", hash: "#/players/bans", ready: "[role=grid] [role=row] img", nodes: 1400 },
+  { name: "players-stopped", path: "/?scene=stopped&host=panel&quiet=1", hash: "#/players/whitelist", ready: "[role=grid] [role=row] img", nodes: 1400 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
 const skip = chromePath() ? false : "这台机器上没装 Chrome";
@@ -44,7 +47,7 @@ before(async () => {
   chrome = await openChrome();
   // 头一次要先编一遍，不算在每页的时间里。 / Warm up the transform cache.
   const page = await chrome.tab();
-  await page.open(`http://localhost:${PORT}${PAGES[0].path}`, PAGES[0].ready);
+  await page.open(`http://localhost:${PORT}${PAGES[0].path}${PAGES[0].hash ?? ""}`, PAGES[0].ready);
   await page.close();
 });
 
@@ -125,7 +128,7 @@ async function walkFocus(page, most = 160) {
   return stops;
 }
 
-for (const { name, path, ready, nodes } of PAGES) {
+for (const { name, path, hash = "", ready, nodes } of PAGES) {
   test(`${name}: every size and language`, { skip, concurrency: 4 }, async (group) => {
     await Promise.all(
       SIZES.flatMap(([width, height]) =>
@@ -134,7 +137,7 @@ for (const { name, path, ready, nodes } of PAGES) {
             const page = await chrome.tab();
             const touch = width < 768;
             await page.size(width, height, { touch });
-            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}`, ready);
+            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}${hash}`, ready);
             const found = {
               errors: [...page.errors],
               overflow: await page.run(overflow),
