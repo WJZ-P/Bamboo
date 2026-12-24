@@ -69,6 +69,12 @@ fn written(scene: &mut Scene) -> Receiver<AdminMessage> {
     messages
 }
 
+fn noted(scene: &mut Scene) -> Receiver<Note> {
+    let (send, notes) = channel();
+    scene.global.notes = Some(Box::new(move |note| send.send(note).unwrap()));
+    notes
+}
+
 fn add(list: List, who: Subject) -> Change {
     Change::Add {
         list,
@@ -451,7 +457,7 @@ fn a_damaged_save_is_not_taken_for_no_world() {
 #[test]
 fn a_change_in_another_dimension_is_noted_too() {
     let mut scene = scene(&[("Alex", 4)]);
-    let messages = written(&mut scene);
+    let notes = noted(&mut scene);
     let id = scene.id(0);
     let mut end = Region::new(2, 1, false);
     end.dim = DimId::End;
@@ -461,12 +467,9 @@ fn a_change_in_another_dimension_is_noted_too() {
     let mut port = crate::global_port::GlobalPort::Direct(&mut scene.global);
     let line = "execute in minecraft:the_end run worldborder set 400";
     crate::command::run_prefixed(&mut port, &mut world, id, line);
-    let by: Vec<_> = messages
+    let by: Vec<_> = notes
         .try_iter()
-        .filter_map(|message| match message {
-            AdminMessage::Noted(note) => Some(note.by.map(|player| player.name)),
-            _ => None,
-        })
+        .map(|note| note.by.map(|player| player.name))
         .collect();
     assert_eq!(by, [None, Some("Alex".to_owned())]);
 }
@@ -538,7 +541,7 @@ fn settings_apply_without_a_management_port() {
 #[test]
 fn commands_leave_a_note_with_who_sent_them() {
     let mut scene = scene(&[("Alex", 4)]);
-    let messages = written(&mut scene);
+    let notes = noted(&mut scene);
     let alex = NameAndId {
         uuid: uuid(&scene, 0),
         name: "Alex".into(),
@@ -554,13 +557,7 @@ fn commands_leave_a_note_with_who_sent_them() {
     ] {
         scene.run(line);
     }
-    let notes: Vec<Note> = messages
-        .try_iter()
-        .filter_map(|message| match message {
-            AdminMessage::Noted(note) => Some(note),
-            _ => None,
-        })
-        .collect();
+    let notes: Vec<Note> = notes.try_iter().collect();
     assert!(notes.iter().all(|note| note.by.as_ref() == Some(&alex)));
     let changed = |area, what, from: &str, to: &str| Noted::Changed {
         area,
@@ -587,6 +584,45 @@ fn commands_leave_a_note_with_who_sent_them() {
     ];
     let whats: Vec<Noted> = notes.into_iter().map(|note| note.what).collect();
     assert_eq!(whats, expected);
+}
+
+/// 踢人的包送出去以后，那边的「离开」随时会记；封禁得赶在前面，大事记里才是先封、后离开。
+/// Once the kick is on its way, the player's leaving may be recorded at any moment. The ban has to
+/// come first for the timeline to show both in order.
+#[test]
+fn a_ban_is_known_before_the_player_is_disconnected() {
+    let ban = || PlayerAction::Ban {
+        reason: String::new(),
+        until_ms: None,
+        with_ip: false,
+    };
+    type Ask = Box<dyn Fn(Uuid, Box<dyn FnOnce() + Send>) -> Inbound>;
+    let asks: [Ask; 2] = [
+        Box::new(move |alex, told| player_action(vec![alex], ban(), move |_| told())),
+        Box::new(|alex, told| {
+            let change = add(List::Bans, Subject::Id(alex));
+            rosters(Some(change), move |_| told())
+        }),
+    ];
+    for ask in asks {
+        let mut scene = scene(&[("Alex", 0)]);
+        let sink = scene.players[0].1.clone();
+        let (send, answer) = channel();
+        let told = move || send.send(sink.take_frames().len()).unwrap();
+        let message = ask(uuid(&scene, 0), Box::new(told));
+        run(&mut scene, message);
+        assert_eq!(answer.recv().unwrap(), 0, "答复之前什么都没送出去");
+        assert!(kicked_with(&scene, 0).is_some());
+    }
+    let mut scene = scene(&[("Alex", 4), ("Steve", 0)]);
+    let sink = scene.players[1].1.clone();
+    let (send, answer) = channel();
+    scene.global.notes = Some(Box::new(move |_| {
+        send.send(sink.take_frames().len()).unwrap();
+    }));
+    scene.run("ban Steve");
+    assert_eq!(answer.recv().unwrap(), 0);
+    assert!(kicked_with(&scene, 1).is_some());
 }
 
 #[test]

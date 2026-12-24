@@ -60,12 +60,22 @@ impl World {
                 .parked()
                 .find(|parked| parked.id == island)
                 .and_then(|parked| parked.region.players.get(&id))
-                .map(|player| Box::new(player_save::snapshot_without_recipes(player))),
-            None => None,
+                .map(|player| &**player),
+            // 看末地片尾的人不在任何岛上，东西还在身上。
+            // Someone watching the end credits is on no island and still has their things.
+            None => found.and_then(|id| self.master.dim_transits.credits.player(id)),
         };
+        let player = player.map(|player| Box::new(player_save::snapshot_without_recipes(player)));
         let world = world_data::current().unwrap_or_default();
         reply(Carried { world, player });
         Ok(())
+    }
+
+    /// 命令改了东西、改了名单时当场交给 `take`，赶在被踢的人离开之前。它在世界线程上调用，不能等磁盘。
+    /// Hand `take` whatever commands change, the admin lists included, at once and before anyone it
+    /// kicks has left. It is called on the world thread and must not wait for a disk.
+    pub fn note_changes(&mut self, take: impl Fn(crate::admin::Note) + Send + 'static) {
+        self.master.global.notes = Some(Box::new(take));
     }
 
     /// 要改的和存盘。全部岛这时一定停放着。

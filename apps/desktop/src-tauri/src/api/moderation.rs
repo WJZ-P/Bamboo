@@ -2,7 +2,7 @@
 //! What can be done to players online (message, kick, ban, mode, teleport) and the four admin
 //! lists.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use mc_bamboo_server::{
     Roster, RosterChange, RosterError,
@@ -138,37 +138,40 @@ pub async fn act(cx: Context<'_>, uuids: Vec<String>, action: PlayerAction) -> A
             }),
         }
     }
-    let (host, backend) = (cx.host.clone(), Arc::clone(cx.backend));
+    let note = cx.backend.notes(cx.host);
     within(world::CHANGE_WAIT, async move {
         info!(?action, ?to, "acting on players from the panel");
-        let outcome = server.player_action(to, action.clone()).await;
-        let outcome = outcome.map_err(|panel::Stopped| stopping())?;
-        let names = || outcome.done.iter().map(|player| player.name.clone());
-        match &action {
-            panel::PlayerAction::Ban { with_ip, .. } => {
-                for list in [Some(Roster::Bans), with_ip.then_some(Roster::IpBans)] {
-                    for (list, name) in list.into_iter().flat_map(|l| names().map(move |n| (l, n)))
-                    {
-                        let event = Event::Roster {
-                            by: host::WHO,
-                            list,
-                            add: true,
-                            name,
-                        };
-                        backend.note(&host, &event);
+        let what = action.clone();
+        let done = move |outcome: &panel::Outcome| {
+            let names = || outcome.done.iter().map(|player| player.name.clone());
+            let by = host::WHO;
+            match &what {
+                panel::PlayerAction::Ban { with_ip, .. } => {
+                    for list in [Some(Roster::Bans), with_ip.then_some(Roster::IpBans)] {
+                        for (list, name) in
+                            list.into_iter().flat_map(|l| names().map(move |n| (l, n)))
+                        {
+                            note(&Event::Roster {
+                                by: by.clone(),
+                                list,
+                                add: true,
+                                name,
+                            });
+                        }
                     }
                 }
+                panel::PlayerAction::Message(text) if !outcome.done.is_empty() => {
+                    let names: Vec<_> = names().collect();
+                    let text = format!("→ {}: {text}", names.join(", "));
+                    note(&Event::Said { by, text });
+                }
+                // 被踢的在「离开」那条里写着；模式和传送在日志里。
+                // A kick shows in the player's "left" entry; modes and teleports are in the log.
+                _ => {}
             }
-            panel::PlayerAction::Message(text) if !outcome.done.is_empty() => {
-                let names: Vec<_> = names().collect();
-                let text = format!("→ {}: {text}", names.join(", "));
-                let by = host::WHO;
-                backend.note(&host, &Event::Said { by, text });
-            }
-            // 被踢的在「离开」那条里写着；模式和传送在日志里。
-            // A kick shows in the player's "left" entry; modes and teleports are in the log.
-            _ => {}
-        }
+        };
+        let outcome = server.player_action(to, action, done).await;
+        let outcome = outcome.map_err(|panel::Stopped| stopping())?;
         let done = outcome.done.iter().map(|player| player.uuid.to_string());
         acted.done = done.collect();
         let failed = outcome.failed.into_iter().map(|(uuid, reason)| Failed {
@@ -246,16 +249,15 @@ pub async fn rosters(cx: Context<'_>, change: Option<RosterChange>) -> Answer<Ro
     if let Some(change) = &change {
         info!(?change, "changing an admin list from the panel");
     }
-    let (host, backend) = (cx.host.clone(), Arc::clone(cx.backend));
-    within(ROSTER_WAIT, async move {
-        let (rosters, changed) = server.rosters(change).await.map_err(refused)?;
+    let note = cx.backend.notes(cx.host);
+    let done = move |changed: &RosterChanged| {
         let by = host::WHO;
-        let event = changed.map(|changed| match changed {
+        note(&match changed {
             RosterChanged::Entry { list, add, name } => Event::Roster {
                 by,
-                list: list.into(),
-                add,
-                name,
+                list: (*list).into(),
+                add: *add,
+                name: name.clone(),
             },
             RosterChanged::Whitelist(on) => Event::Changed {
                 by,
@@ -265,10 +267,9 @@ pub async fn rosters(cx: Context<'_>, change: Option<RosterChange>) -> Answer<Ro
                 to: on.to_string(),
             },
         });
-        if let Some(event) = event {
-            backend.note(&host, &event);
-        }
-        Ok(rosters)
+    };
+    within(ROSTER_WAIT, async move {
+        server.rosters(change, done).await.map_err(refused)
     })
     .await
 }

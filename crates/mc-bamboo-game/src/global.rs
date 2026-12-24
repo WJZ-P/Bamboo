@@ -232,6 +232,9 @@ pub(crate) struct Global {
     pub(crate) profile_lookup: Option<crate::admin::ProfileLookup>,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
     pub(crate) admin_messages: Option<std::sync::mpsc::Sender<crate::admin::AdminMessage>>,
+    /// 命令改了东西当场记进大事记，见 [`crate::command::note`]。
+    /// Where a command's changes go into the timeline at once, see [`crate::command::note`].
+    pub(crate) notes: Option<crate::admin::Notes>,
     /// 命令压进来的存档请求，由 `World` 在 tick 里消费（命令动作不碰 IO）。
     pub(crate) save_requests: Vec<crate::save_session::SaveCommand>,
     /// `/forceload` 强制加载的区块，官方 `TicketStorage.chunksWithForcedTickets`（只看主世界）。
@@ -467,6 +470,7 @@ impl Default for Global {
             shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
+            notes: None,
             profile_lookup: None,
             management: None,
             live_settings: None,

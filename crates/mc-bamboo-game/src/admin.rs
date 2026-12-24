@@ -773,9 +773,12 @@ pub enum AdminMessage {
     /// 服务器列表和登录用的几项设置改了。
     /// Settings used by the server list and by logins have changed.
     Network(crate::management::NetworkSettings),
-    /// 有人用命令改了东西，记进大事记。 / Someone changed something by command, for the timeline.
-    Noted(Note),
 }
+
+/// 收大事记的人，在世界线程上调用：只许记在内存里，不能等磁盘。
+/// Takes what belongs in the timeline, on the world thread: it may only note it in memory, never
+/// wait for a disk.
+pub(crate) type Notes = Box<dyn Fn(Note) + Send>;
 
 /// 一条命令改了什么，是谁发的。 / What a command changed, and who sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]

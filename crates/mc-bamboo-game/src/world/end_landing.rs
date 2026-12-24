@@ -116,6 +116,10 @@ impl EndCredits {
         }
     }
 
+    pub(super) fn player(&self, id: PlayerId) -> Option<&crate::player::Player> {
+        Some(self.players.get(&id)?.carrier.region.players.get(&id)?)
+    }
+
     /// 没有玩家在看片尾。
     ///
     /// Whether no player is watching the credits.

@@ -57,8 +57,8 @@ async fn look<T: Send + 'static>(
     let online = cx.backend.watchers.players().names();
     let (mut rosters, mut running) = (None, None);
     if let Some(server) = cx.backend.server.handle().await {
-        let asked = timeout(ROSTER_WAIT, server.rosters(None)).await;
-        rosters = asked.ok().and_then(Result::ok).map(|(rosters, _)| rosters);
+        let asked = timeout(ROSTER_WAIT, server.rosters(None, |_| {})).await;
+        rosters = asked.ok().and_then(Result::ok);
         // 设置里的世界名可能改了还没重启。 / The settings may name a world for the next start.
         running = server.world().map(|(path, _)| path.to_owned());
     }

@@ -110,6 +110,25 @@ fn damage_can_be_refused_before_settlement_and_death_is_read_only() {
         h.request(&c, PlayRequest::unsigned_command("gamemode creative Guest"));
         h.tick();
         assert_eq!(h.player(&c).game_mode, GameMode::Survival);
+        // 界面改的也问插件一次，被拦下就说没改成。
+        // A change from the panel asks the plugin once too and says it was refused.
+        let (send, answer) = std::sync::mpsc::channel();
+        let mut set = |mode| {
+            let send = send.clone();
+            let action = crate::management::panel::PlayerAction::Mode(mode);
+            h.world
+                .accept_message(crate::management::panel::player_action(
+                    vec![c.uuid],
+                    action,
+                    move |outcome| send.send(outcome).unwrap(),
+                ));
+            h.tick();
+            answer.try_recv().unwrap()
+        };
+        let refused = set(GameMode::Creative);
+        assert_eq!((refused.done.len(), refused.failed.len()), (0, 1));
+        assert_eq!(set(GameMode::Survival).done.len(), 1);
+        assert_eq!(h.player(&c).game_mode, GameMode::Survival);
         let start = h.player(&c).position();
         for x in [8.75, 12.5, 16.5] {
             h.request(
@@ -151,6 +170,7 @@ fn damage_can_be_refused_before_settlement_and_death_is_read_only() {
         assert_eq!(
             std::mem::take(&mut *EVENTS.lock().unwrap()),
             [
+                (abi::CHANGE_GAME_MODE, GameMode::Creative as i32),
                 (abi::CHANGE_GAME_MODE, GameMode::Creative as i32),
                 (abi::MOVE_BLOCK, 12),
                 (abi::MOVE_BLOCK, 16),

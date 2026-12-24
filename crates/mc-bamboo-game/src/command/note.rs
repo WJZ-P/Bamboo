@@ -1,18 +1,21 @@
 //! 命令改了设置、规则、世界或者名单时，给大事记留一句，写明是谁。
 //!
 //! 只记人发的：玩家和控制台（远程控制台也算）。命令方块和函数每刻都可能改一遍时间、天气，会把
-//! 大事记淹掉，不记。这里只往写盘线程的队列里放一条，世界线程不碰文件。
+//! 大事记淹掉，不记。当场就记，不经过写名单的那条线程：它在等磁盘时，被封的人「离开」会排到
+//! 「封禁」前面。记的只是内存里的一条，世界线程不碰文件。
 //!
 //! A line for the timeline, with who did it, whenever a command changes a setting, a rule, the
 //! world or an admin list.
 //!
 //! Only what people send counts: players and the console, the remote one included. Command blocks
-//! and functions may set time or weather every tick and would drown the timeline. This only puts
-//! a message into the writer thread's queue; the world thread touches no file.
+//! and functions may set time or weather every tick and would drown the timeline. It is noted at
+//! once rather than by the thread that writes the lists: while that waits for the disk, a banned
+//! player's leaving would come before the ban. Only memory is involved; the world thread touches
+//! no file.
 
 use super::{console, feedback};
 use crate::{
-    admin::{AdminMessage, NameAndId, Note, Noted, NotedArea},
+    admin::{NameAndId, Note, Noted, NotedArea},
     global::Global,
     inbound::PlayerId,
     management::roster::List,
@@ -22,7 +25,7 @@ use crate::{
 /// 要不要记，要的话是谁。`Some(None)` 是控制台。
 /// Whether to note it and who it was; `Some(None)` is the console.
 fn who(global: &Global, region: &Region, source: PlayerId) -> Option<Option<NameAndId>> {
-    if global.is_shadow() || feedback::is_silent() || global.admin_messages.is_none() {
+    if global.is_shadow() || feedback::is_silent() || global.notes.is_none() {
         return None;
     }
     if console::is_console(source) {
@@ -37,8 +40,8 @@ fn who(global: &Global, region: &Region, source: PlayerId) -> Option<Option<Name
 }
 
 fn put(global: &Global, by: Option<NameAndId>, what: Noted) {
-    if let Some(sender) = &global.admin_messages {
-        let _ = sender.send(AdminMessage::Noted(Note { by, what }));
+    if let Some(notes) = &global.notes {
+        notes(Note { by, what });
     }
 }
 

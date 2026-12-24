@@ -25,7 +25,11 @@ use uuid::Uuid;
 use super::{SettingValue, carried::Carried, lists, roster, settings};
 use crate::{
     admin::NameAndId,
-    command::{CommandWorld, console::SOURCE, feedback, players, teleport, title},
+    command::{
+        CommandWorld,
+        console::{SOURCE, with_mailbox},
+        feedback, players, teleport, title,
+    },
     gamerules::Assignment,
     global::Global,
     inbound::{Inbound, PlayerId},
@@ -535,10 +539,12 @@ pub struct Outcome {
     pub failed: Vec<(Uuid, Why)>,
 }
 
-/// 对几个在线的人做一件事。按 UUID 认人，对不上的进 [`Outcome::failed`]，不整批失败。
+/// 对几个在线的人做一件事。按 UUID 认人，对不上的进 [`Outcome::failed`]，不整批失败。`reply` 之后
+/// 被踢、被封的人才真的断开，要先记一笔的赶得上。
 ///
 /// Do something to players online. People are told by UUID; whoever does not match ends up in
-/// [`Outcome::failed`] and the rest go on.
+/// [`Outcome::failed`] and the rest go on. Those kicked or banned are only disconnected after
+/// `reply`, in time for whoever has to note it first.
 pub fn player_action(
     to: Vec<Uuid>,
     action: PlayerAction,
@@ -547,7 +553,7 @@ pub fn player_action(
     // 改模式要看人脚下有没有地（创造换过来时还飞不飞）。
     // A new mode depends on the ground below: whether someone leaving creative goes on flying.
     let everywhere = matches!(action, PlayerAction::Teleport(_) | PlayerAction::Mode(_));
-    work(everywhere, move |global, world| {
+    let act_on_all = move |global: &mut Global, world: &mut CommandWorld<'_>| {
         let mut outcome = Outcome::default();
         let mut addresses = Vec::new();
         for uuid in to {
@@ -564,6 +570,13 @@ pub fn player_action(
             lists::add(global, world, address);
         }
         reply(outcome);
+    };
+    work(everywhere, move |global, world| {
+        if everywhere {
+            act_on_all(global, world);
+        } else {
+            with_mailbox(world, |world| act_on_all(global, world));
+        }
     })
 }
 
@@ -632,6 +645,12 @@ fn act(
         PlayerAction::Mode(mode) => {
             let region = world.region_around(target);
             players::switch_mode(global, region, SOURCE, id, *mode);
+            // 本来就是这个模式也算成了；没变成的是插件不让。
+            // Being in it already counts as done; if it is another one, a plugin refused.
+            let now = region.players.get(&id).map(|player| player.game_mode);
+            if now != Some(*mode) {
+                return Err(Why::Protected);
+            }
         }
         PlayerAction::Teleport(to) => {
             let (dim, position) = match *to {
@@ -673,7 +692,8 @@ pub fn apply_settings(
     })
 }
 
-/// 四份名单；给了 `change` 就先改这一条。 / The four lists, after applying `change`.
+/// 四份名单；给了 `change` 就先改这一条。改名单要踢的人在 `reply` 之后才断开。
+/// The four lists, after applying `change`. Whoever that kicks is disconnected after `reply`.
 pub fn rosters(
     change: Option<roster::Change>,
     reply: impl FnOnce(Result<(roster::Rosters, Option<roster::Changed>), roster::Refusal>)
@@ -681,12 +701,14 @@ pub fn rosters(
     + 'static,
 ) -> Inbound {
     work(false, move |global, world| {
-        let changed = match change {
-            Some(change) => roster::change(global, world, change),
-            None => Ok(None),
-        };
-        let now = world.now_millis();
-        reply(changed.map(|changed| (roster::Rosters::of(&global.admin, now), changed)));
+        with_mailbox(world, |world| {
+            let changed = match change {
+                Some(change) => roster::change(global, world, change),
+                None => Ok(None),
+            };
+            let now = world.now_millis();
+            reply(changed.map(|changed| (roster::Rosters::of(&global.admin, now), changed)));
+        });
     })
 }
 

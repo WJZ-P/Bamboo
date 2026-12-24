@@ -871,3 +871,73 @@ fn every_kind_of_mark_matters() {
         }
     });
 }
+
+/// 目录里每个文件的内容。 / Every file in the folder with its content.
+fn files(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// 开着服备份：复制期间照样改、照样要卸载，盘上一个字节都不动；放开以后那些改动一个都不漏。
+/// An online backup: edits and unloads go on while the files are copied and not a byte on disk
+/// changes. Once it is over, none of those edits is missing.
+#[test]
+fn edits_and_unloads_during_a_backup_reach_the_disk_afterwards() {
+    use crate::save_session::{BackupHold, BackupRequest};
+    use std::sync::{Arc, mpsc::channel};
+
+    let mut quiet = 0;
+    for seed in 1..=4 {
+        let temp = D6TempDir::new(&format!("backup-unload-{seed}"));
+        let mut world = World::new(&temp.0, DimId::Overworld, (0, 0), 0, true);
+        let mut rng = Rng(seed * 0x9e37_79b9);
+        for _ in 0..6 {
+            for _ in 0..25 {
+                world.step(&mut rng);
+            }
+            world.disturb_writes(0, false);
+            world.save(SaveCommand::SaveOn);
+            world.ticks(2);
+            let hold = Arc::new(BackupHold::default());
+            let (ready, saved) = channel();
+            world.server.world.begin_backup(BackupRequest {
+                hold: Arc::clone(&hold),
+                ready: Box::new(move |ok| ready.send(ok).unwrap()),
+            });
+            let ok = (0..2000).find_map(|_| {
+                world.ticks(1);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                saved.try_recv().ok()
+            });
+            assert_eq!(ok, Some(true));
+            let before = files(&temp.0);
+            for _ in 0..25 {
+                world.step(&mut rng);
+                world.host().flush_io();
+                // 随机操作里有强制存盘，它让备份作废。 / Forced saves among the steps void it.
+                if hold.broken() {
+                    break;
+                }
+                quiet += 1;
+                assert!(files(&temp.0) == before, "备份还算数，盘上却变了");
+            }
+            hold.release();
+            world.disturb_writes(0, false);
+            world.ticks(20);
+            world.check_settled();
+        }
+        world.restart();
+    }
+    assert!(quiet > 100, "大多时候备份没被打断：{quiet}");
+}

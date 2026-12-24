@@ -372,3 +372,79 @@ fn an_offline_inventory_comes_from_the_newest_readable_save_and_writes_nothing()
         })
     );
 }
+
+/// 命令能造出套几百层的物品。界面读存档的线程栈只有 2 MB，爆掉的话整个服务器跟着没。
+/// Commands can make items nested hundreds of levels deep. The panel reads saves on threads with
+/// 2 MB of stack, and running out of it would take the whole server down.
+#[test]
+fn deeply_nested_items_do_not_exhaust_the_stack() {
+    use mc_bamboo_nbt::{Compression, Tag, write_compressed};
+
+    let compound = |fields: Vec<(&str, Tag)>| {
+        let fields = fields.into_iter().map(|(name, tag)| (name.into(), tag));
+        Tag::Compound(fields.collect())
+    };
+    let text = |text: &str| Tag::String(text.into());
+    let nest = |inner: Tag, times: usize, wrap: &dyn Fn(Tag) -> Tag| {
+        (0..times).fold(inner, |inner, _| wrap(inner))
+    };
+    let item = |components| {
+        compound(vec![
+            ("id", text("minecraft:bundle")),
+            ("count", Tag::Int(1)),
+            ("components", components),
+        ])
+    };
+    let data = nest(compound(vec![]), 500, &|inner| compound(vec![("a", inner)]));
+    let name = nest(compound(vec![("text", text("x"))]), 250, &|inner| {
+        compound(vec![("text", text("a")), ("extra", Tag::List(vec![inner]))])
+    });
+    let hover = nest(compound(vec![("text", text("x"))]), 160, &|inner| {
+        let event = vec![("action", text("show_text")), ("value", inner)];
+        compound(vec![("text", text("a")), ("hover_event", compound(event))])
+    });
+    let bundle = nest(item(compound(vec![])), 160, &|inner| {
+        item(compound(vec![(
+            "minecraft:bundle_contents",
+            Tag::List(vec![inner]),
+        )]))
+    });
+    let shulker = nest(item(compound(vec![])), 120, &|inner| {
+        let slot = compound(vec![("slot", Tag::Int(0)), ("item", inner)]);
+        item(compound(vec![(
+            "minecraft:container",
+            Tag::List(vec![slot]),
+        )]))
+    });
+    let items = [
+        item(compound(vec![("minecraft:custom_data", data)])),
+        item(compound(vec![("minecraft:custom_name", name)])),
+        item(compound(vec![("minecraft:custom_name", hover)])),
+        bundle,
+        shulker,
+    ];
+    let count = items.len();
+    let items = items.into_iter().zip(0..).map(|(item, slot)| {
+        let Tag::Compound(mut fields) = item else {
+            unreachable!()
+        };
+        fields.push(("Slot".into(), Tag::Byte(slot)));
+        Tag::Compound(fields)
+    });
+    let Tag::Compound(mut fields) = PlayerData::from_gzip(&save()).unwrap().encode() else {
+        unreachable!()
+    };
+    fields.retain(|(name, _)| name != "Inventory");
+    fields.push(("Inventory".into(), Tag::List(items.collect())));
+    let bytes = write_compressed("", &Tag::Compound(fields), Compression::Gzip).unwrap();
+
+    let server = Server::new();
+    server.file("data", &format!("{}.dat", id(1)), &bytes, 60);
+    let world = server.temp.path().join("world");
+    let found = on_a_worker(|| PlayerInventory::saved(&world, id(1), None).unwrap());
+    assert!(!found.damaged);
+    let listed = found.belongings.items.len();
+    assert_eq!(listed + found.belongings.unreadable, count);
+    assert!(listed >= 3, "{found:?}");
+    assert!(on_a_worker(|| server.detail(id(1))).last_place.is_some());
+}

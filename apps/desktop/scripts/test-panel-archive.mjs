@@ -254,10 +254,14 @@ test("players of the past, older logs and command output", { timeout: 120000 }, 
   const waiting = await known("ALE");
   await writeFile(properties, kept);
   assert.equal(waiting.total, 1);
-  const alex = await rpc("player_detail", { uuid: left.players[0].uuid });
+  // Gone from the list first; leaving is written down once the connection has closed.
+  const alex = await until("the timeline has Alex leaving", async () => {
+    const found = await rpc("player_detail", { uuid: left.players[0].uuid });
+    return found.recent[0].kind === "left" && found;
+  });
   assert.deepEqual([alex.name, alex.ban.reason, alex.ban.expiresAtMs], ["Alex", "being a test", null]);
   assert.equal(alex.lastPlace.dim, "minecraft:overworld");
-  assert.deepEqual([alex.recent[0].kind, alex.recent.at(-1).kind], ["left", "joined"]);
+  assert.deepEqual([alex.recent[1].kind, alex.recent[1].list, alex.recent.at(-1).kind], ["roster", "bans", "joined"], "banned, then gone");
   assert.ok(alex.playedMs >= 0 && alex.advancements === null || alex.advancements.total > 50);
   for (const uuid of ["../../server.properties", "00000000-0000-0000-0000-000000000001"]) {
     assert.match(await rejected("player_detail", { uuid }), /没有这个人/);

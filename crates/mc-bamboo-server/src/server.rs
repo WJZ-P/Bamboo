@@ -1262,6 +1262,7 @@ impl Server {
         let stopping = CancellationToken::new();
         let announce = stopping.clone();
         let stopping_journal = journal.clone();
+        let notes = journal.clone();
         let attending = tokio::spawn(journal.clone().attend(ready.clone()));
         let watching = tokio::spawn({
             let (shared, ready) = (Arc::clone(&self.shared), ready.clone());
@@ -1293,6 +1294,7 @@ impl Server {
                     world.watch_lag(send_lag);
                     world.feed_live(live);
                     world.enable_live_settings(network_settings);
+                    world.note_changes(move |note| notes.noted(note));
                     if network.is_some() {
                         world.watch_unlisted(move |players| shared.set_unlisted(players));
                     }
@@ -1855,7 +1857,6 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                             hub.set_heartbeat(heartbeat);
                         }
                     }
-                    AdminMessage::Noted(note) => shared.journal.noted(note),
                 }
             }
         })
