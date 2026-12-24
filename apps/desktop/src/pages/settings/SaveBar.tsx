@@ -12,11 +12,11 @@ const rise = keyframes`
   from { transform: translateY(40px); opacity: 0; }
 `;
 
-/* 贴着看得见的底边，靠右。外壳正文最底下 46 像素是淡出去的。 / Above the shell's fading edge. */
+/* 贴着看得见的底边，靠右。sticky 从外壳正文的内边距（60 像素）里面算起，最底下 46 像素是淡出去的。 / Just above the fading edge; sticky counts from inside the padding of the shell. */
 const Bar = styled.div`
   position: sticky;
   z-index: 3;
-  bottom: 48px;
+  bottom: -10px;
   display: grid;
   gap: 8px;
   width: fit-content;
