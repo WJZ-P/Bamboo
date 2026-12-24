@@ -29,8 +29,8 @@ jobs:
         run: |
           npx --yes pnpm@12.23.0 install --frozen-lockfile --ignore-scripts
           npm run build
-          node --test scripts/test-console.mjs scripts/test-command-suggestions.mjs scripts/test-tick-health.mjs scripts/test-lag.mjs \
-            scripts/test-plugins.mjs scripts/test-plugin-activity.mjs scripts/test-plugin-relations.mjs \
+          node --test scripts/test-console.mjs scripts/test-command-grammar.mjs scripts/test-tick-health.mjs scripts/test-lag.mjs \
+            scripts/test-plugins.mjs scripts/test-plugin-trouble.mjs scripts/test-plugin-activity.mjs scripts/test-plugin-relations.mjs \
             scripts/test-player-actions.mjs scripts/test-settings-merge.mjs scripts/test-settings-search.mjs scripts/test-links.mjs \
             scripts/test-address.mjs scripts/test-world-map.mjs
       - name: Build and exercise the panel without a display
