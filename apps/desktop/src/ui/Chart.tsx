@@ -410,25 +410,26 @@ export function Chart({
       const right = Math.min(width, x(at + stripe));
       if (right > left) box(INK.tick, 1, left, RULER, right - left, 4);
     }
-    // 一格一根柱子，至少 2 像素宽；一根里有好几格时取最高的，尖顶不会漏掉。
+    // 两像素一列。一列里有好几格时取最高的，尖顶不会漏掉；一格占好几列时柱子之间留一道缝。
     const columns = Math.max(1, Math.floor(width / 2));
-    const wide = Math.max(2, Math.floor(width / 2 / count) * 2);
+    const seam = columns / (count || 1) >= 4;
     for (const { lane, top, height, ticks, y } of laid) {
       for (const at of ticks) if (at !== lane.limit?.value && at !== 0) box(INK.line, 0.16, 0, top + y(at), width, 2);
       const draw = (values: readonly (number | null)[], colors: readonly [string, string, string, string], cap: boolean) => {
-        const most = new Map<number, number>();
-        values.forEach((value, index) => {
-          if (value === null) return;
-          const at = Math.min(columns - 1, Math.floor((index / count) * columns)) * 2;
-          most.set(at, Math.max(most.get(at) ?? 0, value));
-        });
-        for (const [left, value] of most) {
+        for (let column = 0; column < columns; column += 1) {
+          const first = Math.floor((column / columns) * count);
+          const end = Math.max(first + 1, Math.floor(((column + 1) / columns) * count));
+          if (seam && Math.floor(((column + 1) / columns) * count) !== first) continue;
+          let value: number | null = null;
+          for (let index = first; index < end; index += 1) {
+            const own = values[index];
+            if (own != null && (value === null || own > value)) value = own;
+          }
+          if (value === null) continue;
           const over = lane.limit !== undefined && value > lane.limit.value;
-          const at = Math.min(height - 2, Math.round(y(value) / 2) * 2);
-          // 柱子之间留一像素缝，密的时候连成一片。
-          const own = wide > 6 ? wide - 2 : wide;
-          box(over ? colors[2] : colors[0], 1, left, top + at, own, height - at);
-          if (cap) box(over ? colors[3] : colors[1], 1, left, top + at, own, 2);
+          const at = Math.min(height - 2, y(value));
+          box(over ? colors[2] : colors[0], 1, column * 2, top + at, 2, height - at);
+          if (cap) box(over ? colors[3] : colors[1], 1, column * 2, top + at, 2, 2);
         }
       };
       if (lane.peaks) draw(lane.peaks, [INK.peak, INK.peak, INK.overPeak, INK.overPeak], false);

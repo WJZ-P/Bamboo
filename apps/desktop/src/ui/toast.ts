@@ -18,6 +18,8 @@ export interface Toast {
   text?: string;
   icon: IconName;
   bad: boolean;
+  /** 到什么时候自己走。 */
+  until: number;
   action?: ToastAction;
 }
 
@@ -43,23 +45,21 @@ function put(next: readonly Toast[]) {
   watchers.forEach((watcher) => watcher());
 }
 
-/** 最早那条平常的走掉，后面的接着数。 */
-function leave() {
-  const first = shown.find((item) => !item.bad);
-  put(shown.filter((item) => item !== first));
-  wait();
-}
-
+/** 到点的走掉，再等下一个到点的。 */
 function wait() {
   window.clearTimeout(timer);
-  if (!held && shown.some((item) => !item.bad)) timer = window.setTimeout(leave, LASTS_MS / shown.filter((item) => !item.bad).length);
+  if (held) return;
+  const now = Date.now();
+  if (shown.some((item) => !item.bad && item.until <= now)) put(shown.filter((item) => item.bad || item.until > now));
+  const next = Math.min(...shown.filter((item) => !item.bad).map((item) => item.until));
+  if (Number.isFinite(next)) timer = window.setTimeout(wait, next - now + 10);
 }
 
 const words = (said: ToastWords) => (typeof said === "string" ? { title: said } : said);
 
 /** 说一声：`toast({ title: "备份好了！", text: "1.2 GB，用了 8 秒", icon: "chest" })`；能反悔的给第二个参数。 */
 export function toast(said: ToastWords, action?: ToastAction) {
-  const fresh = { icon: "sign" as const, ...words(said), id: ++count, action, bad: false };
+  const fresh = { icon: "sign" as const, ...words(said), id: ++count, action, bad: false, until: Date.now() + LASTS_MS };
   put([...shown, fresh].slice(-MOST));
   wait();
 }
@@ -73,14 +73,17 @@ toast.bad = (reason: unknown, action?: ToastAction) => {
   const ready = typeof reason === "object" && reason !== null && "title" in reason;
   const said = ready ? (reason as Exclude<ToastWords, string>) : { title: errorText(reason) };
   const others = shown.filter((item) => item.title !== said.title || item.text !== said.text);
-  put([...others, { icon: "warning" as const, ...said, id: ++count, action, bad: true }].slice(-MOST));
+  put([...others, { icon: "warning" as const, ...said, id: ++count, action, bad: true, until: Infinity }].slice(-MOST));
 };
 
 toast.dismiss = (id: number) => put(shown.filter((item) => item.id !== id));
 
 /** 鼠标停在上面、焦点在里面时先不走。 */
 toast.hold = (on: boolean) => {
+  if (held === on) return;
   held = on;
+  // 松开以后每条再多留一会儿，来得及点「撤销」。 / Everyone gets a little longer after a hover.
+  if (!on) shown = shown.map((item) => ({ ...item, until: Math.max(item.until, Date.now() + LASTS_MS / 2) }));
   wait();
 };
 

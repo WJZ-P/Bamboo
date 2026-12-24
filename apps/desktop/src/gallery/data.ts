@@ -17,6 +17,7 @@ export interface Person {
   slow: boolean;
   mode: "survival" | "creative";
   ping: number;
+  hp: number;
   minutes: number;
 }
 
@@ -36,6 +37,7 @@ export const PEOPLE: readonly Person[] = Array.from({ length: 500 }, (_, index) 
     slow: index === 2 || index === 5,
     mode: random() < 0.1 ? "creative" : "survival",
     ping: Math.round(12 + random() ** 4 * 500),
+    hp: [20, 17, 9, 20, 4, 14][index % 6],
     minutes: Math.round(1 + random() ** 2 * 600),
   };
 });

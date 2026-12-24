@@ -25,19 +25,28 @@ const hurt = keyframes`
   50% { transform: translateY(-2px); }
 `;
 
+/* 地方不够就整排一起缩，不裁：少一颗心会让人看错血量。 / Shrinks rather than clips: a cut heart lies. */
 const Strip = styled.span`
   display: flex;
-  flex: none;
-  width: fit-content;
+  flex: 0 1 162px;
+  width: 162px;
+  min-width: 0;
+  max-width: 100%;
 
   & > img {
-    flex: none;
-    height: 18px;
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    height: auto;
   }
 
   &[data-low] > img {
     margin-right: -2px;
     animation: ${hurt} 280ms steps(2) infinite;
+  }
+
+  &[data-low] > img:last-child {
+    margin-right: 0;
   }
 
   &[data-low] > img:nth-child(3n) {
