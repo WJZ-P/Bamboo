@@ -60,15 +60,29 @@ export const regionsBox = (regions: Iterable<readonly [x: number, z: number, ver
   return box;
 };
 
-/** 站得近的合成一堆：画面上横着不到 `WIDE`、竖着不到 `HIGH` 像素的。只看大小，拖动时不用重算。 */
-const WIDE = 60;
+/** 一堆头像画出来多宽：一个头、两个头、三个头加「还有几个」。 / How wide a pin of so many heads is. */
+const wide = (count: number) => (count === 1 ? 40 : count === 2 ? 68 : 120);
 const HIGH = 32;
+/** 画面上会叠在一起的头像合成一堆。只看大小，拖动时不用重算。 / Pins that would overlap become one. */
 export function gather<T extends { x: number; z: number }>(items: readonly T[], scale: number) {
   const groups: { x: number; z: number; items: T[] }[] = [];
   for (const item of items) {
-    const near = groups.find((group) => Math.abs(group.x - item.x) * scale < WIDE && Math.abs(group.z - item.z) * scale < HIGH);
-    if (near) near.items.push(item);
-    else groups.push({ x: item.x, z: item.z, items: [item] });
+    const group = { x: item.x, z: item.z, items: [item] };
+    // 合完变宽了，可能又碰到别的，所以从头再找。 / A merged pin is wider and may touch the next one.
+    for (let i = 0; i < groups.length;) {
+      const other = groups[i];
+      const reach = (wide(group.items.length) + wide(other.items.length)) / 2;
+      if (Math.abs(other.x - group.x) * scale >= reach || Math.abs(other.z - group.z) * scale >= HIGH) {
+        i += 1;
+        continue;
+      }
+      // 停在人多的那一边。 / Stay where most of them are.
+      if (other.items.length >= group.items.length) Object.assign(group, { x: other.x, z: other.z });
+      group.items = [...other.items, ...group.items];
+      groups.splice(i, 1);
+      i = 0;
+    }
+    groups.push(group);
   }
   return groups;
 }

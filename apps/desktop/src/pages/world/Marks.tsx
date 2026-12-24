@@ -30,14 +30,10 @@ const Pin = styled.button`
   display: flex;
   gap: 4px;
   align-items: center;
-  padding: 0;
+  /* 手指要点得到：看着是头像那么大，能点的多出一圈，44 高。 / A larger area for fingers than the face shows. */
+  margin: -10px 0 0 -8px;
+  padding: 10px 8px;
   filter: drop-shadow(2px 3px 0 rgb(0 0 0 / 0.5));
-  /* 手指要点得到：看着是头像那么大，能点的多出一圈。 / A larger area for fingers than the face shows. */
-  &::before {
-    content: "";
-    position: absolute;
-    inset: -8px;
-  }
 
   & > img {
     outline: 2px solid #ffffff;
@@ -83,7 +79,7 @@ const Pin = styled.button`
   &:focus-visible {
     z-index: 2;
     outline: 2px solid #1d4fb8;
-    outline-offset: 6px;
+    outline-offset: -4px;
   }
 `;
 
