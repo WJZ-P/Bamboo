@@ -80,9 +80,7 @@ impl<'a> RegionCell<'a> {
             command: region.command_blocks.get(&pos),
             book: region.lecterns.books.get(&pos),
             chunk: region.chunks.chunk(pos.chunk()),
-            redstone: region
-                .redstone
-                .snapshot_chunk(pos.chunk(), region.block_ticks.now()),
+            redstone: region.redstone.snapshot_cell(pos),
         }
     }
 }
@@ -141,9 +139,7 @@ pub(crate) fn read_during_tick(
         command: level.command_blocks.get(&pos),
         book: level.lecterns.books.get(&pos),
         chunk: level.chunks.chunk(pos.chunk()),
-        redstone: level
-            .redstone
-            .snapshot_chunk(pos.chunk(), level.loot_global.time.0),
+        redstone: level.redstone.snapshot_cell(pos),
     };
     read_parts(&cell, pos, name).ok()
 }
@@ -190,9 +186,7 @@ pub(crate) fn read_for_drops(
         command: level.command_blocks.get(&pos),
         book: level.lecterns.books.get(&pos),
         chunk: level.chunks.chunk(pos.chunk()),
-        redstone: level
-            .redstone
-            .snapshot_chunk(pos.chunk(), level.loot_global.time.0),
+        redstone: level.redstone.snapshot_cell(pos),
     };
     read_parts(&cell, pos, name).ok()
 }
@@ -232,7 +226,7 @@ pub(crate) fn read_parts(
     let raw = preserved(cell.chunk(), pos, name)
         .map(std::slice::from_ref)
         .unwrap_or_default();
-    let merged = merge_block_entities(vec![entry], raw, &[name])
+    let merged = merge_block_entities(vec![entry], raw, |id| id == name)
         .map_err(|error| CellError::Codec(error.to_string()))?;
     let Some(Tag::Compound(mut entries)) = merged.into_iter().next() else {
         return Err(CellError::Codec("merge produced no entry".to_owned()));
@@ -460,9 +454,7 @@ fn install(
     }
     region.redstone.forget_block_entity(pos);
     let mut memory = ChunkRedstone::default();
-    for entry in decoded.redstone {
-        memory.push_archive_entry(entry);
-    }
+    memory.extend_from_archive(decoded.redstone);
     let now = region.block_ticks.now();
     region.redstone.insert_chunk(memory, now);
     if matches!(name, "minecraft:sign" | "minecraft:hanging_sign") {

@@ -3888,27 +3888,7 @@ impl RedstoneMemory {
             let mut positions: Vec<BlockPos> = positions.iter().copied().collect();
             positions.sort_unstable();
             for pos in positions {
-                if let Some(&signal) = self.comparator_outputs.get(&pos) {
-                    memory.comparator_outputs.push((pos, signal));
-                }
-                if let Some(&slot) = self.bookshelf_slots.get(&pos) {
-                    memory.bookshelf_slots.push((pos, slot));
-                }
-                if let Some(&ticks) = self.jukebox_playing.get(&pos) {
-                    memory.jukebox_playing.push((pos, ticks));
-                }
-                if self.test_block_flag(pos, TEST_BLOCK_POWERED) {
-                    memory.test_blocks_powered.push(pos);
-                }
-                if let Some(&mask) = self.crafter_disabled.get(&pos) {
-                    memory.crafter_disabled.push((pos, mask));
-                }
-                if let Some(&remaining) = self.crafter_crafting.get(&pos) {
-                    memory.crafter_crafting.push((pos, remaining));
-                }
-                if let Some(&facts) = self.lecterns.get(&pos) {
-                    memory.lecterns.push((pos, facts));
-                }
+                self.copy_cell(pos, &mut memory);
             }
         }
         memory.torch_toggles = self
@@ -3918,6 +3898,39 @@ impl RedstoneMemory {
             .map(|(pos, toggled_at)| (pos, now.saturating_sub(toggled_at)))
             .collect();
         memory
+    }
+
+    /// 只有 `pos` 这一格存盘的那几项，读写单个方块实体用，不必把整块抄一遍。
+    /// Just the saved entries of `pos`, for access to a single block entity without copying the
+    /// whole chunk's.
+    pub fn snapshot_cell(&self, pos: BlockPos) -> ChunkRedstone {
+        let mut memory = ChunkRedstone::default();
+        self.copy_cell(pos, &mut memory);
+        memory
+    }
+
+    fn copy_cell(&self, pos: BlockPos, memory: &mut ChunkRedstone) {
+        if let Some(&signal) = self.comparator_outputs.get(&pos) {
+            memory.comparator_outputs.push((pos, signal));
+        }
+        if let Some(&slot) = self.bookshelf_slots.get(&pos) {
+            memory.bookshelf_slots.push((pos, slot));
+        }
+        if let Some(&ticks) = self.jukebox_playing.get(&pos) {
+            memory.jukebox_playing.push((pos, ticks));
+        }
+        if self.test_block_flag(pos, TEST_BLOCK_POWERED) {
+            memory.test_blocks_powered.push(pos);
+        }
+        if let Some(&mask) = self.crafter_disabled.get(&pos) {
+            memory.crafter_disabled.push((pos, mask));
+        }
+        if let Some(&remaining) = self.crafter_crafting.get(&pos) {
+            memory.crafter_crafting.push((pos, remaining));
+        }
+        if let Some(&facts) = self.lecterns.get(&pos) {
+            memory.lecterns.push((pos, facts));
+        }
     }
 
     /// 把盒子里的红石记忆放回表里。只在 tick 边界调用。
@@ -3985,8 +3998,25 @@ impl ChunkRedstone {
         }
     }
 
-    /// 存档解码用：把一项红石记忆放回盒子。火把抖动表官方不存，不写进盒子。
-    pub fn push_archive_entry(&mut self, entry: RedstoneEntry) {
+    /// 存档解码用：放回盒子的几项红石记忆，火把抖动表官方不存，不在里面。编码按位置二分查找，
+    /// 所以放完要排好；同一格有几项时先后不变。
+    ///
+    /// Put entries read from a save into the box; vanilla does not save torch flicker. Encoding
+    /// searches by position, so they are sorted here, keeping the order within one cell.
+    pub fn extend_from_archive(&mut self, entries: impl IntoIterator<Item = RedstoneEntry>) {
+        for entry in entries {
+            self.push_archive_entry(entry);
+        }
+        self.comparator_outputs.sort_by_key(|(pos, _)| *pos);
+        self.bookshelf_slots.sort_by_key(|(pos, _)| *pos);
+        self.jukebox_playing.sort_by_key(|(pos, _)| *pos);
+        self.test_blocks_powered.sort();
+        self.crafter_disabled.sort_by_key(|(pos, _)| *pos);
+        self.crafter_crafting.sort_by_key(|(pos, _)| *pos);
+        self.lecterns.sort_by_key(|(pos, _)| *pos);
+    }
+
+    fn push_archive_entry(&mut self, entry: RedstoneEntry) {
         match entry {
             RedstoneEntry::Comparator { pos, signal } => {
                 self.comparator_outputs.push((pos, signal));
@@ -4019,7 +4049,8 @@ impl ChunkRedstone {
     }
 }
 
-/// [`ChunkRedstone::archive_entries`] 的只读视图。
+/// [`ChunkRedstone::archive_entries`] 的只读视图，每张表都按位置排好。
+/// The read-only view of [`ChunkRedstone::archive_entries`]; every list is sorted by position.
 pub struct ArchiveRedstone<'a> {
     pub comparator_outputs: &'a [(BlockPos, i32)],
     pub bookshelf_slots: &'a [(BlockPos, usize)],

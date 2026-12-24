@@ -569,6 +569,12 @@ impl Scoreboard {
     /// name. Teams and rules are looked up like mob pushing does (`PushTeams` in
     /// `living.rs`) and the rule table is the same `collision_allows`.
     pub(crate) fn holders_can_push(&self, pusher: &str, pushed: &str) -> bool {
+        // 没有队伍限制碰撞时谁都推得动，不用按名字找队伍；挤在一起的人每刻每对都要问。
+        // Without a team restricting collisions everyone can be pushed and no name is looked up;
+        // a packed crowd asks for every pair on every tick.
+        if !self.collisions_restricted() {
+            return true;
+        }
         let own = self.push_team_of(pusher);
         let their = self.push_team_of(pushed);
         let rule = |team: Option<u32>| team.map_or(0, |index| self.team_collision_by_index(index));

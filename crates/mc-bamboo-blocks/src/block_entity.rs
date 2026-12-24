@@ -1762,10 +1762,7 @@ impl BlockEntities {
             return Err(Busy);
         }
         let Some(positions) = self.by_chunk.remove(&chunk) else {
-            return Ok(ChunkBlockEntities {
-                entities: Vec::new(),
-                sleep_in: Vec::new(),
-            });
+            return Ok(ChunkBlockEntities::default());
         };
         let mut positions: Vec<BlockPos> = positions.into_iter().collect();
         positions.sort_unstable();
@@ -1803,7 +1800,11 @@ impl BlockEntities {
         if !dead.is_empty() {
             self.unloaded_slots.entry(chunk).or_default().extend(dead);
         }
-        Ok(ChunkBlockEntities { entities, sleep_in })
+        Ok(ChunkBlockEntities {
+            entities,
+            sleep_in,
+            by_position: Vec::new(),
+        })
     }
 
     /// 把盒子里的方块实体放回表里。只在 tick 边界调用。
@@ -1812,7 +1813,9 @@ impl BlockEntities {
     /// 末尾，和官方区块重新加载时把 ticker 加进列表末尾一致。
     /// 调用方保证表里已经没有 `chunk` 的方块实体。
     pub fn insert_chunk(&mut self, entities: ChunkBlockEntities) {
-        let ChunkBlockEntities { entities, sleep_in } = entities;
+        let ChunkBlockEntities {
+            entities, sleep_in, ..
+        } = entities;
         for (mut entity, remaining) in entities
             .into_iter()
             .zip(sleep_in.into_iter().chain(std::iter::repeat(None)))
@@ -1844,7 +1847,8 @@ fn take_chunks(from: &mut BTreeSet<ChunkPos>, chunks: &BTreeSet<ChunkPos>) -> BT
     moved
 }
 
-/// 一个区块的全部方块实体，按位置排序。
+/// 一个区块的全部方块实体。从表里取出来的按位置排序。
+/// Every block entity of a chunk, sorted by position when taken out of the table.
 ///
 /// 字段不公开：区块束只把它整体搬走，不逐个读内容。
 #[derive(Default)]
@@ -1853,23 +1857,51 @@ pub struct ChunkBlockEntities {
     /// 每个睡着的实体还剩几刻；`None` 表示醒着。装盒时存相对量，
     /// 放回时按目标表的时钟换算（计划刻的 `SavedTick.delay` 是同一套做法）。
     sleep_in: Vec<Option<i64>>,
+    /// `entities` 没按位置排好时（读盘照盘上的顺序放，运行顺序跟着它），按位置排的下标。
+    /// Indexes into `entities` by position, kept only when it is not sorted: a load keeps the
+    /// order on disk, which the ticking order follows.
+    by_position: Vec<u32>,
 }
 
 impl ChunkBlockEntities {
-    /// 盒子里的方块实体，按位置排序。存档编码和读回后用。
+    /// 盒子里的方块实体。按位置找用 [`Self::find`]。
+    /// The boxed block entities; look one up by position with [`Self::find`].
     ///
     /// 装盒时已经把睡着的数值按公式算到当时那一刻，所以存档组装读到的就是现算值。
     pub fn entities(&self) -> &[Box<dyn BlockEntity>] {
         &self.entities
     }
 
-    /// 从按位置排序的实体建盒子，存档解码时用。
+    /// 存档解码时建盒子，实体照给的顺序放。
+    /// Build a box when loading a save, keeping the entities in the order given.
     pub fn from_entities(entities: Vec<Box<dyn BlockEntity>>) -> Self {
+        let mut by_position = Vec::new();
+        if !entities.is_sorted_by_key(|entity| entity.pos()) {
+            by_position.extend(0..entities.len() as u32);
+            by_position.sort_by_key(|&index| entities[index as usize].pos());
+        }
         // 读盘回来的实体没有当时的日程，下一次 tick 重新算，等价于立刻醒。
         Self {
             sleep_in: vec![None; entities.len()],
             entities,
+            by_position,
         }
+    }
+
+    /// 这一格的方块实体；坏档里同一格有几个时是最前面那个。
+    /// The block entity of a cell, the first one if a damaged save holds several.
+    pub fn find(&self, pos: BlockPos) -> Option<&dyn BlockEntity> {
+        let entity = if self.by_position.is_empty() {
+            let at = self.entities.partition_point(|entity| entity.pos() < pos);
+            self.entities.get(at)
+        } else {
+            let before = |&index: &u32| self.entities[index as usize].pos() < pos;
+            let at = self.by_position.partition_point(before);
+            self.by_position
+                .get(at)
+                .map(|&index| &self.entities[index as usize])
+        }?;
+        (entity.pos() == pos).then_some(entity.as_ref())
     }
 
     /// 盒子里有没有方块实体。`is_pristine` 用它判断盒子能不能丢掉。

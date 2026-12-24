@@ -89,76 +89,90 @@ impl ModeledBlockEntity {
 ///
 /// - 同一位置、同一 `id` 时以原始条目为底：建模键覆盖，其余键原样保留；
 /// - `id` 换了（玩家拆掉箱子原地放熔炉）时旧条目的键全部丢掉；
-/// - 原始条目里 `id` 属于 `modeled_ids`（Bamboo 会建模的类型）却没有对应条目时丢掉；
+/// - 原始条目里 `id` 是 `is_modeled`（Bamboo 会建模的类型）却没有对应条目时丢掉；
 ///   不认识的类型整条原样保留；
 /// - 每条输出都补上官方必写的 `components`、`keepPacked`，除非原条目已有值。
-pub fn merge_block_entities(
+///
+/// 用时和条目数成正比（位置查找是二分）。 / Linear in the entries, but for the binary searches.
+pub fn merge_block_entities<'a>(
     modeled: Vec<ModeledBlockEntity>,
-    raw: &[Tag],
-    modeled_ids: &[&str],
+    raw: impl IntoIterator<Item = &'a Tag>,
+    is_modeled: impl Fn(&str) -> bool,
 ) -> Result<Vec<Tag>, ChunkContentError> {
+    let raw: Vec<_> = raw.into_iter().map(|tag| (position(tag), tag)).collect();
+    // 两边都差不多已经排好了，稳定排序几乎只是走一遍。同一格有几条时用最前面那条。
+    // Both are nearly sorted already, so a stable sort is hardly more than a pass. The first of
+    // several entries for one cell counts.
+    let mut bases: Vec<_> = raw
+        .iter()
+        .filter_map(|&(at, tag)| Some((at?, tag)))
+        .collect();
+    bases.sort_by_key(|&(at, _)| at);
+    let mut used: Vec<_> = modeled.iter().map(|e| (e.x, e.y, e.z)).collect();
+    used.sort_unstable();
+
     let mut out = Vec::with_capacity(modeled.len() + raw.len());
     for entry in modeled {
-        let base = raw
+        let at = (entry.x, entry.y, entry.z);
+        let base = bases
+            .get(bases.partition_point(|&(other, _)| other < at))
+            .filter(|&&(other, tag)| other == at && id_of(tag) == Some(entry.id.as_str()));
+        let base = match base {
+            Some((_, Tag::Compound(values))) => values.as_slice(),
+            _ => &[],
+        };
+        // 建模的键总会覆盖原来的值并排到最后，不用先抄一份再丢掉（箱子里的东西全在这里）。
+        // Modeled keys always replace the old value and move to the end, so the old one, all the
+        // items of a chest, is not copied first only to be dropped.
+        let mut fields: Vec<(String, Tag)> = base
             .iter()
-            .find(|tag| position(tag) == Some((entry.x, entry.y, entry.z)))
-            .filter(|tag| id_of(tag) == Some(entry.id.as_str()));
-        let mut fields = Vec::new();
-        if let Some(Tag::Compound(values)) = base {
-            fields.extend(values.iter().cloned());
-        }
+            .filter(|(key, _)| {
+                !matches!(key.as_str(), "id" | "x" | "y" | "z")
+                    && find(&entry.fields, key).is_none()
+                    && !entry.omit.contains(key)
+            })
+            .cloned()
+            .collect();
         // 绑定的未建模键在触发键变了之后失效。
         for bound in &entry.invalidate {
-            let changed = match (
-                find(&fields, &bound.watch),
-                find(&entry.fields, &bound.watch),
-            ) {
+            let changed = match (find(base, &bound.watch), find(&entry.fields, &bound.watch)) {
                 (Some(raw_value), Some(modeled_value)) => raw_value != modeled_value,
                 // 新方块实体或者保留条目里没有触发键，按「变了」处理。
                 _ => true,
             };
             if changed {
-                for key in &bound.bound {
-                    fields.retain(|(existing, _)| existing != key);
-                }
+                fields.retain(|(existing, _)| !bound.bound.contains(existing));
             }
         }
-        for key in &entry.omit {
-            fields.retain(|(existing, _)| existing != key);
-        }
-        set(&mut fields, "id", Tag::String(entry.id.clone()));
-        set(&mut fields, "x", Tag::Int(entry.x));
-        set(&mut fields, "y", Tag::Int(entry.y));
-        set(&mut fields, "z", Tag::Int(entry.z));
-        for (key, value) in &entry.fields {
-            set(&mut fields, key, value.clone());
+        fields.push(("id".to_owned(), Tag::String(entry.id)));
+        fields.push(("x".to_owned(), Tag::Int(entry.x)));
+        fields.push(("y".to_owned(), Tag::Int(entry.y)));
+        fields.push(("z".to_owned(), Tag::Int(entry.z)));
+        for (key, value) in entry.fields {
+            set(&mut fields, &key, value);
         }
         if find(&fields, "components").is_none() {
-            set(&mut fields, "components", Tag::Compound(Vec::new()));
+            fields.push(("components".to_owned(), Tag::Compound(Vec::new())));
         }
         if find(&fields, "keepPacked").is_none() {
-            set(&mut fields, "keepPacked", Tag::Byte(0));
+            fields.push(("keepPacked".to_owned(), Tag::Byte(0)));
         }
         out.push(Tag::Compound(fields));
-        // 用掉的原始条目后面不能再当作「不认识的条目」写回。
     }
-    let used: Vec<(i32, i32, i32)> = out.iter().filter_map(position).collect();
-    for tag in raw {
-        let Some((x, y, z)) = position(tag) else {
-            // 没有坐标的坏条目也原样留着，官方 getPosFromTag 会给个默认位置。
-            out.push(tag.clone());
-            continue;
-        };
-        if used.contains(&(x, y, z)) {
-            continue;
-        }
-        let id = id_of(tag).unwrap_or("");
-        if modeled_ids.contains(&id) {
-            // Bamboo 会建模的类型：方块没了，旧数据不能挂到新方块上。
-            continue;
-        }
-        out.push(tag.clone());
-    }
+    // 用掉的原始条目不能再当作「不认识的条目」写回；没有坐标的坏条目原样留着，官方
+    // getPosFromTag 会给个默认位置；会建模的类型方块没了，旧数据不能挂到新方块上。
+    // Entries already merged are not written again. Ones without a position stay as they are
+    // (vanilla `getPosFromTag` falls back to a default). A modeled type whose block is gone is
+    // dropped, so old data never ends up on a new block.
+    out.extend(
+        raw.into_iter()
+            .filter(|&(at, tag)| {
+                at.is_none_or(|at| {
+                    used.binary_search(&at).is_err() && !is_modeled(id_of(tag).unwrap_or(""))
+                })
+            })
+            .map(|(_, tag)| tag.clone()),
+    );
     Ok(out)
 }
 
@@ -366,6 +380,149 @@ mod tests {
         compound(entries)
     }
 
+    /// 改成线性以前的写法：每条都从头扫一遍。
+    /// How merging worked before it was linear: a scan for every entry.
+    fn merge_by_scanning(
+        modeled: Vec<ModeledBlockEntity>,
+        raw: &[Tag],
+        modeled_ids: &[&str],
+    ) -> Vec<Tag> {
+        let mut out = Vec::with_capacity(modeled.len() + raw.len());
+        for entry in modeled {
+            let base = raw
+                .iter()
+                .find(|tag| position(tag) == Some((entry.x, entry.y, entry.z)))
+                .filter(|tag| id_of(tag) == Some(entry.id.as_str()));
+            let mut fields = Vec::new();
+            if let Some(Tag::Compound(values)) = base {
+                fields.extend(values.iter().cloned());
+            }
+            for bound in &entry.invalidate {
+                let changed = match (
+                    find(&fields, &bound.watch),
+                    find(&entry.fields, &bound.watch),
+                ) {
+                    (Some(raw_value), Some(modeled_value)) => raw_value != modeled_value,
+                    _ => true,
+                };
+                if changed {
+                    for key in &bound.bound {
+                        fields.retain(|(existing, _)| existing != key);
+                    }
+                }
+            }
+            for key in &entry.omit {
+                fields.retain(|(existing, _)| existing != key);
+            }
+            set(&mut fields, "id", Tag::String(entry.id.clone()));
+            set(&mut fields, "x", Tag::Int(entry.x));
+            set(&mut fields, "y", Tag::Int(entry.y));
+            set(&mut fields, "z", Tag::Int(entry.z));
+            for (key, value) in &entry.fields {
+                set(&mut fields, key, value.clone());
+            }
+            if find(&fields, "components").is_none() {
+                set(&mut fields, "components", Tag::Compound(Vec::new()));
+            }
+            if find(&fields, "keepPacked").is_none() {
+                set(&mut fields, "keepPacked", Tag::Byte(0));
+            }
+            out.push(Tag::Compound(fields));
+        }
+        let used: Vec<(i32, i32, i32)> = out.iter().filter_map(position).collect();
+        for tag in raw {
+            let Some((x, y, z)) = position(tag) else {
+                out.push(tag.clone());
+                continue;
+            };
+            if used.contains(&(x, y, z)) {
+                continue;
+            }
+            let id = id_of(tag).unwrap_or("");
+            if modeled_ids.contains(&id) {
+                continue;
+            }
+            out.push(tag.clone());
+        }
+        out
+    }
+
+    /// 随机的条目：同一格几条、缺坐标、类型对不上、不认识的键、作废的键，结果和逐条扫的一样。
+    /// Random entries with shared cells, missing positions, other types, unknown and invalidated
+    /// keys merge into the same list as by scanning.
+    #[test]
+    fn merging_matches_a_scan_for_every_entry() {
+        const IDS: [&str; 4] = [
+            "minecraft:chest",
+            "minecraft:jukebox",
+            "minecraft:lectern",
+            "other:machine",
+        ];
+        const KEYS: [&str; 7] = [
+            "Items",
+            "Book",
+            "Page",
+            "mark",
+            "components",
+            "keepPacked",
+            "Lock",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = |limit: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % limit
+        };
+        for _ in 0..3000 {
+            let wide = 1 + below(6);
+            let mut raw = Vec::new();
+            for _ in 0..below(24) {
+                let mut keys = vec![("id".to_owned(), Tag::String(IDS[below(4) as usize].into()))];
+                for axis in ["x", "y", "z"] {
+                    if below(20) != 0 {
+                        keys.push((axis.to_owned(), Tag::Int(below(wide) as i32)));
+                    }
+                }
+                for _ in 0..below(6) {
+                    let key = KEYS[below(7) as usize];
+                    keys.push((key.to_owned(), Tag::Int(below(3) as i32)));
+                }
+                raw.push(compound(keys));
+            }
+            let mut modeled = Vec::new();
+            for index in 0..below(24) as i32 {
+                let id = IDS[below(3) as usize];
+                let mut entry = ModeledBlockEntity::new(
+                    id,
+                    index % wide as i32,
+                    index / wide as i32 % wide as i32,
+                    index / (wide * wide) as i32,
+                );
+                for _ in 0..below(5) {
+                    entry.put(KEYS[below(7) as usize], Tag::Int(below(3) as i32));
+                }
+                if below(3) == 0 {
+                    entry.omit.push(KEYS[below(7) as usize].to_owned());
+                }
+                if below(3) == 0 {
+                    entry.invalidate.push(BoundKeys {
+                        watch: "Book".to_owned(),
+                        bound: vec!["Page".to_owned(), "mark".to_owned()],
+                    });
+                }
+                modeled.push(entry);
+            }
+            for index in (1..modeled.len()).rev() {
+                modeled.swap(index, below(index as u64 + 1) as usize);
+            }
+            assert_eq!(
+                merge_block_entities(modeled.clone(), &raw, |id| IDS[..3].contains(&id)).unwrap(),
+                merge_by_scanning(modeled, &raw, &IDS[..3]),
+            );
+        }
+    }
+
     #[test]
     fn modeled_keys_win_and_unknown_keys_are_preserved() {
         let pos = (3, 64, 5);
@@ -388,7 +545,8 @@ mod tests {
         let mut modeled = ModeledBlockEntity::new("minecraft:chest", pos.0, pos.1, pos.2);
         modeled.put("Items", Tag::List(Vec::new()));
         modeled.put("CustomName", Tag::String("新名字".to_owned()));
-        let out = merge_block_entities(vec![modeled], &[raw], &["minecraft:chest"]).unwrap();
+        let out =
+            merge_block_entities(vec![modeled], &[raw], |id| id == "minecraft:chest").unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(field(&out[0], "Items"), Some(&Tag::List(Vec::new())));
         assert_eq!(
@@ -423,11 +581,9 @@ mod tests {
                 ("Whatever", Tag::Byte(3)),
             ],
         );
-        let out = merge_block_entities(
-            vec![furnace],
-            &[chest, alien],
-            &["minecraft:chest", "minecraft:furnace"],
-        )
+        let out = merge_block_entities(vec![furnace], &[chest, alien], |id| {
+            ["minecraft:chest", "minecraft:furnace"].contains(&id)
+        })
         .unwrap();
         assert_eq!(out.len(), 2);
         let furnace_tag = &out[0];
@@ -453,7 +609,7 @@ mod tests {
                 ("Items", Tag::List(vec![Tag::Byte(9)])),
             ],
         );
-        let out = merge_block_entities(Vec::new(), &[raw], &["minecraft:chest"]).unwrap();
+        let out = merge_block_entities(Vec::new(), &[raw], |id| id == "minecraft:chest").unwrap();
         assert!(out.is_empty());
     }
 
@@ -477,7 +633,8 @@ mod tests {
             watch: "RecordItem".to_owned(),
             bound: vec!["ticks_since_song_started".to_owned()],
         });
-        let out = merge_block_entities(vec![modeled], &[raw], &["minecraft:jukebox"]).unwrap();
+        let out =
+            merge_block_entities(vec![modeled], &[raw], |id| id == "minecraft:jukebox").unwrap();
         assert_eq!(
             field(&out[0], "ticks_since_song_started"),
             Some(&Tag::Long(0))

@@ -64,6 +64,8 @@ pub(crate) mod block_entity_cell;
 mod column_tests;
 pub(crate) mod content_id;
 pub(crate) mod content_snapshot;
+#[cfg(test)]
+mod crowded_chunk_tests;
 pub(crate) mod dirty;
 #[cfg(any(test, debug_assertions))]
 pub(crate) mod disk_check;

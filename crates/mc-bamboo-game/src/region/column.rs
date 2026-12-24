@@ -313,12 +313,8 @@ impl super::chunk_content::EncodeParts for RegionColumn {
     }
 
     fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
-        let live = self
-            .block_entities
-            .entities()
-            .iter()
-            .find(|live| live.pos() == pos)?;
-        Some(write_block_entity_additional(live.as_ref()).map_err(|e| e.0))
+        let live = self.block_entities.find(pos)?;
+        Some(write_block_entity_additional(live).map_err(|e| e.0))
     }
 
     fn redstone(&self) -> &ChunkRedstone {

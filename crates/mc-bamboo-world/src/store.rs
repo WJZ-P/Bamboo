@@ -55,6 +55,10 @@ pub struct ChunkStore {
     /// 取出（[`Self::take_column`] / [`Self::column_clone`]）时写回区块的存档信息，
     /// 放入（[`Self::insert_column`]）时从存档信息读出来。
     inhabited: ChunkMap<i64>,
+    /// 可能有告示牌正被人编辑的区块。编辑者每刻都要查，平常一个也没有，不用去翻全部区块。
+    /// Chunks that may hold a sign being edited. Editors are looked at every tick and there are
+    /// usually none, so this saves going through every chunk.
+    editing: BTreeSet<ChunkPos>,
 }
 
 /// 按区块坐标索引的表，用和票表一样的便宜哈希。读方块的热路径每次都查它。
@@ -151,6 +155,7 @@ impl ChunkStore {
             pristine: ChunkMap::default(),
             changed: HashSet::default(),
             inhabited: ChunkMap::default(),
+            editing: BTreeSet::new(),
         }
     }
 
@@ -709,6 +714,9 @@ impl ChunkStore {
             return false;
         }
         let chunk = self.edited.chunk_mut(pos.chunk(), &self.template);
+        if content.editor.is_some() {
+            self.editing.insert(pos.chunk());
+        }
         chunk.set_sign(x, pos.y, z, content);
         true
     }
@@ -797,16 +805,19 @@ impl ChunkStore {
     }
 
     /// 正在被某名玩家编辑的告示牌和它们的编辑器。
-    pub fn sign_editors(&self) -> impl Iterator<Item = (BlockPos, [u8; 16])> + '_ {
-        self.edited.iter().flat_map(|(chunk_pos, chunk)| {
-            chunk.signs().filter_map(move |(x, y, z, content)| {
-                content.editor.map(|editor| {
-                    let pos =
-                        BlockPos::new(chunk_pos.x * 16 + x as i32, y, chunk_pos.z * 16 + z as i32);
-                    (pos, editor)
-                })
-            })
-        })
+    pub fn sign_editors(&mut self) -> Vec<(BlockPos, [u8; 16])> {
+        let mut found = Vec::new();
+        let edited = &self.edited;
+        self.editing.retain(|at| {
+            let before = found.len();
+            let signs = edited.get(at).into_iter().flat_map(Chunk::signs);
+            found.extend(signs.filter_map(|(x, y, z, content)| {
+                let pos = BlockPos::new(at.x * 16 + x as i32, y, at.z * 16 + z as i32);
+                Some((pos, content.editor?))
+            }));
+            found.len() > before
+        });
+        found
     }
 
     /// 算攒着的光照，官方的光照线程在两个 tick 之间做这件事：攒着的任务排成一轮，再一轮轮地算。
@@ -1057,6 +1068,9 @@ impl ChunkStore {
         } else {
             self.inhabited.insert(pos, inhabited);
         }
+        if chunk.signs().any(|(.., content)| content.editor.is_some()) {
+            self.editing.insert(pos);
+        }
         self.edited.chunks.insert(pos, chunk);
         self.edited.bump_revision(pos);
         self.light.insert_column(pos, column_light);
@@ -1172,6 +1186,7 @@ impl ChunkStore {
             pristine: ChunkMap::with_capacity_and_hasher(capacity, Default::default()),
             changed: HashSet::default(),
             inhabited: ChunkMap::with_capacity_and_hasher(capacity, Default::default()),
+            editing: self.editing.clone(),
         };
         let into_loaded = out.loaded.as_mut().expect("刚建好");
         let from_loaded = self.loaded.as_mut().expect("已加载模式");
@@ -1237,6 +1252,7 @@ impl ChunkStore {
             pristine,
             changed,
             inhabited,
+            editing,
         } = other;
         self.edited.chunks.extend(edited.chunks);
         // 卸载过的区块在表里留着旧版本号；它后来加载在另一边，就只认那一边的。盖掉以后可能正好
@@ -1259,6 +1275,7 @@ impl ChunkStore {
         self.pristine.extend(pristine);
         self.changed.extend(changed);
         self.inhabited.extend(inhabited);
+        self.editing.extend(editing);
         Ok(())
     }
 }
@@ -1548,8 +1565,22 @@ mod tests {
             editor: Some([7; 16]),
             ..SignContent::default()
         };
-        store.set_sign(pos, content);
+        store.set_sign(pos, content.clone());
+        assert_eq!(store.sign_editors(), [(pos, [7; 16])]);
 
-        assert_eq!(store.sign_editors().collect::<Vec<_>>(), [(pos, [7; 16])]);
+        // 装盒搬走再放回来，编辑者还在；写完就没了。
+        // The editor survives boxing the chunk and putting it back, and is gone once done.
+        let column = store.take_column(pos.chunk()).unwrap();
+        assert_eq!(store.sign_editors(), []);
+        store.insert_column(pos.chunk(), column).unwrap();
+        assert_eq!(store.sign_editors(), [(pos, [7; 16])]);
+        store.set_sign(
+            pos,
+            SignContent {
+                editor: None,
+                ..content
+            },
+        );
+        assert_eq!(store.sign_editors(), []);
     }
 }

@@ -212,13 +212,16 @@ pub fn encode(column: &RegionColumn, pos: ChunkPos) -> Result<EncodedChunk, Erro
 pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<EncodedChunk, Error> {
     let column = parts.chunk_column();
     let mut problems = Vec::new();
+    // 每种只记一次，几十种封顶。 / Each type once, a few dozen at most.
     let mut modeled_ids: Vec<&str> = Vec::new();
 
     // 1. 按位置把每种方块实体建模的键攒起来。
     let mut modeled = Vec::new();
     for entity in column.chunk().block_entities() {
         let name = kinds::name_of(entity.kind).unwrap_or("minecraft:unknown");
-        modeled_ids.push(name);
+        if !modeled_ids.contains(&name) {
+            modeled_ids.push(name);
+        }
         let world_pos = BlockPos::new(
             pos.x * 16 + entity.x as i32,
             entity.y,
@@ -237,17 +240,15 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
     // 写盘时仍整条列出；下面的合并规则会原样带回这些条目。
     // 不认识的 id、以及官方 pending 的孤立条目要整条原样写回；
     // 只有当前确实建模的 id 才参与「方块没了就丢」的规则。
-    let raw: Vec<Tag> = decode_raw_block_entities(column, pos)
-        .into_iter()
-        .filter(|tag| {
-            column.chunk().block_entities().any(|entity| {
-                let x = pos.x * 16 + entity.x as i32;
-                let z = pos.z * 16 + entity.z as i32;
-                Some((x, entity.y, z)) == tag_position_of(tag)
-            }) || !modeled_ids.contains(&id_of_raw(tag).unwrap_or(""))
-        })
-        .collect();
-    let merged = merge_block_entities(modeled, &raw, &modeled_ids)?;
+    // 合并时没有坐标的条目一律留下，所以建模的 id 又没有坐标的先在这里丢掉。
+    // Merging keeps every entry without a position, so those of a modeled id are dropped here.
+    let is_modeled = |id: &str| modeled_ids.contains(&id);
+    let raw = column
+        .chunk()
+        .preserved_block_entities()
+        .map(|(_, _, _, _, tag)| tag)
+        .filter(|tag| tag_position(tag).is_some() || !is_modeled(id_of(tag).unwrap_or("")));
+    let merged = merge_block_entities(modeled, raw, is_modeled)?;
 
     // 2. 计划刻：两条列表混进 ChunkEncodeExtra。
     let mut extra = ChunkEncodeExtra {
@@ -433,12 +434,12 @@ pub(crate) fn encode_block_entity(
     // A jukebox that is not playing (song over, or a disc without a song) writes no timer in
     // `saveAdditional`; drop the stale disk value too.
     if name == "minecraft:jukebox"
-        && !parts
+        && parts
             .redstone()
             .archive_entries()
             .jukebox_playing
-            .iter()
-            .any(|(at, _)| *at == world_pos)
+            .binary_search_by_key(&world_pos, |(at, _)| *at)
+            .is_err()
     {
         drop_key(&mut entry, "ticks_since_song_started");
     }
@@ -723,9 +724,7 @@ pub(crate) fn install_block_entities(
         redstone_entries.extend(decoded.redstone);
     }
     parts.block_entities = ChunkBlockEntities::from_entities(live);
-    for entry in redstone_entries {
-        parts.redstone.push_archive_entry(entry);
-    }
+    parts.redstone.extend_from_archive(redstone_entries);
 }
 
 /// 一条方块实体条目解出来的运行时部件：活实例、游戏层四张表各自的那一项和红石记忆。
@@ -780,38 +779,6 @@ pub(crate) fn decode_block_entity(
 
 /// 读盘时给实体重新分配的第一号 ID，和 `EntityStore` 的默认一致。
 const FIRST_UID: i32 = 1 << 24;
-
-fn id_of_raw(tag: &Tag) -> Option<&str> {
-    match field(tag, "id") {
-        Some(Tag::String(value)) => Some(value),
-        _ => None,
-    }
-}
-
-fn tag_position_of(tag: &Tag) -> Option<(i32, i32, i32)> {
-    let x = match field(tag, "x")? {
-        Tag::Int(v) => *v,
-        _ => return None,
-    };
-    let y = match field(tag, "y")? {
-        Tag::Int(v) => *v,
-        _ => return None,
-    };
-    let z = match field(tag, "z")? {
-        Tag::Int(v) => *v,
-        _ => return None,
-    };
-    Some((x, y, z))
-}
-
-fn decode_raw_block_entities(column: &ChunkColumn, pos: ChunkPos) -> Vec<Tag> {
-    let _ = pos;
-    column
-        .chunk()
-        .preserved_block_entities()
-        .map(|(_, _, _, _, tag)| tag.clone())
-        .collect()
-}
 
 fn write_game_fields(
     entry: &mut ModeledBlockEntity,
