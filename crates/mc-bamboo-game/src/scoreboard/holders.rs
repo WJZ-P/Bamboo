@@ -131,11 +131,21 @@ fn entity_of(world: &impl Dims, uuid: Uuid) -> Option<&EntityPublic> {
 /// of an online player or an entity that is found, hovering to its scoreboard name (an entity's
 /// UUID); any other name as it is. Selected or typed makes no difference: official
 /// `ScoreHolderArgument` looks typed names and UUIDs up as well.
+///
+/// 插件从名单里隐掉的人，`source` 看不见就和不在线的名字一样写，不让他猜出人在。
+///
+/// Someone a plugin hid from lists reads like a name that is offline to a `source` who does not
+/// see them, giving nothing away.
 pub(crate) fn feedback_name(
     world: &impl Dims,
     board: &super::Scoreboard,
+    source: PlayerId,
     holder: &str,
 ) -> Component {
+    if crate::command::feedback::is_unread() {
+        return Component::text("");
+    }
+    let sight = Sight::of(world, source);
     let display = match Uuid::parse_str(holder) {
         Ok(uuid) => {
             entity_of(world, uuid).map(|public| crate::vehicle_display_name::entity(board, public))
@@ -143,7 +153,7 @@ pub(crate) fn feedback_name(
         Err(_) => world
             .shares()
             .flat_map(|region| region.players.values())
-            .find(|player| player.name == holder)
+            .find(|player| player.name == holder && sight.sees(player))
             .map(|player| {
                 crate::player_death::player_display_name(board, holder, *player.uuid.as_bytes())
             }),

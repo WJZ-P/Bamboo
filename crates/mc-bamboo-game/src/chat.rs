@@ -369,7 +369,7 @@ fn component_text(component: &Component) -> String {
 ///
 /// One message is one log line: line breaks and other control characters from team prefixes,
 /// item names and the like are written as escapes.
-fn one_line(text: String) -> String {
+pub(crate) fn one_line(text: String) -> String {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     if !text.contains(breaks) {
         return text;

@@ -1255,7 +1255,9 @@ pub(crate) fn completion_selects_entities(
     let named = |line: &str| {
         (line.starts_with("tag ") && line.contains(" remove "))
             || (line.starts_with("attribute ") && line.contains(" modifier "))
-            || line.starts_with("scoreboard players enable @")
+            || line
+                .strip_prefix("scoreboard players enable @")
+                .is_some_and(|rest| rest.contains(' '))
     };
     // 每敲一个字都会问，先看有没有可能，再去要命令树。
     // Asked on every keystroke: ask for the tree only when it can matter.

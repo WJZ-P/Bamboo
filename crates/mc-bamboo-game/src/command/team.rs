@@ -100,13 +100,14 @@ fn members(
 fn display_of(
     global: &Global,
     region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
     name: &str,
     wildcard: bool,
 ) -> Component {
     if wildcard {
         return Component::text(name);
     }
-    crate::scoreboard::feedback_name(region, global.scoreboard(), name)
+    crate::scoreboard::feedback_name(region, global.scoreboard(), id, name)
 }
 
 pub(crate) fn list(
@@ -276,7 +277,7 @@ pub(crate) fn join(
     // Official `CommandResponseTracker` has no onZero handler, so zero changes
     // still produce the multiple message.
     if changed == 1 {
-        let member = display_of(global, region, &only, wildcard);
+        let member = display_of(global, region, id, &only, wildcard);
         ok(
             region,
             id,
@@ -320,7 +321,7 @@ pub(crate) fn leave(
     //
     // Same as above: zero changes still produce the multiple message.
     if changed == 1 {
-        let member = display_of(global, region, &only, wildcard);
+        let member = display_of(global, region, id, &only, wildcard);
         ok(
             region,
             id,

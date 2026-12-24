@@ -287,13 +287,14 @@ fn holder_of(
 fn display_for(
     global: &Global,
     region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
     holders: &Holders,
     name: &str,
 ) -> Component {
     if holders.wildcard {
         return Component::text(name);
     }
-    crate::scoreboard::feedback_name(region, global.scoreboard(), name)
+    crate::scoreboard::feedback_name(region, global.scoreboard(), id, name)
 }
 
 fn objective_name(global: &Global, name: &str) -> Result<Component, CommandFail> {
@@ -660,7 +661,7 @@ pub(crate) fn players_list_scores(
 ) -> Result<(), CommandFail> {
     let holder = holders(global, region, id, parsed, "target")?;
     let name = holder.first_name().to_owned();
-    let display = display_for(global, region, &holder, &name);
+    let display = display_for(global, region, id, &holder, &name);
     let lines = global.scoreboard().player_score_lines(&name);
     // 官方 `listTrackedPlayerScores` 返回这个持有者的分数条数。
     // Official `listTrackedPlayerScores` returns the number of the holder's scores.
@@ -710,11 +711,11 @@ pub(crate) fn players_get(
             "commands.scoreboard.players.get.null",
             args([
                 objective.into(),
-                display_for(global, region, &holder, &name).into(),
+                display_for(global, region, id, &holder, &name).into(),
             ]),
         ));
     };
-    let shown = display_for(global, region, &holder, &name);
+    let shown = display_for(global, region, id, &holder, &name);
     ok(
         region,
         id,
@@ -886,7 +887,7 @@ fn write_score(
     let one = elements == 1;
     let values = action.feedback(
         formatted,
-        display_for(global, region, &holders, holders.first_name()),
+        display_for(global, region, id, &holders, holders.first_name()),
         response.total,
         elements as i32,
         one,
@@ -942,7 +943,7 @@ pub(crate) fn players_reset(
 ) -> Result<(), CommandFail> {
     let holders = holders(global, region, id, parsed, "targets")?;
     let one = holders.len() == 1;
-    let first = display_for(global, region, &holders, holders.first_name());
+    let first = display_for(global, region, id, &holders, holders.first_name());
     if parsed.get("objective").is_some() {
         let objective = goal(global, parsed, "objective")?;
         let formatted = objective_name(global, &objective)?;
@@ -1022,7 +1023,7 @@ pub(crate) fn players_enable(
         return Err(fail("commands.scoreboard.players.enable.failed"));
     }
     if unlocked.len() == 1 {
-        let shown = display_for(global, region, &holders, &unlocked[0]);
+        let shown = display_for(global, region, id, &holders, &unlocked[0]);
         ok(
             region,
             id,
@@ -1091,7 +1092,7 @@ pub(crate) fn players_operation(
         response.track(value);
     }
     if response.count == 1 {
-        let shown = display_for(global, region, &targets, targets.first_name());
+        let shown = display_for(global, region, id, &targets, targets.first_name());
         ok(
             region,
             id,
@@ -1136,7 +1137,7 @@ pub(crate) fn players_display_name(
             .set_score_display(&holder, &objective, display.clone(), region);
     }
     let one = holders.len() == 1;
-    let first = display_for(global, region, &holders, holders.first_name());
+    let first = display_for(global, region, id, &holders, holders.first_name());
     if let Some(display) = display {
         if one {
             ok(
@@ -1217,7 +1218,7 @@ pub(crate) fn players_display_numberformat(
     };
     let values = if one {
         vec![
-            display_for(global, region, &holders, holders.first_name()).into(),
+            display_for(global, region, id, &holders, holders.first_name()).into(),
             formatted.into(),
         ]
     } else {

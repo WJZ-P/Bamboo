@@ -558,6 +558,10 @@ pub struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // 世界线程崩溃时没走 `shut_down`，官方照样停服、逐个说离开。正常关服这里已经没有人了。
+        // A crashed world thread never ran `shut_down`; vanilla still stops the server and says
+        // every leave. After a normal shutdown nobody is left here.
+        self.say_farewells(None);
         // 测试 / 工具直接 drop 一个没跑过 `run` / `shut_down` 的世界时，也要
         // 收回并停掉自己起的 Director 线程；别的线程一个都不动。
         // When a World is dropped without `run` / `shut_down` (tests, tools),

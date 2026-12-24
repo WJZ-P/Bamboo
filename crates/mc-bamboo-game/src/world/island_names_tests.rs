@@ -5,7 +5,7 @@
 //! sender's island, on another one (lockstep and hybrid drive), or the world is one island.
 
 use mc_bamboo_blocks::entity::Entity;
-use mc_bamboo_core::Vec3;
+use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_data::{packets::play::clientbound, registries::entity_type};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::packet::play::PlayRequest;
@@ -714,5 +714,80 @@ fn typed_names_find_the_player_whatever_the_case() {
         scene.run("scoreboard players set awaykeeper hits 9");
         assert_eq!(board(scene).score_value("awaykeeper", "hits"), Some(9));
         assert_eq!(board(scene).score_value("AwayKeeper", "hits"), Some(13));
+    });
+}
+
+/// 从别的维度里执行时，玩家在反馈里照样有名字。
+/// Players keep their name in feedback when the command runs in another dimension.
+#[test]
+fn feedback_names_players_of_other_dimensions() {
+    let test = |scene: &mut Scene| {
+        let keeper = scene.keeper.clone();
+        let region = scene.h.player_region(&keeper);
+        region.players.get_mut(&keeper.id).expect("在").is_op = true;
+        let (nether, chunk) = (mc_bamboo_core::DimId::Nether, ChunkPos::new(0, 0));
+        scene.h.world.force_chunk_in(nether, chunk, true);
+        let loaded = |scene: &Scene| scene.h.world.islands.island_of_chunk_in(nether, chunk);
+        for _ in 0..64 {
+            if loaded(scene).is_none() {
+                scene.h.tick();
+            }
+        }
+        assert!(loaded(scene).is_some(), "下界要有岛");
+        scene.run("scoreboard objectives add hits dummy");
+        scene.run("team add red");
+        for (line, at) in [
+            ("give AwayKeeper iron_sword", 2),
+            ("enchant AwayKeeper sharpness", 1),
+            ("clear AwayKeeper", 1),
+            ("title AwayKeeper clear", 0),
+            ("gamemode survival AwayKeeper", 0),
+            ("experience add AwayKeeper 1", 1),
+            ("experience query AwayKeeper levels", 0),
+            ("effect give AwayKeeper speed", 1),
+            ("tag AwayKeeper add one", 1),
+            ("scoreboard players set AwayKeeper hits 1", 1),
+            ("team join red AwayKeeper", 0),
+            ("kick AwayKeeper", 0),
+        ] {
+            let message = scene.message(&format!("execute in minecraft:the_nether run {line}"));
+            let Tag::List(arguments) = field(&message, "with") else {
+                panic!("`{line}`：{message:?}");
+            };
+            assert_eq!(plain(&arguments[at]), "AwayKeeper", "`{line}`");
+            field(&arguments[at], "hover_event");
+        }
+    };
+    // 只有一个岛的世界没有别的维度。 / A one-island world has no other dimension.
+    with_stack(move || {
+        for drive in [Some(0), Some(2)] {
+            test(&mut Scene::new(drive));
+        }
+    });
+}
+
+/// 没人看反馈时名字不去拼，消息里要说的名字照样有。
+/// Names nobody reads are not built; those that are part of what is said still are.
+#[test]
+fn silent_commands_do_not_build_names() {
+    use crate::command::{feedback, select::Target, source};
+    on_every_drive(|scene| {
+        let id = scene.keeper.id;
+        let region = scene.h.player_region(&scene.keeper);
+        let read = |region: &crate::region::Region| {
+            plain(
+                source::display_name(region, Target::Player(id))
+                    .expect("在")
+                    .tag(),
+            )
+        };
+        assert_eq!(read(region), "Keeper");
+        feedback::with_output(true, false, || {
+            assert_eq!(read(region), "");
+            let speaker = source::speaker(region, id);
+            assert_eq!(plain(speaker.tag()), "Keeper");
+        });
+        // 追踪器要记失败的原因。 / A tracer records why commands fail.
+        feedback::with_output(true, true, || assert_eq!(read(region), "Keeper"));
     });
 }

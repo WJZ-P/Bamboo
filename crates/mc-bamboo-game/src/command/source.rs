@@ -222,13 +222,18 @@ pub(crate) fn rotation(
     Some((wrap_degrees(yaw), pitch.clamp(-90.0, 90.0)))
 }
 
-/// [`full_name`]，队伍按这个岛的快照看。命令反馈里的名字都用它。
+/// [`full_name`]，队伍按这个岛的快照看。只给命令反馈用：反馈没人看时（函数里的命令）不去拼，
+/// 返回空文本。
 ///
-/// [`full_name`] with the teams of this island's snapshot, for the names in command feedback.
+/// [`full_name`] with the teams of this island's snapshot. For command feedback only: when nobody
+/// reads it (commands in functions) the name is not built and this is an empty text.
 pub(crate) fn display_name(
     world: &impl Dims,
     entity: Entity,
 ) -> Option<mc_bamboo_protocol::text::Component> {
+    if super::feedback::is_unread() {
+        return Some(mc_bamboo_protocol::text::Component::text(""));
+    }
     full_name(world, &world.here().global.scoreboard, entity)
 }
 
@@ -264,7 +269,7 @@ pub(crate) fn speaker(world: &impl Dims, id: PlayerId) -> mc_bamboo_protocol::te
     use mc_bamboo_protocol::text::Component;
     let here = world.here();
     match of(world, id).entity {
-        Some(entity) => display_name(world, entity),
+        Some(entity) => full_name(world, &here.global.scoreboard, entity),
         None if crate::base_command_block::tracks_output(id).is_some() => {
             Some(crate::base_command_block::display_name(here, id))
         }

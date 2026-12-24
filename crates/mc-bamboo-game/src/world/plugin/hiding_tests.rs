@@ -541,6 +541,14 @@ fn hidden_players_are_missing_from_lists_and_selectors() {
         let board = h.global().scoreboard();
         assert_eq!(board.score_value("alice", "typed"), Some(1));
         assert_eq!(board.score_value("Alice", "typed"), Some(2));
+        // 名字写对了也看不出他在线。 / Even the exact name does not tell that he is online.
+        let line = "scoreboard players set Alice typed 3";
+        assert!(!has(&say(&mut h, line), id::SYSTEM_CHAT, b"/tell Alice"));
+        assert!(has(
+            &run(&mut h, &alice, line),
+            id::SYSTEM_CHAT,
+            b"/tell Alice"
+        ));
         // 后来的人名单上也没有他；看得见的人一直有。 / Newcomers do not get him either.
         let late = settle(&mut h, "Late", 12.5);
         // 命令方块看不见他。 / A command block does not see him.
@@ -905,6 +913,53 @@ fn the_console_reads_what_plugins_make_of_announcements() {
             "关服，{threads} 条线程"
         );
     }
+}
+
+/// 世界线程崩了也照样说谁离开了，已经说过的不再说。
+/// A world thread that crashed still says who left, and nobody twice.
+#[test]
+fn a_crashed_world_still_says_who_left() {
+    let _alone = alone();
+    for threads in [0, 2] {
+        let mut h = Harness::new_islands(2, threads);
+        let [early, bob] = ["Early", "Bob"].map(|name| h.join_and_settle(name));
+        let ((), log) = super::command_name_tests::logged(|| {
+            early.hang_up();
+            h.tick();
+            let crash = std::panic::AssertUnwindSafe(move || {
+                let _world = h;
+                std::panic::resume_unwind(Box::new("crash"));
+            });
+            assert!(std::panic::catch_unwind(crash).is_err());
+            bob.hang_up();
+        });
+        assert_eq!(
+            told(&log),
+            ["Early left the game", "Bob left the game"],
+            "{threads} 条线程"
+        );
+    }
+}
+
+/// 控制台看到的命令反馈里，名字带着换行也冒充不了别的日志；控制符写成转义。
+/// A line break in a name cannot pass for another log line in feedback the console gets, and
+/// control characters are escaped.
+#[test]
+fn feedback_cannot_forge_log_lines() {
+    let _alone = alone();
+    let mut h = installed(0);
+    settle(&mut h, "Alice", 8.5);
+    for line in [
+        "team add red",
+        "team join red Alice",
+        r#"team modify red prefix "a\nforged \u001b[2J""#,
+    ] {
+        console(&mut h, line);
+    }
+    let ((), log) = super::command_name_tests::logged(|| console(&mut h, "tag Alice add one"));
+    assert!(log.contains("forged"), "{log}");
+    assert!(!log.contains('\u{1b}'), "{log:?}");
+    assert!(log.lines().all(|line| line.contains(" INFO ")), "{log}");
 }
 
 fn chat(h: &mut Harness, client: &Client, text: &str) {
