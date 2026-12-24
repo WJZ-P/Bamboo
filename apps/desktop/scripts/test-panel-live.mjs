@@ -114,7 +114,7 @@ const DIMS = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"
 
 test("players and islands reach the pages that watch them", { timeout: 120_000 }, async (t) => {
   const { dir, port, child, exit, url, headers, rpc, rejected } =
-    await startPanel(t, ["gamemode=survival", PATIENT]);
+    await startPanel(t, ["gamemode=survival", "generate-structures=false", PATIENT]);
   const page = await openPage(t, url, headers);
   const command = (line) => rpc("run_command", { line });
   const before = await rpc("players");
@@ -189,11 +189,14 @@ test("players and islands reach the pages that watch them", { timeout: 120_000 }
   const away = split.islands.find(({ players }) => players.includes(far[0]));
   assert.ok(away.id !== island && covers(cellsOf(away), 5000, -4000));
 
-  // Plains fill up with pigs and sheep on their own; golems only come when called.
+  // Plains fill up with pigs and sheep on their own; without villages, golems only come when called.
   for (let i = 0; i < 3; i++) await command("execute at Alex run summon minecraft:iron_golem ~2 ~ ~");
-  let survey;
-  do survey = await rpc("survey_island", { id: away.id }); while (survey.entities < 3);
-  assert.deepEqual(survey.kinds.find(({ id }) => id === "minecraft:iron_golem"), { id: "minecraft:iron_golem", count: 3 });
+  let survey, golems;
+  do {
+    survey = await rpc("survey_island", { id: away.id });
+    golems = survey.kinds.find(({ id }) => id === "minecraft:iron_golem");
+  } while (!(golems?.count >= 3));
+  assert.deepEqual(golems, { id: "minecraft:iron_golem", count: 3 });
   assert.ok(Array.isArray(survey.spots) && Math.abs(Date.now() - survey.atMs) < 60_000);
 
   await command("execute in minecraft:the_nether run tp Alex 100.0 80 100.0");
