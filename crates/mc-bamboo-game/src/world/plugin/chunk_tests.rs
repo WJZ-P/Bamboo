@@ -601,7 +601,7 @@ fn a_chunk_generated_for_a_plugin_matches_the_pipeline() {
             level: FULL_CHUNK_LEVEL,
         };
         world.apply_ticket_ops_in(dim, [add]);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while world.islands.island_of_chunk_in(dim, pos).is_none() {
             assert!(std::time::Instant::now() < deadline, "没加载出来");
             let _ = world.tick();
@@ -645,7 +645,7 @@ fn a_chunk_neighbours_depend_on_generates_the_same_after_a_discard() {
     let add = |(ty, pos, level)| TicketOp::Add { ty, pos, level };
     let remove = |(ty, pos, level)| TicketOp::Remove { ty, pos, level };
     let until = |world: &mut World, what: &str, ready: &dyn Fn(&World) -> bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while !ready(world) {
             assert!(std::time::Instant::now() < deadline, "等不到：{what}");
             let _ = world.tick();

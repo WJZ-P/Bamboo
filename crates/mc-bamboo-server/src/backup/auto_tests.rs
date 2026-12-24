@@ -149,7 +149,17 @@ fn a_plugin_writing_all_along_does_not_stop_the_backup() {
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(folder.join("new"), n.to_string()).unwrap();
                 std::fs::rename(folder.join("new"), mine.join("index")).unwrap();
-                std::fs::remove_dir_all(&folder).unwrap();
+                // Windows 不让删别人正翻看的文件夹，备份看完就行。
+                // Windows keeps a folder while someone lists it, here the backup for a moment.
+                while let Err(error) = std::fs::remove_dir_all(&folder) {
+                    if !cfg!(windows) {
+                        panic!("{error}");
+                    }
+                    if !folder.exists() {
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(1));
+                }
             }
         });
         let results: Vec<_> = (0..2)
