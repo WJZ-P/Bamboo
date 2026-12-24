@@ -18,6 +18,7 @@ on:
       - "plugins/wasm-host/host/**"
       - "plugins/catalog.json"
       - "tools/package-plugins.py"
+      - "tools/ci-run.sh"
       - "tools/plugin-template/package.py"
       - "tools/merge-plugins.py"
       - "tools/test_merge_plugins.py"
@@ -66,19 +67,24 @@ jobs:
           rustup default stable
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.target }}'
       - name: Test bundled plugins
+        shell: bash
         run: |
-          cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome -p bamboo-menus
-          cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat --test navigation --test services --test economy
+          bash tools/ci-run.sh cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome -p bamboo-menus
+          bash tools/ci-run.sh cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat --test navigation --test services --test economy
       - name: Test manifest resolution and native plugin reporting
-        run: cargo test --locked -p mc-bamboo-plugin --lib
+        shell: bash
+        run: bash tools/ci-run.sh cargo test --locked -p mc-bamboo-plugin --lib
       - name: Check the C header with this platform's compiler
-        run: cargo test --locked -p mc-bamboo-plugin-abi --test c_layout
+        shell: bash
+        run: bash tools/ci-run.sh cargo test --locked -p mc-bamboo-plugin-abi --test c_layout
       - name: Build the bundled native ZIPs
         run: python tools/package-plugins.py --target ${{ matrix.target }}
       - name: Exercise the actual ZIPs through the native loader
-        run: cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
+        shell: bash
+        run: bash tools/ci-run.sh cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
       - name: Verify first-join persistence with a server restart and two clients
-        run: cargo test --locked -p mc-bamboo-server --test plugin_welcome -- --ignored
+        shell: bash
+        run: bash tools/ci-run.sh cargo test --locked -p mc-bamboo-server --test plugin_welcome -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: single-${{ matrix.target }}
