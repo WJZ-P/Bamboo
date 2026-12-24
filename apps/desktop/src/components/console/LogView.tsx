@@ -426,6 +426,8 @@ export function LogView({ lines, query, follow, onFollowChange, pages, containsP
       anchor.current = index < lines.length ? { id: lines[index].id, past: scroller.scrollTop - offsets[index] * ROW } : null;
       return;
     }
+    // 日志框刚变高变矮、还没重新贴到底，不是人在翻。 / The view was resized, nobody scrolled.
+    if (followRef.current && scroller.clientHeight !== viewport.height) return;
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 1;
     // Filtering or resizing may clamp the offset. Resume only when scrolling down to the end.
     if (atBottom && !followRef.current && scroller.scrollTop > scrollTop) {

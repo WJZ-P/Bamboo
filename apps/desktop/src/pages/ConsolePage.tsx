@@ -291,7 +291,7 @@ const Tools = styled.div`
 `;
 
 /** 筛选档多出来的时候，更早换成下拉框。 / More tiers switch to the dropdown sooner. */
-const compactBelow = ({ $many }: { $many: boolean }) => ($many ? 1080 : 760);
+const compactBelow = ({ $many }: { $many: boolean }) => ($many ? 1200 : 900);
 
 const Filters = styled.div<{ $many: boolean }>`
   ${wellSurface}
@@ -505,14 +505,12 @@ function LogConsole() {
           <SearchSlot>
             <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
           </SearchSlot>
-          {known && known.length > 0 && (
-            <DaySlot $width={150}>
-              <Select value={day} label="看哪天的日志" onChange={goDay} options={[
+          <DaySlot $width={150}>
+            <Select value={day} label="看哪天的日志" onChange={goDay} options={[
                 { value: "", label: "现在" },
-                ...known.map(({ day: each, bytes }) => ({ value: each, label: formatDay(each), note: formatSize(bytes) })),
+                ...(known ?? []).map(({ day: each, bytes }) => ({ value: each, label: formatDay(each), note: formatSize(bytes) })),
               ]} />
-            </DaySlot>
-          )}
+          </DaySlot>
           {day && (
             <DaySlot $width={94}>
               <Select value="" label="翻到几点" options={HOURS} disabled={query !== "" || levels?.length === 1}

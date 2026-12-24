@@ -1,6 +1,7 @@
+import { Fragment } from "react";
 import styled from "styled-components";
 
-import type { LagDetail, LagReport } from "../../api/bamboo";
+import type { LagDetail, LagReport, LagSpot } from "../../api/bamboo";
 import { formatClock } from "../../lib/format";
 import {
   costName,
@@ -9,11 +10,14 @@ import {
   formatLasted,
   isWork,
   placeName,
+  remedyOf,
   sideNotes,
   spotContents,
   topCosts,
 } from "../../lib/lag";
+import { useNav } from "../../state/nav";
 import { wellSurface } from "../../theme/mixins";
+import { Button } from "../ui";
 
 const Box = styled.section<{ $lagging: boolean }>`
   ${wellSurface}
@@ -34,10 +38,15 @@ const Box = styled.section<{ $lagging: boolean }>`
   small { font-size: 14px; color: ${({ theme }) => theme.color.textDim}; }
 `;
 
-const Cause = styled.div`
+/** 哪里、为什么、怎么办，一样一行。 */
+const Answers = styled.dl`
   display: grid;
-  gap: 4px;
-  strong { color: ${({ theme }) => theme.color.gold}; }
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+  dt { color: ${({ theme }) => theme.color.textDim}; }
+  dd { display: grid; justify-items: start; gap: 4px; margin: 0; user-select: text; }
+  strong { font-weight: normal; color: ${({ theme }) => theme.color.gold}; }
 `;
 
 const Cost = styled.li`
@@ -65,31 +74,46 @@ const Spot = styled.li`
 `;
 
 function Lagging({ detail }: { detail: LagDetail }) {
+  const { go } = useNav();
   const work = isWork(detail);
   const costs = work ? topCosts(detail) : [];
-  const spots = work ? detail.spots : [];
+  // 是机器的事时，指着哪一处都是冤枉。 / When the machine is at fault no spot is to blame.
+  const [spot, ...others] = work ? detail.spots : [];
+  const at = (each: LagSpot) => `${dimensionName(each.dimension)} ${each.x} ${each.y} ${each.z} 附近`;
   return (
     <>
-      <span>
-        {placeName(detail.place)}{detail.place.kind === "area" && "，"}一秒只跑得完 {detail.tps.toFixed(1)} 刻，正常是 {Math.round(detail.targetTps)} 刻。
-      </span>
-      {detail.causes.map((cause, index) => {
-        const { title, advice } = explain(cause);
-        return (
-          <Cause key={index}>
-            <strong>{index > 0 && "另外，"}{title}</strong>
-            <span>{advice}</span>
-          </Cause>
-        );
-      })}
-      {spots.length > 0 && (
+      <span>一秒只跑得完 {detail.tps.toFixed(1)} 刻，正常是 {Math.round(detail.targetTps)} 刻。</span>
+      <Answers>
+        <dt>哪里</dt>
+        <dd>
+          {placeName(detail.place)}
+          {spot && <span>最费时间的在{at(spot)}</span>}
+          {spot && spotContents(spot).map((line) => <small key={line}>{line}</small>)}
+        </dd>
+        {detail.causes.map((cause, index) => {
+          const { title, advice } = explain(cause);
+          const remedy = remedyOf(cause);
+          return (
+            <Fragment key={index}>
+              <dt>{index > 0 ? "还有" : "为什么"}</dt>
+              <dd><strong>{title}</strong></dd>
+              <dt>怎么办</dt>
+              <dd>
+                {advice}
+                {remedy && <Button type="button" $size="small" onClick={() => go(remedy.page)}>{remedy.label}</Button>}
+              </dd>
+            </Fragment>
+          );
+        })}
+      </Answers>
+      {others.length > 0 && (
         <div>
-          <h4>最重的地方</h4>
+          <h4>别的重的地方</h4>
           <ul>
-            {spots.map((spot) => (
-              <Spot key={`${spot.x},${spot.y},${spot.z}`}>
-                <span>{dimensionName(spot.dimension)} {spot.x} {spot.y} {spot.z} 附近</span>
-                {spotContents(spot).map((line) => <small key={line}>{line}</small>)}
+            {others.map((each) => (
+              <Spot key={`${each.x},${each.y},${each.z}`}>
+                <span>{at(each)}</span>
+                {spotContents(each).map((line) => <small key={line}>{line}</small>)}
               </Spot>
             ))}
           </ul>
@@ -116,12 +140,12 @@ function Lagging({ detail }: { detail: LagDetail }) {
 function past({ last, hitch }: LagReport): string | null {
   const spell = last?.untilMs ?? 0;
   if (hitch && hitch.atMs > spell) {
-    return `上次顿了一下：${formatClock(hitch.atMs)}，停了 ${(hitch.ms / 1000).toFixed(1)} 秒，${
+    return `上次顿了一下：${formatClock(hitch.atMs)}，停了 ${(hitch.ms / 1000).toFixed(1)} 秒，在${placeName(hitch.place)}，${
       hitch.costs.length > 0 ? `主要在忙${costName(hitch.costs[0].kind)}。` : "当时电脑没让服务器运行。"
     }`;
   }
   return last?.untilMs
-    ? `上次卡：${formatClock(last.sinceMs)}，持续 ${formatLasted(last.untilMs - last.sinceMs)}。${explain(last.causes[0]).title}。`
+    ? `上次卡：${formatClock(last.sinceMs)}，持续 ${formatLasted(last.untilMs - last.sinceMs)}。${placeName(last.place)}，${explain(last.causes[0]).title}。${explain(last.causes[0]).advice}`
     : null;
 }
 

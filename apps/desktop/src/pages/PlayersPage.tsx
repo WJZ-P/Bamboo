@@ -19,7 +19,7 @@ import { useNav } from "../state/nav";
 import { players } from "../state/players";
 import { useServer } from "../state/ServerContext";
 import { useRosters } from "../state/useRosters";
-import { appear, enter, textShadow, truncate } from "../theme/mixins";
+import { appear, enter, textShadow } from "../theme/mixins";
 import { theme } from "../theme/theme";
 
 const Page = styled(Panel)`
@@ -79,15 +79,15 @@ const PlayerName = styled(CardLink)`
 const Line = styled.span`
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 0 5px;
   color: ${({ theme }) => theme.color.textDim};
   font-size: ${({ theme }) => theme.font.tiny};
   line-height: 16px;
-  white-space: nowrap;
 
+  & > span { overflow-wrap: anywhere; }
   [data-tone="bad"] { color: ${({ theme }) => theme.color.red}; }
   [data-tone="wait"] { color: ${({ theme }) => theme.color.gold}; }
-  &:last-child > span { ${truncate} }
 `;
 
 /** 排在名字右边；卡片太窄（手机）时换到下面，三个一样宽。 */
@@ -145,7 +145,7 @@ function Vitals({ uuid }: { uuid: string }) {
   const quiet = useQuiet();
   if (!now) return <Line>{quiet ? "没有新数据" : "刚进来…"}</Line>;
   const { health, pingMs } = now;
-  const place = `${now.asleep ? "在睡觉 · " : ""}${dimensionName(now.dim)} ${placeText(now.x, now.y, now.z)}`;
+  const place = `${dimensionName(now.dim)} ${placeText(now.x, now.y, now.z)}`;
   return <>
     <Line>
       {health === null ? <span>看不到血量</span> : now.dead ? <span data-tone="bad">死了，还没重生</span> : <>
@@ -153,8 +153,9 @@ function Vitals({ uuid }: { uuid: string }) {
         <span data-tone={health <= 6 ? "bad" : undefined} title="血量">{Math.ceil(health)}/{Math.ceil(now.maxHealth ?? 20)}</span>
       </>}
       <span data-tone={pingMs >= 300 ? "bad" : pingMs >= 150 ? "wait" : undefined} title="延迟">· {pingMs} ms</span>
+      {now.asleep && <span data-tone="wait">睡着</span>}
     </Line>
-    <Line title={place}><span>{place}</span></Line>
+    <Line><span>{place}</span></Line>
   </>;
 }
 
