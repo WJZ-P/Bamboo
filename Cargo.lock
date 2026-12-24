@@ -2410,7 +2410,6 @@ version = "0.1.0-beta.2"
 dependencies = [
  "bamboo-plugin",
  "crc32fast",
- "crossbeam-channel",
  "libloading",
  "mc-bamboo-data",
  "mc-bamboo-nbt",
