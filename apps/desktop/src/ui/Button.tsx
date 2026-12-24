@@ -57,6 +57,7 @@ export const blockLook = css`
   align-items: center;
   justify-content: center;
   gap: 10px;
+  max-width: 100%;
   min-height: 44px;
   padding: 0 18px 4px;
   overflow: hidden;
@@ -153,6 +154,8 @@ const look = css<{ $wide?: boolean }>`
     min-height: 60px;
     padding: 0 28px 6px;
     font-size: var(--big);
+    line-height: 32px;
+    white-space: normal;
   }
 
   &[data-square] {

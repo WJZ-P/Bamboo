@@ -194,7 +194,6 @@ const Ticked = styled.button`
     border: 2px solid #a0a0a0;
     background: #000000;
     color: #80ff20;
-    transition: border-color 100ms;
   }
 
   & > i > svg {
@@ -484,6 +483,7 @@ export function Choices<T extends string>({
 
 const List = styled.div`
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   max-height: 312px;
   ${scroll}
 `;

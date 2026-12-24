@@ -14,6 +14,7 @@ const LookContext = createContext<Look>("dark");
 
 const Grid = styled.div<{ $columns?: number }>`
   display: grid;
+  align-content: start;
 
   &[data-look="dark"] {
     grid-template-columns: ${({ $columns }) => `repeat(${$columns ?? "auto-fill"}, 60px)`};
