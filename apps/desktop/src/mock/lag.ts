@@ -1,14 +1,15 @@
-import type { LagDetail, LagReport } from "../api/bamboo";
+import type { LagDetail, LagReport } from "../api";
 
-/** 演示「服务器为什么卡」：`lag=mobs|machines|cpu|past`，不写就是运行正常。 */
+/** 演示「服务器为什么卡」：`mobs`、`machines`、`cpu`、`stuck`、`past`，不写就是运行正常。 */
 export function demoLag(scene: string | null, nowMs: number): LagReport {
-  const calm: LagReport = { now: null, last: null, hitch: null, online: 5, laggy: [], disk: null };
+  const calm: LagReport = { now: null, last: null, hitch: null, online: 9, laggy: [], disk: null };
   const mobs: LagDetail = {
     sinceMs: nowMs - 40_000,
     untilMs: null,
     causes: [{ kind: "work", cost: "entities" }],
-    place: { kind: "area", dimension: "minecraft:overworld", players: ["Steve", "Alex"], playerCount: 2 },
-    tps: 8.1,
+    place: { kind: "area", dimension: "minecraft:overworld", players: ["Lapis_Lin", "RedstoneLi"], playerCount: 2 },
+    island: 2,
+    tps: 11.3,
     targetTps: 20,
     tickMs: 123.4,
     costs: [
@@ -18,9 +19,9 @@ export function demoLag(scene: string | null, nowMs: number): LagReport {
     ],
     spots: [
       {
-        dimension: "minecraft:overworld", x: 1284, y: 64, z: -962, ms: 91.5, entities: 1312,
-        kinds: [{ id: "minecraft:cow", count: 1190 }, { id: "minecraft:item", count: 96 }, { id: "minecraft:chicken", count: 26 }],
-        blocks: [], players: ["Steve"],
+        dimension: "minecraft:overworld", x: -736, y: 65, z: 377, ms: 71.2, entities: 352,
+        kinds: [{ id: "minecraft:zombie", count: 212 }, { id: "minecraft:skeleton", count: 140 }],
+        blocks: [], players: ["Lapis_Lin"],
       },
     ],
     entities: 1530,
@@ -30,6 +31,7 @@ export function demoLag(scene: string | null, nowMs: number): LagReport {
   };
   switch (scene) {
     case "mobs":
+    case "stuck":
       return { ...calm, now: mobs };
     case "machines":
       return {
@@ -56,6 +58,7 @@ export function demoLag(scene: string | null, nowMs: number): LagReport {
           ...mobs,
           causes: [{ kind: "cpuElsewhere", percent: 88, program: "HandBrakeCLI", programPercent: 81 }],
           place: { kind: "process" },
+          island: null,
           tps: 13.2,
         },
       };

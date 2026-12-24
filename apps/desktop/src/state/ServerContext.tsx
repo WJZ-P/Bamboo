@@ -41,7 +41,7 @@ interface ServerContextValue {
   retry: () => void;
   start: () => Promise<void>;
   stop: () => Promise<void>;
-  /** 运行期间保存过设置，要重启服务器才用得上。 */
+  /** 保存过的设置里有要重启服务器才用得上的。 */
   outdated: boolean;
   /** 优雅停止再启动。停服失败时不接着启动。 */
   restart: () => Promise<void>;
@@ -74,6 +74,10 @@ const PROBLEMS = {
     title: "有东西没存进盘里",
     body: "服务器停下了，但有的改动没有存上，或者存档里有读不了的区块。先看控制台里的红字，弄清楚再启动。",
   },
+  killed: {
+    title: "服务器上次被强行关掉了",
+    body: "多半是断电，或者被系统结束了。最后几分钟的改动可能没存上。",
+  },
   failed: {
     title: "服务器出错停了",
     body: "不是你按的停止。控制台里的红字写着原因。",
@@ -100,7 +104,6 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [defaults, setDefaults] = useState<ServerSettings | null>(null);
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
-  const [outdated, setOutdated] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => {
@@ -134,7 +137,6 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     if (before === null || before === value.running) {
       return;
     }
-    setOutdated(false);
     // 重启中途停下的那一刻不算“已停止”，接着就开服。
     if (restartingRef.current && !value.running) {
       setPending("start");
@@ -242,7 +244,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
 
   const forceStop = useCallback(async () => {
     try {
-      accept(await stopServer());
+      accept(await stopServer(true));
     } catch (reason) {
       reportError("强制停止失败")(reason);
     }
@@ -261,19 +263,13 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const updateSettings = useCallback(async (next: ServerSettings) => {
     if (!settings) throw new Error("请先读取服务器设置。");
     const result = await saveSettings(next, settings);
-    if (result.saved) {
-      setSettings(result.settings);
-      // 日志级别跟着整个应用走，重启服务器不会换。
-      const { logLevel: _, ...after } = result.settings;
-      const { logLevel: __, ...before } = settings;
-      if (runningRef.current && JSON.stringify(after) !== JSON.stringify(before)) setOutdated(true);
-    }
+    if (result.saved) setSettings(result.settings);
     return result;
   }, [settings]);
 
-  const running = snapshot?.running ?? false;
+  const outdated = (snapshot?.waiting.length ?? 0) > 0;
   const phase: ServerPhase =
-    pending === "start" ? "starting" : pending === "stop" ? "stopping" : running ? "running" : "stopped";
+    pending === "start" ? "starting" : pending === "stop" ? "stopping" : snapshot?.state ?? "stopped";
 
   const value = useMemo(
     () => ({

@@ -8,6 +8,7 @@ import { App } from "./App";
 import { watchAttention } from "./state/attention";
 import { startLogStream } from "./state/logStore";
 import { startMetricsStream } from "./state/metricsStore";
+import { startStores } from "./state/start";
 import { installTextures } from "./theme/textures";
 
 // 浏览器预览：开发模式下页面不在 Tauri 里时，先装上假后端再启动界面。
@@ -36,6 +37,7 @@ function start() {
     streaming = true;
     void startLogStream();
     void startMetricsStream();
+    startStores();
   }
   view.render(
     <StrictMode>

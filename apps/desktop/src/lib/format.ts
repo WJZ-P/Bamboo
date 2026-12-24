@@ -43,3 +43,66 @@ const timeFormat = new Intl.DateTimeFormat("zh-CN", {
 });
 
 export const formatClock = (timestampMs: number) => timeFormat.format(timestampMs);
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const hourMinute = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const monthDay = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" });
+const yearDay = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+const whole = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
+
+/** 当地的第几天，用来数隔了几天。 */
+function dayNumber(at: number) {
+  const date = new Date(at);
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY);
+}
+
+/** 今天的只写几点，别的日子前面带上哪天：21:27、昨天 21:27、12月20日 21:27。 */
+export function formatWhen(at: number, now = Date.now()) {
+  const days = dayNumber(now) - dayNumber(at);
+  const clock = hourMinute.format(at);
+  if (days === 0) return clock;
+  if (days === 1) return `昨天 ${clock}`;
+  if (days === -1) return `明天 ${clock}`;
+  const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+  return `${(sameYear ? monthDay : yearDay).format(at)} ${clock}`;
+}
+
+/** 有多久：40 秒、26 分钟、3 小时 24 分、2 天 3 小时。只写最大的两级，超过十小时不写分。 */
+export function formatSpan(ms: number) {
+  if (ms < MINUTE - 500) return `${Math.max(0, Math.round(ms / 1000))} 秒`;
+  const minutes = Math.max(1, Math.round(ms / MINUTE));
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 && hours < 10 ? `${hours} 小时 ${minutes % 60} 分` : `${hours} 小时`;
+  return hours % 24 ? `${Math.floor(hours / 24)} 天 ${hours % 24} 小时` : `${Math.floor(hours / 24)} 天`;
+}
+
+export const formatAgo = (at: number, now = Date.now()) => (now - at < MINUTE ? "刚刚" : `${formatSpan(now - at)}前`);
+
+/** 1,849 这样分好组的整数。 */
+export const formatNumber = (value: number) => whole.format(value);
+
+/** 两个以内全写，再多写「Steve 等 5 人」。名单只给了前几个时，`total` 是一共几个。 */
+export function formatPeople(names: readonly string[], total = names.length) {
+  if (total <= 2 && names.length === total) return names.join("、");
+  return names.length ? `${names[0]} 等 ${total} 人` : `${total} 个人`;
+}
+
+/** 维度给人看的名字。数据包加的写它自己的名字。 */
+export const dimensionName = (id: string) =>
+  ({ "minecraft:overworld": "主世界", "minecraft:the_nether": "下界", "minecraft:the_end": "末地" })[id]
+  ?? id.replace(/^minecraft:/, "");
+
+/** 游戏里的几点：0 刻是早上六点，1000 刻一小时。 */
+export function worldTime(ticks: number) {
+  const minutes = Math.floor((((ticks + 6000) % 24_000) * 60) / 1000);
+  return `${twoDigits(Math.floor(minutes / 60))}:${twoDigits(minutes % 60)}`;
+}
+
+export const placeText = (x: number, y: number | null, z: number) =>
+  [x, y, z].filter((part) => part !== null).map((part) => Math.floor(part)).join(" ");
+
+export const MODE_NAMES = { survival: "生存", creative: "创造", adventure: "冒险", spectator: "旁观" } as const;
+export const WEATHER_NAMES = { clear: "晴", rain: "下雨", thunder: "打雷" } as const;
+export const DIFFICULTY_NAMES = { peaceful: "和平", easy: "简单", normal: "普通", hard: "困难" } as const;
