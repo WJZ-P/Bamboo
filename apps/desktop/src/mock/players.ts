@@ -82,6 +82,15 @@ export function empty() {
   changed();
 }
 
+/** 把一个人挪到地图上的一处，算在那个维度的头一个岛里。 / Puts someone anywhere on the map. */
+export function moveTo(uuid: string, dim: string, x: number, z: number) {
+  const person = people.find((each) => each.uuid === uuid);
+  if (!person) return;
+  person.site = [0, 5, 8, 9].map(siteAt).find((site) => site.dim === dim) ?? person.site;
+  person.dx = x - Math.round(person.site.x);
+  person.dz = z - Math.round(person.site.z);
+}
+
 /** 每秒走几步、掉点血。 */
 export function step() {
   if (quiet) return;
