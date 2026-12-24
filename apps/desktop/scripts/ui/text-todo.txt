@@ -2,7 +2,4 @@
 # Files still in Chinese only, relative to src/. Remove a line once the file has both languages.
 lib/address.ts
 lib/lag.ts
-lib/pluginRelations.ts
-lib/plugins.ts
 lib/tickHealth.ts
-settings/fields.ts

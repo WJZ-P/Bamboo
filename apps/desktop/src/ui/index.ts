@@ -55,7 +55,7 @@ export type { TipBody, TipLines } from "./Tip";
 export { toast } from "./toast";
 export type { ToastAction, ToastWords } from "./toast";
 // 手感、时间、零碎
-export { burst, burstFrom, clickSound, lively, pressed, setSound, spring, useSound } from "./effects";
+export { burst, burstFrom, clickSound, lively, pressed, setMotion, setSound, spring, useMotion, useSound } from "./effects";
 export type { Dust } from "./effects";
 export { Ago, Clock, Since, useNow, When } from "./Time";
 export { copyText, writeClipboard } from "./copy";

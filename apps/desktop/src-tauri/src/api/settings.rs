@@ -28,6 +28,12 @@ pub fn damaged(cx: Context<'_>) -> Answer<Vec<&'static str>> {
     settings::damaged(cx.host)
 }
 
+/// `server.properties` 里手写的注释，照原样一行一条；文件不在就是没有。
+/// The handwritten comments of `server.properties`, line by line; none without the file.
+pub fn notes(cx: Context<'_>) -> Answer<Vec<String>> {
+    settings::notes(&server_directory(cx.host)?)
+}
+
 /// 配置文件写坏时的出路：坏的改名留底，写一份默认的。只在停着时做。
 ///
 /// The way out of damaged settings files: keep them under another name and write defaults.

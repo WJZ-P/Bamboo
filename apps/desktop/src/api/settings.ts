@@ -97,6 +97,11 @@ export const currentSettings = () => invoke<ServerSettings>("current_settings");
 export const defaultSettings = () => invoke<ServerSettings>("default_settings");
 /** 内容写坏、读不了的配置文件的名字；没坏时是空的。 */
 export const damagedSettings = () => invoke<string[]>("damaged_settings");
+/**
+ * `server.properties` 里手写的注释，一行一条。界面保存时整份重写，注释会没掉，所以存之前给人看一眼。
+ * The handwritten comments of `server.properties`. A save rewrites the file and drops them.
+ */
+export const settingsNotes = () => invoke<string[]>("settings_notes");
 /** 把写坏的配置文件改名留底，写出默认的，返回留底的文件名。 */
 export const resetSettings = () => invoke<string[]>("reset_settings");
 

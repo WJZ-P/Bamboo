@@ -1,33 +1,114 @@
+import { useEffect } from "react";
+import styled from "styled-components";
+
+import { go, useRoute } from "../../app/route";
 import { errorText, t } from "../../i18n";
-import { islands, useWatch } from "../../state/live";
-import { useWorldClock, world } from "../../state/world";
+import { useWatch } from "../../state/live";
+import { usePhase } from "../../state/server";
+import { world } from "../../state/world";
+import { Button, media, Notice, TabPanel, Tabs, Unseen, Window } from "../../ui";
+import { Backups } from "./Backups";
+import { MapView } from "./MapView";
+import { Rules } from "./Rules";
+import { Sky } from "./Sky";
+import { ThisWorld } from "./ThisWorld";
 
 /**
- * 世界和备份。地址：`#/world`、`#/world/rules`、`#/world/backups`。
+ * 世界和备份。地址：`#/world`、`#/world/rules`、`#/world/rules/<规则>`、`#/world/about`、`#/world/backups`；
+ * 带上 `?dim=…&x=…&z=…` 地图就停在那一处。
  *
- * 从哪取数：
- * - 世界：`state/world` 的 `world`；停着时从存档读，读不出来原因在 `world` 的 `error` 里，要给人看
- *   （那时别开服，先从备份恢复）；还没有世界时 `info.source` 是 `none`
- * - 几点了：`useWorldClock()`，自己会往前走
- * - 规则：`rules.useAnswer()`；改世界、改规则都用 `alterWorld(…)`，回来就是改完的样子
- * - 地图：`api` 的 `mapIndex(维度)` 隔几秒问一次（`pending` 不是 0 时一两秒，平时 5–10 秒；它平时常是 2、3，
- *   不是错）、`mapTile(…)` 给 `ImageBitmap | null`，null 过一会儿再问；`world` 变了手上的瓦片全扔掉
- * - 玩家和岛标在地图上：`useWatch("players", "islands")` 以后看 `living`、`islands`，岛的 `cells` 是方块坐标的格子
- * - 备份：`state/lists` 的 `backups.useAnswer()` → `{ list, status }`；开始用 `state/jobs` 的
- *   `begin(createBackup(name))`，进度外壳会画，自己要看用 `jobs`；下载 `revealBackup(name)` 有 `url` 就 `location.href = url`
- *
- * The world and its backups.
+ * The world and its backups. With `?dim=…&x=…&z=…` the map opens at that spot.
  */
+const Page = styled.div`
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px 24px;
+  height: 100%;
+  min-height: 460px;
+  max-width: max(1240px, 78vw);
+  margin: 0 auto;
+
+  & > [data-wide] {
+    grid-column: 1 / -1;
+  }
+
+  & > [data-map],
+  & > [data-side] {
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  & > [data-map] {
+    display: grid;
+  }
+
+  & > [data-side] {
+    display: flex;
+    flex-direction: column;
+    margin-top: -6px;
+  }
+
+  ${media.narrow} {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    height: auto;
+
+    & > [data-map],
+    & > [data-side] {
+      grid-row: auto;
+    }
+  }
+`;
+
+const TABS = ["sky", "rules", "about", "backups"] as const;
+type Tab = (typeof TABS)[number];
+
 export default function WorldPage() {
   useWatch("players", "islands");
-  const { info, error } = world.use((view) => view);
-  const clock = useWorldClock();
-  const count = islands.use((view) => view.byId.size);
+  const { rest: [asked, detail] } = useRoute();
+  const tab: Tab = TABS.find((each) => each === asked) ?? "sky";
+  const error = world.use((view) => view.error);
+  const stopped = usePhase() === "stopped";
+  // 存档坏了时先带人去备份那一栏，那里有办法。 / A broken save is fixed from the backups.
+  const broken = Boolean(error) && stopped;
+  useEffect(() => {
+    if (broken && !asked) go("world", "backups");
+  }, [broken, asked]);
   return (
-    <>
-      <h1>{t("世界", "World")}</h1>
-      {error != null && <p>{errorText(error)}</p>}
-      {info && clock && <p>{info.name} {info.seed} {clock.day} {clock.dayTime} {info.weather} {info.difficulty} {count}</p>}
-    </>
+    <Page>
+      <Unseen><h1>{t("世界", "World")}</h1></Unseen>
+      {broken && (
+        <Notice data-wide="" tone="bad" action={tab !== "backups" && <Button size="small" icon="chest" onClick={() => go("world", "backups")}>{t("看有哪些备份", "See the backups")}</Button>}>
+          {errorText(error)}
+        </Notice>
+      )}
+      <div data-map="">
+        <MapView />
+      </div>
+      <div data-side="">
+        <Tabs
+          id="world"
+          label={t("世界的哪一样", "Part of the world")}
+          value={tab}
+          tabs={[
+            { id: "sky", label: t("时间和天气", "Sky"), icon: "clock" },
+            { id: "rules", label: t("规则", "Rules"), icon: "scroll" },
+            { id: "about", label: t("这个世界", "This world"), icon: "grass" },
+            { id: "backups", label: t("备份", "Backups"), icon: "chest" },
+          ]}
+          onChange={(to) => (to === "sky" ? go("world") : go("world", to))}
+        />
+        <TabPanel id="world" tab={tab}>
+          <Window key={tab} fill>
+            {tab === "sky" && <Sky />}
+            {tab === "rules" && <Rules asked={detail} />}
+            {tab === "about" && <ThisWorld />}
+            {tab === "backups" && <Backups />}
+          </Window>
+        </TabPanel>
+      </div>
+    </Page>
   );
 }

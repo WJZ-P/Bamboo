@@ -84,6 +84,8 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       canReload: running,
       channels: ["coins:balance", "coins:sync"],
       datapack: "plugin/economy",
+      errors: running ? 3 : 0,
+      lastError: running ? "command `pay`: player \"Steve\" is not online (src/pay.rs:88)" : "",
       asyncCalls: running ? 1 + Math.floor(calls / 10) : 0,
       asyncNanos: running ? (1 + Math.floor(calls / 10)) * 1_800_000 : 0,
     }),
@@ -120,6 +122,13 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       reason: "cycle",
       detail: "cyclic plugin dependency",
       facts: { kind: "cycle", ids: ["chat-format", "teams"] },
+    }),
+    base(directory, "welcome", {
+      name: "Welcome",
+      version: "1.2.0",
+      description: "进来先看一段话。",
+      state: "skipped",
+      reason: "turnedOff",
     }),
     base(directory, "legacy-ranks", {
       name: "Legacy Ranks",
@@ -186,6 +195,9 @@ export function pluginsView(
     plugins: list,
     restartNeeded: false,
     trouble: list.filter(({ state, reason }) => state === "disabled" || (state === "skipped" && reason !== "turnedOff")).length,
-    strays: count < 0 ? [{ file: "EssentialsX-2.21.0.jar", why: "bukkit" }] : [],
+    strays: count < 0 ? [
+      { file: "EssentialsX-2.21.0.jar", why: "bukkit" },
+      { file: "daily-gift.wasm", why: "component" },
+    ] : [],
   };
 }

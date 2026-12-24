@@ -1,7 +1,7 @@
 import type { ServerSettings, SettingsResult } from "../api";
 import { me, settingsChanged } from "./server";
 import { remember } from "./timeline";
-import { params, refuse } from "./stage";
+import { fails, params, refuse } from "./stage";
 
 type Key = keyof ServerSettings;
 
@@ -59,12 +59,15 @@ let file: ServerSettings = params.first
     };
 let damaged = params.broken === "settings" ? ["server.properties", "bamboo.toml"] : [];
 
+/** 手写的注释，存一次就没了。 */
+let notes = params.notes ? ["# 周末开 40 个人，平常 20", "# 种子别外传"] : [];
+
 export const fileSettings = () => ({ ...file });
 
 /** 开着服改了马上生效的，和后端 `live_changes` 一样。 */
 const LIVE: readonly Key[] = [
   "maxPlayers", "motd", "viewDistance", "simulationDistance", "gameMode", "forceGameMode", "difficulty",
-  "whiteList", "spawnProtection", "allowFlight", "playerIdleTimeout", "publicAddress", "logLevel",
+  "whiteList", "spawnProtection", "allowFlight", "playerIdleTimeout", "publicAddress",
 ];
 const differing = (a: ServerSettings, b: ServerSettings) => (Object.keys(a) as Key[]).filter((key) => a[key] !== b[key]);
 
@@ -95,6 +98,7 @@ export const settings = {
   current_settings: read,
   default_settings: () => ({ ...DEFAULTS }),
   damaged_settings: () => [...damaged],
+  settings_notes: () => [...notes],
   reset_settings() {
     const kept = damaged.map((name) => `${name}.broken`);
     damaged = [];
@@ -105,6 +109,8 @@ export const settings = {
     if (differing(expected, before).some((key) => next[key] !== before[key])) {
       return { saved: false, settings: fileSettings(), applied: [], waiting: [] };
     }
+    if (fails("settings")) throw refuse("保存设置失败：磁盘满了", "Cannot save the settings: the disk is full");
+    notes = [];
     file = { ...next };
     const keys = differing(before, file);
     for (const key of keys) {

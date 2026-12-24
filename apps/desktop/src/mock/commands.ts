@@ -1,5 +1,5 @@
 import { log } from "./logs";
-import { crowd, leave, whitelistOn } from "./players";
+import { crowd, leave, moveTo, whitelistOn } from "./players";
 import { requireRunning, server } from "./server";
 import { fileSettings, writeSetting } from "./settings";
 import { world } from "./world";
@@ -51,6 +51,13 @@ export async function runCommand(line: string): Promise<{ ok: boolean; output: s
     case "save-all":
       await world.save_world();
       return say("Saving the game (this may take a moment!)", "Saved the game");
+    // 地图上「传人过来」：`execute in <维度> run spreadplayers <x> <z> … <uuid>`。
+    case "execute": {
+      const player = crowd().find((each) => each.uuid === rest.at(-1));
+      if (rest[3] !== "spreadplayers" || !player) return wrong("No player was found");
+      moveTo(player.uuid, rest[1], Number(rest[4]), Number(rest[5]));
+      return say(`Spread 1 player(s) around ${rest[4]}, ${rest[5]} with an average distance of 0.00 block(s) apart`);
+    }
     case "seed":
       return say("Seed: [-4172144997902289642]");
     case "stop":
