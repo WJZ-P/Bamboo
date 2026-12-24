@@ -356,7 +356,13 @@ export function reader(tree: Tree) {
     }
     const order = here === roots ? Object.keys(HINTS) : [];
     const place = (option: Option) => { const at = order.indexOf(option.text); return at < 0 ? order.length : at; };
-    return found
+    // `tp ` 后面能写目标也能写去处，同一个人两边都提，只留一条。 / Two arguments may offer the same text.
+    const once = new Map<string, (typeof found)[number]>();
+    for (const option of found) {
+      const same = once.get(option.text);
+      once.set(option.text, same ? { ...same, more: same.more || option.more } : option);
+    }
+    return [...once.values()]
       .filter((option) => option.text !== typed)
       .sort((a, b) => a.rank - b.rank || place(a) - place(b))
       .slice(0, MOST)

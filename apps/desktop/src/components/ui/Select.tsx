@@ -132,6 +132,8 @@ export function Select<T extends string>({ value, options, label, disabled, inva
     }
     const close = (event: Event) => {
       const target = event.target as Node;
+      // 日志自己往下滚不碍事，带着这个下拉一起滚的才关。 / Only scrolling that moves the trigger closes it.
+      if (event.type === "scroll" && !target.contains(triggerRef.current)) return;
       if (!triggerRef.current?.contains(target) && !listRef.current?.contains(target)) {
         setOpen(false);
       }

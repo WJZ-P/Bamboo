@@ -83,6 +83,14 @@ test("completion follows the tree, the people and the game's names", () => {
   assert.deepEqual([from, more], [5, true]);
 });
 
+test("nothing is offered twice when several arguments fit", () => {
+  for (const line of ["tp ", "execute as @a at @s run tp ", "teleport Al", "scoreboard players operation "]) {
+    const found = offers(line);
+    assert.ok(found.length > 0, line);
+    assert.equal(new Set(found).size, found.length, line);
+  }
+});
+
 test("the usage starts at what is being written", () => {
   assert.deepEqual(at("give ").usage, ["<玩家>", "<物品>", "[数量]"]);
   assert.deepEqual(at("give Alex ").usage, ["<物品>", "[数量]"]);
