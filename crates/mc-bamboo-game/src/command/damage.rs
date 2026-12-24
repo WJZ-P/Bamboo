@@ -100,7 +100,7 @@ pub(crate) fn damage(
             source::entity_name(region, target),
         )
         .or(last_name);
-        if super::kill::tells_the_fight(region, target) {
+        if super::kill::fight_is_elsewhere(region, target) {
             region.join_everything();
         }
         // 在目标自己所在的维度里受伤。

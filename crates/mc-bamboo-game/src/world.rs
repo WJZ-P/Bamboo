@@ -4438,6 +4438,14 @@ impl World {
             spawn_chunk,
         } = *pending;
         let id = request.id;
+        // 他进来之前说的话不该让他听到：各岛留着等交回的先发掉。
+        // What was said before they came is not for them: send what islands keep for hand-back.
+        let said: Vec<_> = self
+            .islands
+            .parked_mut()
+            .flat_map(|island| island.region.links.take_for_others())
+            .collect();
+        self.run_everywhere(said);
         // 两份 JSON 在前一半里就定好了用哪份。 / Which copy of the two JSON files to use was
         // settled in the first half.
         let request_advancements = request.saves.advancements.take();
@@ -5278,14 +5286,16 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        // 插件的窗口先关，`WindowClose` 比 `PlayerQuit` 早到，东西还回得了背包。
+        // 插件的窗口先关，`WindowClose` 比 `PlayerQuit` 早到，东西还回得了背包；还回来的
+        // 东西触发的进度也赶得上这次结算。
         // Plugin windows close first: `WindowClose` arrives before `PlayerQuit` and the items
-        // still fit back into the inventory.
-        let closed = menu::window::leave(region, id);
-        if closed || crate::plugin::hears_quits(region) {
+        // still fit back into the inventory, in time for the advancements settled here.
+        menu::window::leave(region, id);
+        crate::advancement_triggers::settle_before_leaving(region, id);
+        if crate::plugin::hears_quits(region) {
             crate::plugin::quit(region, id);
-            self.finish_plugin_borrow(island);
         }
+        self.finish_plugin_borrow(island);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 连接已经结束了，后面的包都不用写给它。
         region.links.remove(id);
@@ -5939,6 +5949,28 @@ impl World {
         }
     }
 
+    /// 岛留给全服的投递：停放着的岛当场做，不在主控手里的进出站队列，片尾照旧。
+    ///
+    /// What an island left for the whole server: done at once on parked islands, queued for those
+    /// away, and the credits as before.
+    fn run_everywhere(&mut self, tasks: Vec<crate::links::IslandTask>) {
+        if tasks.is_empty() {
+            return;
+        }
+        for island in self.islands.parked_mut() {
+            for send in &tasks {
+                send(&mut island.region);
+            }
+        }
+        let deliveries = tasks
+            .into_iter()
+            .map(crate::links::FanOut::Run)
+            .collect::<Vec<_>>();
+        self.master.dim_transits.credits.apply_fan_out(&deliveries);
+        let away = self.islands.away_ids();
+        self.post_fan_out(&away, deliveries);
+    }
+
     /// 一个岛的交回（见 [`Self::hand_back`]）。多岛时全局改动的帧借全部玩家扇出。
     ///
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
@@ -5955,21 +5987,9 @@ impl World {
             }
         }
         if let Some(island) = self.islands.get_mut(id) {
-            let sounds = std::mem::take(&mut island.region.pending_global_sounds);
-            if !sounds.is_empty() {
-                for island in self.islands.parked_mut() {
-                    for send in &sounds {
-                        send(&mut island.region);
-                    }
-                }
-                let deliveries = sounds
-                    .into_iter()
-                    .map(crate::links::FanOut::Run)
-                    .collect::<Vec<_>>();
-                self.master.dim_transits.credits.apply_fan_out(&deliveries);
-                let away = self.islands.away_ids();
-                self.post_fan_out(&away, deliveries);
-            }
+            let mut tasks = std::mem::take(&mut island.region.pending_global_sounds);
+            tasks.append(&mut island.region.links.take_for_others());
+            self.run_everywhere(tasks);
         }
         self.route_remote_advancements(id);
         let replies_scope = scope("hand_back.replies");
@@ -7322,6 +7342,9 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+#[path = "world/island_trigger_tests.rs"]
+mod island_trigger_tests;
 #[cfg(test)]
 #[path = "world/island_wide_tests.rs"]
 mod island_wide_tests;

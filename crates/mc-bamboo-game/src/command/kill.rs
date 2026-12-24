@@ -4,7 +4,7 @@
 //! selector it kills every selected entity.
 
 use mc_bamboo_blocks::{
-    World,
+    EntityPublic, World,
     entity::{
         KindPublic,
         mob::{DamageKind, DamageSource, MobType},
@@ -175,12 +175,9 @@ fn kill_entities(
     dim: DimId,
     doomed: &[(Target, Option<bool>)],
 ) {
-    // 龙和末影水晶的死要告诉龙战，龙战记在主岛那块地上。
-    // A dragon's or crystal's death is reported to the dragon fight, kept on the ground of the
-    // main island.
     if doomed
         .iter()
-        .any(|(target, _)| tells_the_fight(world, *target))
+        .any(|(target, _)| fight_is_elsewhere(world, *target))
     {
         world.join_everything();
     }
@@ -220,18 +217,27 @@ fn kill_entities(
     });
 }
 
-/// 这个实体受伤或者死掉要不要告诉龙战。
-/// Whether the dragon fight hears about this entity being hurt or dying.
-pub(super) fn tells_the_fight(world: &CommandWorld<'_>, target: Target) -> bool {
+/// 龙和末影水晶受伤或者死掉要告诉龙战：它们那块地上没有，而这个维度别的岛上有。末地现在只有一个
+/// 岛，别的维度没有龙战，所以平常都不是。
+///
+/// A dragon or end crystal being hurt or dying is reported to the dragon fight: whether their
+/// ground lacks it while another island of the dimension has it. The end is a single island today
+/// and other dimensions have no fight, so normally not.
+pub(super) fn fight_is_elsewhere(world: &CommandWorld<'_>, target: Target) -> bool {
     let Target::World(uid) = target else {
         return false;
     };
-    let public = world.holder(target).entities.public_at(uid);
-    public.is_some_and(|public| match &public.kind {
+    let ground = world.holder(target);
+    let reports = |public: &EntityPublic| match &public.kind {
         KindPublic::EndCrystal(_) => true,
         KindPublic::Mob(mob) => mob.mob_type == MobType::EnderDragon,
         _ => false,
-    })
+    };
+    ground.dragon_fight.is_none()
+        && ground.entities.public_at(uid).is_some_and(reports)
+        && world
+            .grounds(ground.dim)
+            .any(|(_, other)| other.dragon_fight.is_some())
 }
 
 fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
