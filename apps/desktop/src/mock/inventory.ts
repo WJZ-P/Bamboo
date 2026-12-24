@@ -1,6 +1,7 @@
 import type { InventoryItem, InventorySlot, PlayerInventory } from "../api";
 import { crowd, everyone } from "./players";
-import { HOUR, NAMES, refuse } from "./stage";
+import { SLOW, siteAt } from "./sites";
+import { HOUR, MINUTE, NAMES, params, refuse } from "./stage";
 
 /**
  * 每个人身上带的，按 UUID 挑一套，同一个人每次都一样。各种情况都有：空手的、附了魔的、快坏的、改过名的，
@@ -78,6 +79,12 @@ export const inventory = {
     if (!player) throw refuse("没有这个人的存档。", "There is no save of this player.");
     const index = Math.max(0, NAMES.indexOf(player.name));
     const online = crowd().some((each) => each.uuid === uuid);
+    // 岛卡住了，那边的人只看得到上次存盘的；Alex 连存档都读不出来。 / A stuck island, and a save beyond reading.
+    const stuck = online && params.lag === "stuck" && siteAt(index).id === SLOW;
+    if (player.name === "Alex") {
+      return { uuid, source: "save", atMs: null, ...KITS[3], unreadable: 0, damaged: true };
+    }
+    if (stuck) return { uuid, source: "save", atMs: Date.now() - 3 * MINUTE, ...KITS[0], unreadable: 0, damaged: false };
     return {
       uuid,
       source: online ? "live" : "save",

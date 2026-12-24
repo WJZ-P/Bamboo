@@ -1,7 +1,7 @@
 import type { KnownPlayer, LivePlayerRow, PlayerAction, PlayerDetail, PlayerInfo, PlayersFrame, RosterChange, Rosters } from "../api";
 import { log } from "./logs";
 import { requireRunning, left as serverLeft, running } from "./server";
-import { DIMS, type Site, siteAt } from "./sites";
+import { DIMS, type Site, siteAt, SLOW } from "./sites";
 import { eventsOf, remember } from "./timeline";
 import {
   DAY_MS, emit, HOUR, MINUTE, nameAt, NAMES, number, params, pick, quiet, refuse, seeded, sleep, uuidOf,
@@ -112,6 +112,9 @@ export const rows = (): LivePlayerRow[] =>
   people.map((person) => {
     const { x, y, z } = placeOf(person);
     const { n, health, food, level, ping, site } = person;
+    if (params.blind && site.id === SLOW) {
+      return [n, DIMS.indexOf(site.dim), Math.floor(x / 16) * 16 + 8, null, Math.floor(z / 16) * 16 + 8, null, null, null, null, ping, site.id, 0];
+    }
     return [n, DIMS.indexOf(site.dim), x, y, z, health, 20, food, level, ping, site.id, person.name === "Mooncake" ? 1 : 0];
   });
 export const listRev = () => rev;
@@ -235,11 +238,16 @@ async function act(uuids: string[], action: PlayerAction) {
   requireRunning();
   await sleep(100);
   const done: string[] = [];
-  const failed: { uuid: string; why: "offline" }[] = [];
+  const failed: { uuid: string; why: "offline" | "protected" }[] = [];
   for (const uuid of uuids) {
     const person = people.find((each) => each.uuid === uuid);
     if (!person) {
       failed.push({ uuid, why: "offline" });
+      continue;
+    }
+    // 有个插件不让传送他，看「一部分没做成」的样子。 / A plugin guards this one.
+    if (action.kind === "teleport" && person.name === "OakLog42") {
+      failed.push({ uuid, why: "protected" });
       continue;
     }
     done.push(uuid);
