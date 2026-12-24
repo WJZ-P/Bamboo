@@ -526,7 +526,7 @@ export function OverviewPage() {
           </ConnectionHint>
         )}
         <ConnectionHint>
-          {guide.hint}
+          {phase === "stopping" ? "正在存盘停服，新的玩家暂时进不来。" : guide.hint}
           <ConnectHelp />
         </ConnectionHint>
         <Actions>

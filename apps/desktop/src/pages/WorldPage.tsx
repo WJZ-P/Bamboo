@@ -71,7 +71,7 @@ export function WorldPage() {
             : <Stack><Closed /><Time /><WeatherPick /><DifficultyPick /><About /></Stack>)}
           {tab === "rules" && <Rules />}
           {tab === "backups" && <Stack>
-            {broken && <p role="alert">世界读不出来：{errorText(error)} 先别开服，从下面挑一份好的恢复。</p>}
+            {broken && <p role="alert">{errorText(error)} 可以用的备份在下面。</p>}
             <BackupList />
           </Stack>}
         </Scroll>
