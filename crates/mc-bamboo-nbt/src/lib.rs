@@ -10,7 +10,7 @@ pub mod path;
 pub mod snbt;
 
 pub use self::path::NbtPath;
-pub use decode::{Accounter, DEFAULT_QUOTA, DecodeError, MAX_DEPTH, Reader};
+pub use decode::{Accounter, DEFAULT_QUOTA, DecodeError, MAX_DEPTH, Reader, SAVED_DEPTH};
 pub use file::{
     Compression, FileError, MAX_DECOMPRESSED_BYTES, UNCOMPRESSED_QUOTA, decompress,
     read_compressed, read_named, write_compressed, write_named,
@@ -45,6 +45,15 @@ pub enum Tag {
     Compound(Vec<(String, Tag)>),
     IntArray(Vec<i32>),
     LongArray(Vec<i64>),
+}
+
+/// Java 字符串的长度，也就是 UTF-16 单元数。 / A Java string's length: its UTF-16 units.
+fn utf16_len(text: &str) -> u64 {
+    if text.is_ascii() {
+        text.len() as u64
+    } else {
+        text.encode_utf16().count() as u64
+    }
 }
 
 const END_ID: u8 = 0;
@@ -190,6 +199,47 @@ impl Clone for Tag {
 }
 
 impl Tag {
+    /// 读这个标签要从配额里扣多少，和 [`Accounter`] 读它时扣的一样。
+    ///
+    /// What reading this tag takes from a quota, the same as [`Accounter`] counts while reading.
+    pub fn quota_used(&self) -> u64 {
+        let mut used = 0;
+        let mut stack = Vec::new();
+        let mut next = Some(self);
+        while let Some(tag) = next {
+            used += match tag {
+                Self::Byte(_) => 9,
+                Self::Short(_) => 10,
+                Self::Int(_) | Self::Float(_) => 12,
+                Self::Long(_) | Self::Double(_) => 16,
+                Self::ByteArray(values) => 24 + values.len() as u64,
+                Self::IntArray(values) => 24 + 4 * values.len() as u64,
+                Self::LongArray(values) => 24 + 8 * values.len() as u64,
+                Self::String(value) => 36 + 2 * utf16_len(value),
+                Self::List(values) => {
+                    stack.extend(values);
+                    36 + 4 * values.len() as u64
+                }
+                Self::Compound(entries) => {
+                    stack.extend(entries.iter().map(|(_, value)| value));
+                    48 + entries
+                        .iter()
+                        .map(|(key, _)| Self::entry_quota(key))
+                        .sum::<u64>()
+                }
+            };
+            next = stack.pop();
+        }
+        used
+    }
+
+    /// 复合标签里一项除了值以外扣的那部分。
+    ///
+    /// What one compound entry takes besides its value.
+    pub fn entry_quota(key: &str) -> u64 {
+        28 + 36 + 2 * utf16_len(key)
+    }
+
     /// 拆掉一棵可能很深的标签，不使用调用栈。
     ///
     /// 自动 `Drop` 会按层递归。连接任务的栈装不下 512 层。

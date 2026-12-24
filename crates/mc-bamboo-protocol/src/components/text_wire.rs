@@ -774,6 +774,13 @@ fn uuid_tag(tag: &Tag) -> Result<Tag, DecodeError> {
             Uuid::parse_str(text).map_err(|_| bad("uuid must be a string or four ints"))?
         }
         Tag::IntArray(values) if values.len() == 4 => uuid_from_ints(values),
+        // `Codec.INT_STREAM` 也收数字列表；经过 JSON 的文本（战利品表的名字）就是这样。
+        // `Codec.INT_STREAM` takes a list of numbers too, which is what text that went through
+        // JSON (names from loot tables) holds.
+        Tag::List(values) if values.len() == 4 => {
+            let ints: Result<Vec<i32>, _> = values.iter().map(strict_i32).collect();
+            uuid_from_ints(&ints.map_err(|_| bad("uuid must be a string or four ints"))?)
+        }
         _ => return Err(bad("uuid must be a string or four ints")),
     };
     Ok(uuid_ints(uuid))

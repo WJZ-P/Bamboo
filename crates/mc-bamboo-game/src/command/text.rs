@@ -31,12 +31,6 @@ use crate::{
     scoreboard::Scoreboard,
 };
 
-/// 官方 `ComponentUtils.DEFAULT_SEPARATOR`：灰色、文本是 `DEFAULT_SEPARATOR_TEXT`（`", "`，逗号后有空格）。
-///
-/// Official `ComponentUtils.DEFAULT_SEPARATOR`: `DEFAULT_SEPARATOR_TEXT` (`", "`, a comma and a
-/// space), styled gray.
-const DEFAULT_SEPARATOR: &str = ", ";
-
 /// 按官方组件 `Codec` 校验命令里的 SNBT 标签。失败时 `argument.component.invalid`。
 ///
 /// Validates a parsed SNBT tag with the official component codec. Invalid input
@@ -71,29 +65,22 @@ pub(crate) fn resolved_component(
         .get(name)
         .and_then(Value::as_component)
         .ok_or_else(|| fail("command.failed"))?;
-    let uuid = region
-        .holder(select::Target::Player(source))
-        .players
-        .get(&source)
-        .map(|player| player.uuid)
-        .unwrap_or_default();
-    Ok(resolve(scoreboard, region, source, source, uuid, tag, 0))
+    Ok(resolve(scoreboard, region, source, source, tag, 0))
 }
 
 /// 官方 `ComponentUtils.resolve`：发给每个目标前把动态内容展开。
 ///
-/// `ResolutionContext.withEntityOverride(target)` 只影响 `@s` 和 `score` 的 `*` 名字，
-/// 选择器本身仍以命令来源为基准查实体。
+/// `ResolutionContext.withEntityOverride(target)` 只换 `defaultScoreboardEntity`，也就是 `score`
+/// 的 `*` 名字；选择器（连 `@s`）都从命令来源出发。
 ///
-/// Official `ComponentUtils.resolve`. `withEntityOverride` only changes what `@s`
-/// inside a `score`/`selector` component resolves to; the source still owns the
-/// selector's position and permission checks.
+/// Official `ComponentUtils.resolve`. `withEntityOverride` only replaces
+/// `defaultScoreboardEntity`, the `*` name of a `score` component; selectors, `@s` included,
+/// start from the command source.
 pub(crate) fn resolve(
     scoreboard: &Scoreboard,
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     component: &Tag,
     depth: u32,
 ) -> Component {
@@ -104,15 +91,7 @@ pub(crate) fn resolve(
         Tag::List(items) => {
             let mut first = Component::text("");
             for (index, item) in items.iter().enumerate() {
-                let part = resolve(
-                    scoreboard,
-                    region,
-                    source,
-                    target,
-                    target_uuid,
-                    item,
-                    depth + 1,
-                );
+                let part = resolve(scoreboard, region, source, target, item, depth + 1);
                 if index == 0 {
                     first = part;
                 } else {
@@ -122,15 +101,7 @@ pub(crate) fn resolve(
             first
         }
         Tag::Compound(entries) => {
-            let mut out = resolve_content(
-                scoreboard,
-                region,
-                source,
-                target,
-                target_uuid,
-                entries,
-                depth,
-            );
+            let mut out = resolve_content(scoreboard, region, source, target, entries, depth);
             if let Some(Tag::List(children)) = field(entries, "extra") {
                 for child in children {
                     out = out.extra(resolve(
@@ -138,7 +109,6 @@ pub(crate) fn resolve(
                         region,
                         source,
                         target,
-                        target_uuid,
                         child,
                         depth + 1,
                     ));
@@ -150,7 +120,6 @@ pub(crate) fn resolve(
                     region,
                     source,
                     target,
-                    target_uuid,
                     hover,
                     depth + 1,
                 ))
@@ -195,7 +164,8 @@ fn throws(
         let mut reader = mc_bamboo_command::StringReader::new(pattern);
         match parse_entity(&mut reader, false, false) {
             Ok(Value::Entity(selector)) if !reader.can_read() => {
-                select::targets_with(region, source::of(region.here(), source), level, &selector)
+                let reach = select::Reach::of(region, source, level);
+                select::targets_with(region, source::of(region.here(), source), reach, &selector)
                     .ok()
             }
             _ => None,
@@ -302,7 +272,6 @@ fn resolve_content(
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     entries: &[(String, Tag)],
     depth: u32,
 ) -> Component {
@@ -329,16 +298,9 @@ fn resolve_content(
             if let Some(Tag::List(with)) = field(entries, "with") {
                 for value in with {
                     let arg = match value {
-                        Tag::Compound(_) | Tag::List(_) => resolve(
-                            scoreboard,
-                            region,
-                            source,
-                            target,
-                            target_uuid,
-                            value,
-                            depth + 1,
-                        )
-                        .into(),
+                        Tag::Compound(_) | Tag::List(_) => {
+                            resolve(scoreboard, region, source, target, value, depth + 1).into()
+                        }
                         Tag::String(text) => text.clone().into(),
                         Tag::Byte(value) => i32::from(*value).into(),
                         Tag::Short(value) => i32::from(*value).into(),
@@ -357,34 +319,10 @@ fn resolve_content(
             "keybind",
             Tag::String(string_field(entries, "keybind").unwrap_or_default()),
         ),
-        "selector" => selector_text(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            entries,
-            depth,
-        ),
-        "score" => score_text(scoreboard, region, source, target, target_uuid, entries),
-        "object" => object_text(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            entries,
-            depth,
-        ),
-        "nbt" => nbt_text(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            entries,
-            depth,
-        ),
+        "selector" => selector_text(scoreboard, region, source, target, entries, depth),
+        "score" => score_text(scoreboard, region, source, target, entries),
+        "object" => object_text(scoreboard, region, source, target, entries, depth),
+        "nbt" => nbt_text(scoreboard, region, source, target, entries, depth),
         _ => Component::text(""),
     }
 }
@@ -403,20 +341,11 @@ fn nbt_text(
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     entries: &[(String, Tag)],
     depth: u32,
 ) -> Component {
     let separator = match field(entries, "separator") {
-        Some(tag) => resolve(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            tag,
-            depth + 1,
-        ),
+        Some(tag) => resolve(scoreboard, region, source, target, tag, depth + 1),
         // 官方 `ComponentUtils.DEFAULT_NO_STYLE_SEPARATOR`，没有灰色样式。
         // Official `ComponentUtils.DEFAULT_NO_STYLE_SEPARATOR`, without the gray style.
         None => Component::text(", "),
@@ -429,7 +358,6 @@ fn nbt_text(
             region,
             source,
             target,
-            target_uuid,
             component,
             depth + 1,
         ))
@@ -518,9 +446,8 @@ fn nbt_source_tags(
         if reader.can_read() {
             return Vec::new();
         }
-        let Ok(targets) =
-            select::targets_with(region, command_source, level_of(region, source), &selector)
-        else {
+        let reach = select::Reach::of(region, source, level_of(region, source));
+        let Ok(targets) = select::targets_with(region, command_source, reach, &selector) else {
             return Vec::new();
         };
         return targets
@@ -567,7 +494,6 @@ fn score_text(
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     entries: &[(String, Tag)],
 ) -> Component {
     let Some(Tag::Compound(score)) = field(entries, "score") else {
@@ -588,11 +514,12 @@ fn score_text(
         };
         match found.as_slice() {
             [] => name,
-            [only] => scoreboard_name(region, *only),
+            &[only] => crate::scoreboard::holder_names(region.holder(only), &[only])
+                .pop()
+                .unwrap_or_default(),
             _ => return Component::text(""),
         }
     };
-    let _ = target_uuid;
     scoreboard
         .formatted_score(&holder, &objective)
         .unwrap_or_else(|| Component::text(""))
@@ -614,7 +541,6 @@ fn object_text(
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     entries: &[(String, Tag)],
     depth: u32,
 ) -> Component {
@@ -628,15 +554,7 @@ fn object_text(
         }
     }
     if let Some(fallback) = field(entries, "fallback") {
-        let resolved = resolve(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            fallback,
-            depth + 1,
-        );
+        let resolved = resolve(scoreboard, region, source, target, fallback, depth + 1);
         out = out.with_entry("fallback", resolved.tag().clone());
     }
     out
@@ -647,7 +565,6 @@ fn selector_text(
     region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
-    target_uuid: uuid::Uuid,
     entries: &[(String, Tag)],
     depth: u32,
 ) -> Component {
@@ -662,44 +579,70 @@ fn selector_text(
     if reader.can_read() {
         return Component::text("");
     }
-    let mut overridden = selector;
-    if overridden.is_self_selector() {
-        overridden.uuid = Some(target_uuid);
-        overridden.player_name = None;
-        overridden.current_entity = false;
-    }
-    let names = select::mention(region, source, level, &overridden)
+    let names: Vec<Component> = select::mention(region, source, level, &selector)
         .unwrap_or_default()
         .into_iter()
-        .map(|id| {
-            region
-                .holder(crate::command::select::Target::Player(id))
-                .players
-                .get(&id)
-                .map(|player| player.name.clone())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>();
-    let separator = match field(entries, "separator") {
-        Some(tag) => resolve(
-            scoreboard,
-            region,
-            source,
-            target,
-            target_uuid,
-            tag,
-            depth + 1,
-        ),
-        None => Component::text(DEFAULT_SEPARATOR).color(mc_bamboo_protocol::text::Color::Gray),
-    };
-    let mut list = Component::text("");
-    for (index, name) in names.iter().enumerate() {
-        if index > 0 {
-            list = list.extra(separator.clone());
+        .filter_map(|target| source::full_name(region, scoreboard, target))
+        .collect();
+    match field(entries, "separator") {
+        Some(tag) => {
+            let separator = resolve(scoreboard, region, source, target, tag, depth + 1);
+            crate::scoreboard::format_list_with(&names, &separator)
         }
-        list = list.extra(Component::text(name.clone()));
+        None => crate::scoreboard::format_list(&names),
     }
-    list
+}
+
+/// 官方 `MessageArgument.getMessage` / `Message.toComponent`：消息里的选择器换成选中实体的显示
+/// 名，别的字原样；来源没有实体选择器权限时整段都是文字。
+///
+/// Official `MessageArgument.getMessage` / `Message.toComponent`: selectors in a message become
+/// the display names of the selected entities and the rest stays as typed; without permission for
+/// entity selectors the whole message is plain text.
+pub(crate) fn message(
+    world: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    message: &mc_bamboo_command::Message,
+) -> Result<Component, CommandFail> {
+    let level = level_of(world, source);
+    let Some(first) = message.parts.first() else {
+        return Ok(Component::text(message.text.clone()));
+    };
+    if !super::rights::may_select(world, source, level) {
+        return Ok(Component::text(message.text.clone()));
+    }
+    let chars: Vec<char> = message.text.chars().collect();
+    let slice = |from: usize, to: usize| -> String {
+        let to = to.min(chars.len());
+        chars[from.min(to)..to].iter().collect()
+    };
+    let board = &world.here().global.scoreboard;
+    let mut cursor = first.start;
+    let mut out = Component::text(slice(0, cursor));
+    for part in &message.parts {
+        let names: Vec<Component> = select::mention(world, source, level, &part.selector)?
+            .into_iter()
+            .filter_map(|target| source::full_name(world, board, target))
+            .collect();
+        if cursor < part.start {
+            out = out.extra(Component::text(slice(cursor, part.start)));
+        }
+        out = out.extra(crate::scoreboard::format_list(&names));
+        cursor = part.end;
+    }
+    if cursor < chars.len() {
+        out = out.extra(Component::text(slice(cursor, chars.len())));
+    }
+    Ok(out)
+}
+
+/// 官方 `Component.getString()`：翻译键按专用服务端的英语展开，样式去掉。
+///
+/// Official `Component.getString()`: translation keys in the dedicated server's English, no style.
+pub(crate) fn plain(component: &Component) -> String {
+    let mut out = String::new();
+    super::rcon_text::append(component.tag(), &mut out);
+    out
 }
 
 fn field<'a>(entries: &'a [(String, Tag)], name: &str) -> Option<&'a Tag> {
@@ -732,22 +675,9 @@ pub(crate) fn tellraw(
     // Official `TellRawCommand` counts each player it sends to and returns the count.
     feedback::set_count(targets.len());
     for target in targets {
-        let target_uuid = region
-            .players
-            .get(&target)
-            .map(|player| player.uuid)
-            .unwrap_or_default();
         // 计分板读岛上的全局快照。
         // The scoreboard comes from the island's global snapshot.
-        let resolved = resolve(
-            &region.global.scoreboard,
-            region,
-            id,
-            target,
-            target_uuid,
-            raw.tag(),
-            0,
-        );
+        let resolved = resolve(&region.global.scoreboard, region, id, target, raw.tag(), 0);
         // 官方 `TellRawCommand` 对每个目标调 `player.sendSystemMessage`，隐藏聊天的不发。
         //
         // Official `TellRawCommand` calls `player.sendSystemMessage` for each target;
@@ -764,8 +694,6 @@ pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: Pl
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     /// 把组件里所有 `text` 段拼起来，只比字面文本（样式不影响显示出来的字）。
@@ -820,15 +748,7 @@ mod tests {
             ("plain".into(), Tag::Byte(1)),
         ]);
         assert_eq!(
-            plain_text(&resolve(
-                global.scoreboard(),
-                &region,
-                id,
-                id,
-                Uuid::nil(),
-                &direct,
-                0,
-            )),
+            plain_text(&resolve(global.scoreboard(), &region, id, id, &direct, 0,)),
             "7"
         );
         // `interpret` 把整条标签当文本组件展开。
@@ -844,7 +764,6 @@ mod tests {
                 &region,
                 id,
                 id,
-                Uuid::nil(),
                 &interpreted,
                 0,
             )),
@@ -873,7 +792,6 @@ mod tests {
                 &region,
                 id,
                 id,
-                Uuid::nil(),
                 &default_separator,
                 0,
             )),
@@ -891,7 +809,6 @@ mod tests {
                 &region,
                 id,
                 id,
-                Uuid::nil(),
                 &custom_separator,
                 0,
             )),
@@ -916,7 +833,6 @@ mod tests {
                 &region,
                 id,
                 id,
-                Uuid::nil(),
                 &component,
                 0,
             )),
@@ -937,7 +853,6 @@ mod tests {
                 &region,
                 id,
                 id,
-                Uuid::nil(),
                 &component,
                 0,
             )),
@@ -972,7 +887,7 @@ mod tests {
             ]),
         )]);
         assert_eq!(
-            resolve(global.scoreboard(), &region, id, id, Uuid::nil(), &score, 0),
+            resolve(global.scoreboard(), &region, id, id, &score, 0),
             Component::text("7")
         );
         let nbt = Tag::Compound(vec![
@@ -981,7 +896,7 @@ mod tests {
         ]);
         // 玩家也有 `getEntityTagToCompare` 的标签：空物品栏渲染成 `[]`。
         // A player has a `getEntityTagToCompare` tag too: the empty inventory renders as `[]`.
-        let rendered = resolve(global.scoreboard(), &region, id, id, Uuid::nil(), &nbt, 0);
+        let rendered = resolve(global.scoreboard(), &region, id, id, &nbt, 0);
         assert_ne!(rendered, Component::text(""));
         assert!(
             rendered.tag().to_snbt().contains("["),
@@ -1003,7 +918,6 @@ mod tests {
             &scene.region,
             id,
             id,
-            Uuid::nil(),
             &selector,
             0,
         );
@@ -1030,15 +944,7 @@ mod tests {
             ("sprite".into(), Tag::String("minecraft:block/stone".into())),
             ("fallback".into(), Tag::String("stone".into())),
         ]);
-        let resolved = resolve(
-            global.scoreboard(),
-            &region,
-            id,
-            id,
-            Uuid::nil(),
-            &component,
-            0,
-        );
+        let resolved = resolve(global.scoreboard(), &region, id, id, &component, 0);
         let Tag::Compound(entries) = resolved.tag() else {
             panic!("object 应该还是复合标签");
         };

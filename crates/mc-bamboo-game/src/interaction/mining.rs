@@ -8,6 +8,7 @@
 //!
 //! Survival and adventure breaks call [`crate::block_drops`] (`Block.dropResources`).
 //! Mining and tool durability live in [`durability`]; experience and statistics are absent.
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{
     Actor, BlockState, InteractionResult, Level,
     mining::{self as block_mining, Miner},
@@ -222,6 +223,14 @@ pub(crate) fn handle_block_break_action(
         return;
     }
 
+    if action != PlayerActionKind::AbortDestroyBlock
+        && region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::plugin::ghosts::covers(player, region.dim, pos))
+    {
+        send_current_block(region, id, pos);
+    }
     match action {
         PlayerActionKind::StartDestroyBlock => {
             start_destroy_block(region, &mut snapshot, pos, face)
@@ -634,14 +643,18 @@ pub(crate) fn tick_mining(region: &mut Region) {
         let Some(mut snapshot) = snapshot(region, id) else {
             continue;
         };
+        region.links.act_for(id);
         snapshot.mining.ticks += 1;
-        // 延迟破坏优先：官方在 `hasDelayedDestroy` 为真时不再跑普通的挖掘。
-        if snapshot.mining.has_delayed {
-            tick_delayed_destroy(region, &mut snapshot);
-        } else if snapshot.mining.is_destroying {
-            tick_destroying(region, &mut snapshot);
-        }
+        region.blamed(Cause::Player, Some(id), |region| {
+            // 延迟破坏优先：官方在 `hasDelayedDestroy` 为真时不再跑普通的挖掘。
+            if snapshot.mining.has_delayed {
+                tick_delayed_destroy(region, &mut snapshot);
+            } else if snapshot.mining.is_destroying {
+                tick_destroying(region, &mut snapshot);
+            }
+        });
         store(region, snapshot);
+        region.links.act_openly();
     }
 }
 
@@ -744,8 +757,11 @@ pub(crate) fn send_destroy_progress(
         progress: progress as i8,
     };
     let frames = encode_frames(&packet);
+    let few = region
+        .links
+        .few(&region.players, Some(PlayerId(breaker)), None);
     for player in region.players.values() {
-        if player.id.0 == breaker {
+        if player.id.0 == breaker || few.as_ref().is_some_and(|few| !few.contains(&player.id)) {
             continue;
         }
         let Vec3 { x, y, z } = player.position();

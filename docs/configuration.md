@@ -276,7 +276,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `island_dead_seconds` | `30` | 多岛时一个岛卡死多久判为死岛，5..=3600 |
 | `director_mode` | `"thread"` | Director 的推进方式；`"tick"` 只在世界线程上按整刻推进，排查区块加载问题时对比用（`docs/performance-optimizations.md` §38、§39） |
 | `deliveries_per_tick` / `reclaims_per_tick` | `64` / `64` | Director 信箱每刻最多交付 / 收回多少个区块，0 = 不限 |
-| `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb` / `worldgen_cache_idle_seconds` | `128` / `64` / `30` | 世界生成缓存，见下面「世界生成缓存」 |
+| `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb` / `worldgen_cache_idle_seconds` | `80` / `64` / `30` | 世界生成缓存，见下面「世界生成缓存」 |
 | `auth_connect_timeout_seconds` / `auth_read_timeout_seconds` | `5` / `5` | 连接 Mojang session server、等它回下一段字节的时限 |
 | `log_file_level` | `""` | `logs/latest.log` 单独的级别，留空 = 和 `log_level` 一样 |
 | `log_filter` | `""` | 追加的 `EnvFilter` 指令，按模块细调级别（例如 `mc_bamboo_game::director_host=trace`） |
@@ -349,11 +349,11 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 | 键 | 默认值 | 范围 | 作用 |
 | --- | ---: | ---: | --- |
-| `worldgen_terrain_cache_mb` | 128 | 0–4096 | 进程级 CARVERS 地形缓存载荷预算（MiB）；1/4 留给调色板压缩冷层。0 不保留条目。 |
+| `worldgen_terrain_cache_mb` | 80 | 0–4096 | 进程级 CARVERS 地形缓存载荷预算（MiB）；2/5 留给调色板压缩冷层。0 不保留条目。 |
 | `worldgen_feature_cache_mb` | 64 | 0–1024 | 进程级地物写增量缓存载荷预算（MiB）。0 不保留条目；跑图时设得太小会反复计算邻居地物。 |
 | `worldgen_cache_idle_seconds` | 30 | 0–3600 | 区块计算池无在途任务，且距上一次缓存查询达到该秒数，就清空两份缓存。0 只禁用空闲清理，不禁用按依赖释放和上限淘汰。 |
 
-在线玩家超过 5 名时，前两项按人数等比放大，最多 8 倍，两份合计不超过机器内存的八分之一（不会低于上面的值），
+在线玩家超过 5 名时，前两项按人数等比放大，最多 8 倍，两份合计不超过机器内存的十分之一（不会低于上面的值），
 让分头跑图的玩家不必反复重算同一片地形。地形缓存里没压缩的热层最多只放大 2 倍，多出来的都给冷层。
 在热层里待了 10 秒的地形也会压进冷层。
 预算不包含在途任务、仍被引用的快照、生成器、表和队列自身的开销，不能当作进程内存上限。
@@ -419,12 +419,14 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   重新加载、日志记一条 `ERROR`；服务端和别的岛不受影响。正常的慢（重的命令、区块洪峰）
   到不了 30 秒。环境变量 `BAMBOO_ISLAND_DEAD_SECONDS` 在运行时盖过它；桌面端界面上没有
   这一项。
-- **命令**：玩家命令和控制台命令都等全部岛停放再执行（计划 5.5.2）。碰方块、方块实体或
-  非玩家实体的命令（`/setblock`、`/fill`、`/clone`、`/summon`、`/loot`、`/gamemode`、
-  `/defaultgamemode`、`/enchant`、`/execute`、`/kill`、`/teleport`、`/tp`，计划 4.5）在有
-  不止一个岛时把全部岛临时拼成一个执行、再按原样拆回去；拼和拆的耗时和已加载的区块数成
-  正比，**每 1000 个已加载区块合计约 6.5 ms**，那一刻的整刻耗时相应变长。其余命令只借
-  别的岛上的玩家，不拼；权限不够用这条命令的人发它也不拼。
+- **命令**：玩家命令和控制台命令都等全部岛停放再执行（计划 5.5.2）。选择器和 `if block`
+  这类条件逐个岛看，要动哪个岛就只在那个岛上动，花的时间和世界加载了多大基本无关
+  （计划 4.5.1）。一件事同时要几个岛的地时（`/clone` 从一个岛到另一个、把生物传送到别的
+  岛），才把这几个岛临时拼成一个，做完按原样拆回去。拼和拆的耗时和这几个岛已加载的区块数
+  成正比，**每 1000 个已加载区块合计约 6.5 ms**，那一刻的整刻耗时相应变长。还会拼上全部岛的
+  只有 `/place`、`/locate`、`/spreadplayers`、`/spectate`、`/waypoint`、`/test` 和
+  `/fetchprofile`，别放进每刻都跑的循环。权限不够用这条命令的人发它不拼。数据包的 `#tick`
+  函数、计划事件和命令方块不走这条路：它们在各自的岛上跑，从来不拼。
 - **玩家来回跑的服务器**：很多人在相距很远的几处之间频繁往返时，路上的人和身后还没卸载
   的区块会把几处一直连成一个岛（`profiling.md` 第 17 节），这时和多岛关着差不多；玩家
   各自长时间待在远处时并行的收益最大。

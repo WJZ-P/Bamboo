@@ -2,6 +2,7 @@
 
 use std::slice;
 
+use mc_bamboo_blocks::block_hooks::Blame;
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockGameRules, BlockState, Combined, Container, EntityStore,
     EntityTables, HopperEntity, Level, LevelRandom, LevelTables, RedstoneMemory, ShulkerSlots,
@@ -33,7 +34,7 @@ use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_le
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
 /// Bump the block-change stamp (`wrapping_add` can never panic on overflow).
-fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
+pub(crate) fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
     stamp.set(stamp.get().wrapping_add(1));
 }
 
@@ -58,7 +59,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
-    pub(crate) lecterns: &'a crate::lectern::Tables,
+    pub(crate) lecterns: &'a mut crate::lectern::Tables,
     /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
@@ -422,6 +423,14 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn logs_writes(&self) -> bool {
+        self.changes.log.is_some()
+    }
+
+    fn blame(&mut self, blame: Blame) -> Blame {
+        self.changes.blame(blame)
+    }
+
     fn locates_structures(&self) -> bool {
         self.world_gen.generate_structures
     }
@@ -566,6 +575,9 @@ impl Level for RegionLevel<'_> {
         let id = PlayerId(target);
         let side = self.player_side.as_mut()?;
         if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || self
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
             || !self
                 .chunks
                 .is_loaded(ChunkPos::containing(position.x, position.z))
@@ -644,7 +656,7 @@ impl Level for RegionLevel<'_> {
             player.id == target
                 || (!player.dead
                     && player.health.health > 0.0
-                    && player.game_mode != GameMode::Spectator
+                    && !player.absent()
                     && player.position().distance_to_sqr(center)
                         < PLAYER_SEARCH_RADIUS * PLAYER_SEARCH_RADIUS)
         };
@@ -734,11 +746,7 @@ impl Level for RegionLevel<'_> {
 
     fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
         for p in self.players.values() {
-            visit(
-                p.join_order,
-                p.position(),
-                p.game_mode == GameMode::Spectator,
-            );
+            visit(p.join_order, p.position(), p.absent());
         }
     }
 
@@ -984,7 +992,7 @@ impl Level for RegionLevel<'_> {
                 range,
                 position,
                 player.game_mode == GameMode::Creative,
-                player.game_mode == GameMode::Spectator,
+                player.absent(),
             ) {
                 continue;
             }
@@ -1133,7 +1141,7 @@ impl Level for RegionLevel<'_> {
         let squared = range * range;
         self.players
             .values()
-            .filter(|player| player.game_mode != GameMode::Spectator)
+            .filter(|player| !player.absent())
             .filter(|player| {
                 let block = BlockPos::containing(player.position());
                 let dx = i64::from(block.x - pos.x);
@@ -1398,13 +1406,6 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.block_entities.notify_cell(pos);
         let previous = self.chunks.block(pos).map(BlockState);
-        // `/setblock` / `/fill` 没有玩家，破坏路径经过这里：官方的
-        // `preRemoveSideEffects` 在读内容之前解包。
-        // `/setblock` and `/fill` have no player; their destruction path passes here,
-        // and vanilla's `preRemoveSideEffects` unpacks before reading the contents.
-        if previous.is_some_and(|previous| !previous.is_same_block(state)) {
-            self.unpack_loot_table(pos);
-        }
         let written = self.chunks.set_block(pos, state.0);
         if written {
             // `ServerLevel.updatePOIOnBlockStateChange`：旧 / 新状态对应的 POI 类型
@@ -1416,6 +1417,9 @@ impl Level for RegionLevel<'_> {
                 self.changes
                     .lodestones
                     .insert(pos, state.0 == blocks::LODESTONE);
+            }
+            if let Some(log) = &mut self.changes.log {
+                log.note(pos, old, state.0, flags);
             }
         }
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
@@ -1430,10 +1434,21 @@ impl Level for RegionLevel<'_> {
                     .editors
                     .invalidate(self.dimension.dim, pos);
             }
-            self.block_items.remove(&pos);
+            // 铜傀儡像氧化时方块实体留着，名字也留着。
+            // A weathering copper golem statue keeps its block entity, name included.
+            if previous
+                .is_some_and(|old| !mc_bamboo_blocks::block_entity::keeps_block_entity(state, old))
+            {
+                self.block_items.remove(&pos);
+                // 类型相同时区块里原样保留的那份还在，不去掉的话旧的图案、蜜蜂会跟着存盘回来。
+                // The chunk keeps the preserved entry when the type is the same; left there, old
+                // patterns or bees would come back through the save.
+                if state.has_block_entity() && previous.is_some_and(BlockState::has_block_entity) {
+                    self.chunks.take_preserved_block_entity(pos);
+                }
+            }
         }
         if written {
-            crate::container::forget_openers_if_replaced(self.containers, pos, previous, state);
             crate::command_block::forget_if_replaced(self.command_blocks, pos, previous, state);
         }
         // 官方 `Level.setBlock` 只在 `UPDATE_CLIENTS` 时才 `sendBlockUpdated`，
@@ -1457,8 +1472,14 @@ impl Level for RegionLevel<'_> {
     }
 
     /// 发起者自己也算：客户端预测失败时也会发这个包，不查的话方块会放进玩家身体里。
+    /// 官方查的是 `NO_SPECTATORS`，旁观者和从世界里隐掉的人不挡。
+    /// The placer counts too: a client that mispredicted still sends the packet. Vanilla looks
+    /// for `NO_SPECTATORS`, so spectators and players hidden from the world do not block.
     fn is_unobstructed(&self, boxes: &[Aabb]) -> bool {
         !self.players.values().any(|player| {
+            if player.absent() {
+                return false;
+            }
             let body = player.bounding_box();
             shape::join_is_not_empty(boxes, slice::from_ref(&body), BooleanOp::And)
         })
@@ -1534,7 +1555,7 @@ impl Level for RegionLevel<'_> {
     fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
         let chunk = pos.chunk();
         self.players.values().any(|player| {
-            player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+            !player.absent()
                 && mc_bamboo_blocks::entity::mob::natural::is_close_to_spawn_chunk(
                     player.position(),
                     chunk,
@@ -2402,6 +2423,9 @@ impl Level for RegionLevel<'_> {
         if kind == ContainerKind::Chest
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
+            // 另一半可能在隔壁区块。 / The other half may be in the next chunk.
+            self.dirty.mark(chest.first.chunk());
+            self.dirty.mark(chest.second.chunk());
             crate::container::entry_in(self.containers, chest.first, ContainerKind::Chest);
             crate::container::entry_in(self.containers, chest.second, ContainerKind::Chest);
             // 两半要同时可变借用，标准库没有稳定的一次借两格，先拿出来再放回去。
@@ -2444,6 +2468,7 @@ impl Level for RegionLevel<'_> {
         if kind.slots() != len {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         let entry = crate::container::entry_in(self.containers, pos, kind);
         f(&mut entry.slots);
         true
@@ -2485,6 +2510,12 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         self.containers.remove(&pos);
+        self.lecterns.books.remove(&pos);
+        self.changes.replaced.push(pos);
+    }
+
+    fn take_lectern_book(&mut self, pos: BlockPos) -> Option<ItemStack> {
+        self.lecterns.books.remove(&pos).map(|book| book.stack)
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::CommandBlockFlags> {
@@ -2584,10 +2615,10 @@ impl Level for RegionLevel<'_> {
     }
 
     fn unpack_loot_table(&mut self, pos: BlockPos) -> bool {
-        self.dirty.mark(pos.chunk());
         if !self.loot_table_pending(pos) {
             return false;
         }
+        self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
@@ -3037,6 +3068,15 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn player_weapon(&self, uid: i32) -> Option<ItemStack> {
+        let held = self
+            .players
+            .get(&PlayerId(uid))?
+            .inventory
+            .held(mc_bamboo_core::Hand::Main);
+        (!held.is_empty()).then(|| held.clone())
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,
@@ -3374,7 +3414,7 @@ fn equip_target(player: &Player) -> EquipTarget {
     EquipTarget {
         entity_id: player.id.0,
         bounds: player.bounding_box(),
-        spectator: player.game_mode == GameMode::Spectator,
+        spectator: player.absent(),
         entity_type: entity_type::PLAYER,
         baby: false,
         equipment: [

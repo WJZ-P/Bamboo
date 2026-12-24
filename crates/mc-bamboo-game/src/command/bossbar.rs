@@ -43,7 +43,7 @@ fn identifier(parsed: &ParsedCommand) -> Result<String, CommandFail> {
 
 fn component(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     parsed: &ParsedCommand,
     name: &str,

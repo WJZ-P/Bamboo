@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
-        select, source,
+        select, source, text,
     },
     global::Global,
     global_port::{GlobalEffect, GlobalPort},
@@ -46,7 +46,7 @@ pub(crate) fn gamemode(
     for target in targets {
         // 在目标玩家自己所在的那一份里切模式（读他脚下的方块、发 Tab 名单）。
         // Switch the mode in the target's own share (the block under them, the tab list).
-        let region = region.region_of(select::Target::Player(target));
+        let region = region.region_around(select::Target::Player(target));
         if apply_mode(port, region, id, target, mode, protocol) {
             changed += 1;
         }
@@ -65,12 +65,14 @@ pub(crate) fn say(
 ) -> Result<(), CommandFail> {
     let _ = port;
     let raw = required_message(parsed, "message")?;
-    let rendered = render(region, id, raw)?;
+    let rendered = text::message(region, id, raw)?;
+    let speaker = source::speaker(region, id);
     publish_command_chat(
         region,
         id,
         "message",
         &rendered,
+        &speaker,
         chat_type_id(ChatKey::SayCommand),
         None,
     );
@@ -85,12 +87,14 @@ pub(crate) fn me(
 ) -> Result<(), CommandFail> {
     let _ = port;
     let raw = required_message(parsed, "action")?;
-    let rendered = render(region, id, raw)?;
+    let rendered = text::message(region, id, raw)?;
+    let speaker = source::speaker(region, id);
     publish_command_chat(
         region,
         id,
         "action",
         &rendered,
+        &speaker,
         chat_type_id(ChatKey::EmoteCommand),
         None,
     );
@@ -107,18 +111,22 @@ pub(crate) fn msg(
     let selector = required_players(parsed, "targets")?;
     let targets = select::players(region, id, level_of(region, id), selector)?;
     let raw = required_message(parsed, "message")?;
-    let rendered = render(region, id, raw)?;
+    let rendered = text::message(region, id, raw)?;
     // 官方 `MsgCommand.sendMessage` 返回目标数。
     // Official `MsgCommand.sendMessage` returns the number of targets.
     feedback::set_count(targets.len());
-    let source_name = player_name(region, id);
-    let sender = Component::text(source_name);
+    let sender = source::speaker(region, id);
     let signed = crate::secure_chat::take_argument(region, id, "message");
-    let unsigned = signed.as_ref().and_then(|message| {
-        (message.content != rendered).then(|| Component::text(rendered.clone()))
-    });
+    let unsigned = signed
+        .as_ref()
+        .and_then(|message| unsigned_content(message, &rendered));
     for target in targets {
-        let target_name = Component::text(player_name(region, target));
+        let target_name = source::full_name(
+            region,
+            &region.global.scoreboard,
+            select::Target::Player(target),
+        )
+        .unwrap_or_else(|| Component::text(""));
         deliver_one(
             region,
             id,
@@ -164,13 +172,7 @@ pub(crate) fn teammsg(
     let _ = port;
     let entity = source::entity_or_exception(source::of(region, id))?;
     let board = std::sync::Arc::clone(&region.global.scoreboard);
-    let holder = match entity {
-        select::Target::Player(player) => region.players.get(&player).map(|p| p.name.clone()),
-        select::Target::World(uid) => region
-            .entities
-            .public_at(uid)
-            .map(crate::scoreboard::entity_holder),
-    };
+    let holder = super::command_world::holder_names(&*region, &[entity]).pop();
     let Some(team) = holder.as_deref().and_then(|holder| board.team_of(holder)) else {
         return Err(fail("commands.teammsg.failed.noteam"));
     };
@@ -186,7 +188,7 @@ pub(crate) fn teammsg(
         .collect();
     if !recipients.is_empty() {
         let raw = required_message(parsed, "message")?;
-        let rendered = render(region, id, raw)?;
+        let rendered = text::message(region, id, raw)?;
         let team_name = board
             .formatted_team(team)
             .unwrap_or_else(|| Component::text(team))
@@ -194,25 +196,11 @@ pub(crate) fn teammsg(
             .suggest_command("/teammsg");
         // `ChatType.bind(key, source)`：名字是 `CommandSourceStack.getDisplayName()`。
         // `ChatType.bind(key, source)`: the name is `CommandSourceStack.getDisplayName()`.
-        let sender = match entity {
-            select::Target::Player(player) => region.players.get(&player).map_or_else(
-                || Component::text(""),
-                |data| {
-                    crate::player_death::player_display_name(
-                        &board,
-                        &data.name,
-                        *data.uuid.as_bytes(),
-                    )
-                },
-            ),
-            select::Target::World(_) => {
-                source::display_name(region, entity).unwrap_or_else(|| Component::text(""))
-            }
-        };
+        let sender = source::speaker(region, id);
         let signed = crate::secure_chat::take_argument(region, id, "message");
-        let unsigned = signed.as_ref().and_then(|message| {
-            (message.content != rendered).then(|| Component::text(rendered.clone()))
-        });
+        let unsigned = signed
+            .as_ref()
+            .and_then(|message| unsigned_content(message, &rendered));
         for &recipient in &recipients {
             let chat_type = if entity == select::Target::Player(recipient) {
                 chat_type_id(ChatKey::TeamMsgCommandOutgoing)
@@ -249,9 +237,11 @@ pub(crate) fn list(
     //
     // `list` is one literal node. `list uuids` adds a second.
     let uuids = parsed.nodes.len() >= 2;
+    let sight = select::Sight::of(region, id);
     let entries: Vec<Component> = region
         .players
         .values()
+        .filter(|player| sight.sees(player))
         .map(|player| {
             if uuids {
                 Component::translate(
@@ -272,7 +262,7 @@ pub(crate) fn list(
         Component::translate(
             "commands.list.players",
             [
-                TranslateArg::from(region.players.len() as i32),
+                TranslateArg::from(entries.len() as i32),
                 region.max_players().into(),
                 format_list(&entries).into(),
             ],
@@ -281,7 +271,7 @@ pub(crate) fn list(
     );
     // 官方 `ListPlayersCommand.format` 返回在线玩家数。
     // Official `ListPlayersCommand.format` returns the online player count.
-    feedback::set_count(region.players.len());
+    feedback::set_count(entries.len());
     Ok(())
 }
 
@@ -295,7 +285,7 @@ pub(crate) fn kick(
     let selector = required_players(parsed, "targets")?;
     let targets = select::players(region, id, level_of(region, id), selector)?;
     let reason = if let Some(message) = parsed.get("reason").and_then(Value::as_message) {
-        Component::text(render(region, id, message)?)
+        text::message(region, id, message)?
     } else {
         Component::translate("multiplayer.disconnect.kicked", [])
     };
@@ -327,7 +317,7 @@ pub(crate) fn help(
 ) -> Result<(), CommandFail> {
     let _ = global;
     let level = level_of(region, id);
-    let graph = &crate::command::commands().graph;
+    let graph = &*super::player_graph(region, id, level);
     let (node, prefix) = if let Some(command) = parsed.get("command").and_then(Value::as_str) {
         let Some(node) = graph.parse_last_node(command, level) else {
             return Err(fail("commands.help.failed"));
@@ -456,7 +446,9 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
     let flying = match protocol {
         GameMode::Spectator => true,
         GameMode::Creative => was_flying && !near,
-        GameMode::Survival | GameMode::Adventure => false,
+        GameMode::Survival | GameMode::Adventure => {
+            was_flying && region.players[&target].extras.may_fly()
+        }
     };
     let Some(player) = region.players.get_mut(&target) else {
         return false;
@@ -515,42 +507,6 @@ fn near_ground(chunks: &mc_bamboo_world::store::ChunkStore, player: &Player) -> 
         .is_some_and(|state| !BlockState(state).is_air())
 }
 
-fn render(
-    region: &impl crate::command::command_world::Dims,
-    source: PlayerId,
-    message: &Message,
-) -> Result<String, CommandFail> {
-    if message.parts.is_empty() {
-        return Ok(message.text.clone());
-    }
-    let chars: Vec<char> = message.text.chars().collect();
-    let mut text = String::new();
-    let mut cursor = 0;
-    let level = level_of(region, source);
-    for part in &message.parts {
-        let start = part.start.min(chars.len());
-        if start > cursor {
-            text.extend(chars[cursor..start].iter().copied());
-        }
-        let ids = select::mention(region, source, level, &part.selector)?;
-        let names: Vec<String> = ids
-            .iter()
-            .map(|id| {
-                player_name(
-                    region.holder(crate::command::select::Target::Player(*id)),
-                    *id,
-                )
-            })
-            .collect();
-        text.push_str(&names.join(", "));
-        cursor = part.end.min(chars.len());
-    }
-    if cursor < chars.len() {
-        text.extend(chars[cursor..].iter().copied());
-    }
-    Ok(text)
-}
-
 /// `/say` 和 `/me`。发送者不是全零 UUID 时发 `player_chat`，否则发 `disguised_chat`。
 ///
 /// `/say` and `/me`. A sender other than the nil UUID goes out as `player_chat`.
@@ -559,48 +515,53 @@ fn publish_command_chat(
     region: &mut Region,
     sender: PlayerId,
     argument: &str,
-    rendered: &str,
+    rendered: &Component,
+    name: &Component,
     chat_type: i32,
     target: Option<&Component>,
 ) {
     let signed = crate::secure_chat::take_argument(region, sender, argument);
-    let speaker = player_name(region, sender);
     let trusted = signed
         .as_ref()
         .is_some_and(|message| message.is_trusted(region.now_millis()));
-    crate::chat::log_player_broadcast(trusted, chat_type, &speaker, rendered);
-    let name = Component::text(speaker);
+    crate::chat::log_player_broadcast(
+        trusted,
+        chat_type,
+        &text::plain(name),
+        &text::plain(rendered),
+    );
     let unsigned = signed
         .as_ref()
-        .filter(|message| message.content != rendered)
-        .map(|_| Component::text(rendered));
+        .and_then(|message| unsigned_content(message, rendered));
     if let Some(message) = signed.as_ref().filter(|message| !message.sender.is_nil()) {
-        crate::secure_chat::broadcast_signed(
-            region,
-            message,
-            chat_type,
-            &name,
-            target,
-            unsigned.as_ref(),
-        );
+        let shown = crate::secure_chat::Shown {
+            unsigned,
+            only: None,
+        };
+        crate::secure_chat::broadcast(region, message, chat_type, name, target, shown);
         return;
     }
-    let message = Component::text(rendered);
-    broadcast_chat(region, sender, &message, chat_type, target);
+    broadcast_chat(region, name, rendered, chat_type, target);
+}
+
+/// 官方 `PlayerChatMessage.withUnsignedContent`：展开后的正文和签过名的不一样才另带一份。
+///
+/// Official `PlayerChatMessage.withUnsignedContent`: the resolved content is carried along only
+/// when it differs from what was signed.
+fn unsigned_content(
+    message: &crate::secure_chat::SignedMessage,
+    rendered: &Component,
+) -> Option<Component> {
+    (*rendered != Component::text(message.content.clone())).then(|| rendered.clone())
 }
 
 fn broadcast_chat(
     region: &mut Region,
-    sender: PlayerId,
+    name: &Component,
     message: &Component,
     chat_type: i32,
     target: Option<&Component>,
 ) {
-    let name = if crate::base_command_block::tracks_output(sender).is_some() {
-        crate::base_command_block::display_name(region, sender)
-    } else {
-        Component::text(player_name(region, sender))
-    };
     // 官方断开时立刻把玩家移出名单，Bamboo 要等 `Leave`，所以这里跳过链路已关的玩家。
     //
     // Official servers remove a player from the list as soon as it disconnects; Bamboo waits
@@ -620,7 +581,7 @@ fn broadcast_chat(
             &DisguisedChat {
                 message,
                 chat_type,
-                name: &name,
+                name,
                 target_name: target,
             },
         );
@@ -710,7 +671,7 @@ fn can_chat(region: &Region, id: PlayerId) -> bool {
 }
 
 struct DirectChat<'a> {
-    rendered: &'a str,
+    rendered: &'a Component,
     unsigned: Option<&'a Component>,
     chat_type: i32,
     name: &'a Component,
@@ -738,8 +699,14 @@ fn deliver_one(
     if !can_chat(region, to) {
         return;
     }
-    let message = Component::text(chat.rendered);
-    send_chat(region, to, &message, chat.chat_type, chat.name, chat.target);
+    send_chat(
+        region,
+        to,
+        chat.rendered,
+        chat.chat_type,
+        chat.name,
+        chat.target,
+    );
 }
 
 fn send_chat(

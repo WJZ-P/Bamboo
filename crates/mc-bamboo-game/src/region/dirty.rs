@@ -13,18 +13,28 @@
 //!   `PersistentEntitySectionManager.autoSave` / `saveAll` / `processChunkUnload`
 //!   写出。这里同样只在自动保存那一刻开一轮、按匀速把这一轮的区块只编实体那一份；
 //!   区块整柱存盘（卸载、方块变了）照旧三份一起写。
+//! - 随机刻带来的自然生长（海带、藤蔓、作物、草、树叶）也单独一个集合：玩家附近的水下
+//!   每 10 秒就有上千个区块长一格，跟着匀速保存就要一直整柱重写。它们等自动保存那一刻
+//!   再并进待存集合；卸载、`/save-all`、备份和关服照样写。崩溃最多丢几分钟的生长。
 //!
-//! `verify_clean` 是 `cfg(test)` 的校验器：判定「没改过」时用快照编码和上次保存的字节
-//! 复核，证明改动标记没有漏。还没有测试用 `note_bytes` 喂上次的字节，所以它现在不起作用。
+//! 另外给每个区块记着「上次拍快照（或读盘）时的内容是哪一份」（[`ContentId`]），卸载和停服靠它判断
+//! 盘上是不是已经有现在这一份，见 `region/content_id.rs`。
 //!
 //! Vanilla-style per-chunk dirty marks. Only the dirty set is scanned each tick;
-//! never the whole loaded-chunk table. `verify_clean` is a test-only verifier that
-//! re-encodes clean chunks and compares them with the last saved bytes; no test feeds
-//! it through `note_bytes` yet, so it checks nothing today.
+//! never the whole loaded-chunk table. Growth from random ticks is kept apart and waits
+//! for the autosave tick, an unload or a full save. Each chunk also remembers which
+//! content its last snapshot (or its load from disk) held ([`ContentId`]), which tells an unload
+//! or a shutdown whether the disk already has the current one, see `region/content_id.rs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use mc_bamboo_core::ChunkPos;
+use mc_bamboo_world::{
+    store::{ChunkMap, ChunkRevision},
+    ticket::ChunkHasherBuilder,
+};
+
+use super::content_id::ContentId;
 
 /// 一轮实体存盘里每刻至少编几个区块的实体（和整柱匀速保存同一个数）。
 /// At least this many chunks' entities per tick in an entity-save round
@@ -82,9 +92,33 @@ pub(crate) struct Dirty {
     /// 这一轮每刻编几个：开轮时按轮的大小定，整轮不变。
     /// Chunks per tick for this round, fixed when the round opens.
     entity_round_pace: usize,
-    /// 测试模式下，上次写出的区块 NBT；复核「没改过」的判断有没有漏标脏。
+    /// 只有自然生长、还没存的区块，等自动保存那一刻（[`Self::take_entity_saves`]）。
+    /// Chunks with nothing but unsaved growth, waiting for the autosave tick.
+    growth: BTreeSet<ChunkPos>,
+    /// 正在跑随机刻：[`Self::mark`] 记进 [`Self::growth`]。
+    /// Random ticks are running: [`Self::mark`] records into [`Self::growth`].
+    growing: bool,
+    /// 上次算光照之后长过的区块，和别的来源改过的区块，用来判断光照为什么变
+    /// （[`Self::only_growth_near`]）。拆合时不跟着走，认不出来的光照变化按平常的改动存。
+    ///
+    /// Chunks that grew and chunks changed by anything else since the last light pass, to tell
+    /// why light changed ([`Self::only_growth_near`]). Not carried across splits: light changes of
+    /// unknown cause are saved like any other change.
+    grown: BTreeSet<ChunkPos>,
+    edited: BTreeSet<ChunkPos>,
+    /// 每个区块上次拍整柱快照（或者读盘装入）时的方块版本号，和那一份内容的编号。上层改动交给
+    /// 主控时去掉，表里没有就是「说不准，当改过」。
+    /// The block revision of each chunk's last whole snapshot (or load from disk) and the id of
+    /// that content. Dropped when upper-layer changes go to the master; absent means unknown,
+    /// which counts as changed.
+    contents: ChunkMap<(ChunkRevision, ContentId)>,
+    /// 上次存下的（或读盘装入的）实体那一份不是空的区块：实体走光了又没标脏的，卸载时照样要写。
+    /// Chunks whose entity file last held something: once emptied it must be written again, even
+    /// if nobody marked it.
+    with_entities: HashSet<ChunkPos, ChunkHasherBuilder>,
+    /// 测试故意漏掉的标记来源，见 [`super::content_id::miss`]。
     #[cfg(test)]
-    last_bytes: std::collections::BTreeMap<ChunkPos, mc_bamboo_nbt::Tag>,
+    pub(crate) missed: u16,
 }
 
 impl Dirty {
@@ -106,13 +140,6 @@ impl Dirty {
             self.pending = kept;
             moved
         };
-        #[cfg(test)]
-        let last_bytes = {
-            let all = std::mem::take(&mut self.last_bytes);
-            let (moved, kept) = all.into_iter().partition(|(pos, _)| chunks.contains(pos));
-            self.last_bytes = kept;
-            moved
-        };
         self.last_mark = None;
         let split = |set: &mut BTreeSet<ChunkPos>| {
             let (moved, kept) = std::mem::take(set)
@@ -124,6 +151,7 @@ impl Dirty {
         let entities = split(&mut self.entities);
         self.last_entity_mark = None;
         let entity_round = split(&mut self.entity_round);
+        let growth = split(&mut self.growth);
         Self {
             pending: moved,
             last_mark: None,
@@ -131,8 +159,20 @@ impl Dirty {
             last_entity_mark: None,
             entity_round,
             entity_round_pace: self.entity_round_pace,
+            growth,
+            growing: false,
+            grown: BTreeSet::new(),
+            edited: BTreeSet::new(),
+            contents: self
+                .contents
+                .extract_if(|pos, _| chunks.contains(pos))
+                .collect(),
+            with_entities: self
+                .with_entities
+                .extract_if(|pos| chunks.contains(pos))
+                .collect(),
             #[cfg(test)]
-            last_bytes,
+            missed: self.missed,
         }
     }
 
@@ -143,9 +183,10 @@ impl Dirty {
         self.pending.extend(other.pending);
         self.entities.extend(other.entities);
         self.entity_round.extend(other.entity_round);
+        self.growth.extend(other.growth);
         self.entity_round_pace = self.entity_round_pace.max(other.entity_round_pace);
-        #[cfg(test)]
-        self.last_bytes.extend(other.last_bytes);
+        self.contents.extend(other.contents);
+        self.with_entities.extend(other.with_entities);
     }
 
     /// 待存的区块，测试核对拆合用。
@@ -155,7 +196,10 @@ impl Dirty {
     }
 
     pub(crate) fn mark(&mut self, pos: ChunkPos) {
-        if self.last_mark != Some(pos) {
+        if self.growing {
+            self.growth.insert(pos);
+            self.grown.insert(pos);
+        } else if self.last_mark != Some(pos) {
             self.pending.insert(pos);
             self.last_mark = Some(pos);
         }
@@ -168,7 +212,55 @@ impl Dirty {
 
     pub(crate) fn take(&mut self) -> BTreeSet<ChunkPos> {
         self.last_mark = None;
-        std::mem::take(&mut self.pending)
+        let taken = std::mem::take(&mut self.pending);
+        if !self.grown.is_empty() {
+            self.edited.extend(&taken);
+        }
+        taken
+    }
+
+    /// 随机刻开始和结束：中间的标记都算自然生长。
+    /// Random ticks begin and end: marks in between are growth.
+    pub(crate) fn set_growing(&mut self, growing: bool) {
+        self.growing = growing;
+    }
+
+    /// 光照变了的这个区块，附近是不是只有自然生长（藤蔓结了发光的浆果）。光照在下一刻开头
+    /// 才算，所以看的是上次算光照之后的改动，算完叫 [`Self::light_done`]。
+    ///
+    /// Whether only growth (glowing berries on a vine) lies around this chunk whose light
+    /// changed. Light runs at the start of the next tick, hence the look at everything since
+    /// the last pass; [`Self::light_done`] ends it.
+    pub(crate) fn only_growth_near(&self, pos: ChunkPos) -> bool {
+        let near = |set: &BTreeSet<ChunkPos>| {
+            !set.is_empty()
+                && (-1..=1).any(|dx| {
+                    (-1..=1).any(|dz| set.contains(&ChunkPos::new(pos.x + dx, pos.z + dz)))
+                })
+        };
+        near(&self.grown) && !near(&self.edited) && !near(&self.pending)
+    }
+
+    /// 光照变了，等自动保存那一刻再存。 / Light changed; saved at the autosave tick.
+    pub(crate) fn mark_growth(&mut self, pos: ChunkPos) {
+        self.growth.insert(pos);
+    }
+
+    pub(crate) fn light_done(&mut self) {
+        self.grown.clear();
+        self.edited.clear();
+    }
+
+    /// 攒下的自然生长都并进待存集合：全量存盘和自动保存那一刻。
+    /// Turn all accumulated growth into pending changes, for a full save and the autosave tick.
+    pub(crate) fn release_growth(&mut self) {
+        self.pending.append(&mut self.growth);
+    }
+
+    /// 测试用：只有自然生长、还没存的区块。
+    #[cfg(test)]
+    pub(crate) fn growth(&self) -> &BTreeSet<ChunkPos> {
+        &self.growth
     }
 
     /// 记「这个区块的实体变了」：实体那一份等下一轮实体存盘，不让区块整柱变脏。
@@ -193,24 +285,89 @@ impl Dirty {
         &self.entity_round
     }
 
-    /// 区块卸载：它的实体标记和这一轮里的位置都不要了（卸载整柱写盘）。返回它是不是
-    /// 还欠一次实体存盘。
-    /// The chunk unloads: drop its entity mark and round entry (the unload
+    /// 区块卸载：它的实体标记、自然生长和这一轮里的位置都不要了（卸载整柱写盘）。返回它
+    /// 是不是还欠一次实体存盘。
+    /// The chunk unloads: drop its entity mark, growth and round entry (the unload
     /// writes the whole chunk). Returns whether it still owed an entity save.
-    pub(crate) fn forget_entities(&mut self, pos: ChunkPos) -> bool {
+    pub(crate) fn forget_unloaded(&mut self, pos: ChunkPos) -> bool {
+        self.growth.remove(&pos);
         let marked = self.entities.remove(&pos);
         self.last_entity_mark = None;
+        self.contents.remove(&pos);
+        self.with_entities.remove(&pos);
         self.entity_round.remove(&pos) || marked
     }
 
-    /// 这个区块刚整柱编过（实体那一份也在里面）：这一轮不用再单编它的实体。
-    /// 攒着的实体改动标记留着：整柱快照和下一次实体改动之间的先后由标记兜底。
+    /// 长出来的还没存。 / Growth not saved yet.
+    pub(crate) fn owes_growth(&self, pos: ChunkPos) -> bool {
+        self.growth.contains(&pos)
+    }
+
+    /// 待存的上层改动都让各自区块上次那一份内容作废。
+    /// Every pending upper-layer change voids its chunk's last known content.
+    pub(crate) fn void_pending(&mut self) {
+        if !self.misses(super::content_id::miss::CONTENT) {
+            for pos in &self.pending {
+                self.contents.remove(pos);
+            }
+        }
+    }
+
+    /// 上层内容改过：上次那一份不再是现在的内容。
+    /// The upper layer changed: the last known content is no longer the current one.
+    pub(crate) fn forget_content(&mut self, pos: ChunkPos) {
+        self.contents.remove(&pos);
+    }
+
+    /// 这个区块现在的内容就是 `content`。 / The chunk now holds exactly `content`.
+    pub(crate) fn set_content(&mut self, pos: ChunkPos, revision: ChunkRevision, id: ContentId) {
+        self.contents.insert(pos, (revision, id));
+    }
+
+    /// 从上次记下的那一份以后没改过时，是哪一份。
+    /// The last known content, unless the chunk has changed since.
+    pub(crate) fn content(&self, pos: ChunkPos, revision: ChunkRevision) -> Option<ContentId> {
+        let &(at, id) = self.contents.get(&pos)?;
+        let same = at == revision || self.misses(super::content_id::miss::BLOCKS);
+        same.then_some(id)
+    }
+
+    /// 记下存下的（或读盘装入的）实体那一份空不空。
+    /// Note whether the entity file saved or loaded holds anything.
+    pub(crate) fn note_entity_file(&mut self, pos: ChunkPos, holds_any: bool) {
+        if holds_any {
+            self.with_entities.insert(pos);
+        } else {
+            self.with_entities.remove(&pos);
+        }
+    }
+
+    pub(crate) fn entity_file_holds_any(&self, pos: ChunkPos) -> bool {
+        self.with_entities.contains(&pos)
+    }
+
+    /// 测试故意漏掉的来源；正式构建恒为假。 / Sources a test drops on purpose; never otherwise.
+    pub(crate) fn misses(&self, source: u16) -> bool {
+        #[cfg(test)]
+        return self.missed & source != 0;
+        #[cfg(not(test))]
+        {
+            let _ = source;
+            false
+        }
+    }
+
+    /// 这个区块刚整柱编过（实体那一份也在里面）：长出来的已经存下，这一轮不用再单编它的
+    /// 实体。攒着的实体改动标记留着：整柱快照和下一次实体改动之间的先后由标记兜底。
     ///
-    /// The chunk was just encoded whole, entities included, so this round
+    /// The chunk was just encoded whole, entities included: its growth is saved and this round
     /// need not encode its entities again. The accumulated mark stays: it
     /// covers changes after the whole-chunk snapshot.
-    pub(crate) fn entity_round_done(&mut self, pos: ChunkPos) {
+    ///
+    /// 返回有没有长出来的在里面。 / Returns whether there was any growth to save.
+    pub(crate) fn encoded_whole(&mut self, pos: ChunkPos) -> bool {
         self.entity_round.remove(&pos);
+        self.growth.remove(&pos)
     }
 
     /// 按 `saves` 取出这一次要单编实体的区块（升序）。可能含已经卸载的区块，调用方跳过。
@@ -222,6 +379,7 @@ impl Dirty {
             EntitySaves::None => return Vec::new(),
             EntitySaves::Paced { start_round } => {
                 if start_round {
+                    self.release_growth();
                     self.entity_round.append(&mut self.entities);
                     self.last_entity_mark = None;
                     self.entity_round_pace = ENTITY_SAVES_PER_TICK
@@ -247,85 +405,6 @@ impl Dirty {
         }
         out
     }
-
-    /// 测试用：记下这次写出的 NBT，供 `verify_clean` 比较。
-    #[cfg(test)]
-    #[allow(dead_code, reason = "端到端 / 差分测试用快照字节复核改动标记")]
-    pub(crate) fn note_bytes(&mut self, pos: ChunkPos, chunk: mc_bamboo_nbt::Tag) {
-        self.last_bytes.insert(pos, chunk);
-    }
-
-    /// 测试模式：判定「没改过」的区块必须真的和上次写出的字节相同。
-    /// 计划刻的 `t` 是相对延迟，每刻都变，比较时抹掉它。
-    #[cfg(test)]
-    pub(crate) fn verify_clean(&self, region: &crate::region::Region, pos: ChunkPos) {
-        use mc_bamboo_nbt::Tag;
-
-        if self.pending.contains(&pos) {
-            return;
-        }
-        let Some(before) = self.last_bytes.get(&pos) else {
-            return;
-        };
-        let region_column = region.chunks.column_clone(pos);
-        let Some(column) = region_column else {
-            return;
-        };
-        let after = mc_bamboo_storage::chunk_nbt::encode(
-            &column,
-            &mc_bamboo_storage::chunk_nbt::ChunkEncodeExtra {
-                chunk_pos: pos,
-                ..Default::default()
-            },
-        )
-        .expect("测试里的快照必须能编码");
-        let normalize = |tag: &Tag| {
-            let Tag::Compound(entries) = tag else {
-                return tag.clone();
-            };
-            Tag::Compound(
-                entries
-                    .iter()
-                    .map(|(key, value)| {
-                        if (key == "block_ticks" || key == "fluid_ticks")
-                            && let Tag::List(list) = value
-                        {
-                            let list = list
-                                .iter()
-                                .map(|item| {
-                                    let Tag::Compound(fields) = item else {
-                                        return item.clone();
-                                    };
-                                    Tag::Compound(
-                                        fields
-                                            .iter()
-                                            .map(|(field, value)| {
-                                                if field == "t" {
-                                                    (field.clone(), Tag::Int(0))
-                                                } else {
-                                                    (field.clone(), value.clone())
-                                                }
-                                            })
-                                            .collect(),
-                                    )
-                                })
-                                .collect();
-                            (key.clone(), Tag::List(list))
-                        } else {
-                            (key.clone(), value.clone())
-                        }
-                    })
-                    .collect(),
-            )
-        };
-        assert_eq!(
-            normalize(&after),
-            normalize(before),
-            "区块 ({}, {}) 被判成没改过，但只读快照变了（漏标脏）",
-            pos.x,
-            pos.z
-        );
-    }
 }
 
 #[cfg(test)]
@@ -334,6 +413,33 @@ mod tests {
 
     fn chunk(x: i32) -> ChunkPos {
         ChunkPos::new(x, 0)
+    }
+
+    /// 岛拆合时，上次那一份内容的编号和「实体文件里还有东西」都跟着区块走。后一样丢了，实体走光的
+    /// 区块卸载时不会去清空文件，重新加载又冒出来。
+    /// Splits and merges carry each chunk's last content id and whether its entity file holds
+    /// anything. Losing the latter, a chunk whose entities all left would unload without clearing
+    /// the file and bring them back on the next load.
+    #[test]
+    fn what_the_disk_holds_follows_the_chunk_through_splits_and_merges() {
+        let mut dirty = Dirty::default();
+        let revision = ChunkRevision::default();
+        let ids = [0, 1].map(|x| {
+            let id = ContentId::fresh();
+            dirty.set_content(chunk(x), revision, id);
+            dirty.note_entity_file(chunk(x), true);
+            id
+        });
+        let holds = |dirty: &Dirty, x: i32| {
+            let (id, entities) = (ids[x as usize], dirty.entity_file_holds_any(chunk(x)));
+            assert_eq!(dirty.content(chunk(x), revision) == Some(id), entities);
+            entities
+        };
+        let moved = dirty.split_off(&[chunk(1)].into());
+        assert!(holds(&dirty, 0) && !holds(&dirty, 1));
+        assert!(!holds(&moved, 0) && holds(&moved, 1));
+        dirty.absorb(moved);
+        assert!(holds(&dirty, 0) && holds(&dirty, 1));
     }
 
     /// 实体改动和区块改动分开记：实体标记不进整柱存盘的集合；只有自动保存那一刻开轮，
@@ -368,7 +474,7 @@ mod tests {
         );
         // 轮里还剩 30 个；这时新的改动记进下一轮，不插进这一轮。
         dirty.mark_entities(chunk(100));
-        dirty.entity_round_done(chunk(25));
+        dirty.encoded_whole(chunk(25));
         let second = dirty.take_entity_saves(EntitySaves::Paced { start_round: false });
         assert_eq!(
             second,
@@ -416,6 +522,40 @@ mod tests {
         assert!(ticks <= ENTITY_ROUND_TICKS, "{ticks} 刻");
     }
 
+    /// 随机刻期间的标记单独攒着：每刻的存盘看不到，自动保存那一刻和全量存盘才并进待存；
+    /// 整柱编过、卸载了就不欠了；岛拆合跟着区块走。
+    ///
+    /// Marks made during random ticks are kept apart from the paced saves until the autosave
+    /// tick or a full save, settled by a whole encode or an unload, and carried across splits.
+    #[test]
+    fn growth_waits_for_a_round_and_follows_its_chunk() {
+        let mut dirty = Dirty::default();
+        let grow = |dirty: &mut Dirty, chunks: &[i32]| {
+            dirty.set_growing(true);
+            chunks.iter().for_each(|&x| dirty.mark(chunk(x)));
+            dirty.set_growing(false);
+        };
+        grow(&mut dirty, &[1, 2, 3, 4]);
+        dirty.mark(chunk(4));
+        assert_eq!(dirty.take(), [chunk(4)].into(), "别的来源照旧");
+        dirty.take_entity_saves(EntitySaves::Paced { start_round: false });
+        assert!(dirty.take().is_empty());
+        dirty.encoded_whole(chunk(4));
+        dirty.forget_unloaded(chunk(3));
+
+        let other = dirty.split_off(&[chunk(2)].into());
+        assert_eq!(*other.growth(), [chunk(2)].into());
+        assert_eq!(*dirty.growth(), [chunk(1)].into());
+        dirty.absorb(other);
+
+        dirty.take_entity_saves(EntitySaves::Paced { start_round: true });
+        assert_eq!(dirty.take(), [chunk(1), chunk(2)].into(), "自动保存那一刻");
+        assert!(dirty.growth().is_empty());
+        grow(&mut dirty, &[5]);
+        dirty.release_growth();
+        assert_eq!(dirty.take(), [chunk(5)].into(), "全量存盘");
+    }
+
     /// 岛拆合时实体标记和进行中的轮都跟着区块走。
     /// Island split / merge carries entity marks and the running round with the chunks.
     #[test]
@@ -449,7 +589,7 @@ mod tests {
     fn marking_a_chunk_again_after_it_left_the_marks_marks_it() {
         let mut dirty = Dirty::default();
         dirty.mark_entities(chunk(3));
-        assert!(dirty.forget_entities(chunk(3)));
+        assert!(dirty.forget_unloaded(chunk(3)));
         dirty.mark_entities(chunk(3));
         assert!(dirty.entity_marks().contains(&chunk(3)), "卸载");
         assert_eq!(dirty.take_entity_saves(EntitySaves::All), [chunk(3)]);

@@ -266,7 +266,7 @@ thread_local! {
 /// (official `getTags(EntityArgument.getEntities(...))`; when parsing or selecting fails
 /// vanilla's suggestion throws, which here means no candidates).
 pub(crate) fn while_suggesting<T>(
-    region: &Region,
+    world: &impl Dims,
     id: PlayerId,
     line: &str,
     compute: impl FnOnce() -> T,
@@ -281,10 +281,10 @@ pub(crate) fn while_suggesting<T>(
             let Value::Entity(selector) = selector else {
                 return None;
             };
-            let found = select::targets(region, id, source::level(region, id), &selector).ok()?;
+            let found = select::targets(world, id, source::level(world, id), &selector).ok()?;
             let mut union: Vec<String> = Vec::new();
             for target in found {
-                for tag in tags_of(region, target) {
+                for tag in tags_of(world.holder(target), target) {
                     if !union.contains(tag) {
                         union.push(tag.clone());
                     }

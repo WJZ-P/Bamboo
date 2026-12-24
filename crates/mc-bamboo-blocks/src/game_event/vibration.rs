@@ -114,7 +114,7 @@ impl VibrationData {
 
     /// `decrementTravelTime`：`Math.max(0, event_delay - 1)`。
     pub fn decrement_travel(&mut self) {
-        self.travel = self.travel.saturating_sub(1);
+        self.travel = self.travel.saturating_sub(1).max(0);
     }
 
     /// `VibrationSystem.Data.CODEC` 写出的键序：`event`、`selector`、`event_delay`。
@@ -496,6 +496,19 @@ mod tests {
         assert_eq!(user.received[0].0, GameEvent::Step);
         assert_eq!(user.received[0].1, 8.0);
         assert!(data.current.is_none());
+    }
+
+    /// 到了却收不下的振动留在原地等，倒计时停在 0；负数存盘以后读不回来。
+    /// A vibration that arrived but cannot be received waits with its countdown at 0; a negative
+    /// one would not read back after a save.
+    #[test]
+    fn a_waiting_vibration_keeps_its_countdown_at_zero() {
+        let mut data = VibrationData::new();
+        data.travel = 1;
+        for _ in 0..3 {
+            data.decrement_travel();
+            assert_eq!(data.travel, 0);
+        }
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub(crate) enum Change {
     Color(String, Option<u8>),
     FriendlyFire(String, bool),
     Visibility(String, i32),
+    Collision(String, i32),
+    SeeInvisible(String, bool),
 }
 
 fn name(value: &str) -> Result<String, Status> {
@@ -49,6 +51,8 @@ impl Change {
                 | Self::Color(..)
                 | Self::FriendlyFire(..)
                 | Self::Visibility(..)
+                | Self::Collision(..)
+                | Self::SeeInvisible(..)
         )
     }
 
@@ -100,6 +104,10 @@ impl Change {
                 Self::FriendlyFire(name(id)?, number == 1)
             }
             abi::TEAM_VISIBILITY if (0..4).contains(&number) => Self::Visibility(name(id)?, number),
+            abi::TEAM_COLLISION if (0..4).contains(&number) => Self::Collision(name(id)?, number),
+            abi::TEAM_SEE_INVISIBLE if (0..=1).contains(&number) => {
+                Self::SeeInvisible(name(id)?, number == 1)
+            }
             _ => return Err(Status::INVALID),
         })
     }
@@ -181,6 +189,17 @@ impl Change {
                     board.set_team_visibility(&name, visibility, region);
                 }
             }
+            Self::Collision(name, rule) => {
+                if board.team_collision(&name).is_some_and(|now| now != rule) {
+                    board.set_team_collision(&name, rule, region);
+                }
+            }
+            Self::SeeInvisible(name, allowed) => {
+                let now = board.team_flag(&name, false);
+                if now.is_some_and(|now| now != allowed) {
+                    board.set_team_see_invisibles(&name, allowed, region);
+                }
+            }
         }
     }
 }
@@ -205,7 +224,8 @@ pub(crate) fn read(
             json!({"title": tag_to_json(entry.display.tag()), "members": entry.members,
                    "prefix": tag_to_json(entry.prefix.tag()), "suffix": tag_to_json(entry.suffix.tag()),
                    "friendly_fire": entry.friendly_fire, "visibility": entry.visibility,
-                   "color": entry.color})
+                   "color": entry.color, "collision": entry.collision,
+                   "see_invisible": entry.see_invisibles})
         }
         abi::SCORE_READ_MEMBERSHIP => json!(board.team_of(id)),
         _ => return Err(Status::INVALID),

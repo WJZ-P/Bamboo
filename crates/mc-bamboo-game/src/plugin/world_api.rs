@@ -1,6 +1,6 @@
 use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_nbt::{Accounter, Reader, Tag};
+use mc_bamboo_nbt::{Accounter, Reader, Tag, UNCOMPRESSED_QUOTA};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::chunk::HeightmapKind;
 
@@ -21,7 +21,7 @@ impl Call<'_, '_> {
         }
     }
 
-    fn world_cell(
+    pub(super) fn world_cell(
         &mut self,
         dim: Handle,
         pos: abi::BlockPos,
@@ -54,10 +54,17 @@ impl Call<'_, '_> {
         bytes: &[u8],
     ) -> Result<(), Status> {
         let (region, pos) = self.world_cell(dim, pos)?;
-        let mut reader = Reader::new(bytes, Accounter::uncompressed_quota());
-        let tag = Tag::Compound(reader.compound().map_err(|_| Status::INVALID)?);
+        let mut reader = Reader::new(
+            bytes,
+            Accounter::with_depth(UNCOMPRESSED_QUOTA, mc_bamboo_plugin::fields::VALUE_DEPTH),
+        );
+        let tag = Tag::Compound(
+            reader
+                .compound()
+                .map_err(|e| fail!(INVALID, "bad NBT: {e}"))?,
+        );
         if reader.read() != bytes.len() {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "bytes left over after the NBT compound"));
         }
         block_entity_cell::set_data(region, pos, &tag).map_err(codec_status)
     }
@@ -158,7 +165,7 @@ impl Call<'_, '_> {
             abi::HEIGHT_OCEAN_FLOOR => HeightmapKind::OceanFloor,
             abi::HEIGHT_MOTION_BLOCKING => HeightmapKind::MotionBlocking,
             abi::HEIGHT_MOTION_BLOCKING_NO_LEAVES => HeightmapKind::MotionBlockingNoLeaves,
-            _ => return Err(Status::INVALID),
+            _ => return Err(fail!(INVALID, "there is no heightmap {kind}")),
         };
         Ok(region
             .chunks
@@ -170,7 +177,7 @@ impl Call<'_, '_> {
 fn codec_status(error: CellError) -> Status {
     match error {
         CellError::NotABlockEntity => Status::NOT_FOUND,
-        CellError::Codec(_) => Status::INVALID,
+        CellError::Codec(e) => fail!(INVALID, "the block entity cannot be read: {e:?}"),
     }
 }
 
@@ -206,7 +213,11 @@ impl Container {
         };
         let slot = usize::try_from(slot).map_err(|_| Status::INVALID)?;
         if slot >= len {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "slot {slot} is not 0 to {}",
+                len.saturating_sub(1)
+            ));
         }
         Ok((container, slot))
     }
@@ -273,7 +284,7 @@ impl Container {
                 .with_block_entity::<BrewingStandEntity, _>(pos, |e, _| e.set_item(slot, stack)),
         };
         let effects = world.into_effects();
-        crate::interaction::send_effects(region, None, &effects);
+        crate::plugin::hiding::send_openly(region, &effects);
         written.ok_or(Status::REFUSED)?;
         block_entity_cell::set_changed(region, pos);
         Ok(())
@@ -285,25 +296,43 @@ impl Call<'_, '_> {
     /// between edits. Resolve every conflict before even creating an empty chest.
     pub(super) fn compare_and_set(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         edits: &[mc_bamboo_plugin::SlotChange],
     ) -> Result<i32, Status> {
         fn conflict(current: &ItemStack, expected: &ItemStack) -> bool {
             current != expected || current.bundle_selected != expected.bundle_selected
         }
+        let indexes = || {
+            let index = |e: &mc_bamboo_plugin::SlotChange| match e.slot {
+                0..36 => inventory_index(e.slot),
+                _ => Err(Status::INVALID),
+            };
+            edits.iter().map(index).collect::<Result<Vec<_>, _>>()
+        };
+        if let Some(session) = self.saved_player(&mut target)? {
+            let slots = indexes()?;
+            let mut clash = None;
+            let done = session.files.edit(target.owner, |data| {
+                let mut inventory = player_files::inventory(data);
+                for (&slot, e) in slots.iter().zip(edits) {
+                    if conflict(&inventory.slots[slot], &e.expected) {
+                        clash = Some(e.slot);
+                        return Err(Status::REFUSED);
+                    }
+                }
+                for (&slot, e) in slots.iter().zip(edits) {
+                    inventory.slots[slot].clone_from(&e.replacement);
+                }
+                player_files::store_inventory(data, &inventory);
+                Ok(-1)
+            });
+            return clash.map_or(done, Ok);
+        }
         match target.kind {
             abi::DATA_PLAYER => {
                 let (region, id) = self.owned_region(target.owner)?;
                 let p = region.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
-                let slots = edits
-                    .iter()
-                    .map(|e| {
-                        if !(0..36).contains(&e.slot) {
-                            return Err(Status::INVALID);
-                        }
-                        inventory_index(e.slot)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let slots = indexes()?;
                 for (&slot, e) in slots.iter().zip(edits) {
                     if conflict(&p.inventory.slots[slot], &e.expected) {
                         return Ok(e.slot);
@@ -376,7 +405,9 @@ mod slot_tests {
                 access: Access::Island(r),
                 now: 0,
                 chat: None,
+                server: None,
                 damage: None,
+                stacks: None,
                 effects: Vec::new(),
             }
             .compare_and_set(target, edits)

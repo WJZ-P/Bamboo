@@ -78,7 +78,9 @@ fn list_large_dripstones() {
                 continue;
             }
             let hit = result.blocks[4].iter().flatten().any(|&state| {
-                dripstone.is_some_and(|id| mc_bamboo_data::block_id_of_state(state) == Some(id))
+                dripstone.is_some_and(|id| {
+                    mc_bamboo_data::block_id_of_state(u32::from(state)) == Some(id)
+                })
             });
             if hit {
                 println!("DRIP seed {seed} chunk ({cx},{cz})");
@@ -259,7 +261,9 @@ fn list_blue_ice_chunks() {
                 continue;
             }
             let hit = result.blocks[4].iter().flatten().any(|&state| {
-                blue_ice.is_some_and(|id| mc_bamboo_data::block_id_of_state(state) == Some(id))
+                blue_ice.is_some_and(|id| {
+                    mc_bamboo_data::block_id_of_state(u32::from(state)) == Some(id)
+                })
             });
             if hit {
                 println!("BLUEICE seed {seed} chunk ({cx},{cz})");

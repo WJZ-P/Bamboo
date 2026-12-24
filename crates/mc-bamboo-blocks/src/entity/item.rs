@@ -1273,8 +1273,11 @@ impl World<'_> {
         &mut self,
         source: &super::Entity,
         position: Vec3,
-        stack: ItemStack,
+        mut stack: ItemStack,
     ) -> Option<i32> {
+        if self.level().entity_hooks().mask & super::hooks::DROPS != 0 {
+            stack = super::death_drops::hold(source.id, position, stack)?;
+        }
         let source = self.drop_source(|| super::hooks::drop_subject(source));
         self.drop_from_snapshot(source, position, stack)
     }

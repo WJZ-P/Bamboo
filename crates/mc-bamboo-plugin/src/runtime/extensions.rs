@@ -1,5 +1,5 @@
 //! Borrow every input only for its host call. Validate outputs before any side effect.
-use super::{Status, abi, context, output, text};
+use super::{Status, abi, context, early, output, text};
 pub(crate) unsafe extern "C" fn can_navigate_to(
     entity: abi::Handle,
     point: abi::Location,
@@ -7,7 +7,7 @@ pub(crate) unsafe extern "C" fn can_navigate_to(
     out: *mut u8,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.can_navigate_to(owner, entity, point, reach);
@@ -23,7 +23,7 @@ pub(crate) unsafe extern "C" fn navigate_to(
     out: *mut u32,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.navigate_to(owner, entity, point, speed, reach, timeout);
@@ -35,7 +35,7 @@ pub(crate) unsafe extern "C" fn navigation(
     out: *mut abi::NavigationInfo,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.navigation(owner, entity);
@@ -48,7 +48,7 @@ pub(crate) unsafe extern "C" fn navigation_node(
     out: *mut abi::BlockPos,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.navigation_node(owner, entity, index);
@@ -87,7 +87,7 @@ pub(crate) unsafe extern "C" fn set_home(entity: abi::Handle, point: abi::Locati
 }
 pub(crate) unsafe extern "C" fn home(entity: abi::Handle, out: *mut abi::Location) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.home(owner, entity);
@@ -108,7 +108,7 @@ pub(crate) unsafe extern "C" fn return_home(
     out: *mut u32,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.return_home(owner, entity, speed, reach, timeout);
@@ -134,7 +134,7 @@ pub(crate) unsafe extern "C" fn add_goal(
     task: abi::Task,
 ) -> Status {
     if task.call.is_none() {
-        return Status::INVALID;
+        return early!(INVALID, "the task has no function to call");
     }
     context(|ctx, owner| {
         let value = ctx.add_goal(owner, entity, priority, interval, task);
@@ -147,7 +147,7 @@ pub(crate) unsafe extern "C" fn goal(
     out: *mut abi::GoalInfo,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.goal(owner, entity, user);
@@ -160,7 +160,7 @@ pub(crate) unsafe extern "C" fn set_goal_enabled(
     enabled: u8,
 ) -> Status {
     if enabled > 1 {
-        return Status::INVALID;
+        return early!(INVALID, "enabled is {enabled}, not 0 or 1");
     }
     let enabled = enabled != 0;
     context(|ctx, owner| {
@@ -186,7 +186,7 @@ pub(crate) unsafe extern "C" fn remove_goal(entity: abi::Handle, user: u64) -> S
 }
 pub(crate) unsafe extern "C" fn goal_count(entity: abi::Handle, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.goal_count(owner, entity);
@@ -195,7 +195,7 @@ pub(crate) unsafe extern "C" fn goal_count(entity: abi::Handle, out: *mut u32) -
 }
 pub(crate) unsafe extern "C" fn clear_goals(entity: abi::Handle, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.clear_goals(owner, entity);
@@ -204,7 +204,7 @@ pub(crate) unsafe extern "C" fn clear_goals(entity: abi::Handle, out: *mut u32) 
 }
 pub(crate) unsafe extern "C" fn world_clock(dim: abi::Handle, out: *mut abi::ClockInfo) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, _| {
         let value = ctx.world_clock(dim);
@@ -231,7 +231,7 @@ pub(crate) unsafe extern "C" fn set_clock_rate(dim: abi::Handle, rate: f32) -> S
 }
 pub(crate) unsafe extern "C" fn set_clock_paused(dim: abi::Handle, paused: u8) -> Status {
     if paused > 1 {
-        return Status::INVALID;
+        return early!(INVALID, "paused is {paused}, not 0 or 1");
     }
     let paused = paused != 0;
     context(|ctx, _| {
@@ -244,7 +244,7 @@ pub(crate) unsafe extern "C" fn world_weather(
     out: *mut abi::WeatherInfo,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, _| {
         let value = ctx.world_weather(dim);
@@ -262,7 +262,7 @@ pub(crate) unsafe extern "C" fn world_border(
     out: *mut abi::BorderInfo,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, _| {
         let value = ctx.world_border(dim);
@@ -319,7 +319,7 @@ pub(crate) unsafe extern "C" fn is_hidden_from(
     out: *mut u8,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.is_hidden_from(owner, viewer, target);
@@ -332,7 +332,7 @@ pub(crate) unsafe extern "C" fn is_hidden_by_me(
     out: *mut u8,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.is_hidden_by_me(owner, viewer, target);
@@ -341,7 +341,7 @@ pub(crate) unsafe extern "C" fn is_hidden_by_me(
 }
 pub(crate) unsafe extern "C" fn hidden_count(viewer: abi::Handle, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.hidden_count(owner, viewer);
@@ -350,7 +350,7 @@ pub(crate) unsafe extern "C" fn hidden_count(viewer: abi::Handle, out: *mut u32)
 }
 pub(crate) unsafe extern "C" fn clear_hidden(viewer: abi::Handle, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     context(|ctx, owner| {
         let value = ctx.clear_hidden(owner, viewer);
@@ -359,7 +359,7 @@ pub(crate) unsafe extern "C" fn clear_hidden(viewer: abi::Handle, out: *mut u32)
 }
 pub(crate) unsafe extern "C" fn plugin_count(out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.plugin_count(f);
@@ -368,7 +368,7 @@ pub(crate) unsafe extern "C" fn plugin_count(out: *mut u32) -> Status {
 }
 pub(crate) unsafe extern "C" fn plugin_id(index: u32, out: *mut abi::TextBuffer) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.plugin_id(f, index);
@@ -377,13 +377,13 @@ pub(crate) unsafe extern "C" fn plugin_id(index: u32, out: *mut abi::TextBuffer)
 }
 pub(crate) unsafe extern "C" fn plugin_enabled(plugin: abi::Str, out: *mut u8) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if plugin.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the plugin name is longer than 64 bytes");
     }
     let Some(plugin) = (unsafe { plugin.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the plugin name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.plugin_enabled(f, plugin);
@@ -392,10 +392,10 @@ pub(crate) unsafe extern "C" fn plugin_enabled(plugin: abi::Str, out: *mut u8) -
 }
 pub(crate) unsafe extern "C" fn register_service(name: abi::Str, version: u32) -> Status {
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.register_service(f, name, version);
@@ -404,10 +404,10 @@ pub(crate) unsafe extern "C" fn register_service(name: abi::Str, version: u32) -
 }
 pub(crate) unsafe extern "C" fn unregister_service(name: abi::Str) -> Status {
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.unregister_service(f, name);
@@ -419,13 +419,13 @@ pub(crate) unsafe extern "C" fn service_provider(
     out: *mut abi::TextBuffer,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_provider(f, name);
@@ -434,13 +434,13 @@ pub(crate) unsafe extern "C" fn service_provider(
 }
 pub(crate) unsafe extern "C" fn service_version(name: abi::Str, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_version(f, name);
@@ -455,19 +455,19 @@ pub(crate) unsafe extern "C" fn service_request(
     out: *mut u64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     if data.len > 4096 {
-        return Status::INVALID;
+        return early!(INVALID, "the data is longer than 4096 bytes");
     }
     let Some(data) = (unsafe { data.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the data is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f
@@ -480,13 +480,13 @@ pub(crate) unsafe extern "C" fn service_request(
 }
 pub(crate) unsafe extern "C" fn service_next(name: abi::Str, out: *mut u64) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_next(f, name);
@@ -495,7 +495,7 @@ pub(crate) unsafe extern "C" fn service_next(name: abi::Str, out: *mut u64) -> S
 }
 pub(crate) unsafe extern "C" fn service_sender(request: u64, out: *mut abi::TextBuffer) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_sender(f, request);
@@ -504,7 +504,7 @@ pub(crate) unsafe extern "C" fn service_sender(request: u64, out: *mut abi::Text
 }
 pub(crate) unsafe extern "C" fn service_payload(request: u64, out: *mut abi::TextBuffer) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_payload(f, request);
@@ -513,10 +513,10 @@ pub(crate) unsafe extern "C" fn service_payload(request: u64, out: *mut abi::Tex
 }
 pub(crate) unsafe extern "C" fn service_reply(request: u64, data: abi::Str) -> Status {
     if data.len > 4096 {
-        return Status::INVALID;
+        return early!(INVALID, "the data is longer than 4096 bytes");
     }
     let Some(data) = (unsafe { data.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the data is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_reply(f, request, data);
@@ -528,7 +528,7 @@ pub(crate) unsafe extern "C" fn service_response(
     out: *mut abi::TextBuffer,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_response(f, request);
@@ -543,13 +543,13 @@ pub(crate) unsafe extern "C" fn service_cancel(request: u64) -> Status {
 }
 pub(crate) unsafe extern "C" fn service_pending(name: abi::Str, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
     super::platform::access(|f| {
         let value = f.hooks.frozen.platform.service_pending(f, name);
@@ -558,12 +558,12 @@ pub(crate) unsafe extern "C" fn service_pending(name: abi::Str, out: *mut u32) -
 }
 pub(crate) unsafe extern "C" fn open_currency(name: abi::Str, decimals: u8) -> Status {
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.open_currency(f, name, decimals);
         value.map_or_else(|s| s, |()| Status::OK)
     })
@@ -573,30 +573,30 @@ pub(crate) unsafe extern "C" fn currency_provider(
     out: *mut abi::TextBuffer,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_provider(f, name);
         unsafe { text(out, value.as_deref().map_err(|s| *s)) }
     })
 }
 pub(crate) unsafe extern "C" fn currency_decimals(name: abi::Str, out: *mut u8) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_decimals(f, name);
         unsafe { output(out, value) }
     })
@@ -607,15 +607,15 @@ pub(crate) unsafe extern "C" fn account(
     out: *mut abi::AccountInfo,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.account(f, name, player);
         unsafe { output(out, value) }
     })
@@ -626,15 +626,15 @@ pub(crate) unsafe extern "C" fn balance(
     out: *mut i64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.balance(f, name, player);
         unsafe { output(out, value) }
     })
@@ -646,15 +646,15 @@ pub(crate) unsafe extern "C" fn can_afford(
     out: *mut u8,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.can_afford(f, name, player, amount);
         unsafe { output(out, value.map(u8::from)) }
     })
@@ -667,15 +667,15 @@ pub(crate) unsafe extern "C" fn deposit(
     out: *mut u64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -692,15 +692,15 @@ pub(crate) unsafe extern "C" fn withdraw(
     out: *mut u64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -718,15 +718,15 @@ pub(crate) unsafe extern "C" fn transfer(
     out: *mut u64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f
             .hooks
             .frozen
@@ -741,45 +741,45 @@ pub(crate) unsafe extern "C" fn transaction_id(
     out: *mut u64,
 ) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.transaction_id(f, name, reference);
         unsafe { output(out, value) }
     })
 }
 pub(crate) unsafe extern "C" fn currency_accounts(name: abi::Str, out: *mut u32) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_accounts(f, name);
         unsafe { output(out, value) }
     })
 }
 pub(crate) unsafe extern "C" fn currency_supply(name: abi::Str, out: *mut i64) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the output pointer is null");
     }
     if name.len > 64 {
-        return Status::INVALID;
+        return early!(INVALID, "the name is longer than 64 bytes");
     }
     let Some(name) = (unsafe { name.as_str() }) else {
-        return Status::INVALID;
+        return early!(INVALID, "the name is not valid UTF-8");
     };
-    super::platform::access(|f| {
+    super::platform::ledger(|f| {
         let value = f.hooks.frozen.platform.currency_supply(f, name);
         unsafe { output(out, value) }
     })

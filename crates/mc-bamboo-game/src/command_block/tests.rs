@@ -679,7 +679,7 @@ fn queued_output_follows_the_block_even_when_the_source_moves() {
         let mut rest = Vec::new();
         let effects = effects
             .into_iter()
-            .filter_map(|e| crate::global_port::FunctionWrite::take(e, &mut rest))
+            .filter_map(|e| crate::global_port::FunctionWrite::take(e, &mut rest, false))
             .map(crate::global_port::FunctionWrite::into_effect)
             .collect();
         crate::global_port::apply_all(
@@ -1130,7 +1130,7 @@ fn queued_settings_preview_store_and_correct_after_another_write() {
         let mut rest = Vec::new();
         let held: Vec<_> = effects
             .into_iter()
-            .filter_map(|effect| crate::global_port::FunctionWrite::take(effect, &mut rest))
+            .filter_map(|effect| crate::global_port::FunctionWrite::take(effect, &mut rest, false))
             .collect();
         scene.global.publish(&mut scene.region);
         for write in &held {

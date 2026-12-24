@@ -4,15 +4,15 @@
 //! 的序列；`BridgeEndFiller` 用自己的 `selfSeed` 造一个单线程随机源；
 //! `MonsterThrone` 直接 `setBlock` 一个烈焰人刷怪笼；左右转角走廊放
 //! `chests/nether_bridge` 箱子（`createChest` 取一次 `nextLong()` 当战利品种子）；
-//! `CastleEntrance` 中间的岩浆另排一次流体刻（刻不在比较范围内）。
+//! `CastleEntrance` 中间的岩浆由 `placeBlock` 排流体刻，区块加载后往下流成岩浆柱。
 //!
 //! `postProcess` of the fifteen nether fortress pieces (`NetherFortressPieces`),
 //! translated line by line from vanilla 26.3: mostly `generateBox` / `placeBlock` /
 //! `fillColumnDown` sequences. `BridgeEndFiller` builds a single-threaded random from
 //! its `selfSeed`; `MonsterThrone` sets a blaze spawner directly; the turn corridors
 //! place `chests/nether_bridge` chests (`createChest` draws one `nextLong()` for the
-//! loot seed); the `CastleEntrance` lava also schedules a fluid tick, which is not
-//! compared.
+//! loot seed); `placeBlock` schedules the `CastleEntrance` lava, which flows down into a
+//! lava pillar once the chunk is loaded.
 
 use crate::random::WorldgenRandom;
 use crate::structure::piece_place::{
@@ -458,9 +458,9 @@ fn castle_entrance(p: &mut FortressPlace<'_>) {
     p.fill(5, 5, 5, 7, 5, 7, b);
     p.fill(6, 1, 6, 6, 4, 6, air());
     p.place(b, 6, 0, 6);
-    // 岩浆之后官方再 `scheduleTick(pos, LAVA, 0)`：流体刻不是方块，不在这里建模。
-    // Vanilla then schedules a lava tick; fluid ticks are not blocks and are not
-    // modelled here.
+    // 官方在 `placeBlock` 之后又排一次 LAVA 刻，和 `placeBlock` 自己排的那条重复，不另记。
+    // Vanilla schedules another lava tick after `placeBlock`, a duplicate of the one
+    // `placeBlock` itself schedules, so nothing more is recorded.
     p.place(block("minecraft:lava"), 6, 5, 6);
 }
 

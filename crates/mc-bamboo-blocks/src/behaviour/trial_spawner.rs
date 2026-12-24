@@ -1233,6 +1233,24 @@ impl crate::BlockEntity for TrialSpawnerBlockEntity {
         self.spawner.tick(self.pos, ominous, &mut ctx);
     }
 
+    /// 等玩家、等下一只、冷却时每刻什么都没改。名单只增或只减，看长度就够；换下一只要刷的怪时
+    /// 刷了几只也跟着变。
+    ///
+    /// Waiting for players, the next mob or the cooldown changes nothing. Within one tick each
+    /// list only grows or only shrinks, so its length tells; the next mob changes with the count.
+    fn saved_stamp(&self) -> Option<u64> {
+        use std::hash::BuildHasher;
+        let data = &self.spawner.data;
+        let hasher = std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default();
+        Some(hasher.hash_one((
+            (data.detected_players.len(), data.current_mobs.len()),
+            (data.cooldown_ends_at, data.next_mob_spawns_at),
+            data.total_mobs_spawned,
+            data.next_spawn_data.is_some(),
+            data.ejecting_loot_table.is_some(),
+        )))
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

@@ -216,7 +216,7 @@ async fn the_lists_and_a_full_server_say_who_was_refused() {
         &server,
         &login("Stranger"),
         Some("Stranger"),
-        json!({ "translate": "multiplayer.disconnect.not_whitelisted", "with": [] }),
+        json!({ "translate": "multiplayer.disconnect.not_whitelisted" }),
         "You are not white-listed on this server!",
     )
     .await;

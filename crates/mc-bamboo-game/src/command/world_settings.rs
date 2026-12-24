@@ -6,7 +6,7 @@ use mc_bamboo_command::{Coordinates, NodeKind, ParsedCommand, Value};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     admin::NotedArea,
     command::{
@@ -203,13 +203,17 @@ pub(crate) fn default_gamemode(
     // switched; 0 without `force-gamemode`.
     let mut changed = 0;
     if global.properties.force_game_mode {
-        let online: Vec<PlayerId> = region.players.keys().copied().collect();
+        let mut online: Vec<PlayerId> = region
+            .shares()
+            .flat_map(|region| region.players.keys().copied())
+            .collect();
+        online.sort_unstable();
         for target in online {
             // 主控上的全局类命令，经直接实现写 Tab 名单。
             // A global command on the master: the tab list goes through the direct port.
             if players::apply_mode(
                 &mut GlobalPort::Direct(global),
-                region,
+                region.region_around(select::Target::Player(target)),
                 target,
                 target,
                 mode,
@@ -335,6 +339,7 @@ pub(crate) fn spawnpoint(
                     p,
                     spawn,
                     mc_bamboo_plugin::abi::SET_SPAWN_COMMAND,
+                    true,
                 )
             })
         });

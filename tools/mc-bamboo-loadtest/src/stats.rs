@@ -41,6 +41,8 @@ pub struct Second {
     /// Block changes received this second (one per `block_update`, several
     /// per `section_blocks_update`).
     pub block_changes: u64,
+    /// 服务端打开了几次菜单（`live` 开箱子）。 / Menus the server opened.
+    pub menus: u64,
 }
 
 /// 一次掉线。
@@ -153,6 +155,7 @@ impl Stats {
         slot.moves += sample.moves;
         slot.chunk_waits += sample.chunk_waits;
         slot.block_changes += sample.block_changes;
+        slot.menus += sample.menus;
     }
 
     /// 要盯几格（`--watch-blocks`）。窗口报告按这个长度给每格的变化次数，没变过的是 0。
@@ -360,6 +363,7 @@ impl Stats {
                 100.0 * waits as f64 / (moves + waits) as f64
             },
             "block_changes": block_changes,
+            "menus": seconds.iter().map(|s| s.menus).sum::<u64>(),
             "block_changes_per_sec": block_changes as f64 / span,
             "watched_changes": watched,
             "entity_counts": inner.entity_counts,

@@ -105,7 +105,8 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     //
     // A vetoed craft does nothing, as in Paper: no light, no ejection, no spent grid and no
     // fail sound. A result cleared to nothing still spends the grid and ejects remainders.
-    if world.vetoes_craft(pos, &mut result) {
+    let mut extra = Vec::new();
+    if world.vetoes_craft(pos, &mut result, &mut extra) {
         return;
     }
     // `CrafterBlock.dispenseFrom` 给中心 17x17x17 里的 ServerPlayer 触发判据。
@@ -130,6 +131,11 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     }
     if !result.is_empty() {
         dispense_item(world, pos, result, front);
+    }
+    for added in extra {
+        if !added.is_empty() {
+            dispense_item(world, pos, added, front);
+        }
     }
     for remainder in remaining_items(recipe.get(), input.slots()) {
         if !remainder.is_empty() {

@@ -702,6 +702,12 @@ impl BlockEntity for SpawnerBlockEntity {
         self.spawner.server_tick(world, self.pos, None);
     }
 
+    /// 官方的刷怪笼 tick 从不 `setChanged`：`Delay` 和下一只都跟着别的改动存。
+    /// Vanilla never calls `setChanged` from a spawner's tick.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

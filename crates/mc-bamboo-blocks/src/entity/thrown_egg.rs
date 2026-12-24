@@ -925,37 +925,9 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
                 .and_then(|id| world.level().entity_public(id));
             world.hurt_player_from_mob(uid, source, 0.0, owner.as_ref());
         }
-        EggTarget::Cushion(uid) => {
+        EggTarget::Cushion(uid) | EggTarget::Hanging(uid) => {
             let source = damage_source(me, world);
-            if let Some(player) = source.attacker.filter(|_| source.attacker_is_player)
-                && (!source.attacker_may_build
-                    || !world
-                        .entity(uid)
-                        .is_some_and(|c| world.player_may_interact(player, c.block_position())))
-            {
-                return;
-            }
-            world.hurt_hanging(
-                uid,
-                super::hanging::HangingHurt::from_damage_kind(
-                    DamageKind::Thrown,
-                    source.creative_player,
-                    source.scale_when_non_player,
-                )
-                .with_source(source.attacker),
-            );
-        }
-        EggTarget::Hanging(uid) => {
-            let source = damage_source(me, world);
-            world.hurt_hanging(
-                uid,
-                super::hanging::HangingHurt::from_damage_kind(
-                    DamageKind::Thrown,
-                    source.creative_player,
-                    source.scale_when_non_player,
-                )
-                .with_source(source.attacker),
-            );
+            super::hanging::hurt_from_damage_source(world, uid, &source, 0.0);
         }
         EggTarget::Vehicle(uid) => {
             let source = damage_source(me, world);

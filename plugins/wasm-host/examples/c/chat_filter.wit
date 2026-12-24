@@ -1,0 +1,9 @@
+// 契约里的 `base` 是全部导入加上必须有的两个导出，再写上自己要的事件就行。
+// The contract's `base` has every import and the two required exports; add just the events you want.
+package example:chat-filter;
+
+world chat-filter {
+    include bamboo:plugin/base@1.4.0;
+    use bamboo:plugin/types@1.4.0.{player-chat};
+    export on-player-chat: func(event: player-chat, %flags: u16, user: u64) -> s32;
+}

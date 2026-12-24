@@ -124,7 +124,7 @@ impl PushPlayers for RegionLevel<'_> {
                     simulated.movement,
                     simulated.emission_velocity,
                 )
-                .map(|step| (step, end, player.sync.shift_key_down));
+                .map(|step| (step, end, (player.sync.shift_key_down, player.absent())));
 
                 if !piston {
                     remember_inside(player, start, end, simulated.attempted, end);
@@ -145,7 +145,7 @@ impl PushPlayers for RegionLevel<'_> {
         } else {
             Vec::new()
         };
-        let step = emission.and_then(|(step, at, sneaking)| {
+        let step = emission.and_then(|(step, at, (sneaking, spectator))| {
             let (sounds, event) = step.into_parts();
             for (sound, volume, pitch) in sounds {
                 let packet = mc_bamboo_protocol::packet::play::Sound {
@@ -172,6 +172,7 @@ impl PushPlayers for RegionLevel<'_> {
                     source_player: Some(uid),
                     affected_state,
                     sneaking,
+                    spectator,
                     ..Default::default()
                 };
                 (event, at, context)

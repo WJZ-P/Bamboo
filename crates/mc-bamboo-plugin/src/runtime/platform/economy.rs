@@ -1,159 +1,54 @@
-//! One writer per currency. Persist a complete transfer before publishing either balance.
-use super::{Active, Arc, BTreeMap, Mutex, Platform, Status, check_name};
-use crate::abi;
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Seek, Write},
-    path::Path,
-};
+//! 共享的货币。账本的样子见 [`lines`]，怎么落盘见 [`journal`] 和 [`ledger`]。
+//! Shared currencies. See [`lines`] for the file format, [`journal`] and [`ledger`] for the disk.
+use super::{Active, Arc, Mutex, Platform, Status, check_name};
+use crate::{abi, fail};
+use books::{Id, Payment};
+use ledger::Ledger;
+use std::collections::BTreeSet;
 
-type Id = (u64, u64);
+mod books;
+mod journal;
+mod ledger;
+mod lines;
+#[cfg(test)]
+mod tests;
+
 fn id(p: abi::Uuid) -> Result<Id, Status> {
     let key = (p.high, p.low);
-    (key != (0, 0)).then_some(key).ok_or(Status::INVALID)
-}
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-struct Payment {
-    reference: u64,
-    debit: Option<Id>,
-    credit: Option<Id>,
-    amount: i64,
-}
-#[derive(Default)]
-struct Books {
-    balances: BTreeMap<Id, abi::AccountInfo>,
-    entries: BTreeMap<u64, (Payment, u64)>,
-    supply: i64,
-}
-impl Books {
-    fn validate(&self, p: Payment) -> Result<(), Status> {
-        if p.amount <= 0
-            || p.reference == 0
-            || p.debit == p.credit
-            || p.debit == Some((0, 0))
-            || p.credit == Some((0, 0))
-        {
-            return Err(Status::INVALID);
-        }
-        if let Some(from) = p.debit {
-            if self
-                .balances
-                .get(&from)
-                .is_none_or(|a| a.balance < p.amount)
-            {
-                return Err(Status::REFUSED);
-            }
-        } else if self.supply.checked_add(p.amount).is_none() {
-            return Err(Status::REFUSED);
-        }
-        Ok(())
-    }
-    fn apply(&mut self, p: Payment) -> u64 {
-        let revision = self.entries.len() as u64 + 1;
-        if let Some(from) = p.debit {
-            let a = self.balances.entry(from).or_default();
-            a.balance -= p.amount;
-            a.revision = revision;
-        } else {
-            self.supply += p.amount
-        }
-        if let Some(to) = p.credit {
-            let a = self.balances.entry(to).or_default();
-            a.balance += p.amount;
-            a.revision = revision;
-        } else {
-            self.supply -= p.amount
-        }
-        self.entries.insert(p.reference, (p, revision));
-        revision
-    }
-}
-
-struct Ledger {
-    file: File,
-    books: Books,
-    failed: bool,
-}
-impl Ledger {
-    fn open(dir: &Path, name: &str, decimals: u8) -> Result<Self, Status> {
-        let bad = |_| Status::UNAVAILABLE;
-        std::fs::create_dir_all(dir).map_err(bad)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(dir.join(format!("{name}.jsonl")))
-            .map_err(bad)?;
-        file.try_lock().map_err(|_| Status::REFUSED)?;
-        let header = format!("bamboo-ledger-v1 {name} {decimals}\n");
-        if file.metadata().map_err(bad)?.len() == 0 {
-            file.write_all(header.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(bad)?;
-        }
-        file.rewind().map_err(bad)?;
-        let mut reader = BufReader::new(&file);
-        let mut line = String::new();
-        reader.read_line(&mut line).map_err(bad)?;
-        if line != header {
-            return Err(Status::INVALID);
-        }
-        let mut books = Books::default();
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).map_err(bad)? == 0 {
-                break;
-            }
-            if !line.ends_with('\n') {
-                return Err(Status::UNAVAILABLE);
-            }
-            let p: Payment = serde_json::from_str(&line).map_err(|_| Status::UNAVAILABLE)?;
-            if books.entries.contains_key(&p.reference) || books.validate(p).is_err() {
-                return Err(Status::UNAVAILABLE);
-            }
-            books.apply(p);
-        }
-        Ok(Self {
-            file,
-            books,
-            failed: false,
-        })
-    }
-    fn commit(&mut self, p: Payment) -> Result<u64, Status> {
-        if self.failed {
-            return Err(Status::UNAVAILABLE);
-        }
-        if let Some(&(old, seq)) = self.books.entries.get(&p.reference) {
-            return if old == p {
-                Ok(seq)
-            } else {
-                Err(Status::REFUSED)
-            };
-        }
-        self.books.validate(p)?;
-        let mut line = serde_json::to_vec(&p).map_err(|_| Status::UNAVAILABLE)?;
-        line.push(b'\n');
-        if self
-            .file
-            .write_all(&line)
-            .and_then(|_| self.file.sync_data())
-            .is_err()
-        {
-            self.failed = true;
-            return Err(Status::UNAVAILABLE);
-        }
-        Ok(self.books.apply(p))
-    }
+    (key != (0, 0))
+        .then_some(key)
+        .ok_or_else(|| fail!(INVALID, "the player id is all zero"))
 }
 
 pub(super) struct Currency {
     owner: usize,
     decimals: u8,
-    ledger: Mutex<Ledger>,
+    ledger: Arc<Ledger>,
+    /// 提供者准许记账的插件，`*` 是全部。 / Plugins the provider lets post, `*` for all.
+    shared: Mutex<BTreeSet<String>>,
+}
+
+impl Currency {
+    /// 这个插件记账时记在谁名下，空串是提供者自己；没得到准许的 `REFUSED`。
+    /// Whose name this plugin posts under, empty for the provider; `REFUSED` without permission.
+    fn writer<'a>(&self, f: &'a Active<'_>) -> Result<&'a str, Status> {
+        if self.owner == f.index {
+            return Ok("");
+        }
+        let id = f.plugin.id();
+        let shared = self.shared.lock().map_err(|_| Status::UNAVAILABLE)?;
+        (shared.contains(id) || shared.contains("*"))
+            .then_some(id)
+            .ok_or_else(|| {
+                fail!(
+                    REFUSED,
+                    "the provider of this currency has not let {id} post to it"
+                )
+            })
+    }
 }
 impl Platform {
-    fn currency(&self, f: &Active<'_>, name: &str, write: bool) -> Result<Arc<Currency>, Status> {
+    fn currency(&self, f: &Active<'_>, name: &str) -> Result<Arc<Currency>, Status> {
         check_name(name)?;
         let c = self
             .currencies
@@ -161,31 +56,69 @@ impl Platform {
             .map_err(|_| Status::UNAVAILABLE)?
             .get(name)
             .cloned()
-            .ok_or(Status::NOT_FOUND)?;
-        if f.hooks.plugins()[c.owner].disabled() {
-            return Err(Status::UNAVAILABLE);
-        }
-        if write && c.owner != f.index {
-            return Err(Status::REFUSED);
+            .ok_or_else(|| fail!(NOT_FOUND, "there is no currency {name}"))?;
+        let owner = &f.hooks.plugins()[c.owner];
+        if owner.disabled() {
+            return Err(fail!(
+                UNAVAILABLE,
+                "{}, which provides {name}, is disabled",
+                owner.id()
+            ));
         }
         Ok(c)
     }
-    fn ledger<T>(
+    fn pay(&self, f: &Active<'_>, name: &str, payment: Payment) -> Result<u64, Status> {
+        let currency = self.currency(f, name)?;
+        currency.ledger.post(currency.writer(f)?, payment)
+    }
+    /// 关服时把账都写完、放开文件。 / Write everything out and release the files at shutdown.
+    pub(crate) fn close(&self) {
+        let currencies = match self.currencies.lock() {
+            Ok(map) => map.values().cloned().collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        for currency in &currencies {
+            currency.ledger.close();
+        }
+        for currency in &currencies {
+            currency.ledger.finish();
+        }
+    }
+    pub(in crate::runtime) fn share_currency(
         &self,
         f: &Active<'_>,
         name: &str,
-        owner_only: bool,
-        work: impl FnOnce(&mut Ledger) -> Result<T, Status>,
-    ) -> Result<T, Status> {
-        let currency = self.currency(f, name, owner_only)?;
-        let mut bank = currency
-            .ledger
-            .try_lock()
-            .map_err(|_| Status::UNAVAILABLE)?;
-        if bank.failed {
-            return Err(Status::UNAVAILABLE);
+        plugin: &str,
+    ) -> Result<(), Status> {
+        let currency = self.currency(f, name)?;
+        if currency.owner != f.index {
+            return Err(fail!(REFUSED, "only the provider can share {name}"));
         }
-        work(&mut bank)
+        let mut shared = currency.shared.lock().map_err(|_| Status::UNAVAILABLE)?;
+        if shared.len() >= 1024 && !shared.contains(plugin) {
+            return Err(fail!(REFUSED, "{name} is already shared with 1024 plugins"));
+        }
+        shared.insert(plugin.to_owned());
+        Ok(())
+    }
+    pub(in crate::runtime) fn currency_top(
+        &self,
+        f: &Active<'_>,
+        name: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<abi::AccountRow>, Status> {
+        self.currency(f, name)?
+            .ledger
+            .read(|books| books.top(offset as usize, limit as usize))
+    }
+    /// 会等盘，只许后台任务来。 / Waits for the disk; background tasks only.
+    pub(in crate::runtime) fn sync_currency(
+        &self,
+        f: &Active<'_>,
+        name: &str,
+    ) -> Result<(), Status> {
+        self.currency(f, name)?.ledger.sync()
     }
     pub(in crate::runtime) fn open_currency(
         &self,
@@ -195,7 +128,7 @@ impl Platform {
     ) -> Result<(), Status> {
         check_name(name)?;
         if decimals > 9 {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "more than nine decimals"));
         }
         {
             let map = self.currencies.lock().map_err(|_| Status::UNAVAILABLE)?;
@@ -203,11 +136,16 @@ impl Platform {
                 return if c.owner == f.index && c.decimals == decimals {
                     Ok(())
                 } else {
-                    Err(Status::REFUSED)
+                    Err(fail!(
+                        REFUSED,
+                        "{name} is open already, by {} with {} decimals",
+                        f.hooks.plugins()[c.owner].id(),
+                        c.decimals
+                    ))
                 };
             }
             if map.len() >= 64 {
-                return Err(Status::REFUSED);
+                return Err(fail!(REFUSED, "64 currencies are open already"));
             }
         }
         let root = f
@@ -217,10 +155,14 @@ impl Platform {
             .ok_or(Status::UNAVAILABLE)?
             .join("ledger")
             .join(f.plugin.id());
-        let ledger = Mutex::new(Ledger::open(&root, name, decimals)?);
+        let ledger = Ledger::open(&root, name, decimals, Default::default())?;
         let mut map = self.currencies.lock().map_err(|_| Status::UNAVAILABLE)?;
         if map.contains_key(name) || map.len() >= 64 {
-            return Err(Status::REFUSED);
+            ledger.close();
+            return Err(fail!(
+                REFUSED,
+                "another plugin opened {name} first, or 64 currencies are open"
+            ));
         }
         map.insert(
             name.into(),
@@ -228,6 +170,7 @@ impl Platform {
                 owner: f.index,
                 decimals,
                 ledger,
+                shared: Mutex::default(),
             }),
         );
         Ok(())
@@ -237,7 +180,7 @@ impl Platform {
         f: &Active<'_>,
         name: &str,
     ) -> Result<String, Status> {
-        Ok(f.hooks.plugins()[self.currency(f, name, false)?.owner]
+        Ok(f.hooks.plugins()[self.currency(f, name)?.owner]
             .id()
             .to_owned())
     }
@@ -246,7 +189,7 @@ impl Platform {
         f: &Active<'_>,
         name: &str,
     ) -> Result<u8, Status> {
-        Ok(self.currency(f, name, false)?.decimals)
+        Ok(self.currency(f, name)?.decimals)
     }
     pub(in crate::runtime) fn account(
         &self,
@@ -255,9 +198,9 @@ impl Platform {
         player: abi::Uuid,
     ) -> Result<abi::AccountInfo, Status> {
         let key = id(player)?;
-        self.ledger(f, name, false, |l| {
-            Ok(l.books.balances.get(&key).copied().unwrap_or_default())
-        })
+        self.currency(f, name)?
+            .ledger
+            .read(|books| books.accounts.get(&key).copied().unwrap_or_default())
     }
     pub(in crate::runtime) fn balance(
         &self,
@@ -275,7 +218,7 @@ impl Platform {
         amount: i64,
     ) -> Result<bool, Status> {
         if amount < 0 {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "the amount is negative"));
         }
         Ok(self.balance(f, name, player)? >= amount)
     }
@@ -287,14 +230,13 @@ impl Platform {
         amount: i64,
         reference: u64,
     ) -> Result<u64, Status> {
-        self.ledger(f, name, true, |l| {
-            l.commit(Payment {
-                reference,
-                debit: None,
-                credit: Some(id(player)?),
-                amount,
-            })
-        })
+        let payment = Payment {
+            reference,
+            debit: None,
+            credit: Some(id(player)?),
+            amount,
+        };
+        self.pay(f, name, payment)
     }
     pub(in crate::runtime) fn withdraw(
         &self,
@@ -304,14 +246,13 @@ impl Platform {
         amount: i64,
         reference: u64,
     ) -> Result<u64, Status> {
-        self.ledger(f, name, true, |l| {
-            l.commit(Payment {
-                reference,
-                debit: Some(id(player)?),
-                credit: None,
-                amount,
-            })
-        })
+        let payment = Payment {
+            reference,
+            debit: Some(id(player)?),
+            credit: None,
+            amount,
+        };
+        self.pay(f, name, payment)
     }
     pub(in crate::runtime) fn transfer(
         &self,
@@ -322,14 +263,13 @@ impl Platform {
         amount: i64,
         reference: u64,
     ) -> Result<u64, Status> {
-        self.ledger(f, name, true, |l| {
-            l.commit(Payment {
-                reference,
-                debit: Some(id(from)?),
-                credit: Some(id(to)?),
-                amount,
-            })
-        })
+        let payment = Payment {
+            reference,
+            debit: Some(id(from)?),
+            credit: Some(id(to)?),
+            amount,
+        };
+        self.pay(f, name, payment)
     }
     pub(in crate::runtime) fn transaction_id(
         &self,
@@ -337,69 +277,42 @@ impl Platform {
         name: &str,
         reference: u64,
     ) -> Result<u64, Status> {
-        self.ledger(f, name, true, |l| {
-            l.books
-                .entries
-                .get(&reference)
-                .map(|v| v.1)
-                .ok_or(Status::NOT_FOUND)
-        })
+        let currency = self.currency(f, name)?;
+        let plugin = currency.writer(f)?;
+        currency
+            .ledger
+            .read(|books| {
+                let writer = books.writer(plugin);
+                books.seen.get(&(writer, reference)).map(|seen| seen.seq)
+            })?
+            .ok_or_else(|| {
+                fail!(
+                    NOT_FOUND,
+                    "no payment with reference {reference} is remembered"
+                )
+            })
     }
     pub(in crate::runtime) fn currency_accounts(
         &self,
         f: &Active<'_>,
         name: &str,
     ) -> Result<u32, Status> {
-        self.ledger(f, name, false, |l| Ok(l.books.balances.len() as u32))
+        self.currency(f, name)?
+            .ledger
+            .read(|books| books.accounts.len() as u32)
     }
     pub(in crate::runtime) fn currency_supply(
         &self,
         f: &Active<'_>,
         name: &str,
     ) -> Result<i64, Status> {
-        self.ledger(f, name, false, |l| Ok(l.books.supply))
+        self.currency(f, name)?.ledger.read(|books| books.supply)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ledger_refuses_conflicting_replay_and_incomplete_records() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = "tokens";
-        let mut bank = Ledger::open(tmp.path(), name, 0).unwrap();
-        let credit = Payment {
-            reference: 11,
-            debit: None,
-            credit: Some((0, 7)),
-            amount: 15,
-        };
-        assert_eq!(bank.commit(credit), Ok(1));
-        assert!(Ledger::open(tmp.path(), name, 0).is_err());
-        drop(bank);
-        assert!(Ledger::open(tmp.path(), name, 1).is_err());
-        let mut restored = Ledger::open(tmp.path(), name, 0).unwrap();
-        assert_eq!(restored.commit(credit), Ok(1));
-        assert_eq!(
-            restored.commit(Payment {
-                amount: 16,
-                ..credit
-            }),
-            Err(Status::REFUSED)
-        );
-        assert_eq!(restored.books.supply, 15);
-        drop(restored);
-        let file = tmp.path().join("tokens.jsonl");
-        OpenOptions::new()
-            .append(true)
-            .open(&file)
-            .unwrap()
-            .write_all(b"{")
-            .unwrap();
-        let damaged = std::fs::read(&file).unwrap();
-        assert!(Ledger::open(tmp.path(), name, 0).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), damaged);
+/// 世界没有正常关掉时也把账写完。 / Write everything out even when the world was not closed properly.
+impl Drop for Platform {
+    fn drop(&mut self) {
+        self.close();
     }
 }

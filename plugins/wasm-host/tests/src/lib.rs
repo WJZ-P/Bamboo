@@ -135,6 +135,23 @@ impl Plugins {
         self.root.path().join("plugins")
     }
 
+    /// 一个世界目录，组件要留住的数据存在里面。 / A world directory for what components keep.
+    pub fn save(&self) -> PathBuf {
+        self.root.path().join("world")
+    }
+
+    /// 装一个用以前的 SDK 编好、原样留着的组件。
+    /// Install a component built with an earlier SDK and kept as it was.
+    pub fn sample(&self, version: &str, name: &str, config: &str) -> &Self {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(version);
+        let component = format!("{name}.wasm");
+        fs::copy(sample.join(&component), self.guests().join(component)).expect("copy the sample");
+        fs::write(self.guests().join(format!("{name}.toml")), config).expect("write the config");
+        self
+    }
+
     fn guests(&self) -> PathBuf {
         self.path().join("wasm_host").join("plugins")
     }
@@ -166,7 +183,17 @@ impl Plugins {
 
     /// 用这个目录里的插件打开一个测试世界。 / Open a test world with this directory's plugins.
     pub fn world(&self, mode: Mode) -> World {
-        let mut builder = World::builder().mode(mode);
+        self.open(World::builder().mode(mode))
+    }
+
+    /// 同 [`Self::world`]，但是会存盘：人走了有存档，区块卸载了在盘上。新玩家是生存模式。
+    /// As [`Self::world`] but saved: people who leave have a save and unloaded chunks are on disk.
+    /// New players are in survival.
+    pub fn saved_world(&self, mode: Mode) -> World {
+        self.open(World::builder().mode(mode).view_distance(2))
+    }
+
+    fn open(&self, mut builder: bamboo_plugin_test::WorldBuilder) -> World {
         unsafe { builder.plugin_directory(self.path()) };
         builder.build().expect("open the test world")
     }
@@ -216,5 +243,85 @@ pub fn messages(world: &mut World, player: bamboo_plugin_test::Player) -> Vec<St
 pub fn loaded(world: &World, id: &str) -> bool {
     host_stats(world)["guests"]
         .as_array()
-        .is_some_and(|guests| guests.iter().any(|guest| guest["id"] == id))
+        .is_some_and(|guests| {
+            guests
+                .iter()
+                .any(|guest| guest["id"] == id && guest["state"] != "failed")
+        })
+}
+
+/// 执行一条命令，推进两刻，返回玩家收到的消息。 / Run a command, tick twice, return the messages.
+pub fn run(world: &mut World, player: bamboo_plugin_test::Player, command: &str) -> Vec<String> {
+    messages(world, player);
+    assert!(world.command(player, command), "{command}");
+    world.tick(2);
+    messages(world, player)
+}
+
+/// 推进到玩家收到 `text`，最多 `ticks` 刻。 / Tick until the player gets `text`, up to `ticks`.
+pub fn expect(world: &mut World, player: bamboo_plugin_test::Player, text: &str, ticks: usize) {
+    let mut seen = Vec::new();
+    for _ in 0..ticks {
+        seen.extend(messages(world, player));
+        if seen.iter().any(|line| line == text) {
+            return;
+        }
+        // 站着不动也要一直报落地，不然会当成浮空被踢。
+        // Keep reporting the ground, or the player is kicked for floating.
+        if let Some(at) = world.position(player) {
+            world.move_player(player, at, true);
+        }
+        world.tick(1);
+    }
+    panic!(
+        "no {text:?} within {ticks} ticks, got {seen:?}, log {:?}",
+        logs()
+    );
+}
+
+static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 插件写的日志，每行前面是级别。第一次调用起开始收，返回之后清空。
+/// Plugin log lines led by their level. Collected from the first call on, emptied by each.
+pub fn logs() -> Vec<String> {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        tracing::subscriber::set_global_default(Collector).expect("the only subscriber");
+    });
+    std::mem::take(&mut *LOGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+struct Collector;
+
+impl tracing::Subscriber for Collector {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("plugin::") || *metadata.level() <= tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0.push_str(value);
+                }
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 += &format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(format!("{} ", event.metadata().level()));
+        event.record(&mut message);
+        LOGS.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(message.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }

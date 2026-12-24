@@ -489,10 +489,13 @@ mod tests {
         let min_y = -64;
         let height = 384;
         let mut blocks = Vec::with_capacity(height);
-        let mut solid = vec![mc_bamboo_data::blocks::STONE; 256];
+        let mut solid = vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE); 256];
         blocks.push(std::mem::take(&mut solid));
         for _ in 1..height {
-            blocks.push(vec![mc_bamboo_data::blocks::AIR; 256]);
+            blocks.push(vec![
+                mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR);
+                256
+            ]);
         }
         let chunk_blocks = || blocks.clone();
         let sections = || {

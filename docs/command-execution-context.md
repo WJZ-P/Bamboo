@@ -216,10 +216,11 @@ Context {
 ## 5. 多岛
 
 `SCOPES` 的 `execute` 必须是 `World`：链上任一步都可能按坐标读别的岛的方块、
-按 `@e` 选中别的岛的非玩家实体，或者 `run` 出一条方块命令。主控按 4.5 把全部岛
-临时拼成一个再执行；`CLASSES` 里 `execute` 归 `CrossIsland`：入口是岛上动作，但 `run` 重定向到
+按 `@e` 选中别的岛的非玩家实体，或者 `run` 出一条方块命令。主控让全部岛坐着执行
+（岛的实施计划 4.5.1 第 11 节）：链的每一步只看不动，直接看那个岛；链尾要动哪个岛再站过去，
+每个分叉各站各的。`CLASSES` 里 `execute` 归 `CrossIsland`：入口是岛上动作，但 `run` 重定向到
 整棵树，`class.rs` 的动作核对因此允许岛上/全局两类动作同时可达。
-`store score` 经 `GlobalPort` 写权威计分板，其它分支直接改拼起来的 `Region`。
+`store score` 经 `GlobalPort` 写权威计分板，`store block|entity` 站到目标所在的岛上写。
 
 ## 6. 对拍
 
@@ -245,7 +246,8 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
   各借一份，岛上只有这个岛的维度。岛线程上的函数碰到没借到的维度时，整条链尾交给主控，
   交回时落地（晚 ≤ 1 刻）；没有岛的维度在主控上是一份空的 `Region`（区块都没加载）。
 - `on` 的关系照官方各实体的 `getLastAttacker` / `getOwner` / `getLeashHolder` 等（`execute/relations.rs`，玩家的
-  `attacker` 是 100 刻内的 `lastHurtByMob`），只在当前岛上找，不会加载命令上下文以外的实体。
+  `attacker` 是 100 刻内的 `lastHurtByMob`），在这个维度里命令看得到的岛上找（岛上的函数和命令方块只有自己的岛），
+  不会加载命令上下文以外的实体。
   非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
 - `/execute if items` 可按组件值或子谓词筛选物品。槽位来源的 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，`limit_slots` 按里层在前的顺序截前几格（`SlotCollection.Limited.itemCopies`），保留重复槽和顺序；具名槽位来源按命令所属那一代展开。`contents` 解成来源树（`SlotNode`，`mc-bamboo-command/src/value.rs`），物品里的容器组件经 `mc_bamboo_protocol::components::contents` 读写，`/item` 的 `modify` 在顶层槽位的快照上改完再写回；`slot_range` 的 `source:"this"` 读写执行者（`COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`，`SlotHolder::This`），别的上下文名字一格都没有（`SlotHolder::Absent`）。只有用到 `contents` 或非 `container` 范围的来源走树，其余照旧平铺。
   熔炉一类和酿造台按方块认作 `Container`（`command/slots.rs::BlockContainer`）；实体槽位覆盖官方全部 `getSlot` 覆写

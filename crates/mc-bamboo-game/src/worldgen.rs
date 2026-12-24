@@ -24,13 +24,17 @@ use std::{
     time::Instant,
 };
 
-use mc_bamboo_blocks::entity::{
-    ENTITY_RANDOM_SEED, Entity, EntityStore, JavaRandom,
-    mob::MobType,
-    store::{ChunkEntities, EntityRow},
+use mc_bamboo_blocks::{
+    ChunkTicks, TickPriority,
+    archive::ticks::SavedEntry,
+    entity::{
+        ENTITY_RANDOM_SEED, Entity, EntityStore, JavaRandom,
+        mob::MobType,
+        store::{ChunkEntities, EntityRow},
+    },
 };
-use mc_bamboo_core::{ChunkPos, DimId, Vec3};
-use mc_bamboo_data::{blocks, registries};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::{blocks, registries, state_cell};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
     LevelHeight, SECTION_SIZE,
@@ -38,7 +42,12 @@ use mc_bamboo_world::{
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
     palette::packed_worldgen_section,
 };
-use mc_bamboo_worldgen::{Worldgen, beardifier::Beardifier, chunk};
+use mc_bamboo_worldgen::{
+    Worldgen,
+    beardifier::Beardifier,
+    chunk,
+    feature::ticks::{GeneratedTick, TickKind},
+};
 
 use crate::{
     region::{RegionColumn, RegionColumnParts},
@@ -87,7 +96,7 @@ pub struct GeneratedChunk {
     /// The chunk's dimension: fixes the world height (which y layer 0 of
     /// `blocks` is) and whether there is sky light.
     pub dimension: DimId,
-    pub blocks: Vec<Vec<u32>>,
+    pub blocks: Vec<Vec<u16>>,
     pub biomes: Vec<Vec<u32>>,
     pub heightmaps: BTreeMap<&'static str, Vec<i32>>,
     /// 官方 `PostProcessing` 位置表（doFill 的含水层格 + FEATURES 的标记）。
@@ -114,6 +123,13 @@ pub struct GeneratedChunk {
     /// and template entities after `finalizeSpawn`) as vanilla entries without
     /// `UUID`, appended in fixed source order.
     pub entity_tags: Vec<Tag>,
+    /// `FEATURES` 排下的计划刻，按来源中心的固定先后追加，每格每种一条。组装时装进
+    /// 区块的计划刻表，区块开始 tick 后泉水、岩浆才流起来。
+    ///
+    /// Ticks scheduled during `FEATURES`, in fixed source-center order, one per position
+    /// and kind. Assembly puts them in the chunk's tick table; springs and lava start
+    /// flowing once the chunk ticks.
+    pub ticks: Vec<GeneratedTick>,
 }
 
 impl GeneratedChunk {
@@ -343,7 +359,7 @@ fn heightmap_mask(state: u32) -> u8 {
 /// `min_y`. All six maps are primed from the final CARVERS blocks (vanilla's two
 /// doFill WG maps are maintained by setBlockState up to CARVERS, so their final
 /// values equal a prime over the final blocks).
-fn compute_heightmaps(blocks: &[Vec<u32>], min_y: i32) -> BTreeMap<&'static str, Vec<i32>> {
+fn compute_heightmaps(blocks: &[Vec<u16>], min_y: i32) -> BTreeMap<&'static str, Vec<i32>> {
     const ALL_BITS: u8 = (1 << HEIGHTMAP_KEYS.len()) - 1;
     let mut columns: [Vec<i32>; HEIGHTMAP_KEYS.len()] =
         std::array::from_fn(|_| vec![min_y; WIDTH * WIDTH]);
@@ -351,7 +367,7 @@ fn compute_heightmaps(blocks: &[Vec<u32>], min_y: i32) -> BTreeMap<&'static str,
     // Plain air matches no heightmap. Only skip contiguous full air layers at the top.
     let height = blocks
         .iter()
-        .rposition(|layer| layer.as_slice() != [blocks::AIR; WIDTH * WIDTH])
+        .rposition(|layer| layer.as_slice() != [state_cell(blocks::AIR); WIDTH * WIDTH])
         .map_or(0, |i| i as i32 + 1);
     for x in 0..WIDTH {
         for z in 0..WIDTH {
@@ -366,7 +382,7 @@ fn compute_heightmaps(blocks: &[Vec<u32>], min_y: i32) -> BTreeMap<&'static str,
                 if pending == 0 {
                     break;
                 }
-                let state = blocks[local_y as usize][block_index];
+                let state = u32::from(blocks[local_y as usize][block_index]);
                 let found = heightmap_mask(state) & pending;
                 if found != 0 {
                     for (index, column) in columns.iter_mut().enumerate() {
@@ -462,10 +478,10 @@ pub fn generated_chunk_from_column(
     let height = chunk.height();
     let mut blocks = Vec::with_capacity(height.height() as usize);
     for y in height.min_y()..height.top_y() {
-        let mut layer = vec![0_u32; 256];
+        let mut layer = vec![0_u16; 256];
         for x in 0..WIDTH {
             for z in 0..WIDTH {
-                layer[x * WIDTH + z] = chunk.block(x, y, z);
+                layer[x * WIDTH + z] = state_cell(chunk.block(x, y, z));
             }
         }
         blocks.push(layer);
@@ -497,6 +513,7 @@ pub fn generated_chunk_from_column(
         // Entities likewise come back from the disk content.
         entities: Vec::new(),
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     }
 }
 
@@ -532,10 +549,10 @@ fn compute_heightmaps_public_owned(
     let height = chunk.height();
     let mut blocks = Vec::with_capacity(height.height() as usize);
     for y in height.min_y()..height.top_y() {
-        let mut layer = vec![0_u32; 256];
+        let mut layer = vec![0_u16; 256];
         for x in 0..WIDTH {
             for z in 0..WIDTH {
-                layer[x * WIDTH + z] = chunk.block(x, y, z);
+                layer[x * WIDTH + z] = state_cell(chunk.block(x, y, z));
             }
         }
         blocks.push(layer);
@@ -558,11 +575,11 @@ pub fn compute_heightmaps_public(chunk: &GeneratedChunk) -> BTreeMap<&'static st
 /// one biome everywhere.
 fn flat_chunk(config: &WorldGenConfig) -> GeneratedChunk {
     let height = LevelHeight::OVERWORLD;
-    let mut blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; height.height() as usize];
+    let mut blocks = vec![vec![state_cell(blocks::AIR); WIDTH * WIDTH]; height.height() as usize];
     use mc_bamboo_worldgen::feature::flat::{layer_states, terrain_layer};
     for (layer, state) in blocks.iter_mut().zip(layer_states(&config.flat.layers)) {
         if terrain_layer(state) {
-            layer.fill(state);
+            layer.fill(state_cell(state));
         }
     }
     let cells = vec![config.flat.biome; SECTION_BIOMES];
@@ -576,6 +593,7 @@ fn flat_chunk(config: &WorldGenConfig) -> GeneratedChunk {
         block_entities: Vec::new(),
         entities: Vec::new(),
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     }
 }
 
@@ -1135,13 +1153,13 @@ pub(crate) fn release_terrain_cache() {
 }
 
 /// 把 `before` 以前就在热层里的条目压进冷层。前沿几秒就用完一份地形；还留着的多半是
-/// 已生成区域最外几圈的，要等玩家走过来才再用到，压缩着留就行（约 405 KiB → 20 KiB，
+/// 已生成区域最外几圈的，要等玩家走过来才再用到，压缩着留就行（约 213 KiB → 20 KiB，
 /// 用到时几十微秒解开）。后台线程定时调。
 ///
 /// Compact the entries that were already hot at `before` into the cold tier. An
 /// advancing front is done with a terrain within seconds; what is still here is
 /// mostly the outer rings of the generated area, needed again only once a player
-/// walks that way, so it is kept compacted (about 405 KiB to 20 KiB, expanded in
+/// walks that way, so it is kept compacted (about 213 KiB to 20 KiB, expanded in
 /// tens of microseconds). Called periodically from a background thread.
 pub(crate) fn compact_terrain_before(before: Instant) {
     let (_, cold_limit) = shard_byte_limits();
@@ -1216,7 +1234,7 @@ pub fn generated_chunk_heap_bytes(chunk: &GeneratedChunk) -> usize {
     let blocks: usize = chunk
         .blocks
         .iter()
-        .map(|layer| layer.capacity() * size_of::<u32>())
+        .map(|layer| layer.capacity() * size_of::<u16>())
         .sum();
     let biomes: usize = chunk
         .biomes
@@ -1228,7 +1246,7 @@ pub fn generated_chunk_heap_bytes(chunk: &GeneratedChunk) -> usize {
         .values()
         .map(|map| map.capacity() * size_of::<i32>())
         .sum();
-    blocks + biomes + heightmaps + chunk.blocks.capacity() * size_of::<Vec<u32>>()
+    blocks + biomes + heightmaps + chunk.blocks.capacity() * size_of::<Vec<u16>>()
 }
 
 /// 地形缓存的测量快照。`bytes` 是各条目实测堆字节数之和，`peak_bytes` 是本次跑图
@@ -1438,10 +1456,10 @@ pub fn clear_terrain_cache() {
 }
 
 /// 带缓存的 `generate_chunk`，`features` / `light` 阶段拼 3×3 视图用。
-/// 命中返回全进程共享的 `Arc`，不复制 400 KiB 的方块数组。
+/// 命中返回全进程共享的 `Arc`，不复制 200 KiB 的方块数组。
 ///
 /// Cached `generate_chunk` for the `features` / `light` 3x3 views. A hit returns
-/// a process-wide shared `Arc` instead of copying ~400 KiB of block arrays.
+/// a process-wide shared `Arc` instead of copying ~200 KiB of block arrays.
 pub(crate) fn cached_generate_chunk(
     config: &WorldGenConfig,
     x: i32,
@@ -1765,6 +1783,7 @@ pub fn generate_chunk_with_beardifier(
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         })
     })
 }
@@ -1778,7 +1797,8 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
     }
     with_generator(config, |generator| {
         let biomes = generator.biomes(x, z)?;
-        let blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; generator.level_height() as usize];
+        let blocks =
+            vec![vec![state_cell(blocks::AIR); WIDTH * WIDTH]; generator.level_height() as usize];
         let heightmaps = compute_heightmaps(&blocks, generator.level_min_y());
         Ok(GeneratedChunk {
             dimension: config.dimension,
@@ -1789,6 +1809,7 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
             block_entities: Vec::new(),
             entities: Vec::new(),
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         })
     })
 }
@@ -1837,7 +1858,7 @@ pub(crate) fn build_region_column_in(
                 for z in 0..WIDTH {
                     // 容器下标 `y*256 + z*16 + x`，层里是 `x*16+z`。
                     // Container index `y*256 + z*16 + x`; layers use `x*16+z`.
-                    values[(local_y << 8) | (z << 4) | x] = layer[x * WIDTH + z];
+                    values[(local_y << 8) | (z << 4) | x] = u32::from(layer[x * WIDTH + z]);
                 }
             }
         }
@@ -1936,7 +1957,7 @@ pub(crate) fn build_region_column_in(
         });
     let mut parts = RegionColumnParts {
         column: Box::new(column),
-        ticks: None,
+        ticks: generated_ticks(chunk),
         block_entities: Default::default(),
         redstone: Default::default(),
         containers: Default::default(),
@@ -1964,6 +1985,37 @@ pub(crate) fn build_region_column_in(
         }
     }
     Ok(RegionColumn::from_parts(parts))
+}
+
+/// 生成期的计划刻装成区块的计划刻盒子。官方 `ProtoChunkTicks` 存的延迟恒为 0，优先级都是
+/// `NORMAL`；没有计划刻时返回 `None`。
+///
+/// Turn generation ticks into the chunk's tick box. Vanilla's `ProtoChunkTicks` stores a
+/// delay of 0 and every one has priority `NORMAL`. `None` when there are none.
+fn generated_ticks(chunk: &GeneratedChunk) -> Option<ChunkTicks> {
+    if chunk.ticks.is_empty() {
+        return None;
+    }
+    let mut out = ChunkTicks::empty();
+    for tick in &chunk.ticks {
+        let pos = BlockPos::new(tick.pos.0, tick.pos.1, tick.pos.2);
+        let priority = TickPriority::Normal;
+        match tick.kind {
+            TickKind::Block(block) => out.push_block(SavedEntry::Block {
+                pos,
+                block: block as usize,
+                priority,
+                delay: 0,
+            }),
+            TickKind::Fluid(fluid) => out.push_fluid(SavedEntry::Fluid {
+                pos,
+                fluid,
+                priority,
+                delay: 0,
+            }),
+        }
+    }
+    Some(out)
 }
 
 /// 结构生成期的实体行转成一张 `ChunkEntities` 盒子。`world_seed` 目前只在调用方
@@ -2105,8 +2157,7 @@ fn generated_block_entity_entries(
             .blocks
             .get((y - height.min_y()) as usize)
             .and_then(|layer| layer.get(local_x * WIDTH + local_z))
-            .copied()
-            .unwrap_or(blocks::AIR);
+            .map_or(blocks::AIR, |&cell| u32::from(cell));
         let Some(kind) = mc_bamboo_data::block_of_state(state).and_then(|b| b.block_entity_type)
         else {
             continue;
@@ -2190,7 +2241,7 @@ mod tests {
         use mc_bamboo_blocks::{archive::field, behaviour::trial_spawner::TrialSpawnerBlockEntity};
 
         let mut chunk = flat_chunk(&WorldGenConfig::default());
-        chunk.blocks[(64 - MIN_Y) as usize][3 * WIDTH + 5] = blocks::TRIAL_SPAWNER;
+        chunk.blocks[(64 - MIN_Y) as usize][3 * WIDTH + 5] = state_cell(blocks::TRIAL_SPAWNER);
         let key = Tag::String("minecraft:trial_chamber/breeze/normal".into());
         chunk.block_entities.push((
             (3, 64, 5),
@@ -2568,12 +2619,12 @@ mod tests {
 
     #[test]
     fn heightmaps_keep_the_last_nonempty_layer() {
-        let mut layers = vec![vec![blocks::AIR; WIDTH * WIDTH]; 384];
+        let mut layers = vec![vec![state_cell(blocks::AIR); WIDTH * WIDTH]; 384];
         let min = -64;
         let empty = compute_heightmaps(&layers, min);
         assert!(empty.values().flatten().all(|&y| y == min));
         for (x, y, z) in [(0, 0, 0), (1, 128, 15), (15, 383, 14)] {
-            layers[y][x * WIDTH + z] = blocks::STONE;
+            layers[y][x * WIDTH + z] = state_cell(blocks::STONE);
             let maps = compute_heightmaps(&layers, min);
             for heights in maps.values() {
                 assert_eq!(heights[x + z * WIDTH], min + y as i32 + 1);
@@ -2665,10 +2716,10 @@ mod tests {
         assert!(active.upgrade().is_none());
     }
 
-    /// 命中返回的是同一个 `Arc`（不复制 400 KiB 的方块数组），并且和现算的纯函数
+    /// 命中返回的是同一个 `Arc`（不复制 200 KiB 的方块数组），并且和现算的纯函数
     /// 逐字节相同；两次查表之间清掉缓存后重新算也还是一样（命中与否不改结果）。
     ///
-    /// A hit hands back the very same `Arc` (no ~400 KiB copy), byte-identical to
+    /// A hit hands back the very same `Arc` (no ~200 KiB copy), byte-identical to
     /// a fresh pure computation; clearing the cache in between changes nothing.
     #[test]
     fn shared_cache_hits_share_arcs_and_match_uncached_terrain() {
@@ -2739,11 +2790,11 @@ mod tests {
             assert_eq!(chunk.blocks, expected.blocks);
         }
         let stats = terrain_cache_stats();
-        // 160 条放不进热层（3/4 上限约 118 条）：淘汰下来的进冷层，上面重查时
-        // 从冷层解码回来，内容已经和现算的逐格比过。
-        // 160 entries overflow the hot tier (3/4 of the limit, ~118): evicted
-        // ones go cold and the lookups above decode them back, already compared
-        // cell by cell with fresh terrain.
+        // 160 条散到 16 片，每片热层放得下 14 条，总有几片超出：淘汰下来的进冷层，
+        // 上面重查时从冷层解码回来，内容已经和现算的逐格比过。
+        // 160 entries spread over 16 shards holding 14 hot ones each, so a few
+        // shards overflow: evicted entries go cold and the lookups above decode
+        // them back, already compared cell by cell with fresh terrain.
         assert!(
             stats.cold_hits > 0,
             "no lookup was served from the cold tier"
@@ -2756,9 +2807,9 @@ mod tests {
             stats.bytes,
             limit
         );
-        // 峰值允许每条线程比上限多一条：插入后才触发淘汰，一条约 405 KiB，
+        // 峰值允许每条线程比上限多一条：插入后才触发淘汰，一条约 213 KiB，
         // 4 条线程可能同时各在一片里刚插入、还没淘汰。
-        // The peak may exceed the limit by one entry (~405 KiB) per thread:
+        // The peak may exceed the limit by one entry (~213 KiB) per thread:
         // eviction runs right after the insertion that crosses the boundary and
         // the 4 threads may each be at that point in a different shard.
         assert!(
@@ -3042,32 +3093,32 @@ mod tests {
         assert_eq!(
             chunk.blocks[0]
                 .iter()
-                .filter(|&&s| s == blocks::BEDROCK)
+                .filter(|&&s| s == state_cell(blocks::BEDROCK))
                 .count(),
             256
         );
         assert_eq!(
             chunk.blocks[1]
                 .iter()
-                .filter(|&&s| s == blocks::DIRT)
+                .filter(|&&s| s == state_cell(blocks::DIRT))
                 .count(),
             256
         );
         assert_eq!(
             chunk.blocks[2]
                 .iter()
-                .filter(|&&s| s == blocks::DIRT)
+                .filter(|&&s| s == state_cell(blocks::DIRT))
                 .count(),
             256
         );
         assert_eq!(
             chunk.blocks[3]
                 .iter()
-                .filter(|&&s| s == blocks::GRASS_BLOCK)
+                .filter(|&&s| s == state_cell(blocks::GRASS_BLOCK))
                 .count(),
             256
         );
-        assert_eq!(chunk.blocks[4][0], blocks::AIR);
+        assert_eq!(chunk.blocks[4][0], state_cell(blocks::AIR));
         for section in &chunk.biomes {
             assert_eq!(section.len(), 64);
             assert!(
@@ -3145,7 +3196,7 @@ mod tests {
             (77, 15, 11),
             (79, 15, 11),
         ] {
-            let state = chunk.blocks[(y - MIN_Y) as usize][x * WIDTH + z];
+            let state = u32::from(chunk.blocks[(y - MIN_Y) as usize][x * WIDTH + z]);
             assert!(
                 state == sandstone || state == sand,
                 "({x},{y},{z}) should be sandstone or sand, got state {state}"
@@ -3166,7 +3217,12 @@ mod tests {
         assert_eq!(a.biomes, b.biomes);
         // 地表附近有非空气方块，且群系不止一个值（有噪声地形）。
         // Non-air blocks near the surface and more than one biome (real terrain).
-        assert!(a.blocks.iter().flatten().any(|&s| s != blocks::AIR));
+        assert!(
+            a.blocks
+                .iter()
+                .flatten()
+                .any(|&s| s != state_cell(blocks::AIR))
+        );
         let distinct: std::collections::HashSet<u32> = a.biomes.iter().flatten().copied().collect();
         assert!(
             distinct.len() > 1,
@@ -3185,7 +3241,13 @@ mod tests {
                 ..WorldGenConfig::default()
             };
             let chunk = generate_chunk(&cfg, 0, 0).unwrap();
-            assert!(chunk.blocks.iter().flatten().any(|&s| s != blocks::AIR));
+            assert!(
+                chunk
+                    .blocks
+                    .iter()
+                    .flatten()
+                    .any(|&s| s != state_cell(blocks::AIR))
+            );
         }
     }
 
@@ -3197,13 +3259,13 @@ mod tests {
         let mut chunk = flat_chunk(&cfg);
         for x in 0..WIDTH {
             for z in 0..WIDTH {
-                chunk.blocks[10][x * WIDTH + z] = if (x + z) % 3 == 0 {
+                chunk.blocks[10][x * WIDTH + z] = state_cell(if (x + z) % 3 == 0 {
                     blocks::STONE
                 } else if (x + z) % 3 == 1 {
                     blocks::DIRT
                 } else {
                     blocks::AIR
-                };
+                });
             }
         }
         let column = build_region_column(&chunk).unwrap();

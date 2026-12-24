@@ -1,13 +1,13 @@
 //! `SpringFeature`：在洞穴岩壁里放一格流体。
 //!
 //! `place` 先检查上方、下方、当前格和四周的 `valid_blocks` / 空气计数，全对上了才
-//! `setBlock(origin, state.createLegacyBlock(), 2)` 并 `scheduleTick`。这里只关心方块，
-//! `scheduleTick` 不改方块、不消费随机数，所以对拍时忽略。
+//! `setBlock(origin, state.createLegacyBlock(), 2)` 并 `scheduleTick(origin, fluid, 0)`：
+//! 区块加载后这条流体刻让泉水往外流，生成时只有这一格源头。
 //!
 //! SpringFeature places a fluid block in cave walls. `place` checks the block above,
 //! below, at the origin and around it against `valid_blocks` / air counts, then writes
-//! `state.createLegacyBlock()` with flags 2. Scheduled ticks don't change blocks or
-//! consume randomness, so the oracle ignores them.
+//! `state.createLegacyBlock()` with flags 2 and schedules a fluid tick, which makes the
+//! spring flow once the chunk is loaded; generation leaves only the source cell.
 
 use mc_bamboo_data::{block_by_name, block_id_of_state, facts, state_facts};
 use serde_json::Value;
@@ -182,5 +182,6 @@ pub fn place(
         return false;
     }
     world.set_block_with_heightmaps(x, y, z, spring.state);
+    world.schedule_fluid_tick(x, y, z);
     true
 }

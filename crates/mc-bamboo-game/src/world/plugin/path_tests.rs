@@ -58,13 +58,15 @@ fn hot_path_allocations() {
                 r,
                 id,
                 DimId::Overworld,
-                black_box(near)
+                black_box(near),
+                0
             ));
             assert!(!plugin::refuses_teleport(
                 r,
                 id,
                 DimId::Nether,
-                black_box(near)
+                black_box(near),
+                0
             ));
         }
     });

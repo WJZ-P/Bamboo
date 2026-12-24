@@ -14,7 +14,7 @@ fn start(plugins: &Path) -> World {
     unsafe { builder.plugin_directory(plugins) };
     let world = builder.build().unwrap();
     let report = world.plugins();
-    assert_eq!(report.len(), 4, "{report:?}");
+    assert_eq!(report.len(), 5, "{report:?}");
     let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/catalog.json");
     let entries: Vec<serde_json::Value> =
         serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
@@ -83,6 +83,7 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
         "bamboo_lands",
         "bamboo_menus",
         "bamboo_welcome",
+        "wasm_host",
     ] {
         let file = format!("{id}.zip");
         fs::copy(source.join(&file), plugins.join(file)).unwrap();

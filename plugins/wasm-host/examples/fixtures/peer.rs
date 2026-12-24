@@ -34,7 +34,8 @@ impl Plugin for Peer {
                 assert_eq!(api::chest_user(p, window)?, 97);
                 assert_eq!(api::finish_chest(p, window, ""), Err(Status::REFUSED));
             }
-            "fail" => return Err(Status::INVALID),
+            // 主动停用自己。 / Asks to be disabled.
+            "fail" => return Err(Status::PANICKED),
             "order" => {
                 assert_eq!(api::island_value(u64::MAX)?, None);
                 api::set_island_value(u64::MAX, "peer")?;

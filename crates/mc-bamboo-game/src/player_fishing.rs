@@ -31,7 +31,7 @@ use mc_bamboo_data::{
     sounds,
 };
 use mc_bamboo_loot::{EntityView, LootParams, LootStack, Position};
-use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
+use mc_bamboo_protocol::item::ItemStack;
 use tracing::debug;
 
 use crate::{
@@ -210,7 +210,7 @@ fn player_event_source(region: &Region, id: PlayerId) -> Option<(Vec3, EventCont
             player.position(),
             EventContext {
                 sneaking: player.sync.is_crouching(),
-                spectator: player.game_mode == GameMode::Spectator,
+                spectator: player.absent(),
                 source_player: Some(id.0),
                 source_entity: Some(id.0),
                 ..Default::default()

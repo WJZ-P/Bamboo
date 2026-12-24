@@ -694,7 +694,7 @@ fn director_matches_pure_features_near_structures() {
     for &pos in &positions {
         let pure = crate::worldgen_features::pure_feature_blocks_for_test(&config, pos.x, pos.z)
             .expect("pure features");
-        let pure: Vec<u32> = pure.into_iter().flatten().collect();
+        let pure: Vec<u32> = pure.into_iter().flatten().map(u32::from).collect();
         for (threads, cells) in [(1, &one), (4, &four)] {
             let got = &cells[&pos];
             let differing = got.blocks.iter().zip(&pure).filter(|(a, b)| a != b).count();
