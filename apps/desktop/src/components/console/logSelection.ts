@@ -1,4 +1,5 @@
 import type { LogLevel, LogLine } from "../../api";
+import { t } from "../../i18n/language.ts";
 
 function firstAfter(lines: LogLine[], id: number) {
   let low = 0;
@@ -71,7 +72,7 @@ export function logReader(
 // Mask the whole logical entry. A value can be quoted, contain spaces or span several lines.
 const sensitive = /(?:password|passwd|secret|token|api[-_ ]?key|authorization|bearer\s|cookie|令牌|密钥|密码)/i;
 export function protectLog(message: string, containsPrivateValue: (text: string) => boolean) {
-  return sensitive.test(message) || containsPrivateValue(message) ? "[敏感内容已隐藏]" : message;
+  return sensitive.test(message) || containsPrivateValue(message) ? t("[敏感内容已隐藏]", "[hidden]") : message;
 }
 
 /** Format on explicit copy/download only. Include only the timestamp, level and sanitized message. */
