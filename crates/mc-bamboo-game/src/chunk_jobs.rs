@@ -16,7 +16,9 @@ use mc_bamboo_world::{director::SaveSeq, ticket::ChunkStatus};
 
 use crate::{
     chunk_assemble::{AssembleInputs, assemble},
-    chunk_codec::{ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk},
+    chunk_codec::{
+        ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk, encode_unloaded,
+    },
     chunk_generator::{CenterSnapshot, ChunkGenerator},
     compute_pool::PoolJob,
     region::{RegionColumn, chunk_content},
@@ -59,6 +61,8 @@ pub(crate) enum ChunkWork {
     /// 把收回的盒子编成两份 NBT。盒子只借来读，回执里原样交还。
     Save {
         seq: SaveSeq,
+        /// 只写实体，见 `DirectorHost::unload_write`。 / Entities only, see `DirectorHost::unload_write`.
+        entities_only: bool,
         column: Box<RegionColumn>,
     },
     /// 生成的末尾阶段和组装共用一份任务。取消时仍能取回原盒子。
@@ -90,8 +94,8 @@ pub(crate) struct ChunkReply {
 
 /// 回执的内容。世界线程把它变成 `TaskResult`。
 pub(crate) enum ChunkOutcome {
-    /// 解析结果 + 原始盘上字节（用于非 full 区块恢复上层内容）。
-    Decoded(Result<(DecodedColumn, Vec<u8>), chunk_content::Error>),
+    /// 解析结果 + 原始盘上字节（用于非 full 区块恢复上层内容，读坏时从里面找回实体）。
+    Decoded(Result<(DecodedColumn, Vec<u8>), (chunk_content::Error, Vec<u8>)>),
     Generated {
         stage: ChunkStatus,
         output: GenerateOutput,
@@ -139,6 +143,60 @@ pub(crate) fn encode_column(pos: ChunkPos, column: &RegionColumn) -> Result<Pack
     let result = InlineCodec.encode(pos, column);
     crate::director_host::record_codec(started);
     result
+}
+
+/// 从头生成一整块，和 Director 一步步派的结果一样，不进世界、不碰宿主的表。给插件的
+/// `read_chunk` 用，在它的后台线程上跑。
+///
+/// Generate a whole chunk from nothing, the same as the Director's step-by-step result, without
+/// entering the world or the host's tables. For plugins' `read_chunk`, on its background threads.
+pub(crate) struct WholeChunk {
+    pub(crate) generator: Arc<dyn ChunkGenerator>,
+    pub(crate) config: Arc<crate::world_options::WorldGenConfig>,
+    pub(crate) spawn_mobs: bool,
+    pub(crate) spawn_monsters: bool,
+    pub(crate) time: crate::worldgen_finalize::GenerationTime,
+}
+
+impl WholeChunk {
+    pub(crate) fn generate(&self, pos: ChunkPos) -> Box<RegionColumn> {
+        // 见 `ChunkWork::Generate`。 / See `ChunkWork::Generate`.
+        let _built_in = mc_bamboo_data::world_data::bind_built_in();
+        let mut inputs = AssembleInputs {
+            pos,
+            carvers: None,
+            feature_deltas: None,
+            disk_saved_after_features: false,
+            runs_spawn: false,
+            disk_upper_bytes: None,
+            saved_entities: None,
+            generated_light: None,
+            generated_structures: None,
+            world_gen_config: (*self.config).clone(),
+            spawn_mobs: self.spawn_mobs,
+            spawn_monsters: self.spawn_monsters,
+            generation_time: self.time,
+        };
+        let mut column = None;
+        for stage in ChunkStatus::ALL {
+            let carvers = inputs.carvers.clone();
+            let made = self
+                .generator
+                .generate(stage, pos, column.take(), carvers, &[], self.time);
+            inputs.carvers = made.terrain.or(inputs.carvers);
+            for (at, deltas) in made.deltas {
+                debug_assert_eq!(at, pos, "地物只写自己这一块");
+                inputs.feature_deltas = Some(deltas);
+            }
+            // 副本不带光照，但生成期刷怪要看它。
+            // The copy carries no light, but spawning during generation looks at it.
+            inputs.generated_light = made.light.or(inputs.generated_light);
+            inputs.generated_structures = made.structures.or(inputs.generated_structures);
+            column = Some(made.column);
+        }
+        inputs.runs_spawn = inputs.carvers.is_some();
+        assemble(column.expect("每一步都交回盒子"), inputs)
+    }
 }
 
 impl PoolJob for ChunkJob {
@@ -203,9 +261,13 @@ impl PoolJob for ChunkJob {
                     *generation_time,
                 ))
             }
-            ChunkWork::Save { column, .. } => {
+            ChunkWork::Save {
+                column,
+                entities_only,
+                ..
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.save");
-                ChunkOutput::Encoded(encode_column(pos, column))
+                ChunkOutput::Encoded(encode_unloaded(pos, column, *entities_only))
             }
             ChunkWork::Assemble {
                 column,
@@ -253,37 +315,38 @@ impl PoolJob for ChunkJob {
 
     fn finish(self, output: Result<ChunkOutput, String>) -> ChunkReply {
         let outcome = match (self.work, output) {
-            (ChunkWork::Decode { .. }, Ok(ChunkOutput::Decoded(result))) => {
-                ChunkOutcome::Decoded(result)
+            (ChunkWork::Decode { bytes, .. }, Ok(ChunkOutput::Decoded(result))) => {
+                ChunkOutcome::Decoded(result.map_err(|error| (error, bytes)))
             }
-            (ChunkWork::Decode { .. }, Err(error)) => {
-                ChunkOutcome::Decoded(Err(chunk_content::Error::Decode(error)))
+            (ChunkWork::Decode { bytes, .. }, Err(error)) => {
+                ChunkOutcome::Decoded(Err((chunk_content::Error::Decode(error), bytes)))
             }
             (ChunkWork::Generate { stage, .. }, Ok(ChunkOutput::Generated(output))) => {
                 ChunkOutcome::Generated { stage, output }
             }
             (ChunkWork::Generate { .. }, Err(error)) => ChunkOutcome::GenerateFailed { error },
-            (ChunkWork::Save { seq, column }, Ok(ChunkOutput::Encoded(encoded))) => {
+            (ChunkWork::Save { seq, column, .. }, Ok(ChunkOutput::Encoded(encoded))) => {
                 ChunkOutcome::Saved {
                     seq,
                     column,
                     encoded,
                 }
             }
-            (ChunkWork::Save { seq, column }, Err(error)) => ChunkOutcome::Saved {
+            (ChunkWork::Save { seq, column, .. }, Err(error)) => ChunkOutcome::Saved {
                 seq,
                 column,
                 encoded: Err(error),
             },
             // `run` 对每种任务只产出对应的那种输出，走不到这里；真走到了也不丢盒子。
-            (ChunkWork::Save { seq, column }, Ok(_)) => ChunkOutcome::Saved {
+            (ChunkWork::Save { seq, column, .. }, Ok(_)) => ChunkOutcome::Saved {
                 seq,
                 column,
                 encoded: Err("mismatched compute output".to_owned()),
             },
-            (ChunkWork::Decode { .. }, Ok(_)) => ChunkOutcome::Decoded(Err(
+            (ChunkWork::Decode { bytes, .. }, Ok(_)) => ChunkOutcome::Decoded(Err((
                 chunk_content::Error::Decode("mismatched compute output".to_owned()),
-            )),
+                bytes,
+            ))),
             (ChunkWork::Generate { .. }, Ok(_)) => ChunkOutcome::GenerateFailed {
                 error: "mismatched compute output".to_owned(),
             },
@@ -307,8 +370,12 @@ impl PoolJob for ChunkJob {
             ChunkWork::Decode { .. } => ChunkOutcome::Cancelled { column: None },
             ChunkWork::Generate { center, .. } => ChunkOutcome::Cancelled { column: center },
             // 宿主从不取消存盘；万一取消了，照样编码，盒子和快照都不丢。
-            ChunkWork::Save { seq, column } => {
-                let encoded = encode_column(self.pos, &column);
+            ChunkWork::Save {
+                seq,
+                column,
+                entities_only,
+            } => {
+                let encoded = encode_unloaded(self.pos, &column, entities_only);
                 ChunkOutcome::Saved {
                     seq,
                     column,
@@ -480,6 +547,7 @@ mod bench_tests {
                     pos: ChunkPos::new(i, 0),
                     generation: 1,
                     work: ChunkWork::Save {
+                        entities_only: false,
                         seq: i as u64,
                         column: edited_column(i),
                     },

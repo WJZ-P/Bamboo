@@ -387,9 +387,12 @@ pub fn place(
                 }
                 if should_generate_crack && dist_sum_crack >= crack_size {
                     place_if_replaceable(world, pos, blocks::AIR, &geode.blocks.cannot_replace);
-                    // 官方对六个相邻格的流体排一次 tick，不改方块也不消费随机数。
-                    // The official code schedules a tick for adjacent fluids; no blocks and
-                    // no randomness are involved.
+                    // 裂缝旁边的水要流进来：六个相邻格有流体就排刻。
+                    // Neighbouring fluids flow into the crack: tick each of them.
+                    for direction in DIRECTIONS {
+                        let next = offset(pos, direction);
+                        world.schedule_fluid_tick(next.0, next.1, next.2);
+                    }
                 } else if dist_sum_shell >= innermost_block_layer {
                     let use_alternate =
                         random.next_float() < geode.use_alternate_layer0_chance as f32;

@@ -129,7 +129,8 @@ pub(crate) fn spectate(
                 player,
                 to,
                 crate::dimension_change::TransitTarget::Exact(
-                    crate::dimension_change::DimensionTransition::absolute(pos, yaw, pitch),
+                    crate::dimension_change::DimensionTransition::absolute(pos, yaw, pitch)
+                        .caused_by(mc_bamboo_plugin::abi::TELEPORT_BY_COMMAND),
                 ),
             );
         }

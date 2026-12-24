@@ -56,7 +56,7 @@ Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>原生 + WASM 插件</b><br />
-C ABI 1.3 开发版支持区域快照、可取消任务和背包多格原子更新，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
+C ABI 1.4 开发版支持区域快照、可取消任务和背包多格原子更新，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只换掉那个实例。
 <a href="docs/plugin-guide.md">插件教程</a>
 </td>
 <td width="33%" valign="top">
@@ -198,7 +198,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [浏览插件目录](https://wjz-p.github.io/Bamboo/catalog.html) · [提交社区插件](plugins/README.md)
 
-仓库自带四个可选的 Rust 原生插件：
+仓库自带五个可选的 Rust 原生插件：
 
 | 插件 | 可以做什么 | 试一试 |
 |---|---|---|
@@ -206,8 +206,9 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | 设置多个家、原路返回、征得同意后拜访玩家 | `/sethome 矿洞`、`/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | 私发新人提示、重看入门指引、分页读服规 | `/welcome first`、`/rules` |
 | [Bamboo Menus](plugins/bamboo-menus/README.md) | 箱子物品菜单、原版对话框、左右键、子菜单和权限 | `/menu`、`/menu shortcuts` |
+| [Wasm Host](docs/plugin-guide.md#装上宿主) | 让服务器能装 `.wasm` 组件插件 | 把 `.wasm` 放进 `plugins/wasm_host/plugins/` |
 
-下载 [Windows 和 Linux x86_64 合包](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，解开外层压缩包后，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
+它们在[发布包](https://github.com/WJZ-P/Bamboo/releases)的 `optional-plugins/` 里，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
 
 [接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [导出插件 SDK 源码包](docs/plugin-guide.md#导出源码开发包) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
 
@@ -215,16 +216,16 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [巡逻与返航](docs/plugin-api-1.3.md#导航与行为) · [时间、边界与可见性](docs/plugin-api-1.3.md#世界与观察者) · [插件通信](docs/plugin-api-1.3.md#跨插件服务协议) · [经济账本](docs/plugin-api-1.3.md#经济账本)
 
-原生和 WASM 插件可以同时运行。两套 SDK 共享全部 224 个宿主接口和 205 个事件。原生插件直接加载，适合高频事件。安装可选的 [`wasm_host`](docs/plugin-guide.md#装上宿主) 后，同一份 WASM 组件可以跨平台分发。Bamboo 使用自己的插件接口，Bukkit 和 Paper 插件需要适配。
+原生和 WASM 插件可以同时运行。原生 SDK 有 349 个宿主接口和 217 种事件，其中 346 个接口和全部事件 WASM 也能用。原生插件直接加载，适合高频事件。安装可选的 [`wasm_host`](docs/plugin-guide.md#装上宿主) 后，同一份 WASM 组件可以跨平台分发。Bamboo 使用自己的插件接口，Bukkit 和 Paper 插件需要适配。
 
 | | 原生插件 | WASM 组件插件 |
 |---|---|---|
-| 接口 | [C ABI 1.3（开发版）](docs/plugin-api-1.3.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.3.0`，由 C ABI 生成 |
-| 开发工具 | [Rust SDK](crates/bamboo-plugin)、[模板](tools/plugin-template)、[测试工具](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk)、[C 示例](plugins/wasm-host/examples/c)、[WIT 定义](plugins/wasm-host/wit/1.3.0/plugin.wit) |
+| 接口 | [C ABI 1.4（开发版）](docs/plugin-reference.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.4.0`，由 C ABI 生成 |
+| 开发工具 | [Rust SDK](crates/bamboo-plugin)、[模板](tools/plugin-template)、[测试工具](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk)、[C 示例](plugins/wasm-host/examples/c)、[WIT 定义](plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | 分发 | 每个平台一份动态库 | 一份 `.wasm` 到处用 |
-| 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |
-| 宿主接口 | 224 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本 | 224 个，另有补全和网络回复两个辅助导入 |
-| 事件 | 205 种 | 205 种，含登录、服务器列表、插件消息和状态变化 |
+| 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 换一个新实例，反复出错才停用这一个 |
+| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 加了 125 个 | 346 个，另有补全、网络回复和自己的数据八个辅助导入 |
+| 事件 | 217 种，1.4 加了 12 种 | 217 种，含登录、服务器列表、插件消息、窗口、区域和状态变化 |
 
 在牛群测试中，插件监听受伤和死亡时，每刻更新牛群的耗时从 7.18 毫秒降到 1.62 毫秒，和不装插件时的 1.61 毫秒接近：
 

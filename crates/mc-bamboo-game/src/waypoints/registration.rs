@@ -198,15 +198,6 @@ impl WaypointBoard {
             }
         }
     }
-
-    /// 仅列出时借用还在其他维度的已登记实体。 / Borrow live foreign entities for a listing.
-    pub(crate) fn has_listed_mob(&self, dim: DimId, region: &Region) -> bool {
-        self.foreign.as_deref().is_some_and(|rows| {
-            rows.iter().any(|(&(id, level), row)| {
-                level == dim && row.attached && region.entities.public_at(id).is_some()
-            })
-        })
-    }
 }
 
 /// 命令反馈中的发射方。 / A transmitter displayed in command feedback.

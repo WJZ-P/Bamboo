@@ -63,16 +63,23 @@ fn synthetic_chunks(cx: i32, cz: i32) -> mc_bamboo_worldgen::feature::FeatureChu
         let dz = index as i32 / 3 - 1;
         let base_x = (cx + dx) * 16;
         let base_z = (cz + dz) * 16;
-        let mut chunk: ChunkBlocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; HEIGHT as usize];
+        let mut chunk: ChunkBlocks =
+            vec![
+                vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256];
+                HEIGHT as usize
+            ];
         for x in 0..16 {
             for z in 0..16 {
                 let surface = surface_y(base_x + x, base_z + z);
                 let column = x as usize * 16 + z as usize;
                 for y in MIN_Y..surface - 1 {
-                    chunk[(y - MIN_Y) as usize][column] = mc_bamboo_data::blocks::STONE;
+                    chunk[(y - MIN_Y) as usize][column] =
+                        mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
                 }
-                chunk[(surface - 1 - MIN_Y) as usize][column] = mc_bamboo_data::blocks::SANDSTONE;
-                chunk[(surface - MIN_Y) as usize][column] = mc_bamboo_data::blocks::SAND;
+                chunk[(surface - 1 - MIN_Y) as usize][column] =
+                    mc_bamboo_data::state_cell(mc_bamboo_data::blocks::SANDSTONE);
+                chunk[(surface - MIN_Y) as usize][column] =
+                    mc_bamboo_data::state_cell(mc_bamboo_data::blocks::SAND);
             }
         }
         chunk

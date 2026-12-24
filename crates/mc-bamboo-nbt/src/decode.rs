@@ -21,6 +21,11 @@ pub const DEFAULT_QUOTA: u64 = 2_097_152;
 /// 官方 `NbtAccounter.MAX_STACK_DEPTH`。
 pub const MAX_DEPTH: u32 = 512;
 
+/// 读回自己存的档案时放行的嵌套深度，见 [`Accounter::saved`]。
+///
+/// The nesting allowed when reading saves back, see [`Accounter::saved`].
+pub const SAVED_DEPTH: u32 = MAX_DEPTH + 128;
+
 /// NBT 解码失败的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
@@ -84,6 +89,16 @@ impl Accounter {
     /// 官方 `NbtAccounter.unlimitedHeap`，可信数据用它。
     pub const fn unlimited() -> Self {
         Self::new(u64::MAX)
+    }
+
+    /// 读回区块、玩家档和 `data/`：和官方一样不限大小，嵌套比官方多放一截。存的时候外面还要包
+    /// 几层，两头卡在同一个深度就会写得进、读不出，一个物品能让整个区块跟着丢掉。
+    ///
+    /// For chunks, players and `data/` read back from disk: no size limit, as vanilla, and some
+    /// more nesting. Saving wraps values in a few more levels, so the same limit on both sides
+    /// could write what it then fails to read, and one item would take its whole chunk with it.
+    pub const fn saved() -> Self {
+        Self::with_depth(u64::MAX, SAVED_DEPTH)
     }
 
     fn account(&mut self, size: u64) -> Result<(), DecodeError> {
@@ -661,8 +676,9 @@ mod tests {
         // Four keys but only two entries. Both replacements cross a container boundary.
         let quota = 48 + 4 * 30 + 2 * 36 + 9 + (36 + 4 + 9) + (36 + 2) + 48;
         let mut reader = Reader::new(&bytes, Accounter::with_depth(quota, 2));
+        let entries = reader.compound().unwrap();
         assert_eq!(
-            reader.compound().unwrap(),
+            entries,
             vec![
                 ("a".into(), Tag::Compound(Vec::new())),
                 ("b".into(), Tag::String("x".into()))
@@ -671,6 +687,11 @@ mod tests {
         assert_eq!(reader.accounter.usage(), quota);
         assert_eq!(reader.accounter.depth, 0);
         assert_eq!(reader.read(), bytes.len());
+        // 重名键多扣的那份不在树里。 / What the repeated keys took is not part of the tree.
+        assert_eq!(
+            Tag::Compound(entries).quota_used(),
+            quota - 2 * 30 - 9 - (36 + 4 + 9)
+        );
         let mut short = Reader::new(&bytes, Accounter::new(quota - 1));
         assert_eq!(
             short.compound(),
@@ -683,6 +704,36 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_tag_knows_what_reading_it_takes() {
+        let tag = Tag::Compound(vec![
+            ("é漢🎋".into(), Tag::String("a🎋".into())),
+            ("".into(), Tag::ByteArray(vec![1; 5])),
+            ("ints".into(), Tag::IntArray(vec![1; 5])),
+            ("longs".into(), Tag::LongArray(vec![1; 5])),
+            (
+                "small".into(),
+                Tag::List(vec![Tag::Short(1), Tag::Short(2)]),
+            ),
+            (
+                "numbers".into(),
+                Tag::Compound(vec![
+                    ("b".into(), Tag::Byte(1)),
+                    ("i".into(), Tag::Int(1)),
+                    ("l".into(), Tag::Long(1)),
+                    ("f".into(), Tag::Float(1.0)),
+                    ("d".into(), Tag::Double(1.0)),
+                    ("none".into(), Tag::List(Vec::new())),
+                ]),
+            ),
+        ]);
+        let mut bytes = Vec::new();
+        tag.write_network(&mut bytes);
+        let mut reader = Reader::new(&bytes, Accounter::unlimited());
+        assert_eq!(reader.tag().unwrap(), tag);
+        assert_eq!(tag.quota_used(), reader.accounter.usage());
     }
 
     #[test]

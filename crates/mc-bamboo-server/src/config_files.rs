@@ -1148,10 +1148,7 @@ fn forget_old_defaults(table: &mut Table) -> Vec<String> {
         ("redstone_cache", Flag(false)),
         ("chunk_worker_threads", Int(vec![0])),
         ("director_mode", Text(&["thread", "tick"])),
-        (
-            "worldgen_terrain_cache_mb",
-            Int(vec![cache.terrain_mb as i64]),
-        ),
+        ("worldgen_terrain_cache_mb", Int(vec![128])),
         (
             "worldgen_feature_cache_mb",
             Int(vec![cache.feature_mb as i64]),
@@ -3027,6 +3024,7 @@ mod tests {
         assert!(files.bamboo.villager_lobotomize);
         assert_eq!(files.bamboo.villager_sleep_brain_interval, 5);
         assert_eq!(files.bamboo.island_threads, defaults.island_threads);
+        assert_eq!(files.bamboo.worldgen_cache, defaults.worldgen_cache);
         // 用户改过的照留。
         assert_eq!(files.bamboo.keep_alive_interval, Duration::from_secs(20));
         assert_eq!(files.bamboo.mob_sleep_distance, 48);

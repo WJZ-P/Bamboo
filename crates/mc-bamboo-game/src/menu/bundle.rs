@@ -68,7 +68,13 @@ pub(crate) fn try_click(
     {
         return true;
     }
-    if bundle::is_bundle_item(clicked.item) && bundle::contents(&clicked).is_some() {
+    // 槽里的收纳袋会被改内容，插件窗口里要能拿能放才行。
+    // The bundle in the slot changes, which a plugin window allows only in a free slot.
+    if bundle::is_bundle_item(clicked.item)
+        && bundle::contents(&clicked).is_some()
+        && ctx.may_pickup(index)
+        && ctx.may_place(index, &clicked)
+    {
         return other_stacked_on_me(ctx, index, &clicked, &carried, primary, sounds);
     }
     false

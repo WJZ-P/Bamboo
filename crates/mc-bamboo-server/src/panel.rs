@@ -25,6 +25,7 @@ use mc_bamboo_game::{
     Inbound,
     admin::NameAndId,
     management::{
+        carried::Carried,
         panel,
         roster::{Change, Changed, Refusal, Subject},
     },
@@ -117,6 +118,15 @@ impl ServerHandle {
     ) -> Result<Outcome, Stopped> {
         self.ask(|reply| panel::player_action(to, action, reply))
             .await
+    }
+
+    /// 抄一份一个人身上和末影箱里的东西。只等他自己的岛，别的岛照跑；不在线时 `player` 是空的。
+    /// 说成给人看的样子用 [`crate::known_players::PlayerInventory`]。
+    /// Copy what a player carries and keeps in the ender chest. It waits for that player's island
+    /// only, with the others running on, and `player` is `None` when they are offline. For a form
+    /// people can read see [`crate::known_players::PlayerInventory`].
+    pub async fn carried(&self, uuid: Uuid) -> Result<Carried, Stopped> {
+        self.ask(|reply| panel::carried(uuid, reply)).await
     }
 
     /// 存盘，真的落盘了再返回。 / Save and return once it is on disk.

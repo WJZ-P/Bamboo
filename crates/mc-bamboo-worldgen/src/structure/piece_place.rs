@@ -95,6 +95,12 @@ pub trait PieceLevel {
     fn set_block_direct(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
         self.set_block(x, y, z, state)
     }
+    /// 结构件排下的生成期计划刻，见 [`crate::feature::ticks`]。默认丢弃，只有
+    /// `FeaturePieceLevel` 记下。
+    ///
+    /// A generation tick scheduled by the piece, see [`crate::feature::ticks`]. The default
+    /// drops it; only `FeaturePieceLevel` records it.
+    fn schedule_generated(&mut self, _tick: crate::feature::ticks::GeneratedTick) {}
     /// `WorldGenRegion.getBlockEntity(...)` 之后写进方块实体的 nbt。默认丢弃；只有
     /// 收集方块实体的调用方（`FeaturePieceLevel`）需要实现。
     ///

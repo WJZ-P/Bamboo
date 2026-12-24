@@ -9,6 +9,7 @@ mod template;
 pub(crate) use structure::{place_jigsaw_pieces, plan_jigsaw};
 pub(crate) use template::{Placement, place_loaded};
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{
     BlockState, World,
     world::{UPDATE_CLIENTS, UPDATE_SKIP_ALL_SIDEEFFECTS},
@@ -87,7 +88,9 @@ fn write_block(
     let (placed, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let placed = world.set_block(pos, BlockState(state), flags);
+        let placed = world.causing(Cause::Command, |world| {
+            world.set_block(pos, BlockState(state), flags)
+        });
         (placed, world.into_effects())
     };
     interaction::send_effects(region, Some(source), &effects);

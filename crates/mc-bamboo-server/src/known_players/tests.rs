@@ -313,3 +313,62 @@ fn the_timeline_tells_first_visits_names_and_what_happened() {
     let age = crate::timeline::now_ms() as i64 - detail.player.last_seen_ms.unwrap();
     assert!((4_990_000..5_060_000).contains(&age), "{age}");
 }
+
+/// 名字带 `-` 的线程不许没绑编号表就读物品，和界面真的用的线程一样。
+/// Run on a thread that must not read items without tables, like the ones the panel really uses.
+fn on_a_worker<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().name("panel-worker".into());
+        worker.spawn_scoped(scope, work).unwrap().join().unwrap()
+    })
+}
+
+#[test]
+fn an_offline_inventory_comes_from_the_newest_readable_save_and_writes_nothing() {
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::components::archive::slots::SlottedItem;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let save = |count| {
+        let mut data = PlayerData::from_gzip(&save()).unwrap();
+        data.equipment.head = ItemStack::new(items::DIAMOND_HELMET, 1);
+        data.inventory = vec![SlottedItem {
+            slot: 4,
+            stack: ItemStack::new(items::BAMBOO, count),
+        }];
+        data.to_gzip().unwrap()
+    };
+    let server = Server::new();
+    let world = server.temp.path().join("world");
+    let look = |uuid| on_a_worker(|| PlayerInventory::saved(&world, uuid, None));
+    let uuid = id(1);
+    assert_eq!(look(uuid), None);
+
+    let main = server.file("data", &format!("{uuid}.dat"), &save(5), 60);
+    server.file("data", &format!("{uuid}.dat_old"), &save(3), 6000);
+    let before = server.everything();
+    let new = look(uuid).unwrap();
+    assert_eq!(
+        (new.belongings.items[0].item.count, new.damaged),
+        (5, false)
+    );
+    assert!(new.belongings.equipment.head.is_some());
+    assert!(on_a_worker(|| server.detail(uuid)).last_place.is_some());
+    assert_eq!(server.everything(), before);
+
+    fs::write(&main, b"not gzip").unwrap();
+    let old = look(uuid).unwrap();
+    assert_eq!((old.belongings.items[0].item.count, old.damaged), (3, true));
+    assert!(old.at_ms < new.at_ms);
+
+    fs::remove_file(world.join(format!("players/data/{uuid}.dat_old"))).unwrap();
+    let none = serde_json::to_value(look(uuid).unwrap()).unwrap();
+    assert_eq!(
+        none,
+        json!({
+            "uuid": uuid.to_string(), "source": "save", "atMs": null, "selected": 0,
+            "equipment": { "head": null, "chest": null, "legs": null, "feet": null, "offhand": null },
+            "items": [], "enderChest": [], "unreadable": 0, "damaged": true
+        })
+    );
+}

@@ -12,7 +12,7 @@ macro_rules! owner {
 }
 
 macro_rules! events {
-    ($($number:literal, $constant:ident, $name:ident, $guest:ident, $owner:ident;)*) => {
+    ($($number:literal, $constant:ident, $name:ident, $guest:ident, $owner:ident, $record:ident;)*) => {
         /// 事件编号，登记监听器时使用。 / Event numbers used to register listeners.
         pub mod kind {
             $(
@@ -28,7 +28,7 @@ macro_rules! events {
         pub enum EventData {
             $(
                 #[doc = concat!("事件 ", stringify!($number), "。 / Event ", stringify!($number), ".")]
-                $name(bindings::$name),
+                $name(bindings::$record),
             )*
         }
 
@@ -49,7 +49,7 @@ macro_rules! events {
         }
 
         impl<P: Plugin> bindings::Guest for Adapter<P> {
-            fn permission_check(subject:bindings::PermissionSubject,node:String,user:u64)->i32{
+            fn permission_check(subject:bindings::PermissionSubjectV2,node:String,user:u64)->i32{
                 Self::permission(&subject,&node,user)
             }
             fn save_dev_state()->Vec<u8>{ Self::save_state() }
@@ -85,8 +85,22 @@ macro_rules! events {
             fn on_retired(user: u64) -> i32 {
                 Self::retired(user)
             }
+            fn on_chunk(chunk: Option<bindings::ChunkCopy>, user: u64) -> i32 {
+                Self::chunk(chunk, user)
+            }
+            fn on_islands_merged(
+                slot: u64,
+                kept: String,
+                dropped: String,
+                user: u64,
+            ) -> Result<String, i32> {
+                Self::merged(slot, &kept, &dropped, user)
+            }
+            fn on_service_call(caller: String, request: String, user: u64) -> Result<String, i32> {
+                Self::service(&caller, &request, user)
+            }
             $(
-                fn $guest(event: bindings::$name, flags: u16, user: u64) -> i32 {
+                fn $guest(event: bindings::$record, flags: u16, user: u64) -> i32 {
                     Self::event(Event::new(EventData::$name(event), flags), user)
                 }
             )*
@@ -94,7 +108,7 @@ macro_rules! events {
     };
 }
 
-include!("../../wit/1.3.0/events.rs");
+include!("../../wit/1.4.0/events.rs");
 
 /// 一次事件回调。 / One event callback.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,16 +121,52 @@ pub struct Event {
 }
 
 impl Event {
-    /// Supply the pre-login refusal reason and set the cancellation flag.
+    /// `PreLogin` 和 `LoginVerdict` 里：拒绝登录，原因是纯文字。
+    /// In `PreLogin` and `LoginVerdict`: refuse the login with a plain text reason.
     pub fn deny_login(&mut self, reason: &str) -> Result<(), crate::Status> {
-        if !matches!(self.data, EventData::PreLogin(_)) {
-            return Err(crate::Status::INVALID);
+        match self.data {
+            EventData::PreLogin(_) => bindings::network_reply(reason),
+            // 213 收 JSON，字符串本身就是合法的组件。 / 213 takes JSON, and a JSON string is a component.
+            EventData::LoginVerdict(_) => {
+                bindings::network_reply(&serde_json::Value::from(reason).to_string())
+            }
+            _ => return Err(crate::Status::INVALID),
         }
-        bindings::network_reply(reason).map_err(crate::Status)?;
+        .map_err(crate::Status)?;
         self.set_cancelled(true);
         Ok(())
     }
-    /// Replace the server-list response with validated JSON during a writable ping.
+    /// 同 [`Self::deny_login`]，原因是 JSON 组件，能带颜色和翻译。
+    /// As [`Self::deny_login`], with a JSON component for colors and translations.
+    ///
+    /// ```no_run
+    /// # use bamboo_wasm::{Event, EventData, Status, abi};
+    /// # fn check(event: &mut Event) -> Result<(), Status> {
+    /// if let EventData::LoginVerdict(login) = &event.data {
+    ///     if login.verdict == abi::VERDICT_FULL && login.name == "Owner" {
+    ///         event.set_cancelled(false); // 满员也放行 / let in although the server is full
+    ///     } else if login.name == "Griefer" {
+    ///         event.deny_login_json(r#"{"text":"你被请出去了","color":"red"}"#)?;
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn deny_login_json(&mut self, json: &str) -> Result<(), crate::Status> {
+        if !matches!(
+            self.data,
+            EventData::PreLogin(_) | EventData::LoginVerdict(_)
+        ) {
+            return Err(crate::Status::INVALID);
+        }
+        bindings::deny_login_json(json).map_err(crate::Status)?;
+        self.set_cancelled(true);
+        Ok(())
+    }
+    /// 改这次查询的服务器列表。`json` 里写要改的几项，没写的保持原样，名字和 `listing` 里的一样；
+    /// 有一项不合格就返回 `INVALID`，整份都不改。
+    /// Change the listing of this ping. `json` holds the fields to change, named as in `listing`;
+    /// those left out stay as they were. One bad field returns `INVALID` and changes nothing.
     pub fn set_server_list(&self, json: &str) -> Result<(), crate::Status> {
         if !matches!(self.data, EventData::ServerListPing(_)) {
             return Err(crate::Status::INVALID);
@@ -136,9 +186,9 @@ impl Event {
     pub fn flags(&self) -> u16 {
         self.flags
     }
-    /// 直接改事件标志。带未定义位的值会让宿主停用这个插件，平时用 [`Self::set_cancelled`]。
-    /// Replace the raw flags. Undefined bits make the host disable this plugin; prefer
-    /// [`Self::set_cancelled`].
+    /// 直接改事件标志。带未定义位的值会让宿主忽略这一次的结果，平时用 [`Self::set_cancelled`]。
+    /// Replace the raw flags. The host ignores this call's result when undefined bits are
+    /// set; prefer [`Self::set_cancelled`].
     pub fn set_flags(&mut self, flags: u16) {
         self.flags = flags;
     }
@@ -146,8 +196,8 @@ impl Event {
     pub fn cancelled(&self) -> bool {
         self.flags & CANCELLED != 0
     }
-    /// 取消或恢复事件；回调成功返回后生效。
-    /// Cancel or restore the event; applied when the callback returns successfully.
+    /// 取消或恢复事件；回调返回后生效，返回错误也算数。
+    /// Cancel or restore the event; applied when the callback returns, even with an error.
     pub fn set_cancelled(&mut self, cancelled: bool) {
         if cancelled {
             self.flags |= CANCELLED;

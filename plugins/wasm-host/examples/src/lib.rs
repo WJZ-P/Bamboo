@@ -63,7 +63,8 @@ struct Guard {
 impl Plugin for Guard {
     const MANIFEST: Manifest = Manifest::new("guard", "1.0.0")
         .name("Guard")
-        .description("Protects a configured box and marks the block under a player.");
+        .description("Protects a configured box and marks the block under a player.")
+        .pooled();
 
     fn load(config: &str, registrar: &Registrar) -> Result<Self, Status> {
         api::log(log::INFO, "guard loaded");

@@ -25,6 +25,7 @@ pub mod live;
 pub mod log_files;
 pub mod logging;
 mod management;
+mod network_plugins;
 mod ops;
 pub mod panel;
 mod players;
@@ -53,6 +54,8 @@ pub use management::ManagementConfig;
 pub use management::ManagementStartError;
 #[cfg(feature = "oracle-samples")]
 pub use management::management_sample;
+/// 插件没装上的原因，写给服主看的说法。 / Why plugins did not load, in the owner's words.
+pub use mc_bamboo_plugin::words as plugin_words;
 pub use mc_bamboo_plugin::{
     PluginDependency, PluginFacts, PluginInfo, PluginSource, PluginState, SkipReason, shelf,
 };

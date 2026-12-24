@@ -35,7 +35,7 @@ fn with_break<T>(which: Option<DimBreak>, f: impl FnOnce() -> T) -> T {
 }
 
 /// 精确模式（齐步）的已加载世界，带一名收完区块、权限 4 的玩家；下界的区块 (0, 0) 已加载。
-fn world_with_nether() -> (Harness, Client) {
+pub(crate) fn world_with_nether() -> (Harness, Client) {
     let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
     let client = server.join_and_settle("Kitten");
     player_mut(&mut server, client.id).permission_level = 4;
@@ -67,7 +67,7 @@ fn dim_of_player(server: &Harness, id: PlayerId) -> DimId {
 }
 
 /// 维度 `dim` 里拿着区块 `chunk` 的岛的 `Region`（要已经加载）。
-fn region_holding(server: &mut Harness, dim: DimId, chunk: ChunkPos) -> &mut Region {
+pub(crate) fn region_holding(server: &mut Harness, dim: DimId, chunk: ChunkPos) -> &mut Region {
     let island = server
         .world
         .islands
@@ -94,7 +94,7 @@ fn load_in(server: &mut Harness, dim: DimId, chunk: ChunkPos) {
 }
 
 /// 发一条命令、推进一刻，返回这一刻收到的帧。
-fn run(server: &mut Harness, client: &Client, command: &str) -> Vec<Frame> {
+pub(crate) fn run(server: &mut Harness, client: &Client, command: &str) -> Vec<Frame> {
     client.take_frames();
     server.request(client, PlayRequest::unsigned_command(command.to_owned()));
     server.tick();

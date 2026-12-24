@@ -1,6 +1,7 @@
 // Enrich the Markdown reference with declarations from the same checkout.
 // Fail the Pages build when an ABI entry is missing or a binding has moved.
 import { readFileSync } from "node:fs";
+import { folder, neverFunctions, pendingFunctions } from "./wit.mjs";
 
 const read = name => readFileSync(name, "utf8").replaceAll("\r", "");
 const repo = "https://github.com/WJZ-P/Bamboo/blob/main/";
@@ -28,7 +29,7 @@ function interfaces() {
       throw Error("C header does not match HostTable." + name);
     fields.set(name, types.get(type));
   }
-  const wit = "plugins/wasm-host/wit/" + abi + ".0/plugin.wit";
+  const wit = folder + "plugin.wit";
   const imports = new Map([...read(wit).matchAll(/import ([\w-]+): func([^;]*);/g)]
     .map(([declaration, name]) => [name, clean(declaration)]));
   const suggestion = imports.get("add-suggestion");
@@ -37,8 +38,17 @@ function interfaces() {
   const reply = imports.get("network-reply");
   if (!reply) throw Error("Missing guest network reply helper");
   imports.delete("network-reply");
-  if (imports.size !== fields.size) throw Error("Native and WASM host functions have drifted");
-  return { abi, fields, imports, wit, suggestion, reply };
+  // A component's own data. The native interface has no such functions.
+  const data = [...imports.keys()].filter(name => name.startsWith("kv-")).map(name => {
+    const declaration = imports.get(name);
+    imports.delete(name);
+    return declaration;
+  });
+  if (!data.length) throw Error("Missing guest data imports");
+  const absent = new Set([...pendingFunctions, ...neverFunctions]);
+  if (imports.size + absent.size !== fields.size || [...absent].some(name => !fields.has(name)))
+    throw Error("Native and WASM host functions have drifted");
+  return { abi, fields, imports, wit, suggestion, reply, data };
 }
 
 // Resolve the documented call against the public Rust wrapper, including
@@ -46,7 +56,7 @@ function interfaces() {
 function signature(file, method) {
   if (!cache.has(file)) cache.set(file, read(file));
   const source = cache.get(file);
-  const match = new RegExp("pub fn " + method + "\\s*\\([^{};]*?\\)[^{};]*?\\{").exec(source);
+  const match = new RegExp("pub fn " + method + "\\s*\\((?:[^{};]|; \\d+\\])*?\\)[^{};]*?\\{").exec(source);
   if (!match) return null;
   const line = source.slice(0, match.index).split("\n").length;
   return { file, line, code: clean(match[0].slice(0, -1)) };
@@ -55,11 +65,13 @@ function signature(file, method) {
 function binding(receiver, name, wasm) {
   let files;
   if (wasm) {
-    files = receiver === "registrar" ? ["guest"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", "api/display"];
+    files = receiver === "registrar" ? ["guest"] : receiver === "event" ? ["event"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", ...["display", "players", "entities", "stacks", "blocks", "regions", "server"].map(name => "api/" + name)];
     if (name === "entity_subject") name = "entity_subject_of";
   } else {
-    files = receiver === "registrar" || receiver === "logger" ? ["lib"] :
-      receiver === "api" ? ["context", "combat", "extensions", "world_events", "persistent", "boss_bar", "scoreboard"] : ["persistent"];
+    const added = ["players", "entities", "stacks", "blocks", "regions", "server", "ledger"];
+    files = receiver === "registrar" ? ["lib", ...added] : receiver === "logger" ? ["lib"] :
+      receiver === "remote" || receiver === "event" ? ["server"] :
+      receiver === "api" ? ["context", "combat", "extensions", "world_events", "persistent", "boss_bar", "scoreboard", ...added] : ["persistent"];
   }
   for (const module of files) {
     const sig = signature((wasm ? guest : native) + module + ".rs", name);
@@ -87,27 +99,28 @@ function cards(tokens, md, entries) {
     const name = field.children[0].content;
     const call = example.children[0].content;
     if (!entries.fields.has(name) || entries.methods.has(name)) throw Error("Unknown or duplicate API: " + name);
-    const match = /^(api|registrar|logger|key|item)\.(\w+)\(/.exec(call);
+    const match = /^(api|registrar|logger|key|item|remote|event)\.(\w+)\(/.exec(call);
     if (!match) throw Error("Check Rust example for " + name);
     const [, receiver, method] = match;
     const nativeSig = binding(receiver, method, false);
     const witName = name === "entity_subject" ? "entity-subject-of" : name.replaceAll("_", "-");
     const wit = entries.imports.get(witName);
-    if (!wit) throw Error("Missing WIT binding: " + name);
-    const wasmSig = binding(receiver, method, true);
+    const never = neverFunctions.has(name);
+    if (Boolean(wit) === (never || pendingFunctions.has(name))) throw Error("Check WIT binding or pending.py: " + name);
+    const wasmSig = wit && binding(receiver, method, true);
     entries.imports.delete(witName);
-    const sample = wasmSig.call + (wasmSig.code.includes("-> Result") ? "?" : "");
-    const wasm = sdk(wasmSig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
+    const sample = wit && wasmSig.call + (wasmSig.code.includes("-> Result") ? "?" : "");
+    const wasm = !wit ? (never ? "<p>组件插件不提供这个函数，原因见本节开头。</p>" : "<p>组件插件暂时没有这个函数。</p>") : sdk(wasmSig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
     const args = entries.fields.get(name);
     entries.methods.set(name, {
       name, description: description.content, notes: notes.content, call, args,
-      native: nativeSig.code, wasm: wasmSig.code, wasmCall: sample, wit,
+      native: nativeSig.code, wasm: wasmSig?.code, wasmCall: sample, wit,
     });
     const names = args === "void" ? "" : args.split(",").map(arg => arg.trim().split(/\s+/).at(-1)).join(", ");
     const c = "BambooStatus (*" + name + ")(" + args + ");\nBambooStatus status = host->" + name + "(" + names + ");";
-    rows.push(`<details class="api-entry" id="${name}" data-runtime="both">
+    rows.push(`<details class="api-entry" id="${name}" data-runtime="${wit ? "both" : "native"}">
       <summary><code>${name}</code><span>${html(description)}</span>
-        <small>原生 + WASM</small></summary>
+        <small>${wit ? "原生 + WASM" : "仅原生"}</small></summary>
       <div class="api-content">
         <p>${html(notes)} <a class="api-anchor" href="#${name}">#${name}</a></p>
         <div data-sdk="native">${sdk(nativeSig, call, "原生 Rust")}</div>
@@ -136,9 +149,9 @@ export function apiReference(tokens, md) {
   const missing = [...entries.fields.keys()].filter(key => !entries.methods.has(key));
   if (missing.length || entries.imports.size)
     throw Error("Undocumented API: " + [...missing, ...entries.imports.keys()].join(", "));
-  console.log(`API ${entries.abi}: ${total} native, ${shared} shared, 2 guest helpers`);
+  console.log(`API ${entries.abi}: ${total} native, ${shared} shared, ${2 + entries.data.length} guest helpers`);
   const heading = render(tokens.slice(0, 3));
-  const body = heading + `<p class="api-meta">C ABI ${entries.abi} · 原生和 WASM 共享 ${total} 个接口</p>
+  const body = heading + `<p class="api-meta">C ABI ${entries.abi} · 原生 ${total} 个接口，其中 ${shared} 个和 WASM 共享</p>
     <div class="api-tools">
       <input type="search" id="api-query" placeholder="搜索用途或函数名，例如传送、背包、run_on_player" aria-label="搜索接口">
       <select id="api-runtime" aria-label="显示调用示例">
@@ -151,5 +164,5 @@ export function apiReference(tokens, md) {
     </div>
     <p id="api-empty" hidden>没有匹配的接口。清空筛选条件，或试试“方块”“消息”“任务”。</p>` +
     '<div class="api-explain">' + render(tokens.slice(3, sections[0])) + '</div>' + groups.join("\n");
-  return { body, abi: entries.abi, methods: [...entries.methods.values()], suggestion: entries.suggestion, reply: entries.reply };
+  return { body, abi: entries.abi, methods: [...entries.methods.values()], suggestion: entries.suggestion, reply: entries.reply, data: entries.data };
 }

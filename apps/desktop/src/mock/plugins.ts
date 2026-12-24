@@ -33,6 +33,8 @@ const base = (directory: string, id: string, overrides: Partial<PluginView>): Pl
   callbackCalls: 0,
   asyncNanos: 0,
   asyncCalls: 0,
+  errors: 0,
+  lastError: "",
   msPerTick: 0,
   canReload: false,
   pending: null,

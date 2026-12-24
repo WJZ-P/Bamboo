@@ -26,7 +26,7 @@ fn run(scene: &mut Scene, message: Inbound) {
         ),
         Kind::Look(reply) => reply(View::of(&scene.global)),
         Kind::Rules(reply) => reply(rule_values(&scene.global)),
-        Kind::Save(_) => unreachable!("存盘要真的世界"),
+        Kind::Save(_) | Kind::Carried(..) => unreachable!("要真的世界"),
     }
     scene.region.links.flush();
     scene.received = scene

@@ -278,7 +278,11 @@ fn synthetic_chunks(cx: i32, cz: i32, lava: bool) -> mc_bamboo_worldgen::feature
         let dz = index as i32 / 3 - 1;
         let base_x = (cx + dx) * 16;
         let base_z = (cz + dz) * 16;
-        let mut chunk: ChunkBlocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; HEIGHT as usize];
+        let mut chunk: ChunkBlocks =
+            vec![
+                vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256];
+                HEIGHT as usize
+            ];
         for x in 0..16 {
             for z in 0..16 {
                 let world_x = base_x + x;
@@ -286,18 +290,21 @@ fn synthetic_chunks(cx: i32, cz: i32, lava: bool) -> mc_bamboo_worldgen::feature
                 let surface = surface_y(world_x, world_z);
                 let column = x as usize * 16 + z as usize;
                 for y in MIN_Y..surface - 1 {
-                    chunk[(y - MIN_Y) as usize][column] = mc_bamboo_data::blocks::STONE;
+                    chunk[(y - MIN_Y) as usize][column] =
+                        mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
                 }
-                chunk[(surface - 1 - MIN_Y) as usize][column] = mc_bamboo_data::blocks::SANDSTONE;
+                chunk[(surface - 1 - MIN_Y) as usize][column] =
+                    mc_bamboo_data::state_cell(mc_bamboo_data::blocks::SANDSTONE);
                 chunk[(surface - MIN_Y) as usize][column] =
                     if lava && is_lava_column(world_x, world_z) {
-                        mc_bamboo_data::blocks::LAVA
+                        mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA)
                     } else {
-                        mc_bamboo_data::blocks::SAND
+                        mc_bamboo_data::state_cell(mc_bamboo_data::blocks::SAND)
                     };
                 if is_ocean(world_x) {
                     for y in surface + 1..=SEA_LEVEL {
-                        chunk[(y - MIN_Y) as usize][column] = mc_bamboo_data::blocks::WATER;
+                        chunk[(y - MIN_Y) as usize][column] =
+                            mc_bamboo_data::state_cell(mc_bamboo_data::blocks::WATER);
                     }
                 }
             }

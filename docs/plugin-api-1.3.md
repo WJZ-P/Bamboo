@@ -1,15 +1,17 @@
-# 插件 API 1.3 开发版
+# 插件 API 1.3
+
+1.3 随 0.1.0-beta.2 发布，契约已经冻结。之后加的见[速查表](plugin-reference.md)里标着「1.4」的几节。
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-原生和 WASM 共用 224 个宿主入口和 205 个事件。所有操作都受调用阶段、目标归属和对应资源的权限检查。
+1.3 里原生和 WASM 共用 224 个宿主入口和 205 个事件。所有操作都受调用阶段、目标归属和对应资源的权限检查。
 64 位 `BambooHostTable` 共 224 个函数指针，大小 1,800 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
 [导航](#导航与行为)、[世界控制](#世界与观察者)、[服务](#跨插件服务协议)和[经济系统](#经济账本)同时支持两套 SDK。可直接切换到[组件调用示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
-使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
+用 1.3 SDK 编译的插件需要 1.3 或更新的宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
 - [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [Rust API](../crates/bamboo-plugin/src/context.rs) · [物品操作](../crates/bamboo-plugin/src/persistent.rs)
-- [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) · [组件 SDK](../plugins/wasm-host/sdk/src/api.rs) · [可运行的组件示例](../plugins/wasm-host/examples/fixtures/inspect.rs)
+- [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit)（已发布，不再改；现在的是 [1.4.0](../plugins/wasm-host/wit/1.4.0/plugin.wit)） · [组件 SDK](../plugins/wasm-host/sdk/src/api.rs) · [可运行的组件示例](../plugins/wasm-host/examples/fixtures/inspect.rs)
 
 ### 回调与空间
 
@@ -18,7 +20,7 @@
 | `context_kind()` | 当前回调借用的资源类型。主控 1，本岛 2，世界 3，单玩家 4，单实体 5，方块事件 6，放置 7。可以用原生 `abi::CONTEXT_*`、组件 `scope::*`。每个回调重新查询。 |
 | `owns_chunk(dim, x, z)` | 本岛或世界回调可用。以**区块坐标**检查区块是否已加载且归当前回调持有，不会新增加载票。实际操作仍会检查归属。 |
 | `players_in(area)` | 返回选区内玩家句柄，按编号升序。临时借入的其他岛玩家按原始归属过滤。整片区域必须持有，缺列返回 `NOT_OWNED`。利用玩家网格找候选，检查上限 4096，结果上限 256，超出时返回 `REFUSED`。 |
-| `snapshot_blocks(area)` | 本岛或世界回调一次复制至多 4096 格。依次遍历 y、z、x，x 变化最快。无法读取的格子是 `None`，C 端是 `UINT64_MAX`，空气仍是有效状态。 |
+| `snapshot_blocks(area)` | 本岛或世界回调一次复制至多 32768 格（八个区块段）、16 个区块。依次遍历 y、z、x，x 变化最快。无法读取的格子是 `None`，C 端是 `UINT64_MAX`，空气仍是有效状态。 |
 
 `Area` 指单维度的整数方块坐标盒，下界包含，上界不包含，最多覆盖 16 个区块列。水平坐标限 ±30,000,000，y 为 −2048 到 2047。
 例如 `min=(-1, 64, 0)`、`max=(1, 65, 1)` 包含两格，跨过两个区块。
@@ -51,9 +53,9 @@ if let Some(hit) = api.raycast_entity(from, to, entity)?
 }
 ```
 
-### 普通僵尸的攻击目标
+### 生物的攻击目标
 
-原生和 WASM 插件均可调用以下三个入口。第一个参数是本次回调中普通僵尸的运行时句柄。跨刻请保存僵尸的 UUID，用 `run_on_entity` 跟随它，任务退役时清理插件状态。读取和变更都要求持有主体所在的岛。目标必须在主体所在维度且同属当前回调。宿主不会为此加载区块、借用远端实体或等待另一个岛。
+原生和 WASM 插件均可调用以下三个入口，用目标选择器的生物都行：僵尸类、骷髅类、蜘蛛、苦力怕、末影人、灾厄村民、恶魂、狼、铁傀儡等。由大脑驱动的（村民、猪灵、疣猪兽、监守者、旋风人、悦灵一类）目标记在脑记忆里，和末影龙、不打人的动物一样返回 `UNAVAILABLE`。下面以僵尸为例。第一个参数是本次回调中僵尸的运行时句柄。跨刻请保存僵尸的 UUID，用 `run_on_entity` 跟随它，任务退役时清理插件状态。读取和变更都要求持有主体所在的岛。目标必须在主体所在维度且同属当前回调。宿主不会为此加载区块、借用远端实体或等待另一个岛。
 
 | 原生 Rust 调用 | 结果 |
 |---|---|
@@ -69,7 +71,7 @@ if let Some(hit) = api.raycast_entity(from, to, entity)?
 |---|---|
 | `NOT_OWNED` | 回调没有主体的归属权或无法定位其句柄，或目标 UUID 仍在其他岛、维度或移交中。等下次持有时再查。 |
 | `NOT_FOUND` | 主体已死亡，或请求的目标 UUID 已失效、离线或死亡。停止使用该目标。 |
-| `UNAVAILABLE` | 主体不是普通僵尸（包括使用脑记忆的生物），或回调只有受限视图。 |
+| `UNAVAILABLE` | 主体用脑记忆存目标，或者是末影龙、不打人的生物，或回调只有受限视图。 |
 | `INVALID` | 不能攻击自己、队友、非活体、无敌生物、盔甲架、假人、创造或旁观玩家。和平难度也不能指定玩家。 |
 | `REFUSED` | 监听器否决了此次变更。读取现有目标再决定下一步。 |
 
@@ -98,7 +100,7 @@ fn equip_elite(api: Api, mob: u64) -> Result<(), Status> {
 }
 ```
 
-- 玩家使用 `abi::DataTarget::player(player)`。基础值会存盘，`reset_attribute_base` 采用目标类型的默认值。临时修饰符跨刻生效，在离线或区块卸载后需要重新应用。插件因回调错误停用时，岛在刻末清理其加成。
+- 玩家使用 `abi::DataTarget::player(player)`。基础值会存盘，`reset_attribute_base` 采用目标类型的默认值。临时修饰符跨刻生效，在离线或区块卸载后需要重新应用。插件 panic 停用时，岛在刻末清理其加成。
 - 键为 1–64 字节，只允许小写英文字母、数字和 `._-/`。每个插件在每个目标的单项属性上最多 32 条。保留 `bamboo_plugin:` 命名空间给宿主生成标识。移除单条可用 `api.remove_attribute_modifier(target, hp, "elite")?`。
 - 金额为绝对值不超过 1,000,000 的有限数。先累加 `MODIFIER_ADD`，再按加法后的基数计算 `MODIFIER_MULTIPLY_BASE`，最后逐条乘以 `1 + amount`（`MODIFIER_MULTIPLY_TOTAL`），结果限制在属性范围内。
 - 装备槽为主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。掉率和行为开关只支持活着的普通生物，盔甲架和假人除外。行为位为 `MOB_PERSISTENT`、`MOB_CAN_PICK_UP_LOOT`、`MOB_SILENT`、`MOB_NO_GRAVITY`、`MOB_INVULNERABLE`、`MOB_GLOWING`。
@@ -121,7 +123,7 @@ fn reduce_burning(api: Api) -> Result<(), Status> {
 }
 ```
 
-事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，`attacker_uuid` 可能为空。
+事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，为 1 时 `attacker_uuid` 一定有；没有攻击者时它是零。点了 TNT 就下线的玩家，炸的时候 `attacker` 句柄已经失效，UUID 还是他的。
 
 `event_damage` 返回本监听器暂存的值或前序监听器最后提交的值。只有普通监听器成功返回时提交，失败和 `MONITOR` 写入会丢弃。最终取消或将非零伤害改到 0 会拒绝这次命中。对可编辑的命中，修改在难度、格挡、护甲和吸收结算前生效。绕过无敌的来源和非生物受伤路径只能查询，尝试修改返回 `REFUSED`。在受伤事件之外调用这三个入口返回 `UNAVAILABLE`。观察最终血量请订阅[状态变化通知](plugin-api.md#状态变化通知)。
 
@@ -206,7 +208,7 @@ api.show_to(viewer, target)?;
 
 ### 跨插件服务协议
 
-服务在当前宿主实例中共享。插件可在 `on_enable` 登记，在命令、事件或定时任务中提交和处理请求。宿主不会在调用方栈上直接执行另一个插件。请求号由宿主生成，服务提供者通过 `service_sender` 确认调用方插件 ID，仍需自行做业务授权。
+服务在当前宿主实例中共享。插件可在 `on_enable` 登记，在命令、事件或定时任务中提交和处理请求。信箱不会在调用方栈上执行另一个插件；想当场拿到答复，用后面的[直接调用](#直接调用另一个插件)。请求号由宿主生成，服务提供者通过 `service_sender` 确认调用方插件 ID，仍需自行做业务授权。
 
 ```rust
 // 提供者启动时注册。
@@ -236,9 +238,63 @@ match api.service_response(request) {
 - 单条请求和答复各限 4,096 个 UTF-8 字节。每个调用方最多保留 256 条，全服最多 4,096 条。等待、处理中、已答复但未释放的请求都占用名额。有效期 1–12,000 游戏刻，到期后下次访问时清理。
 - 同一服务按请求号领取，每条只能领取一次、答复一次。仅提供者可读请求与调用者身份。仅调用方可读答复、撤销和释放。撤销不能回滚对方已经执行的交易。服务注销、停用或宿主重启后不保留信箱。
 
+#### 直接调用另一个插件
+
+1.4 起，提供者用 `provide_call` 发布服务，别的插件用 `call_service` 调一次就当场拿到答复。
+
+```rust
+// 提供者：on_load 里或以后发布。每次被调进这里，caller 是对方的插件 ID，由宿主确定。
+registrar.api().provide_call("shop.price", 1, 0)?;
+
+fn on_service_call(&self, caller: &str, request: &str, _user: u64) -> Result<String, Status> {
+    let price = self.price_of(request).ok_or(Status::NOT_FOUND)?;
+    Ok(price.to_string())
+}
+
+// 调用方：
+match api.call_service("shop.price", 1, "minecraft:diamond") {
+    Ok(price) => { /* 使用 price */ }
+    Err(abi::Status::NOT_FOUND) => {} // 没人提供，或者对方已停用；也可能是对方自己答的
+    Err(other) => return Err(other),
+}
+```
+
+- 对方在你的线程上、借着你手里的岛执行，动的是同一座岛。对方自己的东西在别的岛上时，它得到 `NOT_OWNED`，和平常一样。后台任务和网络回调里也能调，这时两边都碰不到世界。
+- 好几座岛会同时进同一个服务，宿主不加锁。**调用期间不要拿着自己的锁**：对方可能再调回来，或者另一座岛正拿着对方的锁等你的，那样谁都走不下去。先把要用的数据取出来、放开锁，再调。
+- 调用计入八层回调上限，互相调个没完时，最里面那次得到 `REFUSED`，外面各层照常返回。
+- 对方返回错误，你得到同一个错误码，只算这一次没做成。对方 panic 时你得到 `UNAVAILABLE`，对方停用，你不受影响。对方正忙返回 `BUSY`，过一会儿再试。「不卖」「权限不够」这类正常的否定写进答复，不要用错误码，错误会记进日志和错误计数。
+- 对方还没启用完是 `UNAVAILABLE`，版本对不上是 `TOO_OLD`。清单里写了依赖，对方就一定先装、先启用、后停用，自己的 `on_enable` 和 `on_disable` 里也调得到。
+- 请求和答复各限 262,144 个 UTF-8 字节。每插件最多发布 32 个，名字规则和信箱一样。一个名字同时只归一个插件，两种服务合着算；对方停用后可以接过来。自己再发布一次就换成新的，`unregister_service` 撤掉。
+- C 插件缓冲不够长时得到 `TOO_SMALL` 和需要的长度，换大的用同样的参数再调一次就取走，不会把对方再跑一遍。没取走的留到这次回调结束，最多 64 份。
+
 ### 经济账本
 
-两套 SDK 均可通过 `open_currency` 管理一份持久化账本。首个打开名称的插件是本次运行的提供者。所有插件可读，写入和按请求号查交易仅限提供者。部署时给每种货币固定一个提供者，避免换成另一个插件目录而打开新账本。每个宿主同时最多打开 64 种货币。
+两套 SDK 均可通过 `open_currency` 管理一份持久化账本。首个打开名称的插件是本次运行的提供者。所有插件可读；写入和按请求号查交易限提供者和它用 `share_currency` 准许的插件。部署时给每种货币固定一个提供者，避免换成另一个插件目录而打开新账本。每个宿主同时最多打开 64 种货币。
+
+Rust 插件用 `Currency` 最省事，它自己发请求号，付不成时说得出为什么：
+
+```rust
+use bamboo_plugin::{Currency, PayError};
+
+// 提供者在 on_enable 里开，存进插件。准许别的插件记账也在这里，每次启动都要给。
+let coins = Currency::open(api, "coins", 2)?;
+coins.share_with("shop")?; // "*" 是全部插件
+
+// 别的插件在 on_enable 里找到它。清单里写上依赖，保证提供者先启用。
+let coins = Currency::find(api, "coins")?;
+match coins.parse("12.5") {
+    Ok(price) => match coins.transfer(buyer, seller, price) {
+        Ok(_) => { /* 发货 */ }
+        Err(PayError::Insufficient { balance }) => { /* 只有 coins.format(balance) */ }
+        Err(PayError::Down) => { /* 账本停了，看服务端日志 */ }
+        Err(other) => return Err(other.into()),
+    },
+    Err(why) => { /* 告诉玩家 why：不是数字、小数太多、太大 */ }
+}
+for row in coins.top(0, 10)? { /* 富豪榜 */ }
+```
+
+直接用 `Api` 时自己给请求号：
 
 ```rust
 api.open_currency("coins", 2)?;
@@ -249,19 +305,42 @@ assert_eq!(api.transaction_id("coins", 101)?, first);
 ```
 
 - 玩家按非零 UUID 记账，离线也可操作。精度为 0–9。金额用正整数 `i64` 表示，精度 2 时 500 表示 5.00。余额和总额不能溢出，转账不可转给自己。未开户余额为零。账户版本为最近一次交易序号。
-- 每笔写操作都需要非零、在该货币内唯一的业务请求号。重试同一操作、金额与双方 UUID 时返回原交易序号。重复编号但参数不同会被拒绝。余额不足不记账。跨插件信箱会在重启时重新编号，不应直接用信箱编号代替持久化订单号。
-- 文件位于插件数据目录下的 `ledger/<插件 ID>/<货币名>.jsonl`。打开时独占锁定并重放日志，精度冲突、重复交易、残缺行或无效记录会拒绝打开。备份前请正常停服。每笔交易在同一条日志内记录双方，写入并同步成功后才更新内存。写盘失败会暂停该账本，需检查磁盘、重启并用原业务请求号核对。
-- 当前是同步文件写入，争用时返回 `UNAVAILABLE`。服务提供者应控制处理批次，避免在移动或 AI 等高频回调中逐次写盘。历史交易会保留用于去重，当前没有自动压缩。扣款和背包发货是两个操作，商店仍需保存订单并处理补发或退款。
+- 每笔写操作都需要非零的业务请求号。重试同一操作、金额与双方 UUID 时返回原交易序号，不再动钱。重复编号但参数不同会被拒绝。余额不足不记账，也不占用请求号。各插件的请求号互不相干。
+- **请求号记 30 天，而且只保证最近 1,048,576 笔**，两条满足一条就可能忘掉。忘掉以后同一个号会当成新的一笔。要隔更久还可能重来的订单，自己记下已经付过。从旧版本升级来的请求号从升级那天算起。
+- 记账、读余额、看排行只动内存，岛和主控不等磁盘，任何回调和后台任务里都能用，也不会因为别的岛在用而失败。
+- 账由后台线程成批写进磁盘，大约 50 毫秒一批，关服前写完。断电最多丢最后那一小段，丢的总是最后几笔，不会只扣不加。必须先落盘再做别的事（比如充值回执），在 `run_async` 任务里调 `sync_currency`，或 `Currency::sync`；别处得到 `NO_CONTEXT`。
+- 磁盘写不进去时停止记账，写操作返回 `UNAVAILABLE`，读还照常，日志里有一条错误。服务端每 5 秒重试，腾出空间后自动接着记，之前的一笔不少。到关服还写不进去，日志会写明少了从第几笔到第几笔。
+- 扣款和背包发货是两个操作，世界存档也比账本晚，商店仍需保存订单并处理补发或退款。
 
-完整双插件例子见 [services.rs](../crates/bamboo-plugin-test/tests/services.rs)。在仓库或 SDK 根目录运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services`。
+账本文件在插件数据目录下的 `ledger/<插件 ID>/<货币名>.jsonl`。余额和请求号在同一个文件里，恢复它就一起回到那时候。
+
+- **世界备份不含账本**（插件数据都不含）。只恢复世界，背包回到从前而余额还是现在的，买过的东西和花掉的钱就对不上；要一起备份、一起恢复。
+- 复制和恢复都先正常停服。恢复时放回 `<货币名>.jsonl` 就够了，旁边的 `.old`、`.torn` 留着不碍事，也不会被覆盖。
+- 恢复以后，那之后付过的请求号也不认得了，同一单再来会再付一次，和余额是一致的。
+
+旁边可能还有：
+
+| 文件 | 是什么 |
+|---|---|
+| `<货币名>.jsonl.<序号>.old` | 换下来的旧账本。旧流水超过十万笔、也超过还要记的那些时，会换成余额快照加最近的流水；从旧格式升级时也留一份。同一序号有过不同的账时，后来的加 `-2`、`-3`。不会自动删，确认没问题后可以删掉或挪走 |
+| `<货币名>.jsonl.<时间>.torn` | 断电时没写完的尾巴，打开时从账本里截下来的 |
+| `<货币名>.jsonl.new` | 换文件换到一半留下的，可以不管 |
+| `<货币名>.jsonl.lock` | 防止两个服务端同时用。正开着旧版服务端时也拒绝打开，返回 `REFUSED` |
+
+换出来的文件沿用原账本的读写权限。
+
+旧格式的账本第一次打开就自动升级，旧文件原样留成 `.old`；升级后不能直接换回旧服务端，要先把 `.old` 改回原名，那之后的账就没有了。断电留下的残缺尾巴自动截掉，日志里有提醒。中间坏了、整行丢了、名字或精度对不上都拒绝打开，文件一个字节不动，日志写明是哪个文件的第几行。账本不见了而旁边还有 `.old` 时也拒绝，免得所有人从零开始。
+
+完整双插件例子见 [economy.rs](../crates/bamboo-plugin-test/tests/economy.rs) 和 [services.rs](../crates/bamboo-plugin-test/tests/services.rs)。在仓库或 SDK 根目录运行 `cargo test --locked -p bamboo-plugin-test --test economy --test services`。
 
 ### 注册表与方块属性
 
-`registry_id(kind, key)` 接受带命名空间的注册名，`registry_key(kind, id)` 反向查询。
+`registry_id(kind, key)` 接受注册名，不写命名空间就是 `minecraft:`，`registry_key(kind, id)` 反向查询。
 原生常量前缀为 `abi::REGISTRY_`，组件使用 `bamboo_wasm::registry`。
 物品、方块、实体类型、效果、声音、群系依次为 1–6。属性为 `ATTRIBUTE`（7），伤害类型为 `DAMAGE_TYPE`（8）。方块注册编号与具体方块状态句柄不同。
 `in_tag(kind, id, tag)` 在当前世界的标签表查询，例如 `minecraft:logs`，不带井号。
-缺少世界绑定或对应的标签表返回 `UNAVAILABLE`，未知编号或键返回 `NOT_FOUND`。重载数据后按名字重新查询。
+方块、物品这些编在程序里的，`on_load` 里和任何线程上都能查；群系、伤害类型和标签随数据包，没有世界时返回 `UNAVAILABLE`，[哪儿能查什么](plugin-api.md#查名字和编号)另有一张表。
+未知编号或键返回 `NOT_FOUND`。重载数据后按名字重新查询。
 
 `parse_state("minecraft:oak_log[axis=x]")` 解析完整方块状态。省略的属性取默认值，重复键、未知属性和非法值会被拒绝。
 `format_state(handle)` 输出含命名空间和所有属性的规范字符串。两个函数均不读取或改写世界里的方块。
@@ -320,7 +399,7 @@ fn move_to_empty_slot(api: Api, player: u64) -> Result<Option<i32>, Status> {
 
 `food`、`experience`、`entity_by_uuid`、`entity_subject_of`、`biome`、`heightmap`、`persistent_keys` 和
 `has_permission` 复用原生宿主的归属和权限检查。只列出当前 guest 自己的相对持久键。
-每个组件回调的空间批量查询和权限查询共用 64 次额度。组件任务只接受自己的令牌。
+每个组件回调最多 64 次空间批量查询，权限查询另算，最多 256 次。组件任务只接受自己的令牌。
 物品副本用 `item.encode()?` 导出存档 NBT，使用 `api::decode_item(&bytes)?` 在当前回调内重新创建副本。
 
 [完整提案](plugin-api-1.3-proposal.md)中的全服分页、岛拆合事件、带代际的快照仍在设计中。两套 SDK 现均可用 `open_chest` 打开只读虚拟菜单。

@@ -17,7 +17,11 @@ use std::{
 };
 
 use mc_bamboo_advancements::AdvancementTree;
-use mc_bamboo_game::management::roster::{Ban, Rosters};
+use mc_bamboo_data::world_data::{self, WorldData};
+use mc_bamboo_game::management::{
+    carried::{Belongings, Carried},
+    roster::{Ban, Rosters},
+};
 use mc_bamboo_storage::{player_data::PlayerData, world_dir::WorldDir};
 use serde::Serialize;
 use serde_json::Value;
@@ -88,6 +92,84 @@ pub struct PlayerDetail {
     pub recent: Vec<Value>,
 }
 
+/// 一个人身上和末影箱里有什么。 / What a player carries and keeps in the ender chest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerInventory {
+    #[serde(serialize_with = "written")]
+    pub uuid: Uuid,
+    pub source: Source,
+    /// 是什么时刻的样子；存档读不出来时是空的。 / When it was so; `None` if the save is unreadable.
+    pub at_ms: Option<i64>,
+    #[serde(flatten)]
+    pub belongings: Belongings,
+    /// 存档坏了，这是再前一份的，或者什么都没有。
+    /// The save is damaged and this is the one before it, or nothing.
+    pub damaged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Live,
+    Save,
+}
+
+impl PlayerInventory {
+    /// 在线的人现在的样子；不在线时是空的。
+    /// How it is right now for someone online, `None` for anyone else.
+    pub fn live(uuid: Uuid, carried: &Carried) -> Option<Self> {
+        let player = carried.player.as_deref()?;
+        let _bound = carried.world.bind();
+        Some(Self {
+            uuid,
+            source: Source::Live,
+            at_ms: Some(crate::timeline::now_ms() as i64),
+            belongings: Belongings::of(player),
+            damaged: false,
+        })
+    }
+
+    /// 最后一次存盘的样子，只读；从来没存过的返回 `None`。`world` 是正在跑的世界的编号表：数据包加的
+    /// 附魔只有它认得，没给就当没有数据包，认不出的那几件算进读不出来的。
+    ///
+    /// As last saved, read only, or `None` when there is no save. `world` holds the tables of the
+    /// running world, which alone know enchantments from data packs. Without it there are none, and
+    /// items that need them count as unreadable.
+    pub fn saved(world_dir: &Path, uuid: Uuid, world: Option<&WorldData>) -> Option<Self> {
+        let _bound = world.map_or_else(world_data::bind_built_in, WorldData::bind);
+        let dir = WorldDir::new(world_dir);
+        let id = uuid.to_string();
+        let mut there = false;
+        let mut damaged = false;
+        for path in [dir.player_dat(&id), dir.player_dat_old(&id)] {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            there = true;
+            let Some(player) = contents(&path).and_then(|bytes| PlayerData::from_gzip(&bytes).ok())
+            else {
+                damaged = true;
+                continue;
+            };
+            return Some(Self {
+                uuid,
+                source: Source::Save,
+                at_ms: written_at(&meta),
+                belongings: Belongings::of(&player),
+                damaged,
+            });
+        }
+        there.then(|| Self {
+            uuid,
+            source: Source::Save,
+            at_ms: None,
+            belongings: Belongings::default(),
+            damaged,
+        })
+    }
+}
+
 /// 从哪里看。 / Where to look.
 pub struct Sources<'a> {
     pub server_dir: &'a Path,
@@ -145,6 +227,9 @@ impl Sources<'_> {
         };
         let world = WorldDir::new(self.world_dir);
         let id = uuid.to_string();
+        // 物品要按编号表读，这条线程不属于哪个世界。
+        // Items are read by tables, and this thread belongs to no world.
+        let _bound = world_data::bind_built_in();
         let save = [world.player_dat(&id), world.player_dat_old(&id)]
             .iter()
             .find_map(|path| PlayerData::from_gzip(&contents(path)?).ok());
@@ -336,14 +421,16 @@ fn saves(directory: &Path) -> io::Result<HashMap<Uuid, Option<i64>>> {
         else {
             continue;
         };
-        let written = entry.metadata().and_then(|meta| meta.modified()).ok();
-        let written = written
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|passed| passed.as_millis() as i64);
+        let written = entry.metadata().ok().and_then(|meta| written_at(&meta));
         let seen = players.entry(uuid).or_default();
         *seen = written.max(*seen);
     }
     Ok(players)
+}
+
+fn written_at(meta: &fs::Metadata) -> Option<i64> {
+    let passed = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(passed.as_millis() as i64)
 }
 
 fn cached_names(path: &Path) -> HashMap<Uuid, String> {

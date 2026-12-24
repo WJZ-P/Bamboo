@@ -4,7 +4,7 @@
 //! 同一棵树的实体在 uid 升序名单里的下标排到同一个组里，组内按「根 → 乘客（表顺序）
 //! → 乘客的乘客」重排；落地仍按 uid 升序发布，所以两种驱动对同一场景逐位一致。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::entity::{EntityPublic, EntityStore, EntityUid, FIRST_ENTITY_ID};
 
@@ -29,15 +29,10 @@ pub fn riding_groups(
     if !any_entity_passenger {
         return None;
     }
-    let by_uid: BTreeMap<EntityUid, usize> = uids
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(index, uid)| (uid, index))
-        .collect();
+    debug_assert!(uids.is_sorted());
     // 从每个载具到它的实体乘客：名单里玩家 ID 不在实体表里，跳过。
     let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut has_parent = BTreeSet::new();
+    let mut has_parent = vec![false; uids.len()];
     for (index, &row) in rows.iter().enumerate() {
         let Some(list) = entities
             .row_at(row)
@@ -49,21 +44,21 @@ pub fn riding_groups(
             if passenger < FIRST_ENTITY_ID {
                 continue;
             }
-            let Some(&child) = by_uid.get(&passenger) else {
+            let Ok(child) = uids.binary_search(&passenger) else {
                 continue;
             };
             // 一个乘客最多挂在一辆载具上；坏数据里出现第二个载具就忽略后者。
-            if child == index || has_parent.contains(&child) {
+            if child == index || has_parent[child] {
                 continue;
             }
             children.entry(index).or_default().push(child);
-            has_parent.insert(child);
+            has_parent[child] = true;
         }
     }
-    let mut groups = Vec::new();
-    let mut visited = BTreeSet::new();
+    let mut groups = Vec::with_capacity(uids.len());
+    let mut visited = vec![false; uids.len()];
     for root in 0..uids.len() {
-        if has_parent.contains(&root) || visited.contains(&root) {
+        if has_parent[root] || visited[root] {
             continue;
         }
         let mut group = Vec::new();
@@ -71,11 +66,10 @@ pub fn riding_groups(
         groups.push(group);
     }
     // 成环的链条没有根：剩下的节点各自成组，坏数据不 panic。
-    for index in 0..uids.len() {
-        if !visited.insert(index) {
-            continue;
+    for (index, &visited) in visited.iter().enumerate() {
+        if !visited {
+            groups.push(vec![index]);
         }
-        groups.push(vec![index]);
     }
     groups.sort_by_key(|group| group[0]);
     Some(groups)
@@ -92,11 +86,11 @@ const MAX_DEPTH: usize = 64;
 fn collect_tree(
     index: usize,
     children: &BTreeMap<usize, Vec<usize>>,
-    visited: &mut BTreeSet<usize>,
+    visited: &mut [bool],
     out: &mut Vec<usize>,
     depth: usize,
 ) {
-    if !visited.insert(index) || depth > MAX_DEPTH {
+    if std::mem::replace(&mut visited[index], true) || depth > MAX_DEPTH {
         return;
     }
     out.push(index);

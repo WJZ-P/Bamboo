@@ -325,7 +325,13 @@ fn remove_suggests_the_targets_tags() {
     scene.run("tag @s add banana");
     let id = scene.id(0);
     let snapshot = crate::datapack::suggestion_snapshot(&scene.global);
-    crate::command::on_suggestion(&mut scene.region, id, 7, "/tag @s remove b", snapshot);
+    crate::command::on_suggestion(
+        &mut crate::command::CommandWorld::single(&mut scene.region),
+        id,
+        7,
+        "/tag @s remove b",
+        snapshot,
+    );
     scene.region.links.flush();
     let frames = scene.players[0].1.take_frames();
     let suggestions = frames

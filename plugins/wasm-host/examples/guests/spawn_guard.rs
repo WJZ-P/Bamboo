@@ -22,7 +22,9 @@ fn protected(dimension: u64, pos: BlockPos) -> bool {
 struct SpawnGuard;
 
 impl Plugin for SpawnGuard {
-    const MANIFEST: Manifest = Manifest::new("spawn_guard", "1.0.0").name("Spawn Guard");
+    const MANIFEST: Manifest = Manifest::new("spawn_guard", "1.0.0")
+        .name("Spawn Guard")
+        .pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         for kind in [

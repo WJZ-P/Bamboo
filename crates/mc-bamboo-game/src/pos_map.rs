@@ -24,6 +24,7 @@ use std::{
     ops::Deref,
 };
 
+use mc_bamboo_blocks::touched::TouchedChunks;
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_world::ticket::ChunkHasherBuilder;
 
@@ -35,6 +36,9 @@ pub(crate) struct PosMap<V> {
     map: BTreeMap<BlockPos, V>,
     /// 每个区块里有条目的位置，和 `map` 的键逐项一致。
     by_chunk: HashMap<ChunkPos, BTreeSet<BlockPos>, ChunkHasherBuilder>,
+    /// 写过、借出过可变引用的区块，见 [`mc_bamboo_blocks::touched`]。
+    /// Chunks written to or lent out mutably, see [`mc_bamboo_blocks::touched`].
+    touched: TouchedChunks,
 }
 
 impl<V> Default for PosMap<V> {
@@ -42,6 +46,7 @@ impl<V> Default for PosMap<V> {
         Self {
             map: BTreeMap::new(),
             by_chunk: HashMap::default(),
+            touched: TouchedChunks::default(),
         }
     }
 }
@@ -102,6 +107,7 @@ impl<V: PartialEq> PartialEq for PosMap<V> {
 
 impl<V> PosMap<V> {
     pub(crate) fn insert(&mut self, pos: BlockPos, value: V) -> Option<V> {
+        self.touched.mark(pos.chunk());
         let previous = self.map.insert(pos, value);
         if previous.is_none() {
             self.by_chunk.entry(pos.chunk()).or_default().insert(pos);
@@ -111,16 +117,29 @@ impl<V> PosMap<V> {
 
     pub(crate) fn remove(&mut self, pos: &BlockPos) -> Option<V> {
         let value = self.map.remove(pos)?;
+        self.touched.mark(pos.chunk());
         self.unindex(*pos);
         Some(value)
     }
 
+    /// 去掉一个和没有条目一样的空条目：存下的内容没变，不算写过。
+    /// Drop an entry that is no different from none: what is saved stays the same, so this is no
+    /// write.
+    pub(crate) fn forget(&mut self, pos: &BlockPos) {
+        if self.map.remove(pos).is_some() {
+            self.unindex(*pos);
+        }
+    }
+
     pub(crate) fn get_mut(&mut self, pos: &BlockPos) -> Option<&mut V> {
-        self.map.get_mut(pos)
+        let value = self.map.get_mut(pos)?;
+        self.touched.mark(pos.chunk());
+        Some(value)
     }
 
     /// 这一格的条目，没有时用 `make` 新建一个放进去（`entry(pos).or_insert_with(make)`）。
     pub(crate) fn get_or_insert_with(&mut self, pos: BlockPos, make: impl FnOnce() -> V) -> &mut V {
+        self.touched.mark(pos.chunk());
         match self.map.entry(pos) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -132,7 +151,16 @@ impl<V> PosMap<V> {
 
     #[cfg(test)]
     pub(crate) fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, BlockPos, V> {
+        for &chunk in self.by_chunk.keys() {
+            self.touched.mark(chunk);
+        }
         self.map.values_mut()
+    }
+
+    /// 这个区块上次整柱拍快照以后写过没有，取走，见 [`TouchedChunks::take`]。
+    /// Was the chunk written to since its last snapshot? Clears it, see [`TouchedChunks::take`].
+    pub(crate) fn take_touched(&mut self, chunk: ChunkPos) -> bool {
+        self.touched.take(chunk)
     }
 
     /// 位置落在 `chunk` 里的条目，按位置升序。只碰这个区块。
@@ -183,7 +211,10 @@ impl<V> PosMap<V> {
     /// table, touching only those chunks.
     pub(crate) fn split_off_chunks(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
         debug_assert!(self.index_matches(), "按区块的索引和表对不上");
-        let mut out = Self::default();
+        let mut out = Self {
+            touched: self.touched.split_off(chunks),
+            ..Self::default()
+        };
         for chunk in chunks {
             let Some(positions) = self.by_chunk.remove(chunk) else {
                 continue;
@@ -217,6 +248,7 @@ impl<V> PosMap<V> {
         for (chunk, positions) in other.by_chunk {
             self.by_chunk.entry(chunk).or_default().extend(positions);
         }
+        self.touched.absorb(other.touched);
     }
 
     /// 索引和表逐项一致（调试构建的断言、测试用）。

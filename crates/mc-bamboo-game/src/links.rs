@@ -270,6 +270,11 @@ pub(crate) struct Links {
     /// While set, what cannot be written here (frames for everyone, frames for
     /// players who are away) is recorded in order.
     absent: Option<Absent>,
+    /// 岛自己的一刻里要说给别的岛上的人听的，交回时由主控投递（[`Self::tell_others`]）。
+    ///
+    /// What this island's own tick has to tell players of other islands, delivered by the master
+    /// at hand-back ([`Self::tell_others`]).
+    for_others: Vec<IslandTask>,
     links: BTreeMap<PlayerId, Link>,
     /// 多人共用的定长实体事件帧，第一次广播才分配。
     /// Allocate the fixed-size event frame on the first multicast.
@@ -284,6 +289,8 @@ pub(crate) struct Links {
     mail: Vec<FrameMail>,
     depth: usize,
     muted: usize,
+    /// 身体隐掉了的人，见 [`crate::plugin::hiding::Cloak`]。 / Players with hidden bodies.
+    pub(crate) cloak: Option<Box<crate::plugin::hiding::Cloak>>,
     /// 刻末叫醒连接任务的派送口（一组链路一个，即一个岛一个），从第一个给得出的出口要来。
     /// 没有时刷出的线程当场叫醒。
     ///
@@ -317,6 +324,10 @@ impl Links {
         if self.depth > 0 {
             return;
         }
+        self.empty_mailbox();
+    }
+
+    fn empty_mailbox(&mut self) {
         for mail in std::mem::take(&mut self.mail) {
             match mail {
                 FrameMail::To(to, frames) => self.send_frames(to, &frames),
@@ -326,6 +337,25 @@ impl Links {
                 FrameMail::FanOut(task) => self.fan_out(|| task),
             }
         }
+    }
+
+    /// 信箱开着的时候要在岛之间搬链路（命令做到一半发现要拼岛）：把投进去的当场写掉、关上，
+    /// 搬完用 [`Self::resume_mailbox`] 照原来的层数开回来。写的先后和一直开着相同。
+    ///
+    /// Links have to move between islands while the mailbox is open (a command finds halfway
+    /// that it must join islands): write what was posted and close it, then reopen to the same
+    /// depth with [`Self::resume_mailbox`]. Packets keep the order they would have had.
+    pub(crate) fn pause_mailbox(&mut self) -> usize {
+        debug_assert_eq!(self.muted, 0, "不出声的一段里不拼岛");
+        let depth = std::mem::take(&mut self.depth);
+        self.empty_mailbox();
+        depth
+    }
+
+    /// 见 [`Self::pause_mailbox`]。 / See [`Self::pause_mailbox`].
+    pub(crate) fn resume_mailbox(&mut self, depth: usize) {
+        debug_assert!(!self.posting(), "信箱已经开着");
+        self.depth = depth;
     }
 
     fn posting(&self) -> bool {
@@ -419,6 +449,44 @@ impl Links {
         }
     }
 
+    /// 说给全服听的话，这里的人（`here`）已经收到了：正在收集时和 [`Self::fan_out`] 一样记下，否则
+    /// （岛在跑自己的一刻）等交回时发给别的岛上的人。`tell` 发给一个岛上的人，跳过名单里的；拆合岛
+    /// 和搬家可能让收到过的人换了岛，所以带着名单。
+    ///
+    /// Something everyone on the server should hear and the players here (`here`) have: recorded
+    /// like [`Self::fan_out`] while collecting, otherwise (the island runs its own tick) kept for
+    /// the other islands at hand-back. `tell` tells one island's players except those listed;
+    /// splits, merges and moves may put someone who has heard it on another island.
+    pub(crate) fn tell_others(
+        &mut self,
+        here: std::collections::BTreeSet<PlayerId>,
+        tell: impl Fn(&mut crate::region::Region, &std::collections::BTreeSet<PlayerId>)
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        if self.muted() {
+            return;
+        }
+        let task: IslandTask = Arc::new(move |region| tell(region, &here));
+        if self.absent.is_some() {
+            self.fan_out(|| task);
+        } else {
+            self.for_others.push(task);
+        }
+    }
+
+    /// 接过另一份链路用 [`Self::tell_others`] 留下的。
+    /// Take over what another set of links kept through [`Self::tell_others`].
+    pub(crate) fn keep_for_others(&mut self, mut tasks: Vec<IslandTask>) {
+        self.for_others.append(&mut tasks);
+    }
+
+    /// 取走 [`Self::tell_others`] 留下的。 / Take what [`Self::tell_others`] kept.
+    pub(crate) fn take_for_others(&mut self) -> Vec<IslandTask> {
+        std::mem::take(&mut self.for_others)
+    }
+
     /// 正在收集并且这名玩家在不在场的岛上。
     fn is_absent(&self, id: PlayerId) -> bool {
         self.absent
@@ -450,7 +518,10 @@ impl Links {
     pub(crate) fn split_off(&mut self, players: &std::collections::BTreeSet<PlayerId>) -> Self {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
         self.settle_here();
-        let mut out = Self::default();
+        let mut out = Self {
+            cloak: self.cloak.clone(),
+            ..Self::default()
+        };
         for id in players {
             if let Some(mut link) = self.links.remove(id) {
                 self.multicasts.leave(link.reader);
@@ -469,6 +540,12 @@ impl Links {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
         debug_assert!(other.depth == 0 && other.mail.is_empty(), "出站信箱还开着");
         other.settle_here();
+        self.for_others.append(&mut other.for_others);
+        // 来的人里有隐身的，在这里弄出的动静也得瞒着。
+        // Hidden people among those arriving keep making no noise here.
+        if let Some(cloak) = other.cloak.take() {
+            crate::plugin::hiding::Cloak::join(&mut self.cloak, *cloak);
+        }
         for (id, mut link) in other.links {
             link.reader = self.multicasts.join();
             let previous = self.links.insert(id, link);

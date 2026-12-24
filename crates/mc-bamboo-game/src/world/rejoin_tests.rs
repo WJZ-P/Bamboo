@@ -235,7 +235,7 @@ fn files_encoded_on_another_thread_match_the_moment_of_the_snapshot() {
         player.item_use_stats.counter.to_json().into_bytes(),
         crate::advancements::file_later(player)().into_bytes(),
     ];
-    let files = player_files_of(player, None);
+    let files = player_files_of(player, None, Vec::new());
 
     player.item_use_stats.counter.set(MINED, 100);
     player.experience.level = 100;

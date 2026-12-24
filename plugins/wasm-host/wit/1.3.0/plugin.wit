@@ -141,9 +141,11 @@ world plugin {
     /// The manifest as TOML: `id`, `version`, `abi = "1.3"` and optionally
     /// `instances = "single"`.
     export manifest: func() -> string;
-    /// 生命周期与命令回调中的 s32 返回状态码，0 是成功，其余值让宿主停用这个 guest。
-    /// Lifecycle and command callbacks returning s32 report status; 0 is success and anything else disables
-    /// this guest.
+    /// 下面返回 s32 的回调报告状态码，0 是成功。命令、任务返回别的值只算那一次没做成；
+    /// `enable` 返回错误、返回 1（PANICKED）、trap 或超时才停用这个 guest，`load` 返回错误就不装它。
+    /// The callbacks below returning s32 report a status; 0 is success. Any other value from a
+    /// command or task fails that call only. An error from `enable`, a result of 1 (PANICKED), a
+    /// trap or a timeout disables this guest, and one whose `load` fails is not installed.
     export load: func(config: string) -> s32;
     export enable: func() -> s32;
     export disable: func() -> s32;
@@ -156,10 +158,13 @@ world plugin {
     export on-task: func(player: u64, user: u64) -> s32;
     export on-retired: func(user: u64) -> s32;
 
-    // 事件导出返回新的事件标志（只有第 0 位「已取消」有定义），负数是取反的状态码。
-    // 负数和带未定义位的值都让宿主停用这个 guest。
-    // Event exports return the new event flags (only bit 0, cancelled, is defined) or a
-    // negated status. A negative value or undefined bits disable this guest.
+    // 事件导出返回新的事件标志（只有第 0 位「已取消」有定义）。出错时返回负数：取负后低 8 位是
+    // 状态码，第 8 位表示出错之前已经取消了事件；不带第 8 位时，前面的监听器设好的取消照旧。
+    // 出错和未定义的位只算这一次没做成。
+    // Event exports return the new event flags (only bit 0, cancelled, is defined), or a
+    // negative value on error: once negated, the low byte is the status and bit 8 tells that
+    // the event had been cancelled first; without it a veto of an earlier listener stands.
+    // Errors and undefined bits fail that call only.
 
     record velocity { x: f64, y: f64, z: f64 }
     record attack-target { entity: u64, uuid: uuid, kind: u8 }

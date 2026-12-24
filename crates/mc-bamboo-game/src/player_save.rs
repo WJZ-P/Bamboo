@@ -68,6 +68,68 @@ pub(crate) struct CarriedSave {
     pub(crate) impulse_grace: i32,
 }
 
+/// 这一刻不在背包里、但归他的东西：插件窗口里他放的、光标上的、还没掉到地上的。正常关窗时都会还，
+/// 只有服务器崩了才用得上，下次进服还给他。官方服务端不认识这个键。
+///
+/// What belongs to the player but is outside the inventory at this moment: put into a plugin
+/// window, on its cursor, or about to drop. A closing window returns it anyway, so only a crash
+/// leaves it to the next join. Vanilla ignores the key.
+const OUTSIDE_ITEMS: &str = "bamboo:outside_items";
+
+/// 把 `stacks` 记进存档。 / Record `stacks` in the save.
+pub(crate) fn keep_outside_items(
+    data: &mut PlayerData,
+    stacks: impl IntoIterator<Item = mc_bamboo_protocol::item::ItemStack>,
+) {
+    let kept: Vec<_> = stacks
+        .into_iter()
+        .filter(|stack| !stack.is_empty())
+        .filter_map(|stack| {
+            mc_bamboo_protocol::components::archive::slots::encode_item(&stack)
+                .map_err(
+                    |error| tracing::warn!(%error, "an item outside the inventory is not saved"),
+                )
+                .ok()
+        })
+        .collect();
+    if !kept.is_empty() {
+        data.preserved
+            .push((OUTSIDE_ITEMS.into(), mc_bamboo_nbt::Tag::List(kept)));
+    }
+}
+
+/// 存档里有 [`OUTSIDE_ITEMS`] 就还给他：放得下的进背包，放不下的和死人的掉在脚边。
+/// Return saved [`OUTSIDE_ITEMS`]: into the inventory, or at the feet when full or dead.
+fn return_outside_items(player: &mut Player, data: &PlayerData) {
+    let Some((_, mc_bamboo_nbt::Tag::List(kept))) =
+        data.preserved.iter().find(|(key, _)| key == OUTSIDE_ITEMS)
+    else {
+        return;
+    };
+    for tag in kept {
+        let stack = match mc_bamboo_protocol::components::archive::slots::decode_item(tag) {
+            Ok(stack) => stack,
+            Err(error) => {
+                tracing::warn!(%error, "a saved item outside the inventory does not read");
+                continue;
+            }
+        };
+        let rest = if player.dead {
+            stack
+        } else {
+            player.inventory.receive(stack, false)
+        };
+        if !rest.is_empty() {
+            let toss = crate::drops::toss(player);
+            player.pending_given_drops.push(crate::drops::GivenDrop {
+                toss,
+                stack: rest,
+                fake: false,
+            });
+        }
+    }
+}
+
 const IMPULSE_GRACE: &str = "current_impulse_context_reset_grace_time";
 
 impl CarriedSave {
@@ -133,7 +195,10 @@ impl CarriedSave {
                 .filter(|(name, _)| {
                     !matches!(
                         name.as_str(),
-                        "locator_bar_icon" | "current_explosion_impact_pos" | IMPULSE_GRACE
+                        "locator_bar_icon"
+                            | "current_explosion_impact_pos"
+                            | IMPULSE_GRACE
+                            | OUTSIDE_ITEMS
                     )
                 })
                 .cloned()
@@ -203,10 +268,11 @@ pub(crate) fn snapshot_without_recipes(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
-    let abilities = player.abilities();
-    data.abilities.flying = abilities.flying;
-    data.abilities.fly_speed = abilities.flying_speed;
-    data.abilities.walk_speed = abilities.walking_speed;
+    // 插件给的飞行许可和速度不进存档。 / Flight and speed granted by plugins are not saved.
+    data.abilities.flying =
+        crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying;
+    data.abilities.fly_speed = player.fly_speed;
+    data.abilities.walk_speed = player.walk_speed;
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
@@ -313,7 +379,7 @@ pub(crate) fn saved_block_pos(position: [f64; 3]) -> mc_bamboo_core::BlockPos {
 ///
 /// 0..8 hotbar, 9..35 main inventory; armour and the offhand are not part of
 /// `Inventory` and travel in `equipment`.
-fn disk_to_menu(disk: i32) -> Option<usize> {
+pub(crate) fn disk_to_menu(disk: i32) -> Option<usize> {
     match disk {
         0..=8 => Some(36 + disk as usize),
         9..=35 => Some(disk as usize),
@@ -495,6 +561,7 @@ pub(crate) fn restore_all_but_recipes(player: &mut Player, data: &PlayerData) {
     player.shoulder.right = data.shoulder_right.clone();
     // 读档没有「刚上肩」的冷却，立刻允许离肩。
     player.shoulder.since = i32::MAX;
+    return_outside_items(player, data);
 }
 
 #[cfg(test)]

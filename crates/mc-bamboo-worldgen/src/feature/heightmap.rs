@@ -129,6 +129,7 @@ mod tests {
     use super::*;
     use crate::feature::ChunkBlocks;
     use mc_bamboo_data::blocks;
+    use mc_bamboo_data::state_cell;
 
     fn empty(min_y: i32) -> Heightmaps {
         Heightmaps::new(min_y)
@@ -141,7 +142,7 @@ mod tests {
         let column = 3 * 16 + 5;
         // 一列全空气。
         // A column of all air.
-        let blocks: ChunkBlocks = vec![vec![blocks::AIR; 256]; 8];
+        let blocks: ChunkBlocks = vec![vec![state_cell(blocks::AIR); 256]; 8];
         update(
             &mut heights,
             &ChunkLayers::new(&blocks),
@@ -160,16 +161,16 @@ mod tests {
     fn removing_the_top_block_recomputes_downward() {
         let min_y = -64;
         let column = 0;
-        let mut blocks: ChunkBlocks = vec![vec![blocks::AIR; 256]; 8];
-        blocks[0][column] = blocks::STONE;
-        blocks[1][column] = blocks::STONE;
+        let mut blocks: ChunkBlocks = vec![vec![state_cell(blocks::AIR); 256]; 8];
+        blocks[0][column] = state_cell(blocks::STONE);
+        blocks[1][column] = state_cell(blocks::STONE);
         let mut heights = empty(min_y);
         for kind in FINAL_KINDS {
             *slot(&mut heights, kind, column) = min_y + 1;
         }
         // 把最高那格换成空气，应回落到下面那块石头。
         // Replace the top block with air; the map should fall back to the stone below.
-        blocks[1][column] = blocks::AIR;
+        blocks[1][column] = state_cell(blocks::AIR);
         update(
             &mut heights,
             &ChunkLayers::new(&blocks),
@@ -194,7 +195,7 @@ mod tests {
         let column = 7 * 16 + 9;
         let x = 7;
         let z = 9;
-        let mut blocks: ChunkBlocks = vec![vec![blocks::AIR; 256]; 16];
+        let mut blocks: ChunkBlocks = vec![vec![state_cell(blocks::AIR); 256]; 16];
         let mut heights = empty(min_y);
         // 自顶向下的写入序列（y 递减），穿插水和空气。
         // Top-down write sequence (descending y), mixing stone, water and air.
@@ -211,7 +212,7 @@ mod tests {
             (min_y + 3, blocks::STONE),
         ];
         for &(y, state) in &writes {
-            blocks[(y - min_y) as usize][column] = state;
+            blocks[(y - min_y) as usize][column] = state_cell(state);
             update(
                 &mut heights,
                 &ChunkLayers::new(&blocks),

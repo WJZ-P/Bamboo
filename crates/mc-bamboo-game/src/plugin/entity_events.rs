@@ -48,6 +48,8 @@ pub(crate) struct EntityBridge {
     pub(super) state: Mutex<super::island_state::IslandState>,
     /// 本窗里各插件抽中回调的自身耗时之和，按装载序。 / Sampled time per plugin this window.
     charges: Box<[AtomicU64]>,
+    /// 这座岛的区域表，给 `listen_in` 筛事件。 / This island's region table, filtering `listen_in`.
+    index: parking_lot::RwLock<Arc<super::regions::Index>>,
     island: AtomicU32,
 }
 impl EntityBridge {
@@ -59,6 +61,7 @@ impl EntityBridge {
                 .iter()
                 .map(|_| AtomicU64::new(0))
                 .collect(),
+            index: Default::default(),
             island: AtomicU32::new(NO_IDENTITY),
             session,
             now: AtomicI64::new(0),
@@ -68,8 +71,14 @@ impl EntityBridge {
             state: Mutex::default(),
         }
     }
-    pub(super) fn session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Arc<Session> {
         &self.session
+    }
+    pub(super) fn index(&self) -> Arc<super::regions::Index> {
+        self.index.read().clone()
+    }
+    pub(super) fn set_index(&self, index: Arc<super::regions::Index>) {
+        *self.index.write() = index;
     }
     pub(super) fn charge(&self, plugin: usize, nanos: u64) {
         if let Some(sum) = self.charges.get(plugin) {
@@ -127,13 +136,8 @@ impl EntityBridge {
             .id();
         Ok(self.state.lock().unwrap().random(plugin, id))
     }
-    pub(crate) fn sweep_attack(
-        &self,
-        dim: DimId,
-        player: PlayerId,
-        target: &mc_bamboo_blocks::entity::EntityPublic,
-    ) -> bool {
-        let target = subject(dim, Subject::published(target));
+    pub(crate) fn sweep_attack(&self, dim: DimId, player: PlayerId, target: Subject) -> bool {
+        let target = subject(dim, target);
         self.dispatch(
             self,
             target,
@@ -159,8 +163,9 @@ impl EntityBridge {
         source: &mc_bamboo_blocks::entity::mob::DamageSource,
         mut amount: f32,
         reply: Option<&std::cell::Cell<f32>>,
+        weapon: hooks::Weapon<'_>,
     ) -> bool {
-        let mut edit = combat::DamageEdit::new(source, amount, reply.is_some());
+        let mut edit = combat::DamageEdit::new(&self.session, source, amount, reply.is_some());
         let info = edit.info;
         let veto = self.dispatch_with_damage(
             owner,
@@ -178,7 +183,7 @@ impl EntityBridge {
                 amount,
                 damage_type: info.damage_type,
             },
-            Some(&mut edit),
+            Some(combat::Fight::damage(&mut edit, weapon)),
         );
         if veto || edit.apply(&mut amount) {
             return true;
@@ -193,7 +198,20 @@ impl EntityBridge {
         owner: &EntityBridge,
         subject: abi::EntitySubject,
         mut e: E,
-        damage: Option<&mut combat::DamageEdit>,
+        damage: Option<combat::Fight<'_>>,
+    ) -> bool {
+        let to = |_: usize, _: &mut E| true;
+        self.dispatch_fight(owner, subject, &mut e, damage, to)
+    }
+    /// `to` 在交给每个监听器之前改它那一份，让后来的看到已经采纳的。
+    /// `to` edits each listener's copy first, so later ones see what was accepted.
+    fn dispatch_fight<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        subject: abi::EntitySubject,
+        e: &mut E,
+        damage: Option<combat::Fight<'_>>,
+        to: impl Fn(usize, &mut E) -> bool,
     ) -> bool {
         let lease = owner.lease();
         let mut ctx = Call {
@@ -201,37 +219,59 @@ impl EntityBridge {
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
             chat: None,
+            server: None,
             damage,
+            stacks: None,
             effects: Vec::new(),
         };
         unsafe {
             self.session
                 .hooks
-                .dispatch(&mut e, &mut ctx, lease.as_deref());
+                .dispatch_to(to, e, &mut ctx, lease.as_deref());
         }
         self.append(ctx.effects);
         e.header().flags & abi::CANCELLED != 0
     }
 }
+type Lent = Vec<(
+    std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+    Arc<EntityBridge>,
+)>;
 struct Bound {
-    others: Vec<(
-        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-        Arc<EntityBridge>,
-    )>,
+    others: Lent,
     dim: DimId,
     bridge: Arc<EntityBridge>,
+    /// 不在 `others` 的区块上的事件算哪个岛的：平时就是 `bridge`，见 [`bind_visited`]。
+    /// Whose an event outside the chunks of `others` is: normally `bridge`; see [`bind_visited`].
+    owner: Arc<EntityBridge>,
 }
 pub(crate) fn bind_entities(r: &mut Region) {
-    bind_borrowed_entities(r, Vec::new());
+    bind(r, None, Vec::new());
 }
-pub(crate) fn bind_borrowed_entities(
-    r: &mut Region,
-    others: Vec<(
-        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-        Arc<EntityBridge>,
-    )>,
-) {
+pub(crate) fn bind_borrowed_entities(r: &mut Region, others: Lent) {
+    bind(r, None, others);
+}
+/// 主控的帽子（连同家的 `IslandPlugins`）换到了这块地上：回调要做的事仍交给家的桥，事件算
+/// `owner`（这块地自己的桥）的，和把这块地拼进家里时一样。
+///
+/// The master's hat, home's `IslandPlugins` included, moved onto this ground: what callbacks ask
+/// for still goes to home's bridge and events belong to `owner`, the ground's own bridge, as
+/// when the ground is joined into home.
+pub(crate) fn bind_visited(r: &mut Region, owner: Arc<EntityBridge>) {
+    bind(r, Some(owner), Vec::new());
+}
+fn bind(r: &mut Region, owner: Option<Arc<EntityBridge>>, others: Lent) {
+    super::block_log::bind(r);
     let Some(local) = &r.plugins else { return };
+    // 按岛自己的监听位：只在区域里听的，别的岛不受影响。
+    // By the island's own bits, so listeners bounded by regions leave other islands alone.
+    let listens = |kind: u16| {
+        if kind < 128 {
+            r.hook_mask & (1 << kind) != 0
+        } else {
+            r.extended_hooks.contains(kind)
+        }
+    };
     let mut mask = 0;
     for (kind, bit) in [
         (abi::ENTITY_RIDE, hooks::RIDE),
@@ -241,8 +281,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_BREED, hooks::BREED),
         (abi::ENTITY_SPAWN, hooks::SPAWN),
         (abi::ENTITY_REMOVE, hooks::REMOVE),
-        (abi::ENTITY_HURT, hooks::HURT),
-        (abi::ENTITY_DEATH, hooks::DEATH),
+        (abi::ENTITY_HURT, hooks::HURT | hooks::WEAPON),
+        (abi::ENTITY_DEATH, hooks::DEATH | hooks::WEAPON),
         (abi::EXPLOSION_PRIME, hooks::PRIME),
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
@@ -278,8 +318,11 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
         (abi::ENTITY_RESURRECT, hooks::RESURRECT),
         (abi::PLAYER_FISH, hooks::FISH),
+        (abi::ENTITY_DAMAGED, hooks::DAMAGED | hooks::WEAPON),
+        (abi::ENTITY_DROPS, hooks::DROPS),
+        (abi::PLAYER_HURT, hooks::WEAPON),
     ] {
-        if local.session.hooks.listens(kind) {
+        if listens(kind) {
             mask |= bit;
         }
     }
@@ -351,7 +394,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::PLAYER_ITEM_DAMAGE, block_hooks::ITEM_DAMAGE),
         (abi::PLAYER_ITEM_BREAK, block_hooks::ITEM_BREAK),
     ] {
-        if local.session.hooks.listens(kind) {
+        if listens(kind) {
             blocks |= bit;
         }
     }
@@ -364,6 +407,7 @@ pub(crate) fn bind_borrowed_entities(
             Arc::new(Bound {
                 others,
                 dim: r.dim,
+                owner: owner.unwrap_or_else(|| local.bridge.clone()),
                 bridge: local.bridge.clone(),
             }),
         )
@@ -408,17 +452,20 @@ impl BlockHooks for Bound {
             .others
             .iter()
             .find(|(chunks, _)| chunks.contains(&chunk))
-            .map_or(&self.bridge, |(_, bridge)| bridge);
+            .map_or(&self.owner, |(_, bridge)| bridge);
         self.bridge.block_change(owner, world, self.dim, change)
     }
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
+        self.attack_event(e, event, &|| None)
+    }
+    fn attack_event(&self, e: Subject, event: EntityEvent<'_>, weapon: hooks::Weapon<'_>) -> bool {
         let subject = subject(self.dim, e);
         let hooks = &self.bridge;
         let owner = self
             .others
             .iter()
             .find(|(chunks, _)| chunks.contains(&BlockPos::containing(e.position).chunk()))
-            .map_or(hooks, |(_, bridge)| bridge);
+            .map_or(&self.owner, |(_, bridge)| bridge);
         match event {
             EntityEvent::Tame(player, uuid) => hooks.dispatch(
                 owner,
@@ -441,7 +488,7 @@ impl BlockHooks for Bound {
                     partner: parents.map_or(0, |(_, uid)| handle(PlayerId(uid))),
                 },
             ),
-            EntityEvent::ProjectileHit(target, pos, face) => hooks.dispatch(
+            EntityEvent::ProjectileHit(target, pos, face) => hooks.dispatch_with_damage(
                 owner,
                 subject,
                 abi::ProjectileHit {
@@ -452,6 +499,7 @@ impl BlockHooks for Bound {
                     pos: position(pos),
                     face: face.map_or(-1, |f| f as i32),
                 },
+                Some(combat::Fight::weapon(weapon)),
             ),
             EntityEvent::Ride(rider, vehicle, mounting, reason) => hooks.dispatch(
                 owner,
@@ -530,9 +578,9 @@ impl BlockHooks for Bound {
                     },
                 },
             ),
-            EntityEvent::Hurt(s, amount) => hooks.hurt(owner, subject, s, amount, None),
+            EntityEvent::Hurt(s, amount) => hooks.hurt(owner, subject, s, amount, None, weapon),
             EntityEvent::LivingHurt(s, amount) => {
-                hooks.hurt(owner, subject, s, amount.get(), Some(amount))
+                hooks.hurt(owner, subject, s, amount.get(), Some(amount), weapon)
             }
             EntityEvent::ExplosionPrime(power, fire) => hooks.dispatch(
                 owner,
@@ -606,15 +654,19 @@ impl BlockHooks for Bound {
                     count,
                 },
             ),
-            EntityEvent::Velocity(v) => hooks.dispatch(
+            EntityEvent::Velocity(v) => hooks.dispatch_fight(
                 owner,
                 subject,
-                abi::PlayerVelocity {
+                &mut abi::PlayerVelocity {
                     header: header::<abi::PlayerVelocity>(),
                     player: subject.entity,
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
+                    ..Default::default()
+                },
+                Some(combat::Fight::edit(combat::FightEdit::Vector(v, None))),
+                |_, e| {
+                    let v = v.get();
+                    (e.x, e.y, e.z) = (v.x, v.y, v.z);
+                    true
                 },
             ),
             EntityEvent::FlowerPot(pos, previous, current, planting) => hooks.dispatch(
@@ -630,17 +682,32 @@ impl BlockHooks for Bound {
                     planting: planting.into(),
                 },
             ),
-            EntityEvent::Knockback(strength, v) => hooks.dispatch(
+            EntityEvent::Knockback(strength, v) => hooks.dispatch_fight(
                 owner,
                 subject,
-                abi::EntityKnockback {
+                &mut abi::EntityKnockback {
                     header: header::<abi::EntityKnockback>(),
                     subject,
                     strength,
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
+                    ..Default::default()
                 },
+                Some(combat::Fight::edit(combat::FightEdit::Vector(v, None))),
+                |_, e| {
+                    let v = v.get();
+                    (e.x, e.y, e.z) = (v.x, v.y, v.z);
+                    true
+                },
+            ),
+            EntityEvent::Damaged(s, hit) => hooks.dispatch_with_damage(
+                owner,
+                subject,
+                entities::damaged(
+                    &hooks.session,
+                    entities::data_target(subject.entity, false),
+                    s,
+                    hit,
+                ),
+                Some(combat::Fight::weapon(weapon)),
             ),
             EntityEvent::DropItem(stack) => hooks.dispatch(
                 owner,
@@ -970,7 +1037,7 @@ impl BlockHooks for Bound {
             }
             EntityEvent::Death(s) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
-                hooks.dispatch(
+                hooks.dispatch_with_damage(
                     owner,
                     subject,
                     abi::EntityDeath {
@@ -978,30 +1045,37 @@ impl BlockHooks for Bound {
                         player: if s.attacker_is_player { attacker } else { 0 },
                         subject,
                         attacker,
-                        attacker_uuid: attacker_uuid(s.attacker_uuid),
+                        attacker_uuid: hooks.session.attacker_uuid(s),
                         damage_type: s.kind.registry_id().unwrap_or(0),
                     },
+                    Some(combat::Fight::weapon(weapon)),
                 )
             }
         }
     }
 }
+/// 玩家要打一个目标：实体、末影龙的分体（算龙本身）或别的玩家。返回真时这一下不打。
+/// A player is about to hit an entity, a dragon part (reported as the dragon) or another
+/// player. True cancels the hit.
 #[cold]
 #[inline(never)]
 pub(crate) fn attack_entity(r: &mut Region, id: PlayerId, target: i32) -> bool {
-    let target = r.entities.public_at(target).or_else(|| {
+    let entity = r.entities.public_at(target).or_else(|| {
         let (owner, _) = mc_bamboo_blocks::entity::mob::ender_dragon::part_owner(target, |id| {
             r.entities.public_at(id).map(|row| row.is_ender_dragon())
         })?;
         r.entities.public_at(owner)
     });
-    let Some(target) = target else {
+    let Some(target) = entity.map(Subject::published).or_else(|| {
+        let player = r.players.get(&PlayerId(target))?;
+        Some(player.entity_subject())
+    }) else {
         return false;
     };
     let e = abi::PlayerAttackEntity {
         header: header::<abi::PlayerAttackEntity>(),
         player: handle(id),
-        subject: subject(r.dim, Subject::published(target)),
+        subject: subject(r.dim, target),
     };
     dispatch(r, e)
 }
@@ -1024,11 +1098,21 @@ mod label_tests {
 
     #[test]
     fn bridge_first_lease_read_and_replacement_do_not_allocate() {
+        let hooks = mc_bamboo_plugin::noop();
         let bridge = EntityBridge::new(Arc::new(Session {
             controls_used: Default::default(),
-            hooks: mc_bamboo_plugin::noop(),
+            extras_used: Default::default(),
+            reads: Default::default(),
+            files: Default::default(),
+            roster: super::super::Roster::new(),
+            regions: super::super::regions::Shared::new(&hooks, None),
+            hooks,
             commands: None,
-            names: None,
+            nodes: Vec::new(),
+            blocks: Arc::new(super::super::blocks::Shared::new(
+                Default::default(),
+                super::super::Roster::new(),
+            )),
         }));
         let first = Arc::new(Lease::default());
         let second = Arc::new(Lease::default());

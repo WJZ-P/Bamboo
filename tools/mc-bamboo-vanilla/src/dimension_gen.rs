@@ -30,11 +30,26 @@ use mc_bamboo_worldgen::{
     structure::world::StructureWorld,
 };
 
+/// 把一串状态 ID 按 256 格一层切成 `GeneratedChunk.blocks` 的布局。
+///
+/// Split a run of state ids into the `GeneratedChunk.blocks` layout, 256 cells a layer.
+pub fn block_layers(states: &[u32]) -> Vec<Vec<u16>> {
+    states
+        .chunks(256)
+        .map(|layer| {
+            layer
+                .iter()
+                .map(|&state| mc_bamboo_data::state_cell(state))
+                .collect()
+        })
+        .collect()
+}
+
 /// 一个区块到 CARVERS 的结果（真实服务端路径）。
 ///
 /// One chunk through CARVERS on the real-server path.
 pub struct CarversChunk {
-    pub blocks: Vec<Vec<u32>>,
+    pub blocks: Vec<Vec<u16>>,
     pub biomes: Vec<Vec<u32>>,
     pub heights: Heightmaps,
     pub post_processing: Vec<(i32, i32, i32)>,
@@ -164,7 +179,7 @@ pub fn source_writes_into(
                             x * 16 + (cell / 16) as i32,
                             min_y + layer as i32,
                             z * 16 + (cell % 16) as i32,
-                            after,
+                            u32::from(after),
                         ));
                     }
                 }
@@ -244,11 +259,11 @@ pub fn dimension_light(
     dimension: mc_bamboo_worldgen::dimension::Dimension,
     x: i32,
     z: i32,
-    blocks: &[Vec<Vec<u32>>],
+    blocks: &[Vec<Vec<u16>>],
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let kind = dimension.dimension_type();
     let height = LevelHeight::new(kind.min_y, kind.height);
-    let columns: Vec<(ChunkPos, &[Vec<u32>])> = blocks
+    let columns: Vec<(ChunkPos, &[Vec<u16>])> = blocks
         .iter()
         .enumerate()
         .map(|(grid, layers)| {

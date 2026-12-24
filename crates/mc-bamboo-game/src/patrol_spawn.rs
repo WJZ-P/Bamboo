@@ -12,7 +12,6 @@
 use mc_bamboo_blocks::World;
 use mc_bamboo_blocks::entity::mob::patrol::{self, PatrolFacts};
 use mc_bamboo_data::gamerules::SPAWN_PATROLS;
-use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
@@ -32,7 +31,7 @@ pub(crate) fn tick(region: &mut Region) {
         let Some((position, spectator)) = plan
             .patrol
             .and_then(|id| region.players.get(&id))
-            .map(|player| (player.position(), player.game_mode == GameMode::Spectator))
+            .map(|player| (player.position(), player.absent()))
         else {
             return;
         };

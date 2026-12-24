@@ -636,7 +636,7 @@ impl Report<'_> {
         // Self-test: break one block in the first NOISE chunk so the block-by-block
         // comparator must report a mismatch.
         if self.break_self_test && stage == Stage::Noise && self.chunks == 1 {
-            ours[0][0] = u32::MAX;
+            ours[0][0] = u16::MAX;
         }
         let height = ours.len();
         if expected.len() != height * 256 {
@@ -658,7 +658,7 @@ impl Report<'_> {
                 return;
             }
             let official = states[id];
-            let bamboo = *layer;
+            let bamboo = u32::from(*layer);
             self.blocks[stage as usize] += 1;
             if official != bamboo {
                 // y 只是报错文案用的，必须跟着维度的 min_y 走，不能写死主世界的 -64。
@@ -761,7 +761,7 @@ impl Report<'_> {
                 return;
             }
         };
-        let mut blocks: Vec<Vec<Vec<u32>>> = Vec::with_capacity(9);
+        let mut blocks: Vec<Vec<Vec<u16>>> = Vec::with_capacity(9);
         let mut biomes: Vec<Vec<Vec<u32>>> = Vec::with_capacity(9);
         let mut heights: Vec<Heightmaps> = Vec::with_capacity(9);
         for dz in -1..=1 {
@@ -826,7 +826,7 @@ impl Report<'_> {
             for (position, (&want, &have)) in
                 official.iter().zip(layers.iter().flatten()).enumerate()
             {
-                if want != have {
+                if want != u32::from(have) {
                     self.mismatch(format!(
                         "features seed {seed} chunk ({x},{z}) ({dx},{dz}) y {} x {} z {}: official {want}, bamboo {have}",
                         position as i32 / 256 + self.min_y,

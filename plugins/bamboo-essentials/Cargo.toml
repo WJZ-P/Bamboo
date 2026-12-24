@@ -16,3 +16,7 @@ bamboo-plugin = { path = "../../crates/bamboo-plugin" }
 
 [dev-dependencies]
 bamboo-plugin-test = { path = "../../crates/bamboo-plugin-test" }
+mc-bamboo-core.workspace = true
+mc-bamboo-game = { workspace = true, features = ["plugin-test"] }
+mc-bamboo-plugin.workspace = true
+mc-bamboo-protocol.workspace = true

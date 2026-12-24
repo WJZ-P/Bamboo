@@ -23,6 +23,7 @@ use mc_bamboo_core::{BlockPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, GameMode, Respawn, respawn_keep};
 
 use mc_bamboo_blocks::entity::{EntityPersistentData, EntityRow, EntityUid};
+use mc_bamboo_plugin::abi;
 
 use crate::{inbound::PlayerId, region::Region};
 
@@ -113,6 +114,8 @@ pub(crate) struct DimensionTransition {
     pub(crate) pitch: f32,
     kind: TransitionKind,
     pub(crate) checked_teleport: bool,
+    /// 问插件时报的 `TELEPORT_BY_*`。 / The `TELEPORT_BY_*` told to plugins.
+    pub(crate) cause: u32,
     portal_cooldown: Option<i32>,
 }
 
@@ -129,6 +132,7 @@ impl DimensionTransition {
     pub(crate) fn ender_pearl(pos: Vec3, portal_cooldown: Option<i32>) -> Self {
         Self {
             kind: TransitionKind::EnderPearl,
+            cause: abi::TELEPORT_BY_ENDER_PEARL,
             portal_cooldown,
             ..Self::absolute(pos, 0.0, 0.0)
         }
@@ -141,14 +145,20 @@ impl DimensionTransition {
             pitch,
             kind: TransitionKind::Absolute,
             checked_teleport: false,
+            cause: abi::TELEPORT_BY_OTHER,
             portal_cooldown: None,
         }
+    }
+    /// 换一个报给插件的原因。 / Tell plugins another cause.
+    pub(crate) fn caused_by(self, cause: u32) -> Self {
+        Self { cause, ..self }
     }
     /// 末地平台的偏航绝对，俯仰和速度相对入口。
     /// The end platform fixes yaw but keeps relative pitch and velocity.
     pub(crate) fn end_platform(pos: Vec3, yaw: f32, pitch: f32) -> Self {
         Self {
             kind: TransitionKind::EndPlatform,
+            cause: abi::TELEPORT_BY_PORTAL,
             ..Self::absolute(pos, yaw, pitch)
         }
     }
@@ -156,6 +166,7 @@ impl DimensionTransition {
     pub(crate) fn nether_portal(pos: Vec3, turn: f32) -> Self {
         Self {
             kind: TransitionKind::NetherPortal,
+            cause: abi::TELEPORT_BY_PORTAL,
             ..Self::absolute(pos, turn, 0.0)
         }
     }
@@ -180,6 +191,8 @@ pub(crate) enum TransitTarget {
     /// player's own point already broke (falling back to the world spawn in
     /// another dimension) and `NO_RESPAWN_BLOCK_AVAILABLE` is due.
     Respawn { missing: bool },
+    /// 死着的人在插件指定的地方重生。 / Respawning at a place a plugin chose.
+    RespawnAt(DimensionTransition),
     /// 下界传送门（[`crate::nether_portal`]）：缩放并夹进目标边界的点 `pos`，入口传送门的轴
     /// `axis`（入口那格已经不是传送门时是 X）和实体在入口矩形里的相对位置 `relative`
     /// （`PortalShape.getRelativePosition`）。找门 / 建门在目标维度上解析。
@@ -314,6 +327,7 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
             old_view = player.chunks.forget_level();
             player.debug_values = None;
         }
+        player.ghosts = None;
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
         player.awake_sleep_counter = 0;
@@ -422,6 +436,11 @@ pub(crate) fn arrive(
     let record_nether = true;
     if record_nether && from == DimId::Overworld && to == DimId::Nether {
         player.entered_nether_position = Some(player.position());
+    }
+    if from != to {
+        player
+            .presence
+            .expect(mc_bamboo_plugin::abi::CROSS_DIMENSION);
     }
     player.dim = to;
     // `isChangingDimension = true`（在重生包之前），等新维度的传送确认才清掉。

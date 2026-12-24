@@ -653,6 +653,44 @@ fn an_island_merge_refuses_adjacent_chunks() {
     let _ = store.absorb(island);
 }
 
+/// 区块从一个岛卸载、加载到另一个岛，两个岛再合并：版本号留它现在所在的那个岛的，旧岛卸载时留下的
+/// 不盖过来。
+/// A chunk unloads from one island and loads on another; when the two merge it keeps the revision
+/// of the island it is on, not the one the old island was left with.
+#[test]
+fn a_merge_keeps_the_revision_of_the_island_that_holds_the_chunk() {
+    let pos = ChunkPos::new(0, 0);
+    let other = ChunkPos::new(20, 0);
+    let island = |first: ChunkPos| {
+        let mut store = ChunkStore::loaded();
+        store.load_template(first);
+        store
+    };
+    for old_absorbs in [false, true] {
+        let mut old = island(pos);
+        let column = old.unload(pos).expect("光照已算完");
+        old.load_template(other);
+        let mut new = ChunkStore::loaded();
+        new.load(pos, column);
+        for x in 0..9 {
+            new.set_block(BlockPos::new(x, -60, 3), blocks::GLOWSTONE);
+        }
+        new.finish_light_updates();
+        old.finish_light_updates();
+        let (holds, left) = (new.revision(pos), old.revision(pos));
+        assert_ne!(holds, left);
+        let merged = if old_absorbs {
+            old.absorb_ok(&mut new);
+            old
+        } else {
+            new.absorb_ok(&mut old);
+            new
+        };
+        assert_eq!(merged.revision(pos), holds);
+        assert!(merged.is_loaded(other));
+    }
+}
+
 impl ChunkStore {
     /// 测试辅助：把 `other` 并进自己，`other` 留空表。
     fn absorb_ok(&mut self, other: &mut ChunkStore) {

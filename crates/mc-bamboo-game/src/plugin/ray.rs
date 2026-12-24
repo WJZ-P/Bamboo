@@ -7,14 +7,13 @@ use mc_bamboo_blocks::{
     world::traverse_blocks,
 };
 use mc_bamboo_core::{Aabb, Vec3};
-use mc_bamboo_protocol::packet::play::GameMode;
 
-fn point(p: abi::Location) -> Result<Vec3, Status> {
+pub(super) fn point(p: abi::Location) -> Result<Vec3, Status> {
     if !(-30_000_000.0..30_000_001.0).contains(&p.x)
         || !(-30_000_000.0..30_000_001.0).contains(&p.z)
         || !(-2048.0..2048.0).contains(&p.y)
     {
-        return Err(Status::INVALID);
+        return Err(fail!(INVALID, "a ray point is outside the world"));
     }
     Ok(Vec3::new(p.x, p.y, p.z))
 }
@@ -125,11 +124,7 @@ impl Call<'_, '_> {
             let Some(p) = region.players.get(&id) else {
                 continue;
             };
-            if p.dead
-                || p.health.is_dead_or_dying()
-                || !region.links.is_open(id)
-                || p.game_mode == GameMode::Spectator
-            {
+            if p.dead || p.health.is_dead_or_dying() || !region.links.is_open(id) || p.absent() {
                 continue;
             }
             consider(

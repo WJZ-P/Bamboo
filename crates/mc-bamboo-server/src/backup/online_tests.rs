@@ -265,3 +265,74 @@ fn a_repeated_failure_is_recorded_once() {
     };
     assert!(!ok && auto && error.unwrap().zh == "满了");
 }
+
+/// 开着服备份时插件一直在写自己的文件、换文件、删文件：备份照样做成，写着的那个是开头一段，
+/// 没动的一字不差。
+///
+/// A plugin appends to, replaces and deletes its files all through a live backup: the backup still
+/// succeeds, the growing file holds its beginning and untouched ones are exact.
+#[test]
+fn a_plugin_writing_all_along_does_not_stop_the_backup() {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    world(dir);
+    let mine = dir.join("world/data/bamboo_plugins/lands");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("claims.db"), vec![9; 300_000]).unwrap();
+    let line = b"0123456789abcdef";
+    std::fs::write(mine.join("history.log"), line.repeat(1 << 18)).unwrap();
+    // 大文件走另一条路。 / Large files take another path.
+    std::fs::write(mine.join("large.log"), line.repeat(65 << 16)).unwrap();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for name in ["history.log", "large.log"] {
+            let (path, stop) = (mine.join(name), &stop);
+            scope.spawn(move || {
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    file.write_all(line).unwrap();
+                }
+            });
+        }
+        scope.spawn(|| {
+            for n in 0_u64.. {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let folder = mine.join(format!("trade-{}", n % 7));
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("new"), n.to_string()).unwrap();
+                std::fs::rename(folder.join("new"), mine.join("index")).unwrap();
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+        });
+        let backups = online(dir, 9, |request| (request.ready)(true));
+        let results: Vec<_> = (0..2)
+            .map(|_| backups.claim(None).unwrap().run(&mut ()))
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        for result in results {
+            let info = result.unwrap();
+            verify(dir, &info.name, &mut ()).unwrap();
+            let file = std::fs::File::open(dir.join(BACKUPS).join(&info.name)).unwrap();
+            let mut zip = zip::ZipArchive::new(file).unwrap();
+            let mut read = |name: &str| {
+                let mut bytes = Vec::new();
+                let path = format!("world/data/bamboo_plugins/lands/{name}");
+                zip.by_name(&path).unwrap().read_to_end(&mut bytes).unwrap();
+                bytes
+            };
+            assert_eq!(read("claims.db"), vec![9; 300_000]);
+            for (name, least) in [("history.log", 1 << 22), ("large.log", 65 << 20)] {
+                let bytes = read(name);
+                assert!(bytes.len() >= least, "{name}: {}", bytes.len());
+                assert!(
+                    bytes.chunks(16).all(|part| line.starts_with(part)),
+                    "{name}"
+                );
+            }
+        }
+    });
+}

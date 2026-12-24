@@ -366,6 +366,7 @@ pub fn assembled_column(
         disk_saved_after_features: false,
         runs_spawn: false,
         disk_upper_bytes: None,
+        saved_entities: None,
         generated_light: Some(light),
         generated_structures: features.structures,
         world_gen_config: config.clone(),

@@ -498,6 +498,7 @@ pub(super) fn debug_function(
     let traced = exec::Bound {
         traced: true,
         permission: Some(super::source::level(region, id).max(2)),
+        function: false,
         ..sender
     };
     let mut port = GlobalPort::Direct(global);
