@@ -1107,6 +1107,8 @@ dependencies = [
 name = "mc-bamboo-plugin"
 version = "0.1.0-beta.2"
 dependencies = [
+ "cap-fs-ext",
+ "cap-std",
  "crc32fast",
  "crossbeam-channel",
  "libloading",
