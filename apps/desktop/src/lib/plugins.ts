@@ -59,6 +59,14 @@ export const FILTER_LABELS: Record<PluginFilter, string> = { all: "全部", ...S
 
 export const commandText = (root: string) => root.startsWith("/") ? root : `/${root}`;
 
+/** 插件爱用、官方也有的名字。照短的打，跑的是官方那条，所以给全名。
+ * Names plugins like that the game has too. The short form runs the game's own, so show the full one. */
+const TAKEN = new Set(["reload", "help", "list", "msg", "tp", "give", "time", "weather", "kick", "ban", "seed", "spawnpoint"]);
+export const typedCommand = (id: string, root: string) => {
+  const name = root.replace(/^\//, "");
+  return TAKEN.has(name) ? `/${id}:${name}` : `/${name}`;
+};
+
 /** All words must match, but they may match different fields. Slash-prefixed words
  * only search registered commands, never examples in the manifest description. */
 function matches(plugin: PluginView, terms: string[]) {

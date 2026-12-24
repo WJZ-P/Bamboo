@@ -7,7 +7,7 @@ import { copyValue } from "../../lib/copy";
 import type { ActivityDelta, PluginActivity } from "../../lib/pluginActivity";
 import { pluginRelations } from "../../lib/pluginRelations";
 import {
-  averageAsync, averageCallback, commandText, formatNanos, isSpare, isWanted, nameOf, pendingText,
+  averageAsync, averageCallback, formatNanos, isSpare, isWanted, nameOf, pendingText, typedCommand,
 } from "../../lib/plugins";
 import { platform, type STRAYS, troubleOf } from "../../lib/pluginTrouble";
 import { told } from "../../lib/told";
@@ -362,7 +362,7 @@ export function PluginDetail({ plugin, plugins, running, recent, accept, childre
       {children}
       {running && loaded && <ActivityDetails plugin={plugin} recent={recent} />}
       <Fields>
-        {loaded && <TagList label="命令" items={plugin.commands.map(commandText)} copy />}
+        {loaded && <TagList label="命令" items={plugin.commands.map((root) => typedCommand(plugin.id, root))} copy />}
         {plugin.authors.length > 0 && <><dt>作者</dt><dd>{plugin.authors.join("、")}</dd></>}
         {plugin.state === "enabled" && <><dt>占用</dt><dd>{costText(plugin.msPerTick)}</dd></>}
       </Fields>
