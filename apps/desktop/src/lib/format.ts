@@ -6,6 +6,8 @@ export function formatPercent(value: number) {
 }
 
 export function formatBytes(bytes: number) {
+  // 刚建的世界和它的备份不到 1 MB，不写成 0 MB。 / A new world is less than one MB, not zero.
+  if (bytes > 0 && bytes < MIB) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return bytes >= GIB ? `${(bytes / GIB).toFixed(1)} GB` : `${Math.round(bytes / MIB)} MB`;
 }
 

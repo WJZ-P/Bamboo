@@ -169,7 +169,9 @@ export function PlayerDialog({ who, tab: first = "bag", control, onAct, onClose 
   const [moving, setMoving] = useState(false);
   const [switching, setSwitching] = useState(false);
   const bag = useAsk(() => playerInventory(uuid), { turn: online, every: online ? BAG_MS : undefined });
-  const about = useAsk(() => playerDetail(uuid), { turn: `${online} ${control.rosters?.bans.length} ${control.rosters?.whitelist.length}` });
+  const about = useAsk(() => playerDetail(uuid), {
+    turn: [online, control.rosters?.bans.length, control.rosters?.whitelist.length, control.rosters?.operators.length].join(),
+  });
   const detail = about.value;
   const ban = control.rosters?.bans.find(({ id }) => id === uuid) ?? detail?.ban;
   const level = player?.opLevel ?? detail?.opLevel ?? 0;

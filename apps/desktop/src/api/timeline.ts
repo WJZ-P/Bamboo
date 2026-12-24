@@ -65,7 +65,8 @@ export type TimelineEvent = { id: number; atMs: number } & (
     }
   | { kind: "hitch"; ms: number; place: LagPlace }
   | { kind: "islandDead"; dim: string; x: number; z: number; players: string[]; report: string | null }
-  | { kind: "backup"; ok: boolean; auto: boolean; name: string | null; bytes: number; error: Text | null }
+  /** `error` 在早先写下的行里是一句中文。 / Older lines keep one Chinese sentence as `error`. */
+  | { kind: "backup"; ok: boolean; auto: boolean; name: string | null; bytes: number; error: Text | string | null }
   | { kind: "restored"; name: string; keptAs: string | null; by: Who }
   /**
    * `what` 是设置项（`ServerSettings` 的字段名）、游戏规则（完整的 id）或世界项的名字，`from`、`to` 是

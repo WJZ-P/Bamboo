@@ -133,7 +133,7 @@ export function tell(event: TimelineEvent): Told {
       const name = event.auto ? "自动备份" : "备份";
       return event.ok
         ? { icon: "chest", tone: "good", text: `${name}好了，${formatBytes(event.bytes)}` }
-        : { icon: "chest", tone: "bad", text: `${name}没做成${event.error ? `：${event.error.zh}` : ""}` };
+        : { icon: "chest", tone: "bad", text: `${name}没做成${event.error ? `：${typeof event.error === "string" ? event.error : event.error.zh}` : ""}` };
     }
     case "restored": return { icon: "chest", text: `${actor(event.by)}用备份换回了以前的世界` };
     case "changed": return { icon: event.area === "settings" ? "gear" : event.area === "rule" ? "scroll" : "map", text: changed(event) };
