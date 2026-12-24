@@ -299,7 +299,21 @@ fn abuse(seed: u64) -> (u64, u64) {
                                         accepted.push((seq, plugin, payment));
                                         let again = bank.post(plugin, payment);
                                         let down = Err(Status::UNAVAILABLE);
-                                        assert!(again == Ok(seq) || broken && again == down);
+                                        if again == Ok(seq) || broken && again == down {
+                                            settle(&mut random);
+                                            continue;
+                                        }
+                                        // 这条线程停了一会儿，别的岛付了很多，旧号已经可以忘。
+                                        // This thread paused while other islands paid so much that
+                                        // the reference may be forgotten.
+                                        let latest = match again {
+                                            Ok(later) => {
+                                                accepted.push((later, plugin, payment));
+                                                later - 1
+                                            }
+                                            Err(_) => bank.read(|books| books.seq).unwrap(),
+                                        };
+                                        assert!(seq + recent <= latest, "{seq} {again:?}");
                                     }
                                     settle(&mut random);
                                 }
