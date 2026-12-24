@@ -360,12 +360,13 @@ mod tests {
             "crash-old-server.txt",
             "---- Bamboo Crash Report ----",
         );
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        let file = OpenOptions::new()
-            .write(true)
-            .open(directory.join("crash-reports/crash-old-server.txt"))
-            .unwrap();
-        file.set_modified(old).unwrap();
+        let age = |name: &str, seconds| {
+            let path = directory.join("crash-reports").join(name);
+            let file = OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        age("crash-old-server.txt", 3600);
         drop(RunMarker::begin(directory));
         assert_eq!(
             recover(directory, 0).unwrap().report,
@@ -391,6 +392,7 @@ mod tests {
 
         // 马上又开、又被杀：几秒前那份是上一次的。
         // Started again at once and killed: the report from seconds ago is the last run's.
+        age("crash-1-server.txt", 3);
         drop(RunMarker::begin(directory));
         let killed = recover(directory, 0).unwrap();
         assert_eq!((killed.reason, killed.report), (CrashReason::Killed, None));
