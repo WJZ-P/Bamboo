@@ -206,7 +206,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "text",
     maxLength: 260,
     wide: true,
-    hint: "域名或公网 IP，端口不是 25565 时要写上。写进 bamboo.toml，只在总览页显示和复制，不影响监听；空着就给局域网地址。",
+    hint: "域名或公网 IP，端口不是 25565 时带上。只给总览页显示和复制，空着就给局域网地址。",
     validate: (draft) => (/\s/.test(draft.publicAddress.trim()) ? "地址中间不能有空格" : null),
   },
   {

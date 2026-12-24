@@ -97,6 +97,7 @@ function Editor({ plugin, file }: { plugin: PluginView; file: PluginFile }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"save" | "reload" | null>(null);
   const [saved, setSaved] = useState(false);
+  const [reply, setReply] = useState("");
   const read = useCallback(async () => {
     setFailed(null);
     setError("");
@@ -124,6 +125,7 @@ function Editor({ plugin, file }: { plugin: PluginView; file: PluginFile }) {
   const live = running && plugin.canReload && plugin.pending !== "remove";
   const change = (next: string) => {
     setSaved(false);
+    setReply("");
     keepDraft(key, next === onDisk.text ? null : { text: next, read: onDisk.text, hash: onDisk.hash });
   };
   const save = async () => {
@@ -149,7 +151,11 @@ function Editor({ plugin, file }: { plugin: PluginView; file: PluginFile }) {
       const { ok, output } = await reloadPlugin(plugin.id);
       if (!ok) throw new Error(output.join("\n") || "它没说为什么。");
       setSaved(false);
-      toastStore.push({ kind: "success", title: "用上新配置了", body: nameOf(plugin), icon: "plugin" });
+      // 新配置写得不对时，插件多半只是回一句哪里错，命令仍算做成了。
+      // A plugin that turns the new config down often just says so and the command still succeeds.
+      const said = output.join("\n");
+      setReply(said);
+      if (!said) toastStore.push({ kind: "success", title: "用上新配置了", body: nameOf(plugin), icon: "plugin" });
     } catch (reason) {
       setError(`存好了，但它没能重读：${errorText(reason)}`);
     }
@@ -170,6 +176,7 @@ function Editor({ plugin, file }: { plugin: PluginView; file: PluginFile }) {
       <Actions>
         <p role="status">
           {dirty ? "改动还没存。"
+            : reply ? `重读过了，它说：${reply}`
             : saved ? (live ? "存好了，插件还没重读。" : running ? "存好了，重启服务器以后生效。" : "存好了，下次开服时用上。")
             : live ? "改完能让插件马上重读，不用重启。" : running ? "改完要重启服务器才生效。" : "改完下次开服时用上。"}
         </p>
