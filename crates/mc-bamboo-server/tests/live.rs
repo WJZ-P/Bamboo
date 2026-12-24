@@ -114,7 +114,15 @@ async fn players_and_islands_show_while_someone_watches() {
     let (here, there, frame) = until(&live, "各在各的岛上", |latest| {
         let (here, there) = (row(latest, "Near")?, row(latest, "Far")?);
         let apart = here.island != there.island && there.position.x > 2000.0;
-        apart.then(|| (here, there, latest.frame.clone().unwrap()))
+        let frame = latest.frame.clone()?;
+        // 岛刚建好的那一帧里还没有区块，也没跑过一刻。
+        // The frame right after an island appears has no chunks and no finished tick yet.
+        let rows = &frame.islands.as_ref()?.rows;
+        let running = |id| {
+            rows.iter()
+                .any(|row| row.id == id && row.chunks > 0 && row.tps > 10.0)
+        };
+        (apart && running(here.island) && running(there.island)).then_some((here, there, frame))
     })
     .await;
     assert_eq!((here.health, here.max_health, here.food), (20.0, 20.0, 20));
@@ -127,7 +135,6 @@ async fn players_and_islands_show_while_someone_watches() {
         let island = island(&frame, player.island).expect("人在的岛都有一行");
         assert_eq!(island.players, [player.id]);
         assert_eq!(island.state, IslandState::Ok);
-        assert!(island.tps > 10.0, "{island:?}");
         let shape = island.shape.expect("看着岛就有形状");
         assert_eq!(shape.len(), island.chunks);
         assert!(!Cells::of(&shape).data.is_empty());
