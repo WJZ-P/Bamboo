@@ -106,3 +106,7 @@ export const placeText = (x: number, y: number | null, z: number) =>
 export const MODE_NAMES = { survival: "生存", creative: "创造", adventure: "冒险", spectator: "旁观" } as const;
 export const WEATHER_NAMES = { clear: "晴", rain: "下雨", thunder: "打雷" } as const;
 export const DIFFICULTY_NAMES = { peaceful: "和平", easy: "简单", normal: "普通", hard: "困难" } as const;
+
+/** 文件多大，小文件也说得清：312 B、41 KB、3.4 MB。 */
+export const formatSize = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < MIB ? `${Math.round(bytes / 1024)} KB` : bytes < GIB ? `${(bytes / MIB).toFixed(1)} MB` : formatBytes(bytes);

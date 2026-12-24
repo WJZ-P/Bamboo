@@ -5,6 +5,7 @@ import styled from "styled-components";
 import { type CloseQuestion, closeWindow, isMac, onCloseAsked, tellWindow } from "../../api/desktop";
 import { isPanel, logout } from "../../api/panel";
 import type { ServerPhase } from "../../state/ServerContext";
+import { pluginDrafts } from "../../state/pluginDrafts";
 import { useSettingsDraft } from "../../state/SettingsDraft";
 import { errorText, toastStore } from "../../state/toastStore";
 import { Button, Modal } from "../ui";
@@ -31,7 +32,9 @@ function report(title: string, error: unknown) {
  * the window away; the backend decides when to ask and what (see `api/desktop.ts`).
  */
 export function useExitGuard(phase: ServerPhase) {
-  const { unsaved } = useSettingsDraft();
+  const { unsaved: settings } = useSettingsDraft();
+  const files = pluginDrafts.use((drafts) => Object.keys(drafts).length);
+  const unsaved = settings + files;
   const dirty = unsaved > 0;
   const desktopPhase = isPanel ? "stopped" : phase;
   const running = desktopPhase === "running";
@@ -133,7 +136,7 @@ export function useExitGuard(phase: ServerPhase) {
                 {running ? "停止服务器并关闭窗口？" : isPanel ? "放弃修改并退出面板？" : "放弃修改并关闭窗口？"}
               </h2>
               {running && <p>在线玩家会断开连接。应用会等服务器保存世界并停止后再退出。</p>}
-              {dirty && <p>还有 {unsaved} 项设置未保存。退出后这些修改会丢失。</p>}
+              {dirty && <p>还有 {unsaved} 处{files > 0 ? (settings > 0 ? "设置和插件配置" : "插件配置") : "设置"}没有保存。退出后这些修改会丢失。</p>}
               {isPanel && <p>这个浏览器要重新输入令牌才能再进来。服务器不会停。</p>}
               <footer>
                 <Button type="button" onClick={cancel}>{dirty ? "继续编辑" : "取消"}</Button>

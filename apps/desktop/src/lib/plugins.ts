@@ -1,40 +1,61 @@
 import type { PluginStateName, PluginView, SkipReasonName } from "../api/bamboo";
 
-/** 跳过原因的中文说明，和 Rust 侧 `SkipReason` 一一对应。 */
+/** 没装上的原因，列表里一眼看完的说法；怎么办在 `pluginTrouble.ts`。和 Rust 侧 `SkipReason` 一一对应。 */
 export const SKIP_REASONS: Record<SkipReasonName, string> = {
   turnedOff: "你自己停用的",
-  manifest: "清单有错",
-  duplicateId: "ID 重复",
-  abi: "ABI 版本不符",
-  missingLibrary: "缺当前平台的库",
-  dependency: "缺依赖",
-  cycle: "依赖成环",
-  loadFailed: "装载失败",
+  manifest: "清单写错了",
+  duplicateId: "同一个插件有两份",
+  abi: "和现在的 Bamboo 对不上",
+  missingLibrary: "不是给这台电脑做的",
+  dependency: "缺前置插件",
+  cycle: "几个插件互相等着",
+  loadFailed: "装到一半自己报错",
 };
 
 export const STATE_LABELS: Record<PluginStateName, string> = {
   enabled: "已启用",
-  disabled: "已禁用",
-  skipped: "已跳过",
+  disabled: "出错停了",
+  skipped: "没装上",
   ready: "待装载",
 };
 
-/** 状态的一句话：跳过的写原因分类，禁用的写「回调出错」。 */
+const isOff = ({ state, reason }: PluginView) => state === "skipped" && reason === "turnedOff";
+
+/** 状态的一句话：没装上的带上原因，自己停用的不算没装上。 */
 export function stateSummary(plugin: PluginView) {
-  if (plugin.state === "skipped" && plugin.reason) {
-    return `${STATE_LABELS.skipped}：${SKIP_REASONS[plugin.reason]}`;
-  }
-  if (plugin.state === "disabled") {
-    return `${STATE_LABELS.disabled}：回调出错`;
-  }
-  return STATE_LABELS[plugin.state];
+  if (isOff(plugin)) return "已停用";
+  return plugin.state === "skipped" && plugin.reason
+    ? `${STATE_LABELS.skipped}：${SKIP_REASONS[plugin.reason]}`
+    : STATE_LABELS[plugin.state];
 }
 
-/** 有问题、要醒目标出的插件。 */
-export const isTroubled = (plugin: PluginView) => plugin.state === "skipped" || plugin.state === "disabled";
+/** 有问题、要醒目标出的插件：没装上的，跑着跑着出错停了的。自己停用的不算。 */
+export const isTroubled = (plugin: PluginView) => plugin.state === "disabled" || (plugin.state === "skipped" && !isOff(plugin));
 
-export type PluginFilter = "all" | "troubled" | PluginStateName;
-export const FILTER_LABELS = { all: "全部", ...STATE_LABELS, troubled: "仅异常" };
+/** 插件叫什么：清单里的名字，坏包没有名字就用文件名。 */
+export const nameOf = (plugin: Pick<PluginView, "name" | "id" | "file">) => plugin.name || plugin.id || plugin.file;
+
+/** 重启以后会怎样；没有改动时是 null。 */
+export function pendingText({ pending, pendingVersion }: PluginView) {
+  switch (pending) {
+    case "install": return "重启后装上";
+    case "update": return pendingVersion ? `重启后换成 ${pendingVersion}` : "重启后换新";
+    case "remove": return "重启后删掉";
+    case "on": return "重启后启用";
+    case "off": return "重启后停用";
+    default: return null;
+  }
+}
+
+/** 下次开服还装不装它，「启用」开关照这个画。没装上的只要没停用，下次还会再试。 */
+export const isWanted = (plugin: PluginView) =>
+  plugin.pending === "on" || (plugin.pending !== "off" && plugin.pending !== "remove" && !isOff(plugin));
+
+/** 多出来的一份和读不出 id 的坏包：开关、配置、数据都不是它的，只能删。 */
+export const isSpare = ({ reason, id }: PluginView) => !id || reason === "duplicateId" || reason === "manifest";
+
+export type PluginFilter = "all" | "off" | "troubled" | PluginStateName;
+export const FILTER_LABELS: Record<PluginFilter, string> = { all: "全部", ...STATE_LABELS, off: "已停用", troubled: "有问题" };
 
 export const commandText = (root: string) => root.startsWith("/") ? root : `/${root}`;
 
@@ -48,7 +69,7 @@ function matches(plugin: PluginView, terms: string[]) {
     return [command, `/${plugin.id}:${command.slice(1)}`];
   }).join("\n").toLowerCase() : "";
   const fields = [
-    plugin.id, plugin.name, ...plugin.authors, plugin.description,
+    plugin.id, plugin.name, plugin.file, ...plugin.authors, plugin.description,
     plugin.version && `v${plugin.version}`, plugin.abi && `ABI${plugin.abi}`,
     plugin.datapack, plugin.source.target, plugin.detail, stateSummary(plugin),
     ...(loaded ? [...plugin.permissions, ...plugin.channels, commands] : []),
@@ -59,13 +80,14 @@ function matches(plugin: PluginView, terms: string[]) {
 /** 各状态计数只受搜索词影响，切换状态后仍看得到其它分类有多少条。 */
 export function pluginResults(plugins: PluginView[], search: string, filter: PluginFilter) {
   const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const counts: Record<PluginFilter, number> = { all: 0, enabled: 0, disabled: 0, ready: 0, skipped: 0, troubled: 0 };
+  const counts: Record<PluginFilter, number> = { all: 0, enabled: 0, disabled: 0, ready: 0, skipped: 0, off: 0, troubled: 0 };
   const visible = plugins.filter(plugin => {
     if (!matches(plugin, terms)) return false;
     counts.all++;
     counts[plugin.state]++;
+    if (isOff(plugin)) counts.off++;
     if (isTroubled(plugin)) counts.troubled++;
-    return filter === "all" || filter === plugin.state || (filter === "troubled" && isTroubled(plugin));
+    return filter === "all" || filter === plugin.state || (filter === "off" && isOff(plugin)) || (filter === "troubled" && isTroubled(plugin));
   });
   return { counts, visible };
 }

@@ -4,19 +4,11 @@ import styled from "styled-components";
 import type { PluginView } from "../../api/bamboo";
 import { Glyph } from "../../art/Pix";
 import { pluginRelations, type PluginRelation } from "../../lib/pluginRelations";
-import { STATE_LABELS } from "../../lib/plugins";
+import { stateSummary } from "../../lib/plugins";
 import { focusRing } from "../../theme/mixins";
+import { Fold } from "./Fold";
 
-const Box = styled.details`
-  font-size: 14px;
-  line-height: 21px;
-  summary {
-    cursor: pointer;
-    color: ${({ theme }) => theme.color.green};
-    padding-block: 5px;
-    ${focusRing}
-  }
-  summary span, p { color: ${({ theme }) => theme.color.textDim}; }
+const Box = styled(Fold)`
   h4 { margin: 8px 0 4px; font-weight: normal; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { border-top: 2px solid ${({ theme }) => theme.color.rule}; }
@@ -70,7 +62,7 @@ export function PluginRelations({ plugins, current, visible, navigate }: Props) 
               <span>
                 {id} · {range} {requirement}
                 {target
-                  ? <small>发现{target.version ? ` v${target.version}` : "未知版本"} · {STATE_LABELS[target.state]}</small>
+                  ? <small>发现{target.version ? ` v${target.version}` : "未知版本"} · {stateSummary(target)}</small>
                   : <small>{issue}</small>}
                 {hidden && <strong>清除筛选后查看</strong>}
               </span>

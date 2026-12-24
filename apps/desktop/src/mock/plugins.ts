@@ -10,7 +10,7 @@ import type { PluginView, PluginsView } from "../api";
 
 const TARGET = "aarch64-apple-darwin";
 
-const base = (directory: string, id: string, overrides: Partial<PluginView>): PluginView => ({
+export const pluginOf = (directory: string, id: string, overrides: Partial<PluginView>): PluginView => ({
   file: overrides.source?.kind === "archive" ? `${id}.zip` : id,
   id,
   name: id,
@@ -54,7 +54,7 @@ let calls = 0;
 function plugins(directory: string, running: boolean, generation: number): PluginView[] {
   const live = (id: string, overrides: Partial<PluginView>): PluginView => {
     const [rate, nanos] = RATES[id] ?? [0, 0];
-    return base(directory, id, {
+    return pluginOf(directory, id, {
       state: running ? "enabled" : "ready",
       abi: running ? "1.1" : "1",
       callbackCalls: running ? 3 + rate * calls : 0,
@@ -105,7 +105,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
         ? { state: "disabled" as const, detail: "on_enable panicked", callbackCalls: 2, callbackNanos: 91_000 }
         : {}),
     }),
-    base(directory, "quests", {
+    pluginOf(directory, "quests", {
       name: "Quests",
       version: "2.0.0",
       description: "每日任务，奖励金币。",
@@ -115,7 +115,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       detail: "requires economy >=4",
       facts: { kind: "dependency", needs: [{ id: "economy", requirement: ">=4", installed: "3.2.1", off: false }] },
     }),
-    base(directory, "chat-format", {
+    pluginOf(directory, "chat-format", {
       name: "Chat Format",
       dependencies: [{ id: "teams", requirement: "^1", optional: false }],
       state: "skipped",
@@ -123,14 +123,14 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       detail: "cyclic plugin dependency",
       facts: { kind: "cycle", ids: ["chat-format", "teams"] },
     }),
-    base(directory, "welcome", {
+    pluginOf(directory, "welcome", {
       name: "Welcome",
       version: "1.2.0",
       description: "进来先看一段话。",
       state: "skipped",
       reason: "turnedOff",
     }),
-    base(directory, "legacy-ranks", {
+    pluginOf(directory, "legacy-ranks", {
       name: "Legacy Ranks",
       version: "5.1.0",
       abi: "2",
@@ -139,7 +139,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       detail: "requires ABI major 2, host provides 1",
       facts: { kind: "abi", needs: "2.0", host: "1.1" },
     }),
-    base(directory, "teams", {
+    pluginOf(directory, "teams", {
       name: "Teams",
       dependencies: [{ id: "chat-format", requirement: "^1", optional: false }],
       state: "skipped",
@@ -147,7 +147,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       detail: "cyclic plugin dependency",
       facts: { kind: "cycle", ids: ["chat-format", "teams"] },
     }),
-    base(directory, "worldedit-lite", {
+    pluginOf(directory, "worldedit-lite", {
       name: "WorldEdit Lite",
       version: "0.9.3",
       source: { kind: "archive", path: `${directory}/worldedit-lite.zip`, target: null },
@@ -157,7 +157,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       facts: { kind: "missingLibrary", wanted: TARGET, has: ["x86_64-pc-windows-msvc"] },
       targets: ["x86_64-pc-windows-msvc"],
     }),
-    base(directory, "notes", {
+    pluginOf(directory, "notes", {
       name: "",
       version: "",
       abi: "",
@@ -185,7 +185,7 @@ export function pluginsView(
     const size = Math.min(500, Math.floor(count));
     list.splice(size);
     while (list.length < size) {
-      list.push(base(directory, `plugin-${list.length + 1}`, { state: running ? "enabled" : "ready" }));
+      list.push(pluginOf(directory, `plugin-${list.length + 1}`, { state: running ? "enabled" : "ready" }));
     }
   }
   return {
