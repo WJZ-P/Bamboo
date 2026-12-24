@@ -75,11 +75,18 @@ fn generation() -> Arc<DataGeneration> {
         // 脚边那一格是空气才算：看的是玩家自己那里的方块，发起人的岛没加载它。
         // Counts only in air: judged by the block where the player is, which the sender's island
         // has not loaded.
-        for (name, trigger) in [("air_recipe", "recipe_unlocked"), ("air_item", "inventory_changed")] {
+        // 前一个全服公告。 / The first is announced to the whole server.
+        const SHOWN: &str = r#""display":{"title":"air","description":"","icon":{"id":"minecraft:stone"},
+            "background":"minecraft:block/stone"},"#;
+        for (name, trigger, display) in [
+            ("air_recipe", "recipe_unlocked", SHOWN),
+            ("air_quiet", "recipe_unlocked", ""),
+            ("air_item", "inventory_changed", ""),
+        ] {
             dir.write(
                 &format!("datapacks/counter/data/t/advancement/{name}.json"),
                 &format!(
-                    r#"{{"criteria":{{"it":{{"trigger":"minecraft:{trigger}","conditions":{{{}"player":
+                    r#"{{{display}"criteria":{{"it":{{"trigger":"minecraft:{trigger}","conditions":{{{}"player":
                         {{"type":"minecraft:entity_properties","entity":"this","predicate":
                         {{"minecraft:location":{{"block":{{"blocks":"minecraft:air"}}}}}}}}}}}}}}}}"#,
                     of(trigger).replace(']', "],"),
@@ -93,6 +100,20 @@ fn generation() -> Arc<DataGeneration> {
             r#"{"criteria":{"it":{"trigger":"minecraft:effects_changed"}},
                 "rewards":{"recipes":["minecraft:ladder"],"loot":["minecraft:blocks/gold_ore"]}}"#,
         );
+        // 奖励的战利品表也看玩家自己那里的方块。
+        // The reward's loot table looks at the block where the player is as well.
+        dir.write(
+            "datapacks/counter/data/t/loot_table/here.json",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:emerald"}],
+                "condition":{"type":"minecraft:location_check",
+                    "offsetY":-1,"predicate":{"block":{"blocks":
+                        ["minecraft:grass_block","minecraft:stone","minecraft:dirt"]}}}}]}"#,
+        );
+        dir.write(
+            "datapacks/counter/data/t/advancement/here.json",
+            r#"{"criteria":{"it":{"trigger":"minecraft:recipe_unlocked",
+                "conditions":{"recipes":["minecraft:bucket"]}}},"rewards":{"loot":["t:here"]}}"#,
+        );
         dir.write(
             "datapacks/counter/data/t/function/reward.mcfunction",
             "scoreboard players add @s won 1",
@@ -105,7 +126,7 @@ fn generation() -> Arc<DataGeneration> {
         let data = PackState::open(Some(dir.root().join("datapacks")), &Default::default(), 2)
             .expect("数据包读得进来")
             .data;
-        for name in TRIGGERS.iter().chain(&["air_recipe", "air_item", "loot"]) {
+        for name in TRIGGERS.iter().chain(&["air_recipe", "air_quiet", "air_item", "loot", "here"]) {
             assert!(
                 data.advancements.tree().index(&format!("t:{name}")).is_some(),
                 "{name} 解析得了"
@@ -384,6 +405,14 @@ const LINES: &[(&str, &[&str])] = &[
         "recipe give @a minecraft:stick",
         &["recipe_unlocked", "air_recipe"],
     ),
+    // 触发以后马上撤掉的，回到自己的岛上也不能再算。
+    // Revoked right after being triggered: it must not count back on their own island.
+    (
+        "recipe give FAR minecraft:stick\nadvancement revoke FAR only t:air_quiet",
+        &["recipe_unlocked", "air_recipe"],
+    ),
+    ("recipe give @a minecraft:bucket", &["here"]),
+    ("advancement grant FAR only t:here", &["here"]),
     ("experience add @a 5 points", &[]),
     ("damage FAR 1 minecraft:cactus", &["entity_hurt_player"]),
     (
@@ -459,6 +488,14 @@ fn same_as_one_island(threads: usize, joined: bool, from: impl Fn(usize) -> From
             // 换维度要等那边的区块。 / A dimension change waits for the chunks there.
             stage.settle(if line.contains("the_nether") { 60 } else { 12 });
             seen.push(stage.states());
+        }
+        if wanted.contains(&"here") {
+            let far = &seen[0][&one.names[2]].items;
+            assert!(
+                far.iter()
+                    .any(|&(_, item, _)| item == mc_bamboo_data::items::EMERALD),
+                "单岛：{line} 发了战利品：{far:?}"
+            );
         }
         for name in *wanted {
             let done = format!("t:{name}");
@@ -606,6 +643,100 @@ fn everyone_reads_a_death_message_from_another_island() {
                         client.id
                     );
                 }
+            }
+        }
+    });
+}
+
+/// 命令刚给他触发了进度，他同一刻就断线：进度照样算，别人看得到公告。
+/// A command triggers an advancement for a player who disconnects in the same tick: it still
+/// counts, and the others read the announcement.
+#[test]
+fn leaving_in_the_same_tick_keeps_the_advancement() {
+    with_stack(|| {
+        let read = |threads| {
+            let mut stage = Stage::new(threads);
+            stage.clear();
+            let leaving = first_of(&stage.scene, 2);
+            console(
+                &stage.scene,
+                &format!("recipe give {} minecraft:stick", stage.names[2]),
+            );
+            stage.scene.server.leave(&leaving);
+            stage.settle(12);
+            stage.heard.remove(&leaving.id);
+            stage
+                .heard
+                .iter()
+                .map(|(&id, heard)| (id, heard.get(&clientbound::SYSTEM_CHAT).copied()))
+                .collect::<Vec<_>>()
+        };
+        let one = read(None);
+        // 公告和「离开了游戏」。 / The announcement and "left the game".
+        assert!(one.iter().all(|(_, read)| *read == Some(2)), "{one:?}");
+        for threads in [0, 2] {
+            assert_eq!(one, read(Some(threads)), "{threads}");
+        }
+    });
+}
+
+/// 进服之前的死亡消息和进服消息，同一刻才进来的人读不到。
+/// Someone joining later in the same tick does not read earlier death and join messages.
+#[test]
+fn newcomers_do_not_read_what_was_said_before_they_joined() {
+    with_stack(|| {
+        for threads in [None, Some(0), Some(2)] {
+            let mut stage = Stage::new(threads);
+            stage.heard.clear();
+            console(&stage.scene, &format!("kill {}", stage.names[2]));
+            let first = stage.scene.server.join("first");
+            let second = stage.scene.server.join("second");
+            stage.settle(12);
+            let read = |client: &super::tests::Client| {
+                let frames = client.take_frames();
+                super::tests::frames_with_id(&frames, clientbound::SYSTEM_CHAT).len()
+            };
+            assert_eq!((read(&first), read(&second)), (1, 0), "{threads:?}");
+            let near = first_of(&stage.scene, 0);
+            let heard = &stage.heard[&near.id];
+            // 死亡消息和两条进服消息。 / The death message and two join messages.
+            assert_eq!(heard[&clientbound::SYSTEM_CHAT], 3, "{threads:?}");
+        }
+    });
+}
+
+/// 命令换到别的维度里说给全服听的话，那里有没有岛都是一人一条。
+/// What a command says to the whole server from another dimension is read once by each, whether
+/// or not that dimension has an island.
+#[test]
+fn words_from_another_dimension_reach_everyone() {
+    with_stack(|| {
+        for (threads, nether) in [
+            (None, false),
+            (Some(0), false),
+            (Some(2), false),
+            (Some(0), true),
+            (Some(2), true),
+        ] {
+            let mut stage = Stage::new(threads);
+            if nether {
+                let world = &mut stage.scene.server.world;
+                world.force_chunk_in(DimId::Nether, mc_bamboo_core::ChunkPos::new(0, 0), true);
+                stage.settle(20);
+                assert_eq!(stage.scene.server.world.islands.len(), 4);
+            }
+            stage.heard.clear();
+            for _ in 0..2 {
+                console(
+                    &stage.scene,
+                    "execute in minecraft:the_nether run random roll 1..6",
+                );
+            }
+            stage.settle(4);
+            for (_, client) in stage.scene.clients.clone() {
+                let heard = stage.heard.get(&client.id);
+                let read = heard.and_then(|heard| heard.get(&clientbound::SYSTEM_CHAT));
+                assert_eq!(read, Some(&2), "{threads:?} {nether}：{:?}", client.id);
             }
         }
     });

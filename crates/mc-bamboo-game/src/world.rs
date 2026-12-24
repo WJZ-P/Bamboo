@@ -4408,6 +4408,14 @@ impl World {
             spawn_chunk,
         } = *pending;
         let id = request.id;
+        // 他进来之前说的话不该让他听到：各岛留着等交回的先发掉。
+        // What was said before they came is not for them: send what islands keep for hand-back.
+        let said: Vec<_> = self
+            .islands
+            .parked_mut()
+            .flat_map(|island| island.region.links.take_for_others())
+            .collect();
+        self.run_everywhere(said);
         // 两份 JSON 在前一半里就定好了用哪份。 / Which copy of the two JSON files to use was
         // settled in the first half.
         let request_advancements = request.saves.advancements.take();
@@ -5830,6 +5838,28 @@ impl World {
         }
     }
 
+    /// 岛留给全服的投递：停放着的岛当场做，不在主控手里的进出站队列，片尾照旧。
+    ///
+    /// What an island left for the whole server: done at once on parked islands, queued for those
+    /// away, and the credits as before.
+    fn run_everywhere(&mut self, tasks: Vec<crate::links::IslandTask>) {
+        if tasks.is_empty() {
+            return;
+        }
+        for island in self.islands.parked_mut() {
+            for send in &tasks {
+                send(&mut island.region);
+            }
+        }
+        let deliveries = tasks
+            .into_iter()
+            .map(crate::links::FanOut::Run)
+            .collect::<Vec<_>>();
+        self.master.dim_transits.credits.apply_fan_out(&deliveries);
+        let away = self.islands.away_ids();
+        self.post_fan_out(&away, deliveries);
+    }
+
     /// 一个岛的交回（见 [`Self::hand_back`]）。多岛时全局改动的帧借全部玩家扇出。
     ///
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
@@ -5848,20 +5878,7 @@ impl World {
         if let Some(island) = self.islands.get_mut(id) {
             let mut tasks = std::mem::take(&mut island.region.pending_global_sounds);
             tasks.append(&mut island.region.links.take_for_others());
-            if !tasks.is_empty() {
-                for island in self.islands.parked_mut() {
-                    for send in &tasks {
-                        send(&mut island.region);
-                    }
-                }
-                let deliveries = tasks
-                    .into_iter()
-                    .map(crate::links::FanOut::Run)
-                    .collect::<Vec<_>>();
-                self.master.dim_transits.credits.apply_fan_out(&deliveries);
-                let away = self.islands.away_ids();
-                self.post_fan_out(&away, deliveries);
-            }
+            self.run_everywhere(tasks);
         }
         self.route_remote_advancements(id);
         let replies_scope = scope("hand_back.replies");

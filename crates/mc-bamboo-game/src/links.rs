@@ -474,6 +474,12 @@ impl Links {
         }
     }
 
+    /// 接过另一份链路用 [`Self::tell_others`] 留下的。
+    /// Take over what another set of links kept through [`Self::tell_others`].
+    pub(crate) fn keep_for_others(&mut self, mut tasks: Vec<IslandTask>) {
+        self.for_others.append(&mut tasks);
+    }
+
     /// 取走 [`Self::tell_others`] 留下的。 / Take what [`Self::tell_others`] kept.
     pub(crate) fn take_for_others(&mut self) -> Vec<IslandTask> {
         std::mem::take(&mut self.for_others)

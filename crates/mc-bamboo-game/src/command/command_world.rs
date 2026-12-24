@@ -616,17 +616,40 @@ impl<'a> CommandWorld<'a> {
     /// Join these islands into home. Collecting and the mailbox pause meanwhile: links cannot
     /// move between islands with either open.
     fn join(&mut self, dim: DimId, seats: &[usize]) {
+        let paused = self.pause_mailboxes();
         self.stop_fan_out();
-        let depth = self
-            .region_mut(dim)
-            .map_or(0, |region| region.links.pause_mailbox());
         if let Some(all) = &mut self.seats {
             all.join(dim, seats);
         }
-        if let Some(region) = self.region_mut(dim) {
-            region.links.resume_mailbox(depth);
-        }
         self.start_fan_out();
+        self.resume_mailboxes(paused);
+    }
+
+    /// 搬链路、停下收集之前关上各份的信箱（[`crate::links::Links::pause_mailbox`]），投进去的先
+    /// 写掉，里面的投递还来得及收集。预演的那一段不能写，留着。
+    ///
+    /// Close every share's mailbox ([`crate::links::Links::pause_mailbox`]) before links move or
+    /// collecting stops: what was posted is written first, and deliveries among it are still
+    /// collected. A preview's packets must not be written and stay.
+    fn pause_mailboxes(&mut self) -> Vec<(DimId, usize)> {
+        let mut paused = Vec::new();
+        for dim in DimId::ALL {
+            if let Some(region) = self.region_mut(dim)
+                && !region.links.muted()
+            {
+                paused.push((dim, region.links.pause_mailbox()));
+            }
+        }
+        paused
+    }
+
+    /// 见 [`Self::pause_mailboxes`]。 / See [`Self::pause_mailboxes`].
+    fn resume_mailboxes(&mut self, paused: Vec<(DimId, usize)>) {
+        for (dim, depth) in paused {
+            if let Some(region) = self.region_mut(dim) {
+                region.links.resume_mailbox(depth);
+            }
+        }
     }
 
     /// 把全部岛都拼起来：说不清要碰哪些岛的命令用，之后和整个世界一个岛时完全一样。
@@ -782,6 +805,7 @@ impl<'a> CommandWorld<'a> {
         if others.is_empty() || broken(DimBreak::NoPool) {
             return work(self);
         }
+        let paused = self.pause_mailboxes();
         // 先把各份收集到的投递取出来：合池以后谁在场变了。
         // Take what each share collected first: who is present changes while pooled.
         self.stop_fan_out();
@@ -836,6 +860,7 @@ impl<'a> CommandWorld<'a> {
                 .take_back_players(tables, true);
         }
         self.start_fan_out();
+        self.resume_mailboxes(paused);
         out
     }
 
@@ -885,13 +910,15 @@ impl Drop for CommandWorld<'_> {
     /// A blank share that is still empty (the command put no entity there and loaded no
     /// chunk) is kept for the next command.
     fn drop(&mut self) {
+        let mut said = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if !matches!(slot, Slot::Blank(_)) {
                 continue;
             }
-            let Slot::Blank(blank) = std::mem::replace(slot, Slot::Absent) else {
+            let Slot::Blank(mut blank) = std::mem::replace(slot, Slot::Absent) else {
                 continue;
             };
+            said.append(&mut blank.links.take_for_others());
             let empty = blank.players.is_empty()
                 && blank.entities.is_empty()
                 && blank.chunks.loaded_count().unwrap_or(0) == 0
@@ -899,6 +926,13 @@ impl Drop for CommandWorld<'_> {
             if empty {
                 BLANKS.with(|cache| cache.borrow_mut()[index] = Some(blank));
             }
+        }
+        // 在空的那一份里说给全服听的，由真正的岛带回去。
+        // What was said to the whole server from a blank share goes back with a real island.
+        if !said.is_empty()
+            && let Some(region) = self.region_mut(self.current)
+        {
+            region.links.keep_for_others(said);
         }
     }
 }
