@@ -2,30 +2,23 @@ import { memo } from "react";
 
 import { grassBlockIcon } from "./blockIcon";
 import { GLYPHS, type GlyphName, HEAD, ITEMS, type ItemName, PALETTE } from "./pixels";
-import { INK, type ThingName, THINGS } from "./things";
 
-/** 一种颜色的全部像素，合成一条路径。 / Every pixel of one colour as a single path. */
-type Layer = readonly [color: string, path: string];
+/** 一段横着连在一起的同色像素：[x, y, 宽, 颜色]。 */
+type Run = readonly [x: number, y: number, width: number, color: string];
 
-interface Art {
+interface Sprite {
   width: number;
   height: number;
-  layers: readonly Layer[];
+  runs: readonly Run[];
 }
 
-/**
- * 把字符画变成几条路径，每种颜色一条，同一行连着的像素并成一个横条。每个横条各画一个 `<rect>` 的话，
- * 一个图标平均 34 个，能占到整页节点的七八成；合起来平均不到 3 条。
- *
- * Turns rows of characters into one path per colour. One `<rect>` per run averaged 34 per icon and
- * made icons most of the page's nodes; paths average fewer than three.
- */
-function toArt(rows: readonly string[], name: string, palette: Record<string, string>): Art {
+/** 把字符画变成一组矩形，同一行相邻的同色像素并成一条。 */
+function toSprite(rows: readonly string[], name: string): Sprite {
   const width = rows[0].length;
-  const paths = new Map<string, string>();
+  const runs: Run[] = [];
   rows.forEach((row, y) => {
     if (import.meta.env.DEV && row.length !== width) {
-      throw new Error(`Row ${y} of the pixel art "${name}" is ${row.length} wide, not ${width}`);
+      throw new Error(`像素图 ${name} 第 ${y} 行宽 ${row.length}，应该是 ${width}`);
     }
     let x = 0;
     while (x < row.length) {
@@ -35,64 +28,45 @@ function toArt(rows: readonly string[], name: string, palette: Record<string, st
         end += 1;
       }
       if (char !== ".") {
-        const color = char === "#" ? "currentColor" : palette[char];
+        const color = char === "#" ? "currentColor" : PALETTE[char];
         if (import.meta.env.DEV && !color) {
-          throw new Error(`The pixel art "${name}" uses "${char}", which is not in the palette`);
+          throw new Error(`像素图 ${name} 用了调色板里没有的字符 ${char}`);
         }
-        paths.set(color, `${paths.get(color) ?? ""}M${x} ${y}h${end - x}v1H${x}z`);
+        runs.push([x, y, end - x, color]);
       }
       x = end;
     }
   });
-  return { width, height: rows.length, layers: [...paths] };
+  return { width, height: rows.length, runs };
 }
 
-const cache = new Map<string, Art>();
+const cache = new Map<string, Sprite>();
 
-/** 画得出来的全部名字，草方块除外：它是三面拼出来的图片。 */
-export type SpriteName = ItemName | GlyphName | ThingName | "head";
-
-function artOf(name: SpriteName) {
-  let art = cache.get(name);
-  if (!art) {
-    const thing = name in THINGS;
-    const rows = thing ? THINGS[name as ThingName]
-      : name === "head" ? HEAD : name in ITEMS ? ITEMS[name as ItemName] : GLYPHS[name as GlyphName];
-    art = toArt(rows, name, thing ? INK : PALETTE);
-    cache.set(name, art);
+function spriteOf(key: string, rows: readonly string[]) {
+  let sprite = cache.get(key);
+  if (!sprite) {
+    sprite = toSprite(rows, key);
+    cache.set(key, sprite);
   }
-  return art;
+  return sprite;
 }
 
-interface SpriteProps {
-  name: SpriteName;
-  /** 一格多大，可以是算式。 / The size of one art pixel, any CSS length. */
-  size: string;
-  className?: string;
-}
-
-export function Sprite({ name, size, className }: SpriteProps) {
-  const { width, height, layers } = artOf(name);
+function Svg({ sprite, scale, className }: { sprite: Sprite; scale: number; className?: string }) {
   return (
     <svg
       className={className}
-      viewBox={`0 0 ${width} ${height}`}
+      width={sprite.width * scale}
+      height={sprite.height * scale}
+      viewBox={`0 0 ${sprite.width} ${sprite.height}`}
       shapeRendering="crispEdges"
       aria-hidden="true"
-      style={{ flex: "none", display: "block", width: `calc(${size} * ${width})`, height: `calc(${size} * ${height})` }}
+      style={{ flex: "none", display: "block" }}
     >
-      {layers.map(([color, path]) => (
-        <path key={color} fill={color} d={path} />
+      {sprite.runs.map(([x, y, width, color]) => (
+        <rect key={`${x},${y}`} x={x} y={y} width={width} height={1} fill={color} />
       ))}
     </svg>
   );
-}
-
-/** 单色符号做成蒙版，画在没法放元素的地方：勾选框里的勾。 / A glyph as a CSS mask. */
-export function glyphMask(name: GlyphName) {
-  const { width, height, layers } = artOf(name);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" shape-rendering="crispEdges"><path d="${layers[0][1]}"/></svg>`;
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
 interface ItemProps {
@@ -105,7 +79,7 @@ interface ItemProps {
 /** 一个彩色的物品图标。 */
 export const Item = memo(function Item({ name, scale = 2, className }: ItemProps) {
   if (name === "head") {
-    return <Sprite name="head" size={`${scale * 2}px`} className={className} />;
+    return <Svg sprite={spriteOf("head", HEAD)} scale={scale * 2} className={className} />;
   }
   if (name === "grass") {
     const size = 16 * scale;
@@ -121,7 +95,7 @@ export const Item = memo(function Item({ name, scale = 2, className }: ItemProps
       />
     );
   }
-  return <Sprite name={name} size={`${scale}px`} className={className} />;
+  return <Svg sprite={spriteOf(`item:${name}`, ITEMS[name])} scale={scale} className={className} />;
 });
 
 interface GlyphProps {
@@ -132,35 +106,7 @@ interface GlyphProps {
 
 /** 一个单色小符号，颜色跟着文字走。 */
 export const Glyph = memo(function Glyph({ name, scale = 2, className }: GlyphProps) {
-  return <Sprite name={name} size={`${scale}px`} className={className} />;
+  return <Svg sprite={spriteOf(`glyph:${name}`, GLYPHS[name])} scale={scale} className={className} />;
 });
 
-const pictures = new Map<string, string>();
-
-/**
- * 一整排东西合成一张图：十颗心只占一个节点，几百人的名单才滚得动。`rows` 已经拼好，颜色查 `INK`。
- *
- * A whole strip as one picture. Ten hearts cost one node, which is what keeps long lists smooth.
- */
-export function pictureOf(key: string, make: () => readonly string[]) {
-  let url = pictures.get(key);
-  if (url === undefined) {
-    const rows = make();
-    const canvas = document.createElement("canvas");
-    canvas.width = rows[0].length;
-    canvas.height = rows.length;
-    const pen = canvas.getContext("2d");
-    rows.forEach((row, y) =>
-      [...row].forEach((char, x) => {
-        if (!pen || !INK[char]) return;
-        pen.fillStyle = INK[char];
-        pen.fillRect(x, y, 1, 1);
-      }),
-    );
-    url = canvas.toDataURL();
-    pictures.set(key, url);
-  }
-  return url;
-}
-
-export type { GlyphName, ItemName, ThingName };
+export type { GlyphName, ItemName };

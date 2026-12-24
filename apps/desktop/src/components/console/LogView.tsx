@@ -9,11 +9,13 @@ import {
   useRef,
   useState,
 } from "react";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 
-import type { LogLevel, LogLine } from "../../api";
-import { formatSeconds, t } from "../../i18n";
-import { onDark, wellFace } from "../../ui";
+import type { LogLevel, LogLine } from "../../api/bamboo";
+import { formatClock } from "../../lib/format";
+import { appear } from "../../theme/mixins";
+import { theme } from "../../theme/theme";
+import { Well } from "../ui";
 import { protectLog } from "./logSelection";
 
 /**
@@ -29,15 +31,13 @@ import { protectLog } from "./logSelection";
  * list. Continuation rows start with an invisible U+2060 that the copy handler strips,
  * so copied text keeps each message on one line.
  */
-const ROW = 24;
+const ROW = theme.layout.row;
 const OVERSCAN = 6;
 // 虚拟折行和视觉列宽须使用同一份参数。
-const WIDE = { time: 76, level: 56, padding: 12, indent: 76 + 56 };
+const WIDE = { time: 76, level: 56, padding: theme.layout.gap, indent: 76 + 56 };
 /** 窄屏上续行只缩进一点，不对齐消息列，不然一行放不下几个字。 / Phones cannot afford a hanging column. */
 const NARROW = { time: 58, level: 43, padding: 6, indent: 12 };
-/** 折行按这一份字量，`Frame` 也写死用它，两边才对得上。 / Measured with, and drawn in, the same font. */
-const FAMILY = 'Pixel, "Fusion Pixel", "PingFang SC", "Microsoft YaHei UI", monospace';
-const FONT = `16px ${FAMILY}`;
+const FONT = `${theme.font.body} ${theme.font.family}`;
 const JOINER = "⁠";
 
 // ---------------------------------------------------------------- 量字符、折行
@@ -106,15 +106,12 @@ function wrap(message: string, firstWidth: number, restWidth: number): Rows {
 
 // ---------------------------------------------------------------- 样式
 
-const Frame = styled.div<{ $columns: typeof WIDE }>`
-  ${wellFace}
-  ${onDark}
-  font: ${FONT};
+const Frame = styled(Well)<{ $columns: typeof WIDE }>`
   --time-width: ${({ $columns }) => $columns.time}px;
   --level-width: ${({ $columns }) => $columns.level}px;
   --log-padding: ${({ $columns }) => $columns.padding}px;
   --log-indent: ${({ $columns }) => $columns.indent}px;
-  --log-label: ${({ $columns }) => ($columns === NARROW ? "12px" : "16px")};
+  --log-label: ${({ $columns, theme }) => $columns === NARROW ? theme.font.tiny : theme.font.body};
   position: relative;
   display: flex;
   flex: 1;
@@ -131,7 +128,7 @@ const Scroller = styled.div`
   user-select: text;
 
   &:focus-visible {
-    outline: 2px solid var(--focus);
+    outline: 2px solid ${({ theme }) => theme.color.gold};
     outline-offset: -2px;
   }
 `;
@@ -166,7 +163,7 @@ const Time = styled.span`
   display: inline-block;
   width: var(--time-width);
   font-size: var(--log-label);
-  color: var(--dim);
+  color: ${({ theme }) => theme.color.textFaint};
 `;
 
 const Level = styled.span`
@@ -181,7 +178,7 @@ const Indent = styled.span`
 `;
 
 const Mark = styled.mark`
-  background: var(--gold);
+  background: ${({ theme }) => theme.light ? "#ffe47d" : theme.color.gold};
   color: #1a1400;
 `;
 
@@ -191,16 +188,13 @@ const Empty = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: var(--gap);
   padding: 0 24px;
-  color: var(--dim);
+  color: ${({ theme }) => theme.color.textDim};
   text-align: center;
+  ${appear}
 `;
 
-/** 聊天栏十六色里的五个。 */
-const LEVEL_COLOR: Record<LogLevel, string> = {
-  ERROR: "#ff5555", WARN: "#ffaa00", INFO: "#55ff55", DEBUG: "#55ffff", TRACE: "#aaaaaa",
-};
 const MESSAGE_COLOR: Partial<Record<LogLevel, string>> = { ERROR: "#ffc2bc", WARN: "#ffe4ad" };
 
 // ---------------------------------------------------------------- 一个视觉行
@@ -249,12 +243,13 @@ function highlight(message: string, start: number, end: number, query: string): 
 }
 
 const VisualRow = memo(function VisualRow({ line, start, end, first, query }: VisualRowProps) {
+  const theme = useTheme();
   return (
-    <Row style={{ background: TINT[line.level], color: MESSAGE_COLOR[line.level] }}>
+    <Row style={{ background: TINT[line.level], color: theme.light ? theme.color.text : MESSAGE_COLOR[line.level] }}>
       {first ? (
         <>
-          <Time>{formatSeconds(line.timestampMs)} </Time>
-          <Level style={{ color: LEVEL_COLOR[line.level] }}>{line.level} </Level>
+          <Time>{formatClock(line.timestampMs)} </Time>
+          <Level style={{ color: theme.log[line.level] }}>{line.level} </Level>
         </>
       ) : (
         <>
@@ -454,7 +449,7 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
       <Scroller
         ref={scrollerRef}
         role="log"
-        aria-label={t("服务器日志", "Server log")}
+        aria-label="服务器日志"
         tabIndex={0}
         onScroll={onScroll}
         onWheel={(event) => {

@@ -1,20 +1,12 @@
+import type { LogLine } from "./logs";
+import type { LagReport, MetricsSample } from "./performance";
+import type { PlayersFrame } from "./players";
+import type { ServerSnapshot } from "./server";
 import { ApiError, isText } from "./text";
+import type { WorldInfo } from "./world";
 
-const inWindow = "__TAURI_INTERNALS__" in window;
-/**
- * 后端是假的（`src/mock/`）：开发时在普通浏览器里打开，或者用 `vite build --mode mock` 打的包。
- * The backend is the fake one: a plain browser during development, or a `--mode mock` build.
- */
-export const isPreview = !inWindow && (import.meta.env.DEV || import.meta.env.MODE === "mock");
-/**
- * 这一页是网页面板发的。只有 `api/` 和登录看它；页面要知道能做什么，看 `ServerSnapshot.host`。
- * 假后端用 `?host=panel` 扮成面板，走的也是下面这一套连接。
- *
- * The web panel serves this page. Only `api/` and signing in ask; pages look at `ServerSnapshot.host`.
- * With `?host=panel` the fake backend plays the panel over this very connection.
- */
-export const isPanel =
-  !inWindow && (!isPreview || new URLSearchParams(window.location.search).get("host") === "panel");
+// The development preview keeps its local mock. A packaged browser build talks only to its own host.
+export const isPanel = import.meta.env.PROD && !("__TAURI_INTERNALS__" in window);
 
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 10_000;
@@ -149,6 +141,7 @@ export async function subscribe<T>(name: string, handler: (event: { payload: T }
 
 const dispatch = (name: string, detail: unknown) => events.dispatchEvent(new CustomEvent(name, { detail }));
 
+
 interface Stream {
   body: ReadableStream<Uint8Array<ArrayBuffer>>;
   abort: AbortController;
@@ -192,7 +185,6 @@ async function read({ body, abort }: Stream) {
         const [name, detail] = JSON.parse(line);
         if (name === "bamboo://metrics") sampledAt = performance.now();
         dispatch(name, detail);
-        if (name === "bamboo://catchup") tellMissed("behind");
       }
     }
   } finally {
@@ -200,23 +192,32 @@ async function read({ body, abort }: Stream) {
   }
 }
 
-/**
- * 漏掉了一段：`lost` 是断线以后又连上，`behind` 是这一页收得太慢、面板跳过了一些（状态、日志、名单它
- * 已经重发过）。变了才推的东西都要重新取一次，各个 store 自己取。
- *
- * Something was missed. `lost`: the stream broke and is back. `behind`: this page was too slow and
- * the panel skipped ahead, having sent state, logs and players again. Every store whose data is only
- * pushed on change fetches it anew by itself.
- */
-export type Gap = "lost" | "behind";
-const missed = new Set<(gap: Gap) => void>();
-export function onGap(handler: (gap: Gap) => void) {
-  missed.add(handler);
-  return () => {
-    missed.delete(handler);
-  };
+export interface Resync {
+  logs: LogLine[];
+  metrics: MetricsSample[];
 }
-const tellMissed = (gap: Gap) => missed.forEach((handler) => handler(gap));
+
+/** 断线期间错过的状态、日志和采样一次补上。 / Replace whatever was missed while offline. */
+async function resync() {
+  const [snapshot, logs, metrics, lag, players] = await Promise.all([
+    request<ServerSnapshot>("get_snapshot"),
+    request<LogLine[]>("recent_logs"),
+    request<MetricsSample[]>("recent_metrics"),
+    request<LagReport | null>("lag_report"),
+    request<PlayersFrame>("players"),
+  ]);
+  dispatch("bamboo://state", snapshot);
+  dispatch("bamboo://lag", lag);
+  // 名单只在变了时推，断线时变的不会再来一遍。 / The list is only pushed as it changes.
+  dispatch("bamboo://players", players);
+  // 世界也是。服务器卡住时要等好一会儿，不让别的陪着等。
+  // The world too. That takes a while when the server is stuck, so nothing else waits for it.
+  void request<WorldInfo>("world_info").then(
+    (world) => dispatch("bamboo://world", world),
+    () => {},
+  );
+  dispatch("bamboo://resync", { logs, metrics } satisfies Resync);
+}
 
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -237,11 +238,15 @@ async function follow(stream: Stream, expired: (reason: SignedOut) => void) {
         report(false);
         await pause(delay);
       }
+      let next: Stream | undefined;
       try {
-        const next = await open();
+        next = await open();
+        // The stream is already buffering, so nothing falls between it and the snapshots.
+        await resync();
         stream = next;
         break;
       } catch (reason) {
+        next?.abort.abort();
         if (reason instanceof SignedOut) {
           report(true);
           expired(reason);
@@ -250,8 +255,6 @@ async function follow(stream: Stream, expired: (reason: SignedOut) => void) {
       }
     }
     report(true);
-    // 流已经在攒着了，这之后取的和推来的之间不会有漏。 / The stream is buffering, so nothing falls between.
-    tellMissed("lost");
   }
 }
 
@@ -260,7 +263,7 @@ async function follow(stream: Stream, expired: (reason: SignedOut) => void) {
  * that happens later on. */
 export async function connect(expired: (reason: SignedOut) => void) {
   const stream = await open();
-  if (used) tellMissed("lost");
+  if (used) await resync();
   used = true;
   void follow(stream, expired);
 }

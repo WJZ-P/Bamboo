@@ -22,17 +22,6 @@ const shade = (hex: string, factor: number) => {
   return `rgb(${channel(16)}, ${channel(8)}, ${channel(0)})`;
 };
 
-const digitsOf = (uuid: string) => {
-  const digits = uuid.replaceAll("-", "") || "0";
-  return (index: number) => Number.parseInt(digits[index % digits.length], 16) || 0;
-};
-
-/** 这张脸的头发和肤色，画 3D 小人的侧面和手用。 / The same face's hair and skin, for the doll. */
-export function hairOf(uuid: string) {
-  const at = digitsOf(uuid);
-  return { hair: HAIRS[(at(1) * 3 + at(9)) % HAIRS.length], skin: SKINS[(at(0) + at(7)) % SKINS.length] };
-}
-
 export function avatarOf(uuid: string): string {
   const cached = cache.get(uuid);
   if (cached !== undefined) {
@@ -46,8 +35,10 @@ export function avatarOf(uuid: string): string {
     return "";
   }
 
-  const at = digitsOf(uuid);
-  const { hair, skin } = hairOf(uuid);
+  const digits = uuid.replaceAll("-", "") || "0";
+  const at = (index: number) => Number.parseInt(digits[index % digits.length], 16) || 0;
+  const skin = SKINS[(at(0) + at(7)) % SKINS.length];
+  const hair = HAIRS[(at(1) * 3 + at(9)) % HAIRS.length];
   const eye = EYES[(at(2) + at(11)) % EYES.length];
   const style = at(3) % 5;
   const dot = (x: number, y: number, color: string) => {

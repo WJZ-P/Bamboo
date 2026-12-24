@@ -2,11 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { setLanguage } from "../src/i18n/language.ts";
 import { commandText, pluginResults } from "../src/lib/plugins.ts";
 import { pluginsView } from "../src/mock/plugins.ts";
 
-setLanguage("zh");
 const running = pluginsView("/plugins", true, 0, -1).plugins;
 const stopped = pluginsView("/plugins", false, 0, -1).plugins;
 const ids = (items, search, filter = "all") =>
@@ -17,7 +15,7 @@ test("case-insensitive multi-field plugin search includes version, author, descr
     assert.deepEqual(ids(running, query), ["economy"], query);
   }
   assert.deepEqual(ids(running, "矿石"), []);
-  assert.deepEqual(ids(running, "互相等着"), ["chat-format", "teams"]);
+  assert.deepEqual(ids(running, "依赖成环"), ["chat-format", "teams"]);
 });
 
 test("registered commands support short and namespaced search, and exactly one leading slash for copy", () => {

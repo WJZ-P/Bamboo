@@ -1,4 +1,4 @@
-import type { PluginsView } from "../api";
+import type { PluginsView } from "../api/bamboo";
 
 export const PLUGIN_POLL_MS = 2000;
 export const MAX_POLL_GAP_MS = 3 * PLUGIN_POLL_MS;

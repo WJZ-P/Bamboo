@@ -14,7 +14,7 @@ test("resolve required and optional declarations independently, without inventin
   const edges = pluginRelations(plugins, shops);
   assert.equal(edges.required[0].target, economy);
   assert.equal(edges.optional[0].target, find("greeter"));
-  assert.equal(edges.optional[1].issue, "missing");
+  assert.equal(edges.optional[1].issue, "未发现");
   assert.equal(edges.optional[1].target, null);
   const [other] = pluginRelations(plugins, quests).required;
   assert.equal(other.requirement, ">=4");
@@ -34,7 +34,7 @@ test("reverse links retain the declaring plugin, requirement and optional flag, 
 test("duplicates and fallback IDs never link to a guessed package", () => {
   const duplicate = { ...economy, source: { ...economy.source, path: "/plugins/other" } };
   const all = [shops, economy, duplicate];
-  assert.equal(pluginRelations(all, shops).required[0].issue, "duplicate");
+  assert.equal(pluginRelations(all, shops).required[0].issue, "ID 重复");
   assert.equal(pluginRelations(all, shops).required[0].target, null);
   assert.equal(pluginRelations(all, economy).ambiguous, true);
   assert.deepEqual(pluginRelations(all, economy).dependents, []);
@@ -50,8 +50,8 @@ test("re-evaluate after rescanning, including cycles and self references", () =>
   assert.equal(cycle.required[0].target, find("chat-format"));
   assert.equal(cycle.dependents[0].target, find("chat-format"));
   const self = { ...economy, dependencies: shops.dependencies.slice(0, 1) };
-  assert.equal(pluginRelations([self], self).required[0].issue, "self");
-  assert.equal(pluginRelations([shops], shops).required[0].issue, "missing");
+  assert.equal(pluginRelations([self], self).required[0].issue, "引用自身");
+  assert.equal(pluginRelations([shops], shops).required[0].issue, "未发现");
   const scan = pluginsView("/other", false, 0, -1).plugins;
   const result = pluginRelations(scan, scan.find(plugin => plugin.id === "shops"));
   assert.equal(result.required[0].target.state, "ready");

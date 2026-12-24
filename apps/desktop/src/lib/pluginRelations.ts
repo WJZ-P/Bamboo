@@ -1,11 +1,10 @@
-import type { PluginView } from "../api";
+import type { PluginView } from "../api/bamboo";
 
 type Requirement = PluginView["dependencies"][number];
 
 export type PluginRelation = Requirement & {
   target: PluginView | null;
-  /** 找不到对应的那一个：没装、同一个 id 有几份、清单坏了、写了自己。 */
-  issue: "missing" | "duplicate" | "broken" | "self" | null;
+  issue: "未发现" | "ID 重复" | "清单有错" | "引用自身" | null;
 };
 
 /** Resolve against the entire scan, not the search results. The host alone evaluates version ranges. */
@@ -18,10 +17,10 @@ export function pluginRelations(plugins: PluginView[], current: PluginView) {
 
   function resolve(dependency: Requirement): PluginRelation {
     const found = byId.get(dependency.id);
-    const issue = found === undefined ? "missing"
-      : found === null ? "duplicate"
-      : found.reason === "manifest" ? "broken"
-      : found.source.path === current.source.path ? "self"
+    const issue = found === undefined ? "未发现"
+      : found === null ? "ID 重复"
+      : found.reason === "manifest" ? "清单有错"
+      : found.source.path === current.source.path ? "引用自身"
       : null;
     return { ...dependency, target: issue ? null : found ?? null, issue };
   }

@@ -1,4 +1,4 @@
-import type { LogLine } from "../api";
+import type { LogLine } from "../api/bamboo";
 
 /** Recent history may be replayed after a slow tab catches up. Clearing the
  * visible list should never reset the last ID seen in this panel process. */

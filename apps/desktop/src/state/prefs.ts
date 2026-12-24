@@ -55,3 +55,7 @@ export function readList(key: string): string[] {
 export function writeList(key: string, items: string[]) {
   write(key, JSON.stringify(items));
 }
+
+export function useColorMode() {
+  return usePref("bamboo.theme", ["dark", "light"] as const);
+}

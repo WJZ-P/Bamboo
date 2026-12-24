@@ -22,15 +22,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const bundle = await fetch(url + script);
   assert.equal(bundle.status, 200);
   // Avoid passing the test with a stale, desktop-only dist/ in the binary.
-  // The page is several files; every one the first refers to has to be served as well.
-  const main = await bundle.text();
-  const parts = [...new Set(main.match(/[\w-]+-[\w-]{8}\.js/g))];
-  const rest = await Promise.all(parts.map(async (name) => {
-    const part = await fetch(url + "assets/" + name);
-    assert.equal(part.status, 200, name);
-    return part.text();
-  }));
-  assert.match([main, ...rest].join("\n"), /\/events/, "rebuild apps/desktop before compiling the panel");
+  assert.match(await bundle.text(), /\/events/, "rebuild apps/desktop before compiling the panel");
   // Hashed files stay cached; the page naming them is checked every time.
   assert.equal(bundle.headers.get("content-encoding"), "gzip");
   assert.match(bundle.headers.get("cache-control"), /immutable/);

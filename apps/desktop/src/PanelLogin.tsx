@@ -1,11 +1,11 @@
 import { useState } from "react";
-import styled from "styled-components";
-
+import { ThemeProvider } from "styled-components";
 import { connect, login, type SignedOut } from "./api/panel";
-import { wordmark } from "./art/wordmark";
-import { errorText, t, useLanguage } from "./i18n";
-import { Button, Field, Input, Overlays, Stack, Tick, Window } from "./ui";
-import { WorldBackdrop } from "./world/WorldBackdrop";
+import { Item } from "./art/Pix";
+import { Button, Panel, TextInput } from "./components/ui";
+import { useColorMode } from "./state/prefs";
+import { GlobalStyle } from "./theme/GlobalStyle";
+import { lightTheme, theme } from "./theme/theme";
 
 interface PanelLoginProps {
   start: () => void;
@@ -15,70 +15,72 @@ interface PanelLoginProps {
   reason?: Error;
 }
 
-const Middle = styled.main`
-  position: relative;
-  display: grid;
-  align-content: safe center;
-  justify-items: center;
-  gap: 24px;
-  height: 100%;
-  padding: 24px 12px;
-  overflow: auto;
-
-  & > img {
-    max-width: 78vw;
-    height: auto;
-  }
-
-  & > section {
-    width: min(440px, 100%);
-  }
-`;
-
-const nothing = () => {};
-
-/** 网页面板的登录。令牌换成 cookie 以后网页手里不留它。 / Signing in to the web panel. */
 export function PanelLogin({ start, onExpired, reason }: PanelLoginProps) {
+  const [mode] = useColorMode();
+  const palette = mode === "light" ? lightTheme : theme;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(reason && errorText(reason));
-  const [token, setToken] = useState("");
-  const [remember, setRemember] = useState(false);
-  const [mark] = useState(wordmark);
-  const submit = async () => {
-    if (busy) return;
-    if (!token) return setError(t("先填令牌。", "Enter the token first."));
-    setBusy(true);
-    try {
-      await login(token, remember);
-      await connect(onExpired);
-      start();
-    } catch (failure) {
-      setError(errorText(failure));
-      setBusy(false);
-    }
-  };
+  const [error, setError] = useState(reason?.message ?? "");
   return (
-    <>
-      <WorldBackdrop day={0} front={false} still={false} onStatic={nothing} />
-      <Middle key={useLanguage()} tabIndex={-1}>
-        <img src={mark.url} width={mark.width * 2} height={mark.height * 2} alt="Bamboo" />
-        <Window look="chest" title={t("服务器面板", "Server panel")}>
-          <form noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-            <Stack>
-              <Field
-                label={t("管理令牌", "Admin token")}
-                note={t("就是启动面板时设的 BAMBOO_PANEL_TOKEN。", "The BAMBOO_PANEL_TOKEN the panel was started with.")}
-                error={error}
-              >
-                <Input type="password" name="token" autoComplete="current-password" autoFocus value={token} onChange={(text) => { setToken(text); setError(undefined); }} />
-              </Field>
-              <Tick on={remember} onChange={setRemember}>{t("记住这台设备 30 天", "Remember this device for 30 days")}</Tick>
-              <Button type="submit" tone="bamboo" wide busy={busy}>{t("进去", "Sign in")}</Button>
-            </Stack>
+    <ThemeProvider theme={palette}>
+      <GlobalStyle />
+      <main
+        style={{
+          height: "100%",
+          display: "grid",
+          placeItems: "center",
+          gridTemplateRows: "minmax(max-content, 1fr)",
+          overflow: "auto",
+          paddingBlock: 12,
+          background: palette.light ? palette.color.void : "var(--tex-deepslate)",
+          backgroundSize: 32,
+        }}
+      >
+        <Panel style={{ width: "min(410px, 94vw)", padding: 24 }}>
+          <h1 style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 24, margin: "0 0 16px" }}>
+            <Item name="bamboo" />
+            Bamboo 服务器面板
+          </h1>
+          <form
+            style={{ display: "grid", gap: 12 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              const form = new FormData(e.currentTarget);
+              try {
+                await login(form.get("token") as string, form.has("remember"));
+                await connect(onExpired);
+                start();
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "连接失败");
+                setBusy(false);
+              }
+            }}
+          >
+            <label htmlFor="token">输入启动面板时设置的管理令牌</label>
+            <TextInput
+              required
+              autoFocus
+              type="password"
+              autoComplete="current-password"
+              name="token"
+              id="token"
+              placeholder="BAMBOO_PANEL_TOKEN"
+            />
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input type="checkbox" name="remember" style={{ width: 18, height: 18, margin: 0 }} />
+              记住这台设备 30 天
+            </label>
+            {error && (
+              <span role="alert" style={{ color: palette.color.red }}>
+                {error}
+              </span>
+            )}
+            <Button type="submit" $variant="bamboo" disabled={busy}>
+              {busy ? "连接中…" : "连接服务器"}
+            </Button>
           </form>
-        </Window>
-      </Middle>
-      <Overlays />
-    </>
+        </Panel>
+      </main>
+    </ThemeProvider>
   );
 }

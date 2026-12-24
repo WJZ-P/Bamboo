@@ -1,5 +1,4 @@
-import type { PluginsView } from "../../api";
-import { t } from "../../i18n/language.ts";
+import type { PluginsView } from "../../api/bamboo";
 
 export interface CommandSuggestion {
   text: string;
@@ -21,7 +20,7 @@ export function pluginSuggestions(view: PluginsView): CommandSuggestion[] {
       // Vanilla names and earlier plugins can take the short name. The snapshot lists
       // registered commands, not the winners of the server's short-name resolution.
       const text = `${plugin.id}:${root} `;
-      options.set(text, { text, root, hint: t(`插件 · ${plugin.name.trim() || plugin.id}`, `Plugin · ${plugin.name.trim() || plugin.id}`) });
+      options.set(text, { text, root, hint: `插件 · ${plugin.name.trim() || plugin.id}` });
     }
   }
   return [...options.values()];

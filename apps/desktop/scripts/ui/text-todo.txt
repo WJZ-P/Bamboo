@@ -1,5 +1,0 @@
-# 还只有中文的旧文件，相对 src/。改完一个就删掉它那一行；`node scripts/ui/text.mjs` 看每个还差几处。
-# Files still in Chinese only, relative to src/. Remove a line once the file has both languages.
-lib/address.ts
-lib/lag.ts
-lib/tickHealth.ts

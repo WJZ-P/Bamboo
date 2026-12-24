@@ -1,33 +1,39 @@
-import type { PluginStateName, PluginView, SkipReasonName, Text } from "../api";
-import { L, t } from "../i18n/language.ts";
+import type { PluginStateName, PluginView, SkipReasonName } from "../api/bamboo";
 
-/** 没装上的原因，几个字说完；怎么办写在插件页的 `trouble.tsx`。和 Rust 侧 `SkipReason` 一一对应。 */
-export const SKIP_REASONS: Record<SkipReasonName, Text> = {
-  turnedOff: L("停用着", "Turned off"),
-  manifest: L("plugin.toml 写错了", "plugin.toml is wrong"),
-  duplicateId: L("有好几份", "More than one copy"),
-  abi: L("和这个 Bamboo 版本对不上", "Wrong Bamboo version"),
-  missingLibrary: L("没有这台机器能用的版本", "Not built for this machine"),
-  dependency: L("缺前置插件", "Needs another plugin"),
-  cycle: L("互相等着对方", "Waiting on each other"),
-  loadFailed: L("装的时候出错了", "Failed while loading"),
+/** 跳过原因的中文说明，和 Rust 侧 `SkipReason` 一一对应。 */
+export const SKIP_REASONS: Record<SkipReasonName, string> = {
+  manifest: "清单有错",
+  duplicateId: "ID 重复",
+  abi: "ABI 版本不符",
+  missingLibrary: "缺当前平台的库",
+  dependency: "缺依赖",
+  cycle: "依赖成环",
+  loadFailed: "装载失败",
 };
 
-export const STATE_LABELS: Record<PluginStateName, Text> = {
-  enabled: L("在跑", "Running"),
-  disabled: L("出错停了", "Stopped by an error"),
-  skipped: L("没装上", "Not loaded"),
-  ready: L("开服时装上", "Loads at the next start"),
+export const STATE_LABELS: Record<PluginStateName, string> = {
+  enabled: "已启用",
+  disabled: "已禁用",
+  skipped: "已跳过",
+  ready: "待装载",
 };
 
-/** 状态的一句话：没装上的写原因。 */
-export const stateSummary = (plugin: PluginView) =>
-  t(plugin.state === "skipped" && plugin.reason ? SKIP_REASONS[plugin.reason] : STATE_LABELS[plugin.state]);
+/** 状态的一句话：跳过的写原因分类，禁用的写「回调出错」。 */
+export function stateSummary(plugin: PluginView) {
+  if (plugin.state === "skipped" && plugin.reason) {
+    return `${STATE_LABELS.skipped}：${SKIP_REASONS[plugin.reason]}`;
+  }
+  if (plugin.state === "disabled") {
+    return `${STATE_LABELS.disabled}：回调出错`;
+  }
+  return STATE_LABELS[plugin.state];
+}
 
 /** 有问题、要醒目标出的插件。 */
 export const isTroubled = (plugin: PluginView) => plugin.state === "skipped" || plugin.state === "disabled";
 
 export type PluginFilter = "all" | "troubled" | PluginStateName;
+export const FILTER_LABELS = { all: "全部", ...STATE_LABELS, troubled: "仅异常" };
 
 export const commandText = (root: string) => root.startsWith("/") ? root : `/${root}`;
 
@@ -63,5 +69,21 @@ export function pluginResults(plugins: PluginView[], search: string, filter: Plu
   return { counts, visible };
 }
 
-/** 一次多少毫秒，由总耗时（抽样估算的）除出来；还没跑过时是 null。 */
-export const averageMs = (nanos: number, calls: number) => (calls ? nanos / calls / 1e6 : null);
+/** 纳秒写成人看的时长：不到 1 毫秒写微秒，不到 1 秒写毫秒。 */
+export function formatNanos(nanos: number) {
+  if (nanos < 1_000_000) {
+    return `${(nanos / 1_000).toFixed(nanos < 10_000 ? 1 : 0)} µs`;
+  }
+  if (nanos < 1_000_000_000) {
+    return `${(nanos / 1_000_000).toFixed(nanos < 10_000_000 ? 2 : 1)} ms`;
+  }
+  return `${(nanos / 1_000_000_000).toFixed(2)} s`;
+}
+
+/** 平均每次回调的耗时（总耗时是抽样估算的）；还没被调过时是「-」。 */
+export const averageCallback = (plugin: PluginView) =>
+  plugin.callbackCalls === 0 ? "-" : formatNanos(plugin.callbackNanos / plugin.callbackCalls);
+
+/** 平均每个 run_async 任务的耗时；还没跑过时是「-」。 */
+export const averageAsync = (plugin: PluginView) =>
+  plugin.asyncCalls === 0 ? "-" : formatNanos(plugin.asyncNanos / plugin.asyncCalls);

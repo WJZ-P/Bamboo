@@ -1,4 +1,4 @@
-import type { LagReport, TickMetrics } from "../api";
+import type { LagReport, TickMetrics } from "../api/bamboo";
 
 type Tone = "green" | "gold" | "red" | "textDim";
 
