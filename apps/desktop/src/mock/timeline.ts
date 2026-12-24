@@ -57,7 +57,7 @@ function seed() {
   past.push([0.35, {
     kind: "lag", endedAtMs: now - 0.31 * HOUR, place: lagPast.place, cause: { kind: "generating", chunks: 84 }, spot: null, worstMs: 96,
   }]);
-  const before = params.state === "running" ? 0 : params.problem ? 7.2 : 3.3;
+  const before = params.state === "running" ? 0 : params.problem ? 7.2 : 3.5;
   past
     .filter(([hours]) => hours > before)
     .sort(([a], [b]) => b - a)
