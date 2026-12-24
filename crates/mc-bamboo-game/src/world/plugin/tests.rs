@@ -320,9 +320,18 @@ fn guard_scene(threads: usize) -> Vec<&'static str> {
         ))
         .unwrap();
     h.tick();
-    assert_eq!(reply.try_recv().unwrap().trim(), "guard, routing");
+    // RCON 和控制台看到状态，玩家看到名字。 / RCON and the console see states, players see names.
+    let listed: Vec<_> = reply.try_iter().collect();
+    let listed = listed.join("\n");
+    assert!(listed.contains("插件：在跑 2") && listed.contains("Plugins: 2 running"));
+    assert!(listed.contains("[running] guard") && listed.contains("[在跑] routing"));
     command(&mut h, &c, "plugins");
-    assert!(has_message(&c.take_frames(), "guard, routing"));
+    let listed = c.take_frames();
+    let says = |text: &[u8]| {
+        let mut chat = listed.iter().filter(|f| f.id == clientbound::SYSTEM_CHAT);
+        chat.any(|f| f.body.windows(text.len()).any(|part| part == text))
+    };
+    assert!(says(b"[running] guard") && says(b"[running] routing"));
     command(&mut h, &c, "guard:hello");
     assert!(has_message(&c.take_frames(), "Hello!"));
     command(&mut h, &c, &format!("route {x}"));

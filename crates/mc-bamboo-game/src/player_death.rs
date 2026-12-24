@@ -20,7 +20,10 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
-use mc_bamboo_blocks::{PlayerDeathDrops, entity::Entities};
+use mc_bamboo_blocks::{
+    PlayerDeathDrops,
+    entity::{Entities, hooks},
+};
 
 use crate::{inbound::PlayerId, links, player::Player, player_hurt::HurtParts, region::Region};
 
@@ -538,9 +541,11 @@ pub(crate) fn die_in(
         return None;
     }
     player.publish_anger_target(parts.entities);
-    if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_DEATH) != 0 {
-        crate::plugin::death(parts.plugins, *parts.now, player, &source);
-    }
+    let asked = if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_DEATH) != 0 {
+        crate::plugin::entities::death(parts.plugins, *parts.now, player, &source)
+    } else {
+        Default::default()
+    };
     // `Entity.awardKillScore`：死亡时给死者触发 ENTITY_KILLED_PLAYER，
     // 比较的是击杀者实体（这里用攻击者的实体类型）。
     let killer = source
@@ -572,6 +577,7 @@ pub(crate) fn die_in(
     let uuid = *player.uuid.as_bytes();
     let in_combat = player.in_combat;
     let keep_inventory = parts.rules.bool(gamerules::KEEP_INVENTORY);
+    let keep_experience = keep_inventory || asked.keeps_experience();
     let show_messages = parts.rules.bool(gamerules::SHOW_DEATH_MESSAGES);
     let spectator = player.game_mode == GameMode::Spectator;
     let level = player.experience.level;
@@ -581,7 +587,7 @@ pub(crate) fn die_in(
     // `ServerPlayer.die` starts with `this.gameEvent(GameEvent.ENTITY_DIE)`, carrying the
     // base experience and last attacker for sculk catalysts (matching mob `EventContext::dying`).
     if parts.has_game_event_observers {
-        let base_experience = if keep_inventory || spectator {
+        let base_experience = if keep_experience || spectator {
             0
         } else {
             level.saturating_mul(7).min(100)
@@ -604,7 +610,7 @@ pub(crate) fn die_in(
         );
         let context = mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.is_crouching(),
-            spectator,
+            spectator: player.absent(),
             source_player: Some(id.0),
             source_entity: Some(id.0),
             dying,
@@ -648,7 +654,22 @@ pub(crate) fn die_in(
             message: &death_message,
         },
     );
-    if show_messages {
+    let player = &parts.players[&id];
+    if show_messages && crate::plugin::screens_notices(parts.plugins.as_deref(), player) {
+        let killer = killer.as_ref().map_or(0, |credit| match credit {
+            KillCredit::Player { id, .. } => crate::plugin::handle(*id),
+            KillCredit::Mob { id, .. } => crate::plugin::handle(PlayerId(*id)),
+        });
+        let notice = crate::plugin::Notice {
+            kind: mc_bamboo_plugin::abi::ANNOUNCE_DEATH,
+            player: id,
+            uuid: uuid::Uuid::from_bytes(uuid),
+            name: name.clone(),
+            killer,
+            text: death_message.clone(),
+        };
+        crate::plugin::submit(parts.plugins.as_deref(), notice.into_effect());
+    } else if show_messages {
         // 死者所在队伍的 `deathMessageVisibility` 决定发给谁。
         //
         // The `deathMessageVisibility` of the victim's team decides who receives it.
@@ -665,7 +686,7 @@ pub(crate) fn die_in(
     // `Player.dropEquipment`：!keepInventory 时先清消失诅咒，再 dropAll。
     // `LivingEntity.dropAllDeathLoot` 里 `dropExperience` 紧跟在 dropEquipment 后面。
     let mut drops = Vec::new();
-    if !keep_inventory {
+    if asked.vanishes() || !(keep_inventory || asked.keeps_items()) {
         let player = parts.players.get_mut(&id).expect("玩家刚才还在");
         // 背包先掉，装备按枚举顺序掉。Drop inventory items before equipment in ordinal order.
         let inv = &mut player.inventory;
@@ -682,7 +703,7 @@ pub(crate) fn die_in(
             if slot.is_empty() {
                 continue;
             }
-            if has_vanishing_curse(slot) {
+            if asked.vanishes() || has_vanishing_curse(slot) {
                 *slot = ItemStack::empty();
                 continue;
             }
@@ -717,7 +738,7 @@ pub(crate) fn die_in(
             })
             .collect()
     };
-    let reward = if keep_inventory || spectator || skip_drop_experience {
+    let reward = if keep_experience || spectator || skip_drop_experience {
         0
     } else {
         (level.saturating_mul(7)).min(100)
@@ -729,6 +750,8 @@ pub(crate) fn die_in(
         eye_height,
         items: drops,
         experience: reward,
+        heard: (parts.entities.hooks.mask & hooks::DROPS != 0)
+            .then(|| Box::new((parts.players[&id].entity_subject(), source))),
     };
     // 官方 `ServerPlayer.die` 不清经验；等级经验在下一刻 `PlayerList.respawn`
     // 的 `restoreFrom` 里丢掉（keepInventory 时原样留下）。Bamboo 原地重置，
@@ -780,6 +803,7 @@ pub(crate) fn die_in(
     // the player stays dead.
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.awaiting_respawn = true;
+    asked.settle(player);
     Some(drops)
 }
 

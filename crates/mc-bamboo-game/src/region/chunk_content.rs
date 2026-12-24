@@ -92,6 +92,8 @@ pub struct DecodedChunk {
     pub column: Box<RegionColumn>,
     pub problems: Vec<Problem>,
     pub persisted_status: ChunkStatus,
+    /// 实体那一份读不懂，当成了空的。 / The entity part made no sense and counts as empty.
+    pub entities_unreadable: bool,
 }
 
 /// 旧档 `Owner`。长字符串直接解析 UUID，短名先查档案，只有离线服能按名字算 UUID。
@@ -559,6 +561,7 @@ pub fn decode_in(
             None
         }
     });
+    let entities_unreadable = entities.is_some() && file.is_none();
     let mut pending_text = Vec::new();
     let mut pending_anger = Vec::new();
     let mut pending_owners = Vec::new();
@@ -627,6 +630,7 @@ pub fn decode_in(
         column,
         problems,
         persisted_status: decoded.persisted_status,
+        entities_unreadable,
     })
 }
 

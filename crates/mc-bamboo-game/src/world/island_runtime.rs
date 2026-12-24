@@ -653,7 +653,7 @@ impl World {
         }
     }
 
-    fn handoff_stray_chunks(
+    pub(super) fn handoff_stray_chunks(
         &mut self,
         from: RegionId,
         to: RegionId,
@@ -683,7 +683,7 @@ impl World {
     ///
     /// Move one player with everyone riding along, `riders` (themselves included; and the tables
     /// that follow players), from island `from` to island `to`: a departure and an arrival.
-    fn move_player(
+    pub(super) fn move_player(
         &mut self,
         from: RegionId,
         to: RegionId,

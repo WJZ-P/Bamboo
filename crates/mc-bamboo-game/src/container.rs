@@ -834,6 +834,7 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
         .values()
         .filter(|player| {
             player.game_mode != GameMode::Spectator
+                && !player.quiet()
                 && search.intersects(player.bounding_box())
                 && has_container_open(region, player, pos, kind)
         })

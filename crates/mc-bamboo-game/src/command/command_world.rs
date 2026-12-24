@@ -37,6 +37,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+use mc_bamboo_blocks::block_hooks::Blame;
 use mc_bamboo_core::{BlockPos, DimId, Vec3};
 use mc_bamboo_protocol::text::Component;
 
@@ -218,6 +219,33 @@ impl<'a> CommandWorld<'a> {
 
     fn share(&self, dim: DimId) -> Option<&Region> {
         share(&self.slots, self.seats.as_deref(), dim)
+    }
+
+    /// `work` 里写的方块都算 `who` 改的，不管写在哪个岛、哪个维度：账各岛一本，换到别的岛上动手时
+    /// 不会跟着走。没装插件时没有账。
+    ///
+    /// Blocks written within `work` are `who`'s doing on whichever island and in whichever
+    /// dimension: every island keeps its own record and it does not follow the command to another
+    /// island. Without plugins there is no record.
+    pub(crate) fn done_by<T>(&mut self, who: Blame, work: impl FnOnce(&mut Self) -> T) -> T {
+        if self.here().plugins.is_none() {
+            return work(self);
+        }
+        self.blame_everywhere(who);
+        let out = work(self);
+        self.blame_everywhere(Blame::default());
+        out
+    }
+
+    fn blame_everywhere(&mut self, who: Blame) {
+        for region in self.seats.iter_mut().flat_map(|seats| seats.regions_mut()) {
+            region.block_changes.blame(who);
+        }
+        for slot in &mut self.slots {
+            if let Slot::Lent(region) = slot {
+                region.block_changes.blame(who);
+            }
+        }
     }
 
     /// 当前维度（官方 `CommandSourceStack.getLevel()`）。

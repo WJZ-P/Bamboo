@@ -593,7 +593,7 @@ fn return_owner(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<ReturnOwner> {
             ),
             width: 0.6,
             alive: player.alive,
-            spectator: player.spectator,
+            spectator: player.game_mode == 3,
             is_player: true,
         });
     }
@@ -1504,7 +1504,9 @@ fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bo
         return false;
     }
     super::throwable_hit::redirect(me, world, hit.uid);
+    let lent = super::hooks::lend_weapon(world, me.id, || super::weapon_of(me));
     let goes_on = on_hit_entity(me, world, hit);
+    drop(lent);
     let owner = match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,
         _ => None,
@@ -1656,7 +1658,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             });
         }
         let ok = if is_hanging {
-            super::hanging::hurt_from_damage_source(world, hit.uid, &source)
+            super::hanging::hurt_from_damage_source(world, hit.uid, &source, damage as f32)
         } else {
             let projectile = crate::world::VehicleHitProjectile {
                 on_fire,
@@ -1899,7 +1901,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage, owner.as_ref())
     } else if hanging_position.is_some() {
-        super::hanging::hurt_from_damage_source(world, hit.uid, &source)
+        super::hanging::hurt_from_damage_source(world, hit.uid, &source, damage)
     } else if vehicle_position.is_some() {
         let projectile = crate::world::VehicleHitProjectile {
             on_fire: me.remaining_fire_ticks > 0,

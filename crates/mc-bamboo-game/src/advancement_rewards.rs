@@ -223,6 +223,7 @@ impl Reward {
                 silent: true,
                 traced: false,
                 permission: Some(datapack::DEFAULT_FUNCTION_PERMISSION),
+                function: false,
             },
         })
     }

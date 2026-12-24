@@ -733,8 +733,20 @@ fn move_by_block(
 fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
     use crate::entity::{
         ctx::{Command, EntityCtx},
-        hanging::{HangingDrop, HangingDropKind},
+        hanging::{self, HangingDrop, HangingDropKind, HangingHurt},
+        mob::{DamageKind, DamageSource},
     };
+    let breaks = match &entity.kind {
+        EntityKind::Cushion(_) | EntityKind::LeashKnot(_) | EntityKind::Painting(_) => true,
+        EntityKind::ItemFrame(frame) => !frame.fixed,
+        _ => return false,
+    };
+    // 插件的受伤事件和爆炸的推力一样按「被推」问；方块推的没有造成者。
+    // The plugin hurt event asks as for an explosion's push; nobody causes a block's push.
+    let by = DamageSource::environment(DamageKind::PUSH);
+    if !breaks || hanging::vetoed(ctx.world(), entity, &HangingHurt::push(&by)) {
+        return true;
+    }
     let (kind, pos, direction, custom_name) = match &mut entity.kind {
         EntityKind::Cushion(_) => {
             crate::entity::cushion::break_from_tick(entity, ctx, None, true);
@@ -757,25 +769,20 @@ fn move_attached(entity: &mut Entity, ctx: &mut PreciseCtx<'_, '_>) -> bool {
             p.direction,
             p.custom_name.clone(),
         ),
-        EntityKind::ItemFrame(frame) => {
-            if frame.fixed {
-                return true;
-            }
-            (
-                HangingDropKind::ItemFrame {
-                    glowing: frame.glowing,
-                    item: std::mem::replace(
-                        &mut frame.item,
-                        mc_bamboo_protocol::item::ItemStack::empty(),
-                    ),
-                    drop_chance: frame.drop_chance,
-                    fixed: false,
-                },
-                frame.pos,
-                frame.direction,
-                frame.custom_name.clone(),
-            )
-        }
+        EntityKind::ItemFrame(frame) => (
+            HangingDropKind::ItemFrame {
+                glowing: frame.glowing,
+                item: std::mem::replace(
+                    &mut frame.item,
+                    mc_bamboo_protocol::item::ItemStack::empty(),
+                ),
+                drop_chance: frame.drop_chance,
+                fixed: false,
+            },
+            frame.pos,
+            frame.direction,
+            frame.custom_name.clone(),
+        ),
         _ => return false,
     };
     entity.discard();

@@ -230,6 +230,15 @@ impl World {
             }));
             return;
         }
+        if self.wants_whole_world(&effects) {
+            self.run_or_hold(Box::new(move |world| {
+                let whole = Borrow::World(BorrowClass::Other);
+                world.on_master_world(id, whole, |global, world| {
+                    crate::global_port::apply_all(global, world, effects);
+                });
+            }));
+            return;
+        }
         if self.lands_across(id, &effects) {
             // 不拼岛（混合驱动下别的岛可能不在主控手里）：每个维度借编号最小的那个停放着的岛，
             // 别的岛上的方块在这条命令看来没加载。
@@ -249,6 +258,23 @@ impl World {
         self.on_master(id, borrow, |global, region| {
             crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
         });
+    }
+
+    /// 里面有没有岛上的函数、命令方块交来的、要整个世界的插件命令。
+    ///
+    /// Whether an island's functions or command blocks handed over a plugin command that needs the
+    /// whole world.
+    fn wants_whole_world(&self, effects: &[GlobalEffect]) -> bool {
+        let Some(session) = &self.plugins else {
+            return false;
+        };
+        let Some(commands) = session.commands.as_deref() else {
+            return false;
+        };
+        effects.iter().any(|effect| {
+            matches!(effect, GlobalEffect::Deferred { command, .. }
+                if crate::command::needs_world(commands, &session.hooks, command.parsed()))
+        })
     }
 
     /// 这批改动里有命令要在别的维度上落地。

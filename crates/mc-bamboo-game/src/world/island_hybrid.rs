@@ -206,6 +206,13 @@ pub(crate) struct HybridState {
 }
 
 impl HybridState {
+    /// 这个人的进服做到一半，存档已经选好了。
+    /// This person is halfway through joining, with their save already chosen.
+    pub(super) fn is_joining(&self, uuid: uuid::Uuid) -> bool {
+        let mut held = self.held.values().flatten();
+        held.any(|(_, held)| matches!(held, Held::Join(join) if join.request.uuid == uuid))
+    }
+
     /// 取出还没进来（在等目标岛，或者在等同一账号的上一次离开）的玩家的队列里已经到达的
     /// 消息。他们的队列还没挂到任何岛上，不取的话他的离开永远到不了，等着的进服也就撤不掉。
     ///
@@ -606,8 +613,12 @@ impl World {
                 {
                     return Ok(());
                 }
-                let borrow =
-                    crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
+                let borrow = crate::command::borrow::plan_borrow(
+                    &self.islands,
+                    HOME_REGION,
+                    source,
+                    line.strip_prefix('/').unwrap_or(&line),
+                );
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(HOME_REGION);
                 }
@@ -668,7 +679,8 @@ impl World {
             .parked()
             .find(|island| Some(island.id) == home)
             .is_some_and(|home| {
-                crate::command::completion_selects_entities(&home.region, player, line)
+                let level = crate::command::source::level(&home.region, player);
+                crate::command::completion_selects_entities(&home.region, player, line, level)
             })
     }
 

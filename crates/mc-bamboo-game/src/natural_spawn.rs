@@ -11,7 +11,6 @@ use mc_bamboo_blocks::World;
 use mc_bamboo_blocks::entity::mob::natural::{self, SpawnParams, SpawnState};
 use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_data::gamerules::SPECTATORS_GENERATE_CHUNKS;
-use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
@@ -61,8 +60,7 @@ pub(crate) fn inhabited_time_chunks(region: &Region) -> Vec<ChunkPos> {
         // 无限模式没有等级，照 `spawning_chunks` 的老口径按玩家视距收窄。
         region.tick_levels.enabled()
             || region.players.values().any(|player| {
-                player.game_mode != GameMode::Spectator
-                    && in_chunk_square(player.chunk_pos(), chunk, radius)
+                !player.absent() && in_chunk_square(player.chunk_pos(), chunk, radius)
             })
     })
 }
@@ -74,7 +72,7 @@ fn player_positions(region: &Region) -> impl Iterator<Item = (Vec3, bool)> + '_ 
     region
         .players
         .values()
-        .map(|player| (player.position(), player.game_mode == GameMode::Spectator))
+        .map(|player| (player.position(), player.absent()))
 }
 
 /// 随机刻之外的自然生成。`spawn_mobs` 关掉时整段不做，一个随机数都不取（官方这时仍会
@@ -106,7 +104,7 @@ pub(crate) fn tick(region: &mut Region) -> Option<Vec<ChunkPos>> {
     let players = region
         .players
         .iter()
-        .filter(|(_, player)| spectators || player.game_mode != GameMode::Spectator)
+        .filter(|(_, player)| spectators || !player.absent())
         .map(|(&id, player)| (id, player.chunk_pos()));
     let count = region.spawn_order.sync(players);
     debug_assert_eq!(count, spawn_candidate_count(region));
@@ -317,7 +315,7 @@ fn spawn_candidate_count(region: &Region) -> usize {
     let spectators_generate = region.global.rules.bool(SPECTATORS_GENERATE_CHUNKS);
     let mut columns: Vec<(i32, i32)> = Vec::new();
     for player in region.players.values() {
-        if !spectators_generate && player.game_mode == GameMode::Spectator {
+        if !spectators_generate && player.absent() {
             continue;
         }
         let center = player.chunk_pos();

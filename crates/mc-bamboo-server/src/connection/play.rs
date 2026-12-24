@@ -140,10 +140,7 @@ struct LeaveGuard<'a> {
 
 impl Drop for LeaveGuard<'_> {
     fn drop(&mut self) {
-        // 世界线程已经结束时发送会失败，这时也不需要通知了。
-        let _ = self.inbox.send(Inbound::Leave {
-            player: self.player,
-        });
+        self.inbox.leave(self.player);
     }
 }
 
@@ -437,7 +434,9 @@ impl RequestReader<'_> {
             transferred: session.transferred,
             peer_ip: self.peer_ip.clone(),
             address: self.address.clone(),
+            origin: session.origin.clone(),
             online_at_login: session.online_at_login,
+            admitted: session.admitted,
             // 三份存档在这条连接的任务上读和解析，世界线程只管用。
             // The three save files are read and parsed on this connection's task; the world
             // thread just uses them.
@@ -618,8 +617,20 @@ impl RequestReader<'_> {
                 })
             }
             PlayRequest::CustomClickAction(action) => {
-                super::custom_click_action(action);
-                Ok(())
+                let network = self.shared.network_plugins.get();
+                if !network
+                    .is_some_and(|net| net.hooks.listens(mc_bamboo_plugin::abi::CUSTOM_CLICK))
+                {
+                    super::custom_click_action(action);
+                    return Ok(());
+                }
+                let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                    .ok_or(ConnectionError::TooManyRequests)?;
+                self.send_request(Inbound::Request {
+                    player: self.player,
+                    request: PlayRequest::CustomClickAction(action),
+                    in_flight,
+                })
             }
             PlayRequest::ChunkBatchReceived {
                 desired_chunks_per_tick,

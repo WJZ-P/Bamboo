@@ -58,7 +58,7 @@ impl PlayerFile {
         Self::Text(PlayerTextFile::Advancements),
     ];
 
-    fn slot(self) -> usize {
+    pub(crate) fn slot(self) -> usize {
         match self {
             Self::Save => 0,
             Self::Text(file) => 1 + file.slot(),
@@ -192,6 +192,18 @@ impl PlayerFiles {
             (!read).then_some(file)
         });
         from_disk.into_iter().flatten()
+    }
+
+    /// 还没写完的存档。 / A save that is not written yet.
+    pub(crate) fn unwritten_save(&self, uuid: &str) -> Option<Box<PlayerData>> {
+        let bytes = {
+            let books = self.books();
+            let held = books.held.get(uuid)?[PlayerFile::Save.slot()].as_ref()?;
+            held.written.is_none().then(|| held.bytes.clone())?
+        };
+        let mut saves = PlayerSaves::default();
+        read_back(&bytes, uuid, PlayerFile::Save, &mut saves);
+        saves.data
     }
 
     /// 世界线程放玩家进来：连接任务看过之后又写了的，`saves` 里那份换成新的。

@@ -18,7 +18,6 @@ use mc_bamboo_blocks::{
     entity::arrow::clip_entity, shape,
 };
 use mc_bamboo_core::{Aabb, BlockPos, Vec3};
-use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
     command::{command_world::Sight, select::Target},
@@ -208,7 +207,7 @@ fn nearest_hit(region: &Scene<'_>, id: PlayerId, from: Vec3, to: Vec3) -> Option
         }
     };
     for other in region.players.values() {
-        if other.id == id || other.id.0 == 0 || other.game_mode == GameMode::Spectator {
+        if other.id == id || other.id.0 == 0 || other.absent() {
             continue;
         }
         consider(Target::Player(other.id), other.bounding_box());

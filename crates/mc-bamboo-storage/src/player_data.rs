@@ -587,8 +587,7 @@ impl PlayerData {
     /// Decode official gzip file bytes. Unknown keys are kept. The root name is skipped
     /// unchecked, as vanilla `NbtIo.readUnnamedTag` (`StringTag.skipString`) does.
     pub fn from_gzip(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (_name, entries) =
-            read_compressed(bytes, Compression::Gzip, Accounter::uncompressed_quota())?;
+        let (_name, entries) = read_compressed(bytes, Compression::Gzip, Accounter::saved())?;
         Self::decode(&Tag::Compound(entries))
     }
 
@@ -597,7 +596,7 @@ impl PlayerData {
     /// Decode uncompressed named NBT bytes (oracle and unit tests); the root name is skipped
     /// as well.
     pub fn from_named(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (_name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::uncompressed_quota())?;
+        let (_name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::saved())?;
         Self::decode(&Tag::Compound(entries))
     }
 

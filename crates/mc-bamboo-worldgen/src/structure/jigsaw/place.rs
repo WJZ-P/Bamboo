@@ -266,6 +266,7 @@ pub fn place_entities(
         let rotated = base + rotation_angle_f32(rotation);
         let delta = mirror_value_f32(mirror, base) - y_rot_nbt;
         let y_rot = rotated + delta;
+        place_hanging(&mut entries, pos, mirror, rotation);
         out.push(PlacedEntity {
             preceding_mobs: 0,
             finalize: true,
@@ -280,6 +281,78 @@ pub fn place_entities(
         });
     }
     out
+}
+
+/// 展示框和画的 `HangingEntity.rotate`、`mirror` 会改朝向，随后 `snapTo` → `setPos` 把
+/// `block_pos` 定成位置所在的那一格。镜像看的是已经转过的朝向，和方块的次序相反：又转 90°
+/// 又镜像时官方的展示框不跟着墙走；边长是偶数的画中心压在格线上，官方会挪一格。都照抄。
+///
+/// `HangingEntity.rotate` and `mirror` turn item frames and paintings, then `snapTo` → `setPos`
+/// makes the cell of the position their `block_pos`. The mirror looks at the rotated direction,
+/// the opposite order of blocks, so vanilla frames leave their wall under a quarter turn with a
+/// mirror, and even-sided paintings, centred on a grid line, shift by one. Both are kept.
+fn place_hanging(
+    entries: &mut Vec<(String, mc_bamboo_nbt::Tag)>,
+    pos: (f64, f64, f64),
+    mirror: u32,
+    rotation: u32,
+) {
+    use mc_bamboo_nbt::Tag;
+    let Some(facing) = hanging_facing(entries) else {
+        return;
+    };
+    // 2D 编号：南 0、西 1、北 2、东 3；朝上朝下的不转。
+    // 2D ids: south 0, west 1, north 2, east 3; frames on floors and ceilings do not turn.
+    if let Some(side) = facing {
+        let side = (side + rotation) & 3;
+        let flip = mirror == 1 && side.is_multiple_of(2) || mirror == 2 && !side.is_multiple_of(2);
+        set_hanging_facing(entries, if flip { side ^ 2 } else { side });
+    }
+    let cell = [pos.0, pos.1, pos.2].map(|v| v.floor() as i32);
+    entries.retain(|(key, _)| key != "block_pos");
+    entries.push(("block_pos".to_owned(), Tag::IntArray(cell.to_vec())));
+}
+
+/// 展示框和画朝哪一面，2D 编号；朝上朝下是 `Some(None)`，别的实体是 `None`。
+/// Which side an item frame or painting faces as a 2D id, `Some(None)` up or down, and `None` for
+/// other entities.
+pub fn hanging_facing(entries: &[(String, mc_bamboo_nbt::Tag)]) -> Option<Option<u32>> {
+    use mc_bamboo_nbt::Tag;
+    let field = |name: &str| Some(&entries.iter().find(|(key, _)| key == name)?.1);
+    let byte = |name: &str| match field(name) {
+        Some(Tag::Byte(value)) => i32::from(*value),
+        Some(Tag::Short(value)) => i32::from(*value),
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    let Some(Tag::String(id)) = field("id") else {
+        return None;
+    };
+    match id.strip_prefix("minecraft:").unwrap_or(id) {
+        "painting" => Some(Some(byte("facing") as u32 & 3)),
+        "item_frame" | "glow_item_frame" => {
+            let side = FLAT_FACINGS.iter().position(|&id| id == byte("Facing"));
+            Some(side.map(|side| side as u32))
+        }
+        _ => None,
+    }
+}
+
+/// 南、西、北、东的 3D 编号。 / The 3D ids of south, west, north and east.
+const FLAT_FACINGS: [i32; 4] = [3, 4, 2, 5];
+
+/// 改 [`hanging_facing`] 读的那一项。 / Replace what [`hanging_facing`] reads.
+pub fn set_hanging_facing(entries: &mut Vec<(String, mc_bamboo_nbt::Tag)>, side: u32) {
+    let painting = entries.iter().any(|(key, id)| {
+        key == "id" && matches!(id, mc_bamboo_nbt::Tag::String(id) if id.ends_with("painting"))
+    });
+    let (key, value) = if painting {
+        ("facing", side as i32)
+    } else {
+        ("Facing", FLAT_FACINGS[side as usize & 3])
+    };
+    entries.retain(|(name, _)| name != key);
+    entries.push((key.to_owned(), mc_bamboo_nbt::Tag::Byte(value as i8)));
 }
 
 /// 实体 nbt 里的 `Rotation`：`[yRot, xRot]`，两个 float。
@@ -1249,6 +1322,65 @@ mod tests {
         assert_eq!(property("half"), Some("bottom"));
         assert_eq!(property("shape"), Some("straight"));
         assert_eq!(property("waterlogged"), Some("false"));
+    }
+
+    /// 展示框、画的朝向和 `block_pos`，手算自 26.3 的 `HangingEntity.rotate` / `mirror`、
+    /// `Mirror.getRotation` 和 `BlockAttachedEntity.setPos`。
+    /// Facing and `block_pos` of frames and paintings, worked out by hand from the 26.3 bytecode of
+    /// `HangingEntity.rotate` / `mirror`, `Mirror.getRotation` and `BlockAttachedEntity.setPos`.
+    #[test]
+    fn hanging_entities_turn_like_vanilla() {
+        use crate::structure::template::EntityEntry;
+        use mc_bamboo_nbt::Tag;
+        let entity = |id: &str, key: &str, facing: i8, pos: (f64, f64, f64)| EntityEntry {
+            pos,
+            block_pos: (2, 1, 3),
+            nbt: Tag::Compound(vec![
+                ("id".to_owned(), Tag::String(format!("minecraft:{id}"))),
+                (key.to_owned(), Tag::Byte(facing)),
+                ("block_pos".to_owned(), Tag::IntArray(vec![0; 3])),
+            ]),
+        };
+        let template = StructureTemplate {
+            entities: vec![
+                entity("item_frame", "Facing", 5, (2.03125, 1.5, 3.5)),
+                entity("glow_item_frame", "Facing", 1, (2.5, 1.03125, 3.5)),
+                // 2×2 的画朝南，中心在格线上。 / A 2x2 painting facing south, centred on grid lines.
+                entity("painting", "facing", 0, (3.0, 2.0, 3.03125)),
+            ],
+            ..StructureTemplate::empty()
+        };
+        for (rotation, mirror, frame, painting, cell) in [
+            (0, 0, 5, 0, [3, 2, 3]),
+            (1, 0, 3, 1, [-3, 2, 3]),
+            (2, 0, 4, 2, [-2, 2, -3]),
+            (3, 0, 2, 3, [3, 2, -2]),
+            (0, 1, 5, 2, [3, 2, -3]),
+            (0, 2, 4, 0, [-2, 2, 3]),
+            // 先转后镜像。 / Rotated before mirrored.
+            (1, 1, 2, 1, [3, 2, 3]),
+            (1, 2, 3, 3, [-3, 2, -2]),
+        ] {
+            let placed = place_entities(&template, (0, 0, 0), mirror, rotation, None);
+            let read = |index: usize, key: &str| {
+                let Tag::Compound(fields) = &placed[index].tag else {
+                    panic!("not a compound");
+                };
+                fields
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .unwrap()
+                    .1
+                    .clone()
+            };
+            let note = format!("rotation {rotation} mirror {mirror}");
+            assert_eq!(read(0, "Facing"), Tag::Byte(frame), "{note}");
+            assert_eq!(read(1, "Facing"), Tag::Byte(1), "{note}");
+            assert_eq!(read(2, "facing"), Tag::Byte(painting), "{note}");
+            assert_eq!(read(2, "block_pos"), Tag::IntArray(cell.to_vec()), "{note}");
+            let (x, y, z) = placed[0].block_pos;
+            assert_eq!(read(0, "block_pos"), Tag::IntArray(vec![x, y, z]), "{note}");
+        }
     }
 
     /// 不带属性的状态名解析成方块的默认状态。

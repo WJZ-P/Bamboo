@@ -4,7 +4,10 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::mob::spawn::{SummonError, prepare_summon},
+    entity::{
+        hooks::SpawnReason,
+        mob::spawn::{SummonError, prepare_summon},
+    },
 };
 use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_core::{BlockPos, Vec3};
@@ -121,6 +124,26 @@ fn create(
     position: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<(i32, [u8; 16]), CommandFail> {
+    summon_tree(world, Some(id), entity, position, nbt, SpawnReason::Command).map_err(|error| {
+        match error {
+            SummonError::Peaceful => fail("commands.summon.failed.peaceful"),
+            SummonError::InvalidPosition => fail("commands.summon.invalidPosition"),
+            SummonError::Failed(_) => fail("commands.summon.failed"),
+            SummonError::DuplicateUuid => fail("commands.summon.failed.uuid"),
+        }
+    })
+}
+
+/// 命令和插件共用：构造整棵树、查 UUID、解析展示文字、加入世界。
+/// Shared by the command and plugins: build the tree, check UUIDs, resolve display text, add it.
+pub(crate) fn summon_tree(
+    world: &mut CommandWorld<'_>,
+    sender: Option<PlayerId>,
+    entity: &str,
+    position: Vec3,
+    nbt: Option<&Tag>,
+    reason: SpawnReason,
+) -> Result<(i32, [u8; 16]), SummonError> {
     let dim = world.current();
     world.stand_to_place(dim, BlockPos::containing(position));
     let region: &mut Region = world;
@@ -130,13 +153,8 @@ fn create(
         let result = prepare_summon(&mut world, entity, position, nbt);
         (result, world.into_effects())
     };
-    interaction::send_effects(region, Some(id), &effects);
-    let mut tree = result.map_err(|error| match error {
-        SummonError::Peaceful => fail("commands.summon.failed.peaceful"),
-        SummonError::InvalidPosition => fail("commands.summon.invalidPosition"),
-        SummonError::Failed(_) => fail("commands.summon.failed"),
-        SummonError::DuplicateUuid => fail("commands.summon.failed.uuid"),
-    })?;
+    interaction::send_effects(region, sender, &effects);
+    let mut tree = result?;
     tree.resolve_displays(|row| {
         super::text::display::resolve(&*world, row, Tag::String(String::new()), dim, |pos| {
             super::data_source::block_entity_tag(world.ground(dim, pos), pos).ok()
@@ -146,12 +164,10 @@ fn create(
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
     let uuid = tree.root_uuid();
-    let uid = tree
-        .add_to_world(&mut world)
-        .map_err(|_| fail("commands.summon.failed.uuid"))?;
+    let uid = tree.add_with_reason(&mut world, reason);
     let effects = world.into_effects();
-    interaction::send_effects(region, Some(id), &effects);
-    Ok((uid, uuid))
+    interaction::send_effects(region, sender, &effects);
+    Ok((uid?, uuid))
 }
 
 /// `SummonCommand.createEntity(..., true)`：生成并返回实体，不发命令成功反馈。

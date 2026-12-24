@@ -137,18 +137,18 @@ fn generation() -> Arc<DataGeneration> {
 }
 
 /// 谁发的命令。 / Who sends a command.
-enum From {
+pub(super) enum From {
     Console,
     Group(usize),
 }
 
-struct Stage {
-    scene: Scene,
-    names: [String; 3],
+pub(super) struct Stage {
+    pub(super) scene: Scene,
+    pub(super) names: [String; 3],
     several: bool,
     /// 每人从上次清空以来收到的 [`HEARD`] 各几个包。
     /// How many of each [`HEARD`] packet everyone received since last cleared.
-    heard: BTreeMap<PlayerId, BTreeMap<i32, usize>>,
+    pub(super) heard: BTreeMap<PlayerId, BTreeMap<i32, usize>>,
 }
 
 /// 给玩家听、看的包。 / Packets the player hears or reads.
@@ -166,7 +166,7 @@ const HEARD: &[i32] = &[
 
 /// 一名玩家身上比得出来的一切。 / Everything about a player that is compared.
 #[derive(Debug, PartialEq)]
-struct State {
+pub(super) struct State {
     done: BTreeSet<String>,
     place: (DimId, bool),
     experience: (i32, f32),
@@ -179,7 +179,7 @@ struct State {
 
 impl State {
     /// 和 `other` 不一样的那些。 / What differs from `other`.
-    fn beyond(&self, other: &Self) -> String {
+    pub(super) fn beyond(&self, other: &Self) -> String {
         let mut out = format!(
             "{:?}",
             self.done.difference(&other.done).collect::<Vec<_>>()
@@ -205,11 +205,15 @@ impl State {
 }
 
 impl Stage {
-    fn new(threads: Option<usize>) -> Self {
+    pub(super) fn new(threads: Option<usize>) -> Self {
         let harness = match threads {
             None => Harness::new_loaded_with_drive(2, IslandDrive::Lockstep),
             Some(threads) => Harness::new_islands(2, threads),
         };
+        Self::over(harness, threads.is_some())
+    }
+
+    pub(super) fn over(harness: Harness, several: bool) -> Self {
         let mut scene = set_up(32, harness);
         let world = &mut scene.server.world;
         world.master.global.packs.data = generation();
@@ -225,7 +229,7 @@ impl Stage {
         let mut stage = Self {
             scene,
             names,
-            several: threads.is_some(),
+            several,
             heard: BTreeMap::new(),
         };
         console(&stage.scene, "scoreboard objectives add won dummy");
@@ -257,7 +261,7 @@ impl Stage {
         stage
     }
 
-    fn settle(&mut self, ticks: usize) {
+    pub(super) fn settle(&mut self, ticks: usize) {
         for _ in 0..ticks {
             self.scene.server.tick();
             self.scene.server.world.assert_island_invariants();
@@ -280,7 +284,7 @@ impl Stage {
 
     /// 全部清掉再来一条。清空本身也触发进度，所以清两遍。
     /// Clear everything for another line; clearing triggers advancements itself, hence twice.
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         for _ in 0..2 {
             for line in [
                 "effect give @a minecraft:instant_health",
@@ -299,14 +303,14 @@ impl Stage {
         self.heard.clear();
     }
 
-    fn send(&mut self, from: &From, line: &str) {
+    pub(super) fn send(&mut self, from: &From, line: &str) {
         match from {
             From::Console => console(&self.scene, line),
             From::Group(group) => command(&self.scene, *group, line),
         }
     }
 
-    fn states(&mut self) -> BTreeMap<String, State> {
+    pub(super) fn states(&mut self) -> BTreeMap<String, State> {
         let clients = self.scene.clients.clone();
         let data = generation();
         let tree = data.advancements.tree();
@@ -374,7 +378,7 @@ impl Stage {
 /// 每条命令和它要让人得到的进度（对照没有空转）。`NEAR`、`OTHER`、`FAR` 是第 0、1、2 组的人。
 /// Every line with the advancements it must give someone, so that the comparison is not empty.
 /// `NEAR`, `OTHER` and `FAR` are players of groups 0, 1 and 2.
-const LINES: &[(&str, &[&str])] = &[
+pub(super) const LINES: &[(&str, &[&str])] = &[
     (
         "effect give @a minecraft:speed 5",
         &["effects_changed", "loot"],

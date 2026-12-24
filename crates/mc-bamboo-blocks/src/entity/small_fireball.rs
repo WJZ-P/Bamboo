@@ -577,7 +577,7 @@ fn hit_entity(
         }
     });
     let hurt = if is_attached {
-        super::hanging::hurt_from_damage_source(world, target, &source)
+        super::hanging::hurt_from_damage_source(world, target, &source, 5.0)
     } else if is_vehicle {
         super::throwable_hit::hurt_vehicle(me, world, target, &source, 5.0)
     } else {

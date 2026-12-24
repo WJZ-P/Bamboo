@@ -21,6 +21,7 @@
 //! `attribute` effects live in `Player::location_modifiers` because the attribute table rebuilds
 //! every tick. Without relevant enchantments this module allocates, draws and changes nothing.
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{
     Aabb, BlockState,
     enchantment::{
@@ -74,8 +75,7 @@ impl PlayerFacts {
             on_fire: player.environment.remaining_fire_ticks > 0,
             sneaking: player.sync.is_crouching(),
             sprinting: player.sync.is_sprinting(),
-            flying: crate::region::abilities_for_player(player.game_mode, player.sync.flying)
-                .flying,
+            flying: player.abilities().flying,
             fall_flying: player.sync.is_fall_flying(),
             movement: [known.x, known.y, known.z],
             fall_distance: player.motion.fall_distance,
@@ -550,7 +550,7 @@ fn with_site(
 pub(crate) fn tick(region: &mut Region) {
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
     for id in ids {
-        tick_player(region, id);
+        region.blamed(Cause::Player, Some(id), |region| tick_player(region, id));
     }
 }
 

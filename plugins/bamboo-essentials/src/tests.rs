@@ -1,5 +1,6 @@
 use super::*;
 use bamboo_plugin_test::{Mode, Output, Player, World};
+mod cart;
 mod tpa;
 
 #[test]

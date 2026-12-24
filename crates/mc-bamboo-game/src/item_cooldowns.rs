@@ -74,6 +74,12 @@ impl ItemCooldowns {
             .insert(key, self.tick_count.saturating_add(ticks));
     }
 
+    /// `removeCooldown(group)`：原来有就返回 `true`。 / True when there was one.
+    pub(crate) fn remove(&mut self, item: i32, group: Option<&str>) -> bool {
+        let key = CooldownKey::resolve(item, group);
+        self.cooldowns.remove(&key).is_some()
+    }
+
     /// `tick()`：时钟加一，到点的条目移除。返回这一刻结束的冷却
     /// （`ServerItemCooldowns.onCooldownEnded` 要给它们各发一个 0 刻的冷却包）。
     ///

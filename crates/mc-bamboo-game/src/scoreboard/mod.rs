@@ -15,6 +15,7 @@ pub(crate) mod boss;
 mod death_message;
 mod format;
 mod holders;
+mod name_tags;
 pub(crate) mod plugin_api;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
@@ -49,7 +50,7 @@ use crate::{
 
 #[allow(unused_imports)]
 pub(crate) use boss::{BossBars, BossColor, BossStyle};
-pub(crate) use death_message::broadcast_death_message;
+pub(crate) use death_message::{broadcast_death_message, sees as hears_death};
 #[allow(unused_imports)]
 pub(crate) use format::{
     boss_name, format_green_names, format_list, format_list_with, format_player_names,
@@ -293,6 +294,8 @@ pub(crate) struct Scoreboard {
     display: Arc<[Option<String>; 19]>,
     teams: Arc<Vec<Team>>,
     membership: Arc<BTreeMap<String, String>>,
+    /// 插件加的名牌，见 [`name_tags`]。 / Name tags added by plugins, see [`name_tags`].
+    tags: Option<Arc<name_tags::NameTags>>,
 }
 
 impl Scoreboard {
@@ -392,6 +395,11 @@ impl Scoreboard {
         self.display
             .get(slot as usize)
             .and_then(|slot| slot.as_deref())
+    }
+
+    /// 全部显示位置，一改就换一份。 / Every display slot; a change replaces the shared copy.
+    pub(crate) fn displays(&self) -> &Arc<[Option<String>; 19]> {
+        &self.display
     }
 
     pub(crate) fn score_value(&self, player: &str, objective: &str) -> Option<i32> {
@@ -507,16 +515,18 @@ impl Scoreboard {
     }
 
     pub(crate) fn team_collision_by_index(&self, index: u32) -> i32 {
-        self.teams
-            .get(index as usize)
-            .map_or(0, |team| team.collision)
+        let index = index as usize;
+        match self.teams.get(index) {
+            Some(team) => team.collision,
+            None => self.composed_collision(index - self.teams.len()),
+        }
     }
 
     /// 有没有队伍的碰撞规则不是「始终」。
     ///
     /// Whether any team has a collision rule other than "always".
     pub(crate) fn collisions_restricted(&self) -> bool {
-        self.teams.iter().any(|team| team.collision != 0)
+        self.teams.iter().any(|team| team.collision != 0) || self.tags_restrict_collisions()
     }
 
     /// 官方 `Entity.doTeamsAllowDamage`，队伍用下标：攻击方没有队伍，或者两边不同队，
@@ -552,8 +562,8 @@ impl Scoreboard {
     /// name. Teams and rules are looked up like mob pushing does (`PushTeams` in
     /// `living.rs`) and the rule table is the same `collision_allows`.
     pub(crate) fn holders_can_push(&self, pusher: &str, pushed: &str) -> bool {
-        let own = self.team_index_of(pusher);
-        let their = self.team_index_of(pushed);
+        let own = self.push_team_of(pusher);
+        let their = self.push_team_of(pushed);
         let rule = |team: Option<u32>| team.map_or(0, |index| self.team_collision_by_index(index));
         mc_bamboo_blocks::entity::mob::living::collision_allows(
             rule(own),
@@ -1026,6 +1036,7 @@ impl Scoreboard {
             Arc::make_mut(&mut self.membership).remove(member);
         }
         Arc::make_mut(&mut self.teams).retain(|team| team.name != name);
+        self.touch_name_tags();
         region.links.broadcast(&encode_frames(&SetPlayerTeam {
             name,
             action: TeamAction::Remove,
@@ -1060,11 +1071,14 @@ impl Scoreboard {
         }
         team.members.push(player.to_owned());
         Arc::make_mut(&mut self.membership).insert(player.to_owned(), team_name.to_owned());
-        let players = [player.to_owned()];
-        region.links.broadcast(&encode_frames(&SetPlayerTeam {
-            name: team_name,
-            action: TeamAction::Join { players: &players },
-        }));
+        self.touch_name_tags();
+        if !self.wears_tag(player) {
+            let players = [player.to_owned()];
+            region.links.broadcast(&encode_frames(&SetPlayerTeam {
+                name: team_name,
+                action: TeamAction::Join { players: &players },
+            }));
+        }
         crate::waypoints::remake_team_member(region, self, player);
         true
     }
@@ -1079,11 +1093,14 @@ impl Scoreboard {
         {
             team.members.retain(|member| member != player);
         }
-        let players = [player.to_owned()];
-        region.links.broadcast(&encode_frames(&SetPlayerTeam {
-            name: &team_name,
-            action: TeamAction::Leave { players: &players },
-        }));
+        self.touch_name_tags();
+        if !self.wears_tag(player) {
+            let players = [player.to_owned()];
+            region.links.broadcast(&encode_frames(&SetPlayerTeam {
+                name: &team_name,
+                action: TeamAction::Leave { players: &players },
+            }));
+        }
         crate::waypoints::remake_team_member(region, self, player);
         true
     }
@@ -1141,14 +1158,23 @@ impl Scoreboard {
     pub(crate) fn join_frames(&self) -> Vec<u8> {
         let mut frames = Vec::new();
         for team in self.teams.iter() {
+            let bare = |who: &&String| !self.wears_tag(who);
+            let without: Vec<String>;
+            let players = if self.tags.is_some() {
+                without = team.members.iter().filter(bare).cloned().collect();
+                &without
+            } else {
+                &team.members
+            };
             frames.extend(encode_frames(&SetPlayerTeam {
                 name: &team.name,
                 action: TeamAction::Add {
                     parameters: team.parameters(),
-                    players: &team.members,
+                    players,
                 },
             }));
         }
+        self.append_name_tags(&mut frames);
         let mut sent = BTreeSet::new();
         for objective in self.display.iter() {
             let Some(name) = objective else {
@@ -1328,6 +1354,7 @@ impl Scoreboard {
         };
         change(team);
         send_team_change(region, team);
+        self.touch_name_tags();
         if let Some(team) = self.team(name) {
             self.remake_team_waypoints(region, &team.members);
         }

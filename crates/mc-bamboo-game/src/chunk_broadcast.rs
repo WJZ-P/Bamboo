@@ -40,6 +40,11 @@ pub(crate) fn broadcast_changes(region: &mut Region) {
             broadcast_sections(region, chunk, sections);
         }
     }
+    if !region.block_changes.biomes.is_empty() {
+        let biomes = mem::take(&mut region.block_changes.biomes);
+        let chunks: Vec<_> = biomes.into_iter().collect();
+        crate::command::fillbiome::resend_biomes(region, &chunks);
+    }
 }
 
 /// 按区块和段分好，格子按改的先后记进各段，官方的 `ChunkHolder.blockChanged`。
@@ -82,6 +87,16 @@ fn broadcast_sections(region: &mut Region, chunk: ChunkPos, sections: &ChangedSe
         let frames = encode_section(region, chunk, section_y, blocks);
         for &id in &receivers {
             region.links.send_frames(id, &frames);
+        }
+    }
+    for &id in &receivers {
+        let changed = |pos: BlockPos| {
+            sections
+                .get(&(pos.y >> 4))
+                .is_some_and(|blocks| blocks.iter().any(|local| local == local_of(pos)))
+        };
+        if let Some(player) = region.players.get(&id) {
+            crate::plugin::ghosts::again(player, &mut region.links, region.dim, chunk, changed);
         }
     }
 }

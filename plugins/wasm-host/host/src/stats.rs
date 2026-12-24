@@ -18,8 +18,8 @@ fn quoted(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// 当前装着的全部 guest。没有装载时 `guests` 为空。
-/// Every loaded guest; `guests` is empty while nothing is loaded.
+/// 全部 guest，没装上的也在内。一个都没有时 `guests` 为空。
+/// Every guest, loaded or not; `guests` is empty while there is none.
 pub(crate) fn render() -> String {
     let mut out = String::from("{\"clock_ticks\":");
     let _ = write!(
@@ -56,7 +56,7 @@ pub(crate) fn render() -> String {
             out,
             ",\"slots\":{},\"live\":{},\"calls\":{},\"other_slot\":{},\"waited\":{},\
              \"wait_nanos\":{},\"wait_max_nanos\":{},\"timeouts\":{},\"nested_skips\":{},\
-             \"pending_tasks\":{}}}",
+             \"pending_tasks\":{},\"structures\":{},\"open_saves\":{},\"faults\":{}}}",
             stats.slots,
             stats.live,
             stats.calls,
@@ -67,7 +67,22 @@ pub(crate) fn render() -> String {
             stats.timeouts,
             stats.nested_skips,
             guest.shared.tasks.lock().live(),
+            guest.shared.structures.len(),
+            guest.shared.saves.len(),
+            guest.shared.faulted(),
         );
+    }
+    // 没装上的也列出来，不然管理员只看得见它不在。
+    // Those that did not load are listed too, or an admin only notices their absence.
+    for failure in host::failures() {
+        if !std::mem::take(&mut first) {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        quoted(&failure.id, &mut out);
+        out.push_str(",\"state\":\"failed\",\"reason\":");
+        quoted(&failure.reason, &mut out);
+        out.push('}');
     }
     out.push_str("]}");
     out

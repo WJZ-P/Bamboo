@@ -463,6 +463,7 @@ impl Replay {
             quickcraft_slots: &mut self.menu.quickcraft_slots,
             creative: self.creative,
             thrown: &mut thrown,
+            rules: None,
             merchant: self.merchant.as_mut().map(|m| MerchantCtx {
                 offers: &mut m.offers,
                 selection_hint: &mut m.selection_hint,
@@ -552,6 +553,7 @@ impl Replay {
             quickcraft_slots: &mut self.menu.quickcraft_slots,
             creative: self.creative,
             thrown: &mut thrown,
+            rules: None,
             merchant: self.merchant.as_mut().map(|m| MerchantCtx {
                 offers: &mut m.offers,
                 selection_hint: &mut m.selection_hint,

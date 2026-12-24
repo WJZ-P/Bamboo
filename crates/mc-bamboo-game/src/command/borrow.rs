@@ -19,7 +19,7 @@ use mc_bamboo_world::director::RegionId;
 
 use crate::{
     command::{
-        class, commands,
+        class,
         select::{self, picked::Picked},
         source,
     },
@@ -29,16 +29,19 @@ use crate::{
     region::Region,
 };
 
-/// 这条命令要怎么借岛（见模块说明）。`into` 是发起人的岛，控制台是家岛。
+/// 这条命令（开头的 `/` 已经去掉）要怎么借岛（见模块说明）。`into` 是发起人的岛，控制台是家岛。
 ///
-/// How this command borrows islands (see the module docs). `into` is the sender's island, the
-/// home island for the console.
-pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line: &str) -> Borrow {
+/// How this command, already without its leading `/`, borrows islands (see the module docs).
+/// `into` is the sender's island, the home island for the console.
+pub(crate) fn plan_borrow(
+    islands: &Islands,
+    into: RegionId,
+    id: PlayerId,
+    command: &str,
+) -> Borrow {
     if !islands.several() {
         return Borrow::All;
     }
-    let command = line.strip_prefix('/').unwrap_or(line);
-    let root = command.split_whitespace().next().unwrap_or("");
     // `into` 一定停放着（混合驱动下玩家自己的岛不在时请求排队），只查停放着的岛，
     // 免得 `iter()` / `get()` 碰到不在主控手里的槽位。
     // `into` is always parked (a request waits when its own island is away);
@@ -56,10 +59,14 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
             Borrow::Islands(BTreeSet::from([into]), BorrowClass::Other)
         };
     }
-    if !crate::command::may_use_root(command, level) {
+    let graph = super::player_graph(&home.region, id, level);
+    if !crate::command::may_use_root(&graph, command, level) {
         return Borrow::All;
     }
-    let players_only = class::scope_of(command) == class::CommandScope::Players;
+    // 被插件占了短名的原版命令按它本来的名字归类。
+    // A vanilla command whose short name a plugin took is classed under its own name.
+    let own_name = graph.canonical(command);
+    let players_only = class::scope_of(own_name) == class::CommandScope::Players;
     // 大多数只碰玩家的命令连选择器都没有，不用先解析一遍。
     // Most player-only commands name no selector at all and need no parse here.
     if players_only && !command.contains(['@', '"', '\'', '-']) {
@@ -70,19 +77,14 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     // Parse as execution will: names the data packs define must be known, and a plugin command may
     // follow `run`, which takes this player's whole tree. An unknown one would count as a mistyped
     // line and then run seeing the sender's island only.
-    let parsed = home.region.global.data.with_parser(|| {
-        if matches!(root, "execute" | "return") {
-            super::player_graph(&home.region, id, level).parse(command, level)
-        } else {
-            commands().graph.parse(command, level)
-        }
-    });
+    let parsed = (home.region.global.data).with_parser(|| graph.parse(command, level));
     let Ok(parsed) = parsed else {
         return Borrow::All;
     };
     if players_only && !looks_around(&parsed) {
         return Borrow::All;
     }
+    let root = own_name.split_whitespace().next().unwrap_or("");
     Borrow::Seats(class_of(root))
 }
 

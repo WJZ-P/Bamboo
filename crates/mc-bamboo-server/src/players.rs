@@ -8,7 +8,6 @@ use std::sync::{
 use mc_bamboo_auth::Profile;
 use mc_bamboo_protocol::packet::profile::ProfileProperty;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
-use tracing::info;
 use uuid::Uuid;
 
 use crate::{
@@ -21,14 +20,6 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JoinRefusal {
     ServerFull,
-}
-
-impl JoinRefusal {
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            Self::ServerFull => mc_bamboo_game::admin::LoginRefusal::ServerFull.text().key,
-        }
-    }
 }
 
 /// 下一个可用的实体 ID。
@@ -84,13 +75,13 @@ pub(crate) struct PlayerSession {
     ///
     /// This login used a transfer handshake.
     pub(crate) transferred: bool,
+    /// 插件放行的，世界线程不再按名单复查。
+    /// Let in by a plugin; the world thread does not check the lists again.
+    pub(crate) admitted: bool,
+    /// 域名和品牌，进服时交给世界线程。 / Host name and brand, handed over on join.
+    pub(crate) origin: mc_bamboo_game::ClientOrigin,
     /// 登录时玩家表里的人数，世界线程按权威名单复查满员用。
     pub(crate) online_at_login: usize,
-    /// 交给世界线程了。没走到这一步的不算进过游戏，离开时不记。
-    ///
-    /// Handed to the world thread. Anyone who never got here was not in the game, and their
-    /// leaving is not logged.
-    pub(crate) entered: bool,
 }
 
 impl PlayerSession {
@@ -98,7 +89,13 @@ impl PlayerSession {
     ///
     /// 同名玩家在线时和官方一样踢掉旧连接，等它离开之后再进入。断网时旧连接要等心跳超时才会结束，
     /// 这段时间拒绝重连的话玩家就进不来了。这里没有自己的时限，调用方的 `pre_play_timeout` 兜底。
-    pub(crate) async fn join(shared: &Arc<Shared>, profile: Profile) -> Result<Self, JoinRefusal> {
+    /// `admitted`：插件看过原版的结论还是放行，人数上限也不再算。
+    /// `admitted`: a plugin let the player in despite the vanilla verdict, player limit included.
+    pub(crate) async fn join(
+        shared: &Arc<Shared>,
+        profile: Profile,
+        admitted: bool,
+    ) -> Result<Self, JoinRefusal> {
         let Profile {
             uuid,
             name,
@@ -109,7 +106,8 @@ impl PlayerSession {
             .admin
             .read()
             .expect("管理名单的锁不应该中毒")
-            .bypasses_player_limit(uuid);
+            .bypasses_player_limit(uuid)
+            || admitted;
         let player = OnlinePlayer {
             info: PlayerInfo {
                 name: name.clone(),
@@ -139,9 +137,10 @@ impl PlayerSession {
             uuid,
             properties,
             transferred: false,
+            admitted,
+            origin: Default::default(),
             entity_id: NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed),
             online_at_login: shared.online_count().saturating_sub(1),
-            entered: false,
         })
     }
 
@@ -155,13 +154,6 @@ impl Drop for PlayerSession {
     fn drop(&mut self) {
         if let Some(player) = self.shared.remove_player(self.uuid) {
             self.shared.publish(ServerEvent::PlayerLeft(player.info));
-            if self.entered {
-                // 官方 `removePlayerFromWorld` 广播离开消息时 `MinecraftServer.sendSystemMessage`
-                // 写的那一行。
-                // The line `MinecraftServer.sendSystemMessage` writes when official
-                // `removePlayerFromWorld` broadcasts the leave message.
-                info!("System chat: {} left the game", self.name);
-            }
         }
         self.signals.gone.cancel();
     }

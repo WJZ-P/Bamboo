@@ -1,10 +1,12 @@
 //! 每个实例的宿主状态：所属 guest、调用阶段、计时和事件编辑。
 //! Per-instance host state: the owning guest, call phase, metering and event edits.
-use crate::{clock, limits};
+use crate::{clock, exports::Index, kv, limits};
 use mc_bamboo_plugin_abi as abi;
 use parking_lot::Mutex;
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    cell::Cell,
+    collections::HashMap,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     time::Instant,
 };
 use wasmtime::{StoreLimits, StoreLimitsBuilder, UpdateDeadline};
@@ -18,9 +20,48 @@ pub(crate) struct Shared {
     disabled: AtomicBool,
     failure: Mutex<Option<String>>,
     pub tasks: Mutex<Tasks>,
-    pub tickets: Mutex<Vec<u64>>,
+    /// 这次运行取得的加载票；真的是要留过重启的，停用时不交回去。
+    /// Tickets acquired in this run; true for those kept over a restart, which stay when disabled.
+    pub tickets: Mutex<Vec<(u64, bool)>>,
+    /// 还没放掉的结构模板。 / Structures not freed yet.
+    pub structures: Held,
+    /// 打开着的离线存档。 / Offline saves that are open.
+    pub saves: Held,
+    /// 有主人没了、还没还成的句柄。每次借实例都看一眼。
+    /// Some handle lost its holder and is not given back yet. Looked at whenever an instance is
+    /// borrowed.
+    pub owing: AtomicBool,
+    /// 已经建过几个实例，从 1 编号。 / Instances created so far, numbered from 1.
+    instances: AtomicU32,
+    /// 它有哪些导出。 / The exports it has.
+    pub exports: Index,
+    /// `kv-*` 的数据。 / The `kv-*` data.
+    pub store: kv::Store,
+    faults: Mutex<(Option<Instant>, u32)>,
+    faulted: AtomicU64,
     log: Mutex<LogWindow>,
-    skip_warned: [Mutex<Option<Instant>>; 2],
+    warned: [Mutex<Option<Instant>>; Warning::COUNT],
+}
+
+/// 各自限频的警告。 / Warnings, each limited on its own.
+#[derive(Clone, Copy)]
+pub(crate) enum Warning {
+    /// 顶层回调没等到实例。 / A top-level callback found no instance.
+    Busy,
+    /// 嵌套回调没有空闲实例。 / A nested callback found no instance.
+    Nested,
+    /// 空间查询用完了。 / Out of spatial queries.
+    Queries,
+    /// 权限查询用完了。 / Out of permission checks.
+    Permissions,
+    /// 要回调却没有导出。 / A callback was asked for without the export.
+    Export,
+    /// 一块里的方块实体数据太多。 / Too much block entity data in a chunk.
+    Chunk,
+}
+
+impl Warning {
+    const COUNT: usize = 6;
 }
 
 struct LogWindow {
@@ -30,7 +71,7 @@ struct LogWindow {
 }
 
 impl Shared {
-    pub(crate) fn new(index: u32, id: String) -> Self {
+    pub(crate) fn new(index: u32, id: String, exports: Index) -> Self {
         Self {
             index,
             id,
@@ -38,12 +79,20 @@ impl Shared {
             failure: Mutex::new(None),
             tasks: Mutex::new(Tasks::default()),
             tickets: Mutex::new(Vec::new()),
+            structures: Held::default(),
+            saves: Held::default(),
+            owing: AtomicBool::new(false),
+            instances: AtomicU32::new(0),
+            exports,
+            store: kv::Store::default(),
+            faults: Mutex::new((None, 0)),
+            faulted: AtomicU64::new(0),
             log: Mutex::new(LogWindow {
                 started: Instant::now(),
                 lines: 0,
                 dropped: 0,
             }),
-            skip_warned: [Mutex::new(None), Mutex::new(None)],
+            warned: Default::default(),
         }
     }
 
@@ -68,6 +117,26 @@ impl Shared {
         first
     }
 
+    /// 记一次 trap 或超时，返回这一分钟里的第几次。
+    /// Count a trap or a timeout; returns which one it is within the minute.
+    pub(crate) fn fault(&self) -> u32 {
+        self.faulted.fetch_add(1, Ordering::Relaxed);
+        let mut faults = self.faults.lock();
+        if faults
+            .0
+            .is_none_or(|started| started.elapsed() >= limits::FAULT_WINDOW)
+        {
+            *faults = (Some(Instant::now()), 0);
+        }
+        faults.1 += 1;
+        faults.1
+    }
+
+    /// 一共出过几次错。 / Faults so far.
+    pub(crate) fn faulted(&self) -> u64 {
+        self.faulted.load(Ordering::Relaxed)
+    }
+
     /// 这一行日志能不能写；能写时返回此前被丢掉的行数。
     /// Whether a log line may be written, with the number of lines dropped before it.
     pub(crate) fn log_allowed(&self) -> Option<u64> {
@@ -84,15 +153,75 @@ impl Shared {
         Some(std::mem::take(&mut window.dropped))
     }
 
-    /// 跳过日志是否到了可以再写一条的时候；顶层和嵌套各自限频。
-    /// Whether another skip log line is due; top-level and nested skips are limited apart.
-    pub(crate) fn skip_log_due(&self, nested: bool) -> bool {
-        let mut last = self.skip_warned[usize::from(nested)].lock();
+    /// 这种警告是否到了可以再写一条的时候。 / Whether another line of this warning is due.
+    pub(crate) fn due(&self, warning: Warning) -> bool {
+        let mut last = self.warned[warning as usize].lock();
         if last.is_some_and(|at| at.elapsed() < limits::SKIP_WARNING_EVERY) {
             return false;
         }
         *last = Some(Instant::now());
         true
+    }
+}
+
+/// 一种要自己还的句柄归谁：结构模板、离线存档。句柄只是一个数，拿着它的实例被丢掉以后没人还得了：
+/// 模板占着 256 份的名额，存档让别人一直打不开这个人，所以在这里记着，由宿主替它还。别的实例用过的就
+/// 算整个组件的，丢掉谁都不还，停用时才还。
+///
+/// Who holds which handle of a kind that must be given back: structures and offline saves. A handle
+/// is a mere number: once the instance keeping it is discarded nobody can give it back, and a
+/// structure takes one of 256 places while an open save keeps everyone else out. They are noted here
+/// and the host gives them back. One that another instance has used belongs to the whole component
+/// and stays until that is disabled, whichever instance goes.
+#[derive(Default)]
+pub(crate) struct Held(Mutex<HashMap<u64, u32>>);
+
+/// 归整个组件。 / Belongs to the whole component.
+const COMMON: u32 = 0;
+/// 主人没了，还没还成。 / Its holder is gone and it could not be freed yet.
+const STRAY: u32 = u32::MAX;
+
+impl Held {
+    /// 一个实例拿到一份。 / An instance got one.
+    pub(crate) fn gained(&self, instance: u32, handle: u64) {
+        self.0.lock().insert(handle, instance);
+    }
+    /// 一个实例用了一份。返回它是不是这个组件的。
+    /// An instance used one. Returns whether it is this component's.
+    pub(crate) fn used(&self, instance: u32, handle: u64) -> bool {
+        let mut held = self.0.lock();
+        let Some(holder) = held.get_mut(&handle) else {
+            return false;
+        };
+        if *holder != instance {
+            *holder = COMMON;
+        }
+        true
+    }
+    /// 放掉了一份。 / One was freed.
+    pub(crate) fn freed(&self, _: u32, handle: u64) {
+        self.0.lock().remove(&handle);
+    }
+    /// 一个实例没了。 / An instance is gone.
+    pub(crate) fn lost(&self, instance: u32) {
+        let mut held = self.0.lock();
+        for holder in held.values_mut().filter(|holder| **holder == instance) {
+            *holder = STRAY;
+        }
+    }
+    /// 该还的。没还成的照旧记着。 / Those to free; one that could not be stays noted.
+    pub(crate) fn strays(&self) -> Vec<u64> {
+        let held = self.0.lock();
+        let strays = held.iter().filter(|(_, holder)| **holder == STRAY);
+        strays.map(|(&handle, _)| handle).collect()
+    }
+    /// 组件停用，全部要还。 / The component is disabled, so all of them.
+    pub(crate) fn all(&self) -> Vec<u64> {
+        self.0.lock().keys().copied().collect()
+    }
+    /// 有几份。 / How many there are.
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().len()
     }
 }
 
@@ -213,9 +342,9 @@ pub(crate) struct Edits {
 pub(crate) struct Meter {
     budget_ms: u64,
     start_tick: u64,
-    cpu_mark: Option<u64>,
-    /// 在宿主函数里度过的时钟周期，不算 guest 的。 / Ticks spent inside host functions.
-    pub import_ticks: u64,
+    cpu: Option<clock::CpuTime>,
+    /// 在宿主函数里度过的时间，不算 guest 的。 / Time spent inside host functions.
+    pub import_nanos: u64,
     /// 打断那一刻的用时，写进停用原因。 / Times at the interruption, for the reason text.
     pub interrupted: Option<Interrupted>,
 }
@@ -233,9 +362,15 @@ impl Meter {
     pub(crate) fn begin(&mut self, budget_ms: u64) {
         self.budget_ms = budget_ms;
         self.start_tick = clock::ticks();
-        self.cpu_mark = None;
-        self.import_ticks = 0;
+        self.cpu = None;
+        self.import_nanos = 0;
         self.interrupted = None;
+    }
+
+    /// 打断它的是总时长的上限，不是预算。 / Interrupted by the limit on the whole call, not its budget.
+    pub(crate) fn stalled(&self) -> bool {
+        self.interrupted
+            .is_some_and(|at| !over_limit(self.budget_ms, at.cpu_ms * 1_000_000, 0))
     }
 
     /// 时钟每走一个周期、guest 还在跑时调用一次。第一次只记下线程 CPU 时间；之后本线程
@@ -247,16 +382,12 @@ impl Meter {
     /// reaches the budget minus one millisecond, so a spinning guest stops within a tick
     /// of its budget while preemption is not charged. A loose wall-clock cap also applies.
     pub(crate) fn tick(&mut self) -> UpdateDeadline {
-        let cpu = clock::thread_cpu_nanos();
-        let Some(mark) = self.cpu_mark else {
-            self.cpu_mark = Some(cpu);
-            self.import_ticks = 0;
+        let Some(cpu) = &self.cpu else {
+            self.cpu = Some(clock::CpuTime::start());
+            self.import_nanos = 0;
             return UpdateDeadline::Continue(1);
         };
-        let tick = clock::TICK.as_nanos() as u64;
-        let used = cpu
-            .saturating_sub(mark)
-            .saturating_sub(self.import_ticks.saturating_mul(tick));
+        let used = cpu.nanos().saturating_sub(self.import_nanos);
         let wall = clock::ticks().saturating_sub(self.start_tick);
         if over_limit(self.budget_ms, used, wall) {
             self.interrupted = Some(Interrupted {
@@ -279,25 +410,37 @@ fn over_limit(budget_ms: u64, used: u64, wall: u64) -> bool {
 /// 存在每个实例的 store 里的数据。 / Data kept in every instance's store.
 pub(crate) struct State {
     pub shared: std::sync::Arc<Shared>,
+    /// 组件里第几个实例，从 1 起。 / Which instance of the component this is, from 1.
+    pub id: u32,
     pub phase: Phase,
+    /// 组件宿主自己拒绝了最近一次失败的调用时，为什么。
+    /// Why, when it was the component host itself that turned down the last failed call.
+    pub said: Cell<Option<Box<str>>>,
     pub suggest: Option<SuggestOut>,
     pub edits: Edits,
     pub reply: Option<abi::NetworkReplyFn>,
     pub meter: Meter,
     pub queries_left: u16,
+    pub permissions_left: u16,
+    /// 标准输出和标准错误还没换行的部分。 / Unfinished lines of standard output and error.
+    pub lines: [Vec<u8>; 2],
     pub limits: StoreLimits,
 }
 
 impl State {
     pub(crate) fn new(shared: std::sync::Arc<Shared>, phase: Phase) -> Self {
         Self {
+            id: shared.instances.fetch_add(1, Ordering::Relaxed) + 1,
             shared,
             phase,
+            said: Cell::new(None),
             suggest: None,
             edits: Edits::default(),
             reply: None,
             meter: Meter::default(),
             queries_left: 0,
+            permissions_left: 0,
+            lines: Default::default(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits::MEMORY_BYTES)
                 .table_elements(limits::TABLE_ELEMENTS)
@@ -312,6 +455,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared() -> Shared {
+        Shared::new(0, "demo".into(), Index::empty())
+    }
+
+    #[test]
+    fn faults_are_counted_within_a_minute() {
+        let shared = shared();
+        assert_eq!([shared.fault(), shared.fault()], [1, 2]);
+        let past = Instant::now().checked_sub(limits::FAULT_WINDOW);
+        if let Some(past) = past {
+            shared.faults.lock().0 = Some(past);
+            assert_eq!(shared.fault(), 1);
+        }
+    }
 
     #[test]
     fn task_tokens_are_single_use_and_bounded() {
@@ -333,8 +491,34 @@ mod tests {
     }
 
     #[test]
+    fn handles_go_with_the_instance_that_alone_knew_them() {
+        let held = Held::default();
+        for (instance, handle) in [(1, 10), (1, 11), (1, 12), (2, 20)] {
+            held.gained(instance, handle);
+        }
+        assert!(held.used(1, 10));
+        // 二号实例用过 11，它就不随一号走。 / The second instance used 11, so it outlives the first.
+        held.used(2, 11);
+        held.used(1, 11);
+        held.freed(2, 12);
+        // 别的组件的、早没了的。 / Foreign or long gone.
+        assert!(!held.used(1, 99));
+        assert!(held.strays().is_empty());
+        held.lost(1);
+        assert_eq!(held.strays(), [10]);
+        // 没还成就一直欠着。 / It is owed until it is freed.
+        held.lost(3);
+        assert_eq!(held.strays(), [10]);
+        held.freed(0, 10);
+        assert!(held.strays().is_empty());
+        let mut all = held.all();
+        all.sort_unstable();
+        assert_eq!((all, held.len()), (vec![11, 20], 2));
+    }
+
+    #[test]
     fn a_guest_keeps_its_first_failure() {
-        let shared = Shared::new(0, "demo".into());
+        let shared = shared();
         assert!(!shared.disabled());
         assert!(shared.disable("first"));
         assert!(!shared.disable("second"));
@@ -344,7 +528,7 @@ mod tests {
 
     #[test]
     fn log_lines_are_dropped_past_the_rate() {
-        let shared = Shared::new(0, "demo".into());
+        let shared = shared();
         for _ in 0..limits::LOG_LINES_PER_SECOND {
             assert_eq!(shared.log_allowed(), Some(0));
         }
@@ -355,7 +539,7 @@ mod tests {
 
 #[cfg(test)]
 mod meter_tests {
-    use super::over_limit;
+    use super::{Interrupted, Meter, over_limit};
 
     #[test]
     fn waiting_for_a_cpu_is_not_the_guests_fault() {
@@ -364,5 +548,17 @@ mod meter_tests {
         assert!(!over_limit(5, 100_000, 500));
         assert!(over_limit(5, 4_000_000, 4));
         assert!(over_limit(5, 100_000, 2000));
+    }
+
+    #[test]
+    fn the_reason_tells_the_budget_from_the_overall_limit() {
+        let stopped = |cpu_ms, wall_ms| Meter {
+            budget_ms: 5,
+            interrupted: Some(Interrupted { cpu_ms, wall_ms }),
+            ..Meter::default()
+        };
+        assert!(!stopped(4, 2010).stalled());
+        assert!(stopped(0, 2000).stalled());
+        assert!(!Meter::default().stalled());
     }
 }

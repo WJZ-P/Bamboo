@@ -684,7 +684,7 @@ pub(super) fn fingerprint(
     }
     for (id, player) in &region.players {
         let root_vehicle = crate::riding::root_vehicle_save(region, *id);
-        let [(_, save), ..] = player_files_of(player, root_vehicle);
+        let [(_, save), ..] = player_files_of(player, root_vehicle, Vec::new());
         let save = (player.uuid, hash_of(&save.get().unwrap()));
         let tracked: Vec<ChunkPos> = region
             .chunks
@@ -1633,7 +1633,9 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
         for k in 128..=256 {
             assert_eq!(
                 extended.contains(k),
+                // 进出区域等有了区域才听。 / Crossings are heard only once there is a region.
                 usize::from(k) < mc_bamboo_plugin::abi::EVENT_COUNT
+                    && k != mc_bamboo_plugin::abi::REGION_CROSS
             );
         }
         use mc_bamboo_plugin::{Context, abi::Status};

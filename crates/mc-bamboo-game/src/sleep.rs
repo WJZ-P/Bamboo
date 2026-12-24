@@ -57,7 +57,7 @@ pub(crate) struct SleepCounts {
 
 impl SleepCounts {
     fn count(&mut self, player: &crate::player::Player) {
-        if player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator {
+        if player.absent() {
             return;
         }
         self.active += 1;
@@ -226,6 +226,7 @@ pub(crate) fn on_sleep_in_bed(
                 player,
                 spawn,
                 mc_bamboo_plugin::abi::SET_SPAWN_BED,
+                false,
             );
         if !refused {
             if changed {
@@ -351,6 +352,7 @@ pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos
             player,
             spawn,
             mc_bamboo_plugin::abi::SET_SPAWN_ANCHOR,
+            false,
         )
     {
         return;

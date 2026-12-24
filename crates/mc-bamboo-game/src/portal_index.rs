@@ -29,7 +29,7 @@ use mc_bamboo_world::{
 };
 
 /// 读一格 POI 的上限（和区块 IO 一样）。
-const READ_LIMIT: usize = 1 << 24;
+const READ_LIMIT: usize = mc_bamboo_nbt::MAX_DECOMPRESSED_BYTES as usize;
 
 /// `nether_portal` 的 POI 类型。
 pub(crate) fn portal_kind() -> Option<PoiType> {

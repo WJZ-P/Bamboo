@@ -388,7 +388,7 @@ pub(crate) fn hit_entity(me: &Entity, world: &mut World<'_>, hit: SpitHit) {
                     .entity_public(target)
                     .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
             if is_attached {
-                super::hanging::hurt_from_damage_source(world, target, &source);
+                super::hanging::hurt_from_damage_source(world, target, &source, 1.0);
             } else if !player && super::throwable_hit::is_vehicle(world, target) {
                 // 载具不是活体：`doPostAttackEffects` 里被打者一侧没有效果。
                 // A vehicle is not living: no victim-side effects in `doPostAttackEffects`.

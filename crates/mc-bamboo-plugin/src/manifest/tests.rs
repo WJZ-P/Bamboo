@@ -364,7 +364,8 @@ fn every_skipped_package_is_reported_with_its_reason() {
     p.add("empty", "");
 
     let discovery = crate::discover_all(p.0.path());
-    assert!(discovery.hooks.is_none());
+    // 一个都没装上，表还在：`/plugins` 才说得出原因。 / The empty table lets `/plugins` say why.
+    assert!(discovery.hooks.unwrap().plugins().is_empty());
     let report = discovery.report.unwrap();
     assert!(!report.any_loaded());
     let infos = report.snapshot();
@@ -618,4 +619,102 @@ fn bundled_data_pack_is_extracted_as_one_generation() {
     assert!(!second.join("data").exists());
     assert!(install("datapack/../outside", b"bad").is_empty());
     assert!(!folder.join("outside").exists());
+}
+
+/// 写错的键说出是哪一个、想写的多半是什么；仓库里自己的清单一行提醒也没有。
+/// A misspelt key is named together with what was probably meant, and the manifests of this
+/// repository cause no warning at all.
+#[test]
+fn unknown_keys_are_reported_with_the_key_that_was_meant() {
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let told = |work: &mut dyn FnMut()| {
+        log.0.lock().unwrap().clear();
+        work();
+        String::from_utf8(log.0.lock().unwrap().clone()).unwrap()
+    };
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let p = Packages::new();
+    p.add("typo", "icon = 'a.png'\n[dependancies]\ngone = '*'");
+    let text = told(&mut || assert_eq!(p.ids(), ["typo"]));
+    let line = |key: &str| {
+        let mut lines = text
+            .lines()
+            .filter(|line| line.contains(&format!("unknown key \"{key}\"")));
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("{key} is missing: {text}"));
+        assert_eq!(lines.next(), None, "{text}");
+        assert!(line.contains("WARN") && line.contains("typo"), "{line}");
+        assert!(
+            line.contains("the known keys are id, name, version"),
+            "{line}"
+        );
+        line
+    };
+    assert!(line("dependancies").contains("did you mean \"dependencies\""));
+    assert!(!line("icon").contains("did you mean"));
+
+    for (wrong, right) in [
+        ("optional_dependencies", Some("optional-dependencies")),
+        ("Dependencies", Some("dependencies")),
+        ("dependency", Some("dependencies")),
+        ("author", Some("authors")),
+        ("api", Some("abi")),
+        ("desc", None),
+        ("website", None),
+    ] {
+        assert_eq!(meant(wrong), right, "{wrong}");
+    }
+
+    // 列出来的键都真的有人读：给个不对的类型就读不成。
+    // Every listed key is really read: a value of the wrong type fails.
+    let base = |key: &str| {
+        KEYS.iter()
+            .take(4)
+            .filter(|known| **known != key)
+            .map(|known| match *known {
+                "abi" => "abi = 1\n".to_owned(),
+                "version" => "version = '1.0.0'\n".to_owned(),
+                known => format!("{known} = 'a'\n"),
+            })
+            .collect::<String>()
+    };
+    assert!(Manifest::parse(&base(""), Path::new("a")).is_ok());
+    for key in KEYS {
+        let text = format!("{}{key} = [[1]]\n", base(key));
+        assert!(Manifest::parse(&text, Path::new("a")).is_err(), "{key}");
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests = vec![root.join("tools/plugin-template")];
+    for parent in ["plugins", "tools/mc-bamboo-plugin-example/examples"] {
+        if let Ok(entries) = fs::read_dir(root.join(parent)) {
+            manifests.extend(entries.flatten().map(|entry| entry.path()));
+        }
+    }
+    let text = told(&mut || {
+        for dir in &manifests {
+            if dir.is_dir() {
+                read(dir).unwrap();
+            }
+        }
+    });
+    assert_eq!(text, "");
 }

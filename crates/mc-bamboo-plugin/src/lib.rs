@@ -1,7 +1,10 @@
 //! 插件的发现、装载和生命周期。 / Native plugin discovery and lifecycle.
 mod channels;
 mod command;
+mod errors;
 mod executor;
+pub mod fields;
+mod lanes;
 mod logging;
 mod manifest;
 mod network;
@@ -9,21 +12,38 @@ mod noop;
 mod report;
 mod runtime;
 mod slow;
+mod states;
+pub mod words;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
+pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
+pub use network::LoginCheck;
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
 };
 pub use report::{PluginDependency, PluginInfo, PluginSource, PluginState, Report, SkipReason};
 pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
+pub use states::format as format_state;
+pub use states::parse as parse_state;
 mod dev;
 mod permissions;
 pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
 pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
-pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target};
+#[doc(hidden)]
+pub use runtime::fault::explain;
+pub use runtime::{
+    BlocksAnywhere, BlocksContext, ChunkReader, EntitiesContext, MapRect, NameTagLayer,
+    PlayersAnywhere, PlayersContext, Receipt, RegionsAnywhere, RegionsContext, ResourcePack,
+    ServerAnywhere, ServerContext, StacksContext, Trade, Window, WindowCell,
+};
+pub use runtime::{
+    Command, Context, Event, Lease, PENDING_TASKS, RetireReason, Scheduled, SlotChange, Target,
+    addressed, caller, retire_reason,
+};
 
 pub use mc_bamboo_plugin_abi as abi;
+use runtime::fault::traced;
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
@@ -53,6 +73,32 @@ pub struct Registration {
     pub call: abi::ListenerFn,
     /// 插件自己的值 / Opaque plugin cookie.
     pub user: u64,
+    /// 只听自己圈的区域里的。 / Only what happens inside the plugin's own regions.
+    pub within: bool,
+}
+
+/// 一个插件用 `listen_in` 听的事件，岛上有它的区域时才算进岛的监听位。
+/// Events one plugin takes through `listen_in`; they join an island's bits only while the
+/// island holds one of its regions.
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedHooks {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 事件 0–127 / Events 0–127.
+    pub low: HookMask,
+    /// 事件 128–255 / Events 128–255.
+    pub high: ExtendedHooks,
+}
+
+/// 合岛时怎么并一个槽。 / How one slot is combined when islands merge.
+#[derive(Clone, Copy, Debug)]
+pub struct Merge {
+    /// 装载序号 / Plugin index.
+    pub plugin: usize,
+    /// 槽号 / Slot number.
+    pub slot: u64,
+    call: abi::MergeFn,
+    user: u64,
 }
 
 /// 成功完成装载的插件。 / A plugin that completed load.
@@ -62,11 +108,21 @@ pub struct Plugin {
     extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
     disabled: AtomicBool,
-    /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
+    /// 停用的原因，只在停用时分配。 / Why it was disabled, allocated only then.
     failure: OnceLock<String>,
+    /// 回调返回过的错误，第一次出错时才分配。 / Errors callbacks returned, allocated on the first.
+    errors: OnceLock<Box<errors::Errors>>,
+    /// `on_enable` 成功过，关服时要给它 `on_disable`。 / Enabled once, so shutdown owes it `on_disable`.
+    started: AtomicBool,
     timers: runtime::timers::Timers,
+    /// `remote` 给它的句柄。 / The handle `remote` issued to it.
+    remote: OnceLock<abi::Handle>,
+    /// 还在等的 `run_global` 一类任务和回执。岛被判死时丢掉的那几件不减，那时服务器已经在收场。
+    /// Waiting tasks from `run_global` and its kin, and receipts. Those lost with an island declared dead stay
+    /// counted; the server is already winding down by then.
+    pending: AtomicUsize,
     next_ticket: std::sync::atomic::AtomicU64,
-    slots: [Slot; runtime::CALLBACK_COUNT],
+    meters: Meters,
     abi_minor: u16,
     logs: &'static logging::LogSites,
     enable: abi::LifecycleFn,
@@ -113,6 +169,21 @@ impl ExtendedHooks {
         self.0[0] & mask as u64 != 0 || self.0[1] & (mask >> 64) as u64 != 0
     }
 
+    /// 两边的位都要。 / Bits of both.
+    #[inline]
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self([self.0[0] | other.0[0], self.0[1] | other.0[1]])
+    }
+
+    /// 去掉一个事件的位。 / Without one event's bit.
+    #[must_use]
+    pub fn without(mut self, kind: u16) -> Self {
+        let index = usize::from(kind) - 128;
+        self.0[index / 64] &= !(1 << (index % 64));
+        self
+    }
+
     fn insert(&mut self, kind: u16) {
         let index = usize::from(kind) - 128;
         self.0[index / 64] |= 1 << (index % 64);
@@ -130,6 +201,53 @@ impl ExtendedHooks {
 
 /// 回调耗时每多少次抽一次。 / One timed callback in this many.
 pub const TIMING_SAMPLE: u64 = 32;
+
+/// 各岛的线程会同时进同一个插件的同一种回调。计数按线程分成这么多份，各写各的缓存行；
+/// 要总数时加起来。
+/// Island threads enter the same callback of one plugin together. Counters are split this
+/// many ways by thread so each writes its own cache line; readers add them up.
+const SHARDS: usize = 16;
+
+fn shard() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! { static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) }; }
+    MINE.with(|mine| {
+        if mine.get() == usize::MAX {
+            mine.set(NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS);
+        }
+        mine.get()
+    })
+}
+
+/// 一个插件全部回调的计数，用到哪一份才分配哪一份。 / One plugin's counters, allocated per shard on use.
+#[derive(Default)]
+struct Meters([OnceLock<Box<[Slot; runtime::CALLBACK_COUNT]>>; SHARDS]);
+
+impl Meters {
+    /// 本线程那一份。 / This thread's share.
+    fn mine(&self) -> &[Slot; runtime::CALLBACK_COUNT] {
+        self.0[shard()].get_or_init(|| Box::new(std::array::from_fn(|_| Slot::default())))
+    }
+
+    fn each(&self, kind: usize) -> impl Iterator<Item = &Slot> {
+        self.0
+            .iter()
+            .filter_map(OnceLock::get)
+            .map(move |slots| &slots[kind])
+    }
+
+    /// 还没回来的个数。 / Callbacks entered and not returned.
+    fn active(&self, kind: usize) -> usize {
+        self.each(kind)
+            .map(|slot| slot.active.load(Ordering::SeqCst))
+            .sum()
+    }
+
+    fn timing(&self, kind: usize) -> (u64, u64) {
+        self.each(kind)
+            .fold((0, 0), |total, slot| add(total, slot.timing()))
+    }
+}
 
 /// 一种回调的在途数、次数和抽中的耗时。进回调时本来就要写在途数，次数和它在同一个对齐的
 /// 32 字节块里，不多碰别的缓存行；块不跨行，和 `disabled` 这类每次都读的字段也不在一行。
@@ -183,9 +301,20 @@ impl Plugin {
     pub fn id(&self) -> &str {
         &self.id
     }
-    /// 回调出错后对所有线程可见。 / Visible on every thread after callback failure.
+    /// panic 或没能启用后停用，对所有线程可见。
+    /// Disabled after a panic or a failed `on_enable`, visible on every thread.
     pub fn disabled(&self) -> bool {
         self.disabled.load(Ordering::Acquire)
+    }
+
+    /// 等着的少了一件。 / One fewer is waiting.
+    fn settled(&self) {
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// 启用成功，也还没轮到它的 `on_disable`。 / Enabled, and `on_disable` has not come yet.
+    fn running(&self) -> bool {
+        self.started.load(Ordering::Acquire)
     }
 
     /// 描述符声明的 ABI 小版本。 / The descriptor's ABI minor version.
@@ -193,9 +322,21 @@ impl Plugin {
         self.abi_minor
     }
 
-    /// 禁用它的那次回调失败。 / The callback failure that disabled the plugin.
+    /// 停用它的那次回调。 / The callback failure that disabled the plugin.
     pub fn failure(&self) -> Option<String> {
         self.failure.get().cloned()
+    }
+
+    /// 回调返回错误的次数。这些只算那一次没做成，插件没有停用。
+    /// How many callbacks returned an error. Each only failed that call; none disabled the plugin.
+    pub fn errors(&self) -> u64 {
+        self.errors.get().map_or(0, |errors| errors.total())
+    }
+
+    /// 最近记进日志的错误：哪个回调、什么状态；没有时为空。
+    /// The latest logged error, naming the callback and status, or empty.
+    pub fn last_error(&self) -> String {
+        self.errors.get().map_or_else(String::new, |e| e.last())
     }
 
     /// 回调累计耗时的估算（纳秒，不含嵌套进别的插件的部分）和精确的次数，不含
@@ -206,11 +347,9 @@ impl Plugin {
     /// excluding `run_async` tasks (see [`Self::async_timing`]). One callback of each kind
     /// in [`TIMING_SAMPLE`] is timed; the time is the sampled sum times [`TIMING_SAMPLE`].
     pub fn timing(&self) -> (u64, u64) {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|&(kind, _)| kind != runtime::ASYNC)
-            .fold((0, 0), |total, (_, slot)| add(total, slot.timing()))
+        (0..runtime::CALLBACK_COUNT)
+            .filter(|&kind| kind != runtime::ASYNC)
+            .fold((0, 0), |total, kind| add(total, self.meters.timing(kind)))
     }
 
     /// 插件自己报告的统计文本；库没有统计入口、读取失败或不是 UTF-8 时为空。
@@ -243,7 +382,7 @@ impl Plugin {
     /// `run_async` 任务的耗时估算和精确次数，抽样同 [`Self::timing`]。
     /// Estimated time and exact count of `run_async` tasks, sampled as in [`Self::timing`].
     pub fn async_timing(&self) -> (u64, u64) {
-        self.slots[runtime::ASYNC].timing()
+        self.meters.timing(runtime::ASYNC)
     }
 
     /// 当前插件随附的数据包目录。 / Directory containing this plugin's bundled data pack.
@@ -253,37 +392,114 @@ impl Plugin {
             .map_or(&self.pack_folder, |dir| dir.path())
     }
 
-    fn result(&self, callback: &str, status: abi::Status) {
-        if status != abi::Status::OK {
-            self.disabled.store(true, Ordering::Release);
-            let panicked = status == abi::Status::PANICKED;
-            self.failure.get_or_init(|| {
-                if panicked {
-                    format!("{callback} panicked")
-                } else {
-                    format!("{callback} returned status {}", status.0)
-                }
-            });
-            error!(plugin = %self.id, callback, status = status.0, panicked, "plugin callback failed");
+    /// 停用插件，只记第一个原因。 / Disable the plugin, keeping the first reason.
+    fn stop(&self, callback: &str, reason: String) {
+        error!(plugin = %self.id, callback, reason, "plugin disabled");
+        // 先写原因再标停用，看到停用的人就读得到原因。
+        // The reason goes first, so whoever sees it disabled can read why.
+        self.failure.get_or_init(|| reason);
+        self.disabled.store(true, Ordering::Release);
+        words::note_stop();
+    }
+
+    /// 记下一次回调的结果：panic、没能启用、组件自己停了才停用，别的错误只算这一次没做成。
+    /// Settle one callback: a panic, a failed `on_enable` or a stopped component disables the
+    /// plugin; any other error only fails that call.
+    fn settle(
+        &self,
+        kind: usize,
+        label: Option<&str>,
+        status: abi::Status,
+        fault: Option<runtime::fault::Fault>,
+    ) -> abi::Status {
+        let callback = runtime::NAMES[kind];
+        if self.component.is_some_and(|c| (c.failed)(c.index) != 0) {
+            if !self.disabled() {
+                self.stop(callback, format!("the component stopped in {callback}"));
+            }
+            return if status == abi::Status::OK {
+                abi::Status::REFUSED
+            } else {
+                status
+            };
         }
+        match status {
+            abi::Status::OK => {}
+            abi::Status::PANICKED => self.stop(callback, format!("{callback} panicked")),
+            // 关窗时自己回 REFUSED 是「不收，还给玩家」，不是出错。
+            // REFUSED of its own on a close means "give the items back", not a failure.
+            abi::Status::REFUSED
+                if kind == usize::from(abi::WINDOW_CLOSE)
+                    && fault.as_ref().is_none_or(|fault| !fault.refused()) => {}
+            _ if kind == runtime::ENABLE => {
+                let cause = runtime::fault::cause(fault);
+                self.stop(
+                    callback,
+                    format!("{callback} returned {status} (last failed host call: {cause})"),
+                );
+            }
+            _ => self
+                .errors
+                .get_or_init(Default::default)
+                .note(&self.id, kind, label, status, fault),
+        }
+        status
     }
 }
 
 struct Frame {
     children: Vec<Frame>,
+    /// 用 `provide_call` 发布的，和装载在前的插件已经占了的名字。
+    /// Offers from `provide_call`, and names taken by plugins loaded earlier.
+    offers: std::collections::BTreeMap<String, Provided>,
+    offered: Vec<String>,
     channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
     callback: &'static str,
     registrations: Option<Vec<Registration>>,
+    merges: Vec<Merge>,
+    /// `watch_blocks` 要的。 / What `watch_blocks` asked for.
+    causes: u32,
+    /// 世界目录，不存盘的世界没有。 / The world directory, absent for unsaved worlds.
+    world: Option<Arc<Path>>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 要占住原版短名的命令。 / Commands taking over a vanilla short name.
+    overrides: Vec<String>,
+    /// 别的插件已经占了的短名。 / Short names other plugins already took over.
+    taken: Vec<String>,
     permissions: std::collections::BTreeMap<String, u8>,
     providing: Option<permissions::Provider>,
     provider_taken: bool,
+    /// 装载时最后一次没做成的宿主调用。 / The last host call that failed while loading.
+    fault: Option<runtime::fault::Fault>,
+}
+
+/// 一个能直接调的服务。 / One directly callable service.
+#[derive(Clone, Copy)]
+pub(crate) struct Provided {
+    plugin: usize,
+    version: u32,
+    call: abi::ServiceCallFn,
+    user: u64,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Frame>> = const { RefCell::new(None) }; }
+
+/// 本线程正在装载插件。 / Whether this thread is loading a plugin.
+fn loading() -> bool {
+    CURRENT.with(|current| current.try_borrow().map_or(true, |frame| frame.is_some()))
+}
+
+#[cold]
+fn note_loading(call: &'static str, status: abi::Status, reason: Option<Box<str>>) {
+    CURRENT.with_borrow_mut(|frame| {
+        if let Some(frame) = frame {
+            frame.fault = Some(runtime::fault::Fault::loading(call, status, reason));
+        }
+    });
+}
 
 /// 崩溃报告可读取本线程的插件和回调。 / Current plugin and callback for thread diagnostics.
 pub fn current_callback() -> Option<(String, &'static str)> {
@@ -292,14 +508,94 @@ pub fn current_callback() -> Option<(String, &'static str)> {
     })
 }
 
+/// 正在装载的插件，和它走到了哪一步。`CURRENT` 有析构，信号处理函数里不能碰，所以另记一份。
+/// The plugin being loaded and how far it got. `CURRENT` has a destructor and is off limits in a
+/// signal handler, hence this second record.
+#[derive(Clone, Copy)]
+struct Loading {
+    id: *const str,
+    step: &'static str,
+}
+thread_local! { static LOADING: std::cell::Cell<Option<Loading>> = const { std::cell::Cell::new(None) }; }
+
+impl Loading {
+    fn during<R>(id: &str, step: &'static str, work: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Loading>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LOADING.set(self.0);
+            }
+        }
+        let _restore = Restore(LOADING.replace(Some(Self { id, step })));
+        work()
+    }
+}
+
+/// 把本线程正在跑的插件和回调告诉 `tell`，没有就返回假。只读已有的记录，不分配、不加锁，致命
+/// 信号的处理函数里可以调。
+/// Hands `tell` the plugin and callback running on this thread, or returns false without one. It
+/// only reads existing records without allocating or locking, so fatal signal handlers may call it.
+pub fn name_running_callback(tell: &mut dyn FnMut(&str, &'static str)) -> bool {
+    if runtime::name_current(tell) {
+        return true;
+    }
+    // 记录只在装载这一步之内有，借来的名字那时都还在。
+    // A record only exists within its step, while the borrowed name is alive.
+    let loading = LOADING.get();
+    if let Some(Loading { id, step }) = loading {
+        tell(unsafe { &*id }, step);
+    }
+    loading.is_some()
+}
+
+/// 各世界的插件表，只给卡死和崩溃报告看。 / Every world's plugin table, read by hang and crash reports.
+static LIVE: std::sync::Mutex<Vec<std::sync::Weak<Frozen>>> = std::sync::Mutex::new(Vec::new());
+
+/// 已经进去、还没回来的插件回调：插件、回调、个数。
+/// Plugin callbacks entered and not yet returned: plugin, callback and count.
+pub fn running_callbacks() -> Vec<(String, &'static str, usize)> {
+    let tables: Vec<_> = {
+        let mut live = LIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.retain(|table| table.strong_count() != 0);
+        live.iter().filter_map(std::sync::Weak::upgrade).collect()
+    };
+    tables.iter().flat_map(|table| table.running()).collect()
+}
+
+impl Frozen {
+    fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.plugins.iter().flat_map(|plugin| {
+            runtime::active_callbacks(plugin)
+                .map(|(callback, count)| (plugin.id.clone(), callback, count))
+        })
+    }
+}
+
+/// 写成日志里的一行：`插件 回调 ×个数`。 / One log line: `plugin callback xN`.
+pub fn describe(running: impl IntoIterator<Item = (String, &'static str, usize)>) -> String {
+    let list: Vec<_> = running
+        .into_iter()
+        .map(|(plugin, callback, count)| match count {
+            1 => format!("{plugin} {callback}"),
+            count => format!("{plugin} {callback} x{count}"),
+        })
+        .collect();
+    list.join(", ")
+}
+
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
     runtime::assert_callback_thread();
+    let (plugin, callback) = (frame.plugin.clone(), frame.callback);
     let previous = CURRENT.replace(Some(frame));
-    let status = call();
-    let completed = CURRENT
+    let status = Loading::during(&plugin.id, callback, call);
+    let mut completed = CURRENT
         .replace(previous)
         .expect("回调上下文 / active callback");
-    completed.plugin.result(completed.callback, status);
+    if status != abi::Status::OK {
+        error!(plugin = %completed.plugin.id, callback = completed.callback, %status, last_failed_call = runtime::fault::cause(completed.fault.take()), "plugin failed to load");
+    }
     (status, completed)
 }
 
@@ -314,6 +610,7 @@ fn load_frame(
     index: usize,
     provider_taken: bool,
     component: Option<abi::component::Instance>,
+    world: Option<Arc<Path>>,
 ) -> Frame {
     let plugin = Arc::new(Plugin {
         component,
@@ -323,9 +620,13 @@ fn load_frame(
         logs: logging::LogSites::for_id(id),
         disabled: AtomicBool::new(false),
         failure: OnceLock::new(),
+        errors: OnceLock::new(),
+        started: AtomicBool::new(false),
         timers: Default::default(),
+        remote: OnceLock::new(),
+        pending: AtomicUsize::new(0),
         next_ticket: std::sync::atomic::AtomicU64::new(0),
-        slots: std::array::from_fn(|_| Slot::default()),
+        meters: Meters::default(),
         abi_minor: minor,
         enable,
         disable,
@@ -334,16 +635,24 @@ fn load_frame(
     });
     Frame {
         children: Vec::new(),
+        offers: Default::default(),
+        offered: Vec::new(),
         channels: Vec::new(),
         plugin,
         index,
         callback: "on_load",
         registrations: Some(Vec::new()),
+        merges: Vec::new(),
+        causes: 0,
+        world,
         commands: Vec::new(),
         trees: Vec::new(),
+        overrides: Vec::new(),
+        taken: Vec::new(),
         permissions: Default::default(),
         providing: None,
         provider_taken,
+        fault: None,
     }
 }
 
@@ -374,7 +683,7 @@ unsafe extern "C" fn register_component(
             .parent()?
             .join("components")
             .join(name);
-        Some(load_frame(
+        let mut child = load_frame(
             &id,
             dir.to_str()?,
             parent.plugin.abi_minor,
@@ -384,7 +693,15 @@ unsafe extern "C" fn register_component(
             parent.index + 1 + parent.children.len(),
             provider_taken,
             Some(instance),
-        ))
+            parent.world.clone(),
+        );
+        child.offered.clone_from(&parent.offered);
+        child.taken.clone_from(&parent.taken);
+        for frame in std::iter::once(parent).chain(&parent.children) {
+            child.offered.extend(frame.offers.keys().cloned());
+            child.taken.extend(frame.overrides.iter().cloned());
+        }
+        Some(child)
     });
     let Some(child) = child else {
         return abi::Status::REFUSED;
@@ -399,38 +716,43 @@ unsafe extern "C" fn register_component(
 unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
     let write = |plugin: &Plugin| {
         let Some(message) = (unsafe { text.as_str() }) else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "the message is not valid UTF-8");
         };
         plugin.logs.write(level, message);
         abi::Status::OK
     };
-    runtime::with_logger(write).unwrap_or_else(|| {
+    traced!(runtime::with_logger(write).unwrap_or_else(|| {
         CURRENT.with_borrow(|frame| {
             frame
                 .as_ref()
                 .map_or(abi::Status::NO_CONTEXT, |f| write(&f.plugin))
         })
-    })
+    }))
 }
-unsafe extern "C" fn register_command(
+unsafe extern "C" fn command(
     name: abi::Str,
     level: u8,
     call: Option<abi::CommandFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
+        let refused = |name, problem| command::refused(&frame.plugin.id, 0, name, problem);
         let (Some(name), Some(call)) = (unsafe { name.as_str() }, call) else {
-            return abi::Status::INVALID;
+            return refused("", "the name is not UTF-8 or there is no function to call");
         };
-        if !manifest::valid_id(name)
-            || level > 4
-            || frame.commands.iter().any(|cmd| cmd.name == name)
+        if let Some(problem) = command::word_problem(name) {
+            return refused(name, problem);
+        }
+        if level > 4 {
+            return refused(name, "the permission level is 0-4");
+        }
+        if frame.commands.iter().any(|cmd| cmd.name == name)
             || frame.trees.iter().any(|tree| tree.nodes[0].name == name)
         {
-            return abi::Status::INVALID;
+            return refused(name, command::TAKEN);
         }
         frame.commands.push(Command {
             name: name.to_owned(),
@@ -440,7 +762,7 @@ unsafe extern "C" fn register_command(
             plugin: frame.index,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 unsafe extern "C" fn listen(
@@ -450,7 +772,7 @@ unsafe extern "C" fn listen(
     call: Option<abi::ListenerFn>,
     user: u64,
 ) -> abi::Status {
-    CURRENT.with_borrow_mut(|frame| {
+    traced!(CURRENT.with_borrow_mut(|frame| {
         let Some(frame) = frame else {
             return abi::Status::NO_CONTEXT;
         };
@@ -458,13 +780,16 @@ unsafe extern "C" fn listen(
             return abi::Status::NO_CONTEXT;
         };
         let Some(call) = call else {
-            return abi::Status::INVALID;
+            return fail!(INVALID, "there is no function to call");
         };
         if usize::from(kind) >= abi::EVENT_COUNT
             || priority > abi::MONITOR
             || flags & !abi::IGNORE_CANCELLED != 0
         {
-            return abi::Status::INVALID;
+            return fail!(
+                INVALID,
+                "event {kind}, priority {priority} or flags {flags} do not exist in this version"
+            );
         }
         pending.push(Registration {
             plugin: frame.index,
@@ -473,9 +798,10 @@ unsafe extern "C" fn listen(
             flags,
             call,
             user,
+            within: false,
         });
         abi::Status::OK
-    })
+    }))
 }
 
 static HOST: abi::HostTable = abi::HostTable {
@@ -483,7 +809,7 @@ static HOST: abi::HostTable = abi::HostTable {
     abi_minor: abi::ABI_MINOR,
     log: Some(log),
     listen: Some(listen),
-    command: Some(register_command),
+    command: Some(command),
     player_info: Some(runtime::player_info),
     player_name: Some(runtime::player_name),
     message: Some(runtime::message),
@@ -492,7 +818,7 @@ static HOST: abi::HostTable = abi::HostTable {
     find_block: Some(runtime::find_block),
     block_name: Some(runtime::block_name),
     game_tick: Some(runtime::game_tick),
-    register_channel: Some(channels::register),
+    register_channel: Some(channels::register_channel),
     player_channel: Some(runtime::player_channel),
     send_payload: Some(runtime::send_payload),
     run_async: Some(runtime::run_async),
@@ -555,7 +881,7 @@ static HOST: abi::HostTable = abi::HostTable {
     set_container_slot: Some(runtime::set_container_slot),
     biome: Some(runtime::biome),
     heightmap: Some(runtime::heightmap),
-    command_tree: Some(command::register_tree),
+    command_tree: Some(command::command_tree),
     run_exclusive: Some(runtime::run_exclusive),
     acquire_chunk_ticket: Some(runtime::acquire_chunk_ticket),
     release_chunk_ticket: Some(runtime::release_chunk_ticket),
@@ -571,10 +897,10 @@ static HOST: abi::HostTable = abi::HostTable {
     boss_bar_read: Some(runtime::boss_bar_read),
     boss_bar_write: Some(runtime::boss_bar_write),
     chat_decorate_inline: Some(runtime::chat_decorate_inline),
-    permission_node: Some(permissions::register_node),
-    permission_provider: Some(permissions::register_provider),
+    permission_node: Some(permissions::permission_node),
+    permission_provider: Some(permissions::permission_provider),
     has_permission: Some(runtime::has_permission),
-    permission_tree: Some(command::register_permission_tree),
+    permission_tree: Some(command::permission_tree),
     event_blocks: Some(runtime::event_blocks),
     set_event_blocks: Some(runtime::set_event_blocks),
     event_amount: Some(runtime::event_amount),
@@ -593,7 +919,7 @@ static HOST: abi::HostTable = abi::HostTable {
     item_matches: Some(runtime::items::item_matches),
     commit_slots: Some(runtime::items::commit_slots),
     schedule: Some(runtime::timers::schedule),
-    cancel_task: Some(runtime::timers::cancel),
+    cancel_task: Some(runtime::timers::cancel_task),
     show_dialog: Some(runtime::show_dialog),
     entity_ai: Some(runtime::entity_ai),
     set_entity_ai: Some(runtime::set_entity_ai),
@@ -705,6 +1031,131 @@ static HOST: abi::HostTable = abi::HostTable {
     transaction_id: Some(runtime::extensions::transaction_id),
     currency_accounts: Some(runtime::extensions::currency_accounts),
     currency_supply: Some(runtime::extensions::currency_supply),
+    player_view: Some(runtime::players::player_view),
+    player_text: Some(runtime::players::player_text),
+    online_players: Some(runtime::players::online_players),
+    find_player: Some(runtime::players::find_player),
+    player_by_uuid: Some(runtime::players::player_by_uuid),
+    known_name: Some(runtime::players::known_name),
+    set_held_slot: Some(runtime::players::set_held_slot),
+    set_flight: Some(runtime::players::set_flight),
+    respawn: Some(runtime::players::respawn),
+    effects: Some(runtime::players::effects),
+    capture_player: Some(runtime::players::capture_player),
+    restore_player: Some(runtime::players::restore_player),
+    player_spawn: Some(runtime::players::player_spawn),
+    set_player_spawn: Some(runtime::players::set_player_spawn),
+    set_hidden: Some(runtime::server::set_hidden),
+    set_sees_hidden: Some(runtime::server::set_sees_hidden),
+    set_name_tag: Some(runtime::server::set_name_tag),
+    set_tab_order: Some(runtime::server::set_tab_order),
+    open_player: Some(runtime::players::open_player),
+    close_player: Some(runtime::players::close_player),
+    title_json: Some(runtime::players::title_json),
+    clear_title: Some(runtime::players::clear_title),
+    action_bar_json: Some(runtime::players::action_bar_json),
+    kick_json: Some(runtime::players::kick_json),
+    set_sidebar: Some(runtime::players::set_sidebar),
+    show_experience: Some(runtime::players::show_experience),
+    show_blocks: Some(runtime::blocks::show_blocks),
+    particles_at: Some(runtime::blocks::particles_at),
+    sound_at: Some(runtime::blocks::sound_at),
+    send_resource_pack: Some(runtime::players::send_resource_pack),
+    remove_resource_pack: Some(runtime::players::remove_resource_pack),
+    spawn_entity_data: Some(runtime::entities::spawn_entity_data),
+    entity_data: Some(runtime::entities::entity_data),
+    merge_entity_data: Some(runtime::entities::merge_entity_data),
+    set_entity_rotation: Some(runtime::entities::set_entity_rotation),
+    damage: Some(runtime::entities::damage),
+    push: Some(runtime::entities::push),
+    raycast_block: Some(runtime::entities::raycast_block),
+    is_free: Some(runtime::entities::is_free),
+    teleport: Some(runtime::entities::teleport),
+    mount: Some(runtime::entities::mount),
+    vehicle_of: Some(runtime::entities::vehicle_of),
+    passengers_of: Some(runtime::entities::passengers_of),
+    leashed_by: Some(runtime::entities::leashed_by),
+    give_item: Some(runtime::stacks::give_item),
+    take_items: Some(runtime::stacks::take_items),
+    count_items: Some(runtime::stacks::count_items),
+    drop_item: Some(runtime::stacks::drop_item),
+    set_cooldown: Some(runtime::stacks::set_cooldown),
+    cooldown: Some(runtime::stacks::cooldown),
+    give_experience: Some(runtime::stacks::give_experience),
+    damage_item: Some(runtime::stacks::damage_item),
+    roll_loot: Some(runtime::stacks::roll_loot),
+    event_weapon: Some(runtime::entities::event_weapon),
+    event_item_copy: Some(runtime::stacks::event_item_copy),
+    set_event_item_copies: Some(runtime::stacks::set_event_item_copies),
+    event_grid: Some(runtime::stacks::event_grid),
+    set_event_result: Some(runtime::stacks::set_event_result),
+    set_event_sign_lines: Some(runtime::server::set_event_sign_lines),
+    set_event_vector: Some(runtime::entities::set_event_vector),
+    set_death_outcome: Some(runtime::entities::set_death_outcome),
+    chat_recipients: Some(runtime::server::chat_recipients),
+    chat_content: Some(runtime::server::chat_content),
+    set_event_text: Some(runtime::server::set_event_text),
+    deny_login_json: Some(runtime::server::deny_login_json),
+    open_window: Some(runtime::stacks::open_window),
+    window_item: Some(runtime::stacks::window_item),
+    set_window_slots: Some(runtime::stacks::set_window_slots),
+    window_text: Some(runtime::stacks::window_text),
+    close_window: Some(runtime::stacks::close_window),
+    open_merchant: Some(runtime::stacks::open_merchant),
+    dimension_key: Some(runtime::regions::dimension_key),
+    find_dimension: Some(runtime::regions::find_dimension),
+    dimensions: Some(runtime::regions::dimensions),
+    dimension_info: Some(runtime::regions::dimension_info),
+    game_rule: Some(runtime::regions::game_rule),
+    set_game_rule: Some(runtime::regions::set_game_rule),
+    world_spawn: Some(runtime::regions::world_spawn),
+    set_world_spawn: Some(runtime::regions::set_world_spawn),
+    block_info: Some(runtime::blocks::block_info),
+    turn_state: Some(runtime::blocks::turn_state),
+    block_entities_in: Some(runtime::blocks::block_entities_in),
+    fill_blocks: Some(runtime::blocks::fill_blocks),
+    write_area: Some(runtime::blocks::write_area),
+    write_blocks: Some(runtime::blocks::write_blocks),
+    capture_structure: Some(runtime::blocks::capture_structure),
+    decode_structure: Some(runtime::blocks::decode_structure),
+    encode_structure: Some(runtime::blocks::encode_structure),
+    structure_info: Some(runtime::blocks::structure_info),
+    free_structure: Some(runtime::blocks::free_structure),
+    place_structure: Some(runtime::blocks::place_structure),
+    set_biome: Some(runtime::blocks::set_biome),
+    when_loaded: Some(runtime::regions::when_loaded),
+    acquire_chunk_ticket_at: Some(runtime::regions::acquire_chunk_ticket_at),
+    chunk_tickets: Some(runtime::regions::chunk_tickets),
+    watch_region: Some(runtime::regions::watch_region),
+    unwatch_region: Some(runtime::regions::unwatch_region),
+    listen_in: Some(runtime::regions::listen_in),
+    watch_blocks: Some(runtime::blocks::watch_blocks),
+    create_map: Some(runtime::blocks::create_map),
+    paint_map: Some(runtime::blocks::paint_map),
+    send_map: Some(runtime::blocks::send_map),
+    island_time_left: Some(runtime::regions::island_time_left),
+    server_metrics: Some(runtime::regions::server_metrics),
+    read_chunk: Some(runtime::blocks::read_chunk),
+    regenerate_chunk: Some(runtime::blocks::regenerate_chunk),
+    reply: Some(runtime::server::reply),
+    sender_info: Some(runtime::server::sender_info),
+    run_command: Some(runtime::server::run_command),
+    permission_node_at: Some(runtime::server::permission_node_at),
+    refresh_commands: Some(runtime::server::refresh_commands),
+    override_command: Some(runtime::server::override_command),
+    share_currency: Some(runtime::ledger::share_currency),
+    currency_top: Some(runtime::ledger::currency_top),
+    sync_currency: Some(runtime::ledger::sync_currency),
+    provide_call: Some(runtime::ledger::provide_call),
+    call_service: Some(runtime::ledger::call_service),
+    remote: Some(runtime::server::remote),
+    remote_schedule: Some(runtime::server::remote_schedule),
+    remote_log: Some(runtime::server::remote_log),
+    run_together: Some(runtime::regions::run_together),
+    retire_reason: Some(runtime::regions::retire_reason),
+    last_error: Some(runtime::server::last_error),
+    on_islands_merged: Some(runtime::regions::on_islands_merged),
+    world_directory: Some(runtime::regions::world_directory),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
@@ -714,11 +1165,20 @@ pub struct Loader {
     channels: channels::Channels,
     plugins: Vec<Arc<Plugin>>,
     listeners: Vec<Registration>,
+    merges: Vec<Merge>,
+    /// 每个插件一格，次序同 `plugins`。 / One per plugin, in the order of `plugins`.
+    causes: Vec<u32>,
     commands: Vec<Command>,
     trees: Vec<CommandTree>,
+    /// 短名归哪个插件，先装的得到。 / Who took over a short name; the first loaded wins.
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
+    offers: std::collections::BTreeMap<String, Provided>,
     directory: Option<PathBuf>,
+    world: Option<Arc<Path>>,
+    /// 有包没装上也算，`/plugins` 才说得出原因。 / Set even when nothing loaded, for `/plugins`.
+    report: Option<Report>,
 }
 
 /// 装载被拒的原因。 / Why loading was refused.
@@ -756,6 +1216,13 @@ impl Loader {
     /// statically registered tests set it to exercise a dev restart.
     pub fn set_directory(&mut self, plugins: &Path) {
         self.directory = Some(plugins.to_owned());
+    }
+
+    /// 指定世界目录，`on_load` 里的 `world_directory` 按它算。不设就是不存盘的世界。
+    /// Set the world directory that `world_directory` answers from during `on_load`; without one
+    /// the world is not saved.
+    pub fn set_world(&mut self, world: &Path) {
+        self.world = std::path::absolute(world).ok().map(Into::into);
     }
 
     /// 使用同一个登记过程装载一个静态或动态描述符。
@@ -820,7 +1287,7 @@ impl Loader {
             register: register_component,
             current: runtime::current_component,
         };
-        let frame = load_frame(
+        let mut frame = load_frame(
             id,
             dir,
             minor,
@@ -830,11 +1297,14 @@ impl Loader {
             self.plugins.len(),
             self.provider.is_some(),
             None,
+            self.world.clone(),
         );
+        frame.offered = self.offers.keys().cloned().collect();
+        frame.taken = self.overrides.keys().cloned().collect();
         let (status, mut frame) =
             invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
-            return Err(format!("on_load returned {}", status.0).into());
+            return Err(format!("on_load returned {status}").into());
         }
         let children = std::mem::take(&mut frame.children);
         let mut registered = Registered {
@@ -885,10 +1355,26 @@ impl Loader {
         if let Some(provider) = frame.providing {
             self.provider = Some(provider);
         }
+        self.offers.extend(frame.offers);
         self.commands.extend(frame.commands);
         self.trees.extend(frame.trees);
+        for root in frame.overrides {
+            match self.overrides.entry(root) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(frame.index);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => tracing::warn!(
+                    plugin = id,
+                    command = entry.key(),
+                    owner = self.plugins[*entry.get()].id(),
+                    "another plugin already took over this command"
+                ),
+            }
+        }
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
+        self.merges.extend(frame.merges);
+        self.causes.push(frame.causes);
     }
 
     fn open(
@@ -898,9 +1384,11 @@ impl Loader {
     ) -> Result<Registered, Refusal> {
         // 即使入口被拒绝，库的初始化器也可能已登记线程局部析构。
         // Even a rejected entry's library initializer may have registered thread-local destructors.
-        let lib = ManuallyDrop::new(
-            unsafe { libloading::Library::new(library) }.map_err(|e| e.to_string())?,
-        );
+        // 打开时就会跑库自己的初始化代码。 / Opening already runs the library's own initializers.
+        let opened = Loading::during(&candidate.manifest.id, "library start-up", || unsafe {
+            libloading::Library::new(library)
+        });
+        let lib = ManuallyDrop::new(opened.map_err(|e| e.to_string())?);
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
         let registered = unsafe {
@@ -922,9 +1410,10 @@ impl Loader {
         Ok(registered)
     }
 
-    /// 结束登记；没有成功装载的插件时不分配表。 / Finish registration, allocating no empty table.
+    /// 结束登记。没有成功装载的插件、也没有要说明的包时不分配表。
+    /// Finish registration, allocating no table without loaded plugins or packages to report.
     pub fn freeze(mut self) -> Option<HookTable> {
-        if self.plugins.is_empty() {
+        if self.plugins.is_empty() && self.report.is_none() {
             return None;
         }
         self.listeners
@@ -935,32 +1424,61 @@ impl Loader {
         });
         let mut hook_mask = self.channels.mask();
         let mut extended = ExtendedHooks::default();
+        let mut scoped: Vec<ScopedHooks> = Vec::new();
         for listener in &self.listeners {
-            if listener.kind < 128 {
-                hook_mask |= 1 << listener.kind;
+            let (low, high) = if listener.within {
+                let found = scoped.iter().position(|s| s.plugin == listener.plugin);
+                let index = found.unwrap_or_else(|| {
+                    scoped.push(ScopedHooks {
+                        plugin: listener.plugin,
+                        low: 0,
+                        high: ExtendedHooks::default(),
+                    });
+                    scoped.len() - 1
+                });
+                let scope = &mut scoped[index];
+                (&mut scope.low, &mut scope.high)
             } else {
-                extended.insert(listener.kind);
+                (&mut hook_mask, &mut extended)
+            };
+            if listener.kind < 128 {
+                *low |= 1 << listener.kind;
+            } else {
+                high.insert(listener.kind);
             }
         }
+        scoped.sort_by_key(|scope| scope.plugin);
+        let plugins = self.plugins.len();
+        let frozen = Arc::new(Frozen {
+            platform: runtime::platform::Platform::new(self.offers),
+            anywhere: Default::default(),
+            channels: self.channels,
+            executor: Default::default(),
+            offsets,
+            hook_mask,
+            extended,
+            scoped: scoped.into_boxed_slice(),
+            merges: self.merges.into_boxed_slice(),
+            causes: self.causes.into_boxed_slice(),
+            plugins: self.plugins.into_boxed_slice(),
+            listeners: self.listeners.into_boxed_slice(),
+            commands: self.commands.into_boxed_slice(),
+            trees: self.trees.into_boxed_slice(),
+            overrides: self.overrides,
+            permissions: self.permissions,
+            provider: self.provider,
+            enabled: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            directory: self.directory,
+            news: words::News::new(plugins),
+            report: self.report,
+        });
+        LIVE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::downgrade(&frozen));
         Some(HookTable {
-            frozen: Arc::new(Frozen {
-                platform: Default::default(),
-                channels: self.channels,
-                executor: Default::default(),
-                offsets,
-                hook_mask,
-                extended,
-                plugins: self.plugins.into_boxed_slice(),
-                listeners: self.listeners.into_boxed_slice(),
-                commands: self.commands.into_boxed_slice(),
-                trees: self.trees.into_boxed_slice(),
-                permissions: self.permissions,
-                provider: self.provider,
-                enabled: AtomicBool::new(false),
-                stopped: AtomicBool::new(false),
-                ready: AtomicBool::new(false),
-                directory: self.directory,
-            }),
+            frozen,
             parity: false,
             #[cfg(feature = "test-observer")]
             observer: None,
@@ -976,9 +1494,12 @@ pub fn discover(directory: &Path) -> Option<HookTable> {
 
 /// 一次发现的结果。 / The result of one discovery.
 pub struct Discovery {
-    /// 至少装上一个插件时的冻结表。 / The frozen table when any plugin loaded.
+    /// 冻结表。一个都没装上、但 `plugins/` 里有东西时是空表：命令还在，说得出为什么。
+    /// The frozen table. It is empty when `plugins/` holds things but none loaded, so that the
+    /// command to ask why still exists.
     pub hooks: Option<HookTable>,
-    /// `plugins/` 里有包（装上或跳过）时的报告。 / The report when `plugins/` held any package.
+    /// `plugins/` 里有包（装上或跳过）或放错的东西时的报告。
+    /// The report when `plugins/` held any package or something misplaced.
     pub report: Option<Report>,
 }
 
@@ -986,7 +1507,7 @@ pub struct Discovery {
 /// `None`，不分配。
 /// Like [`discover`], also reporting every package; both are `None` without packages.
 pub fn discover_all(directory: &Path) -> Discovery {
-    discover_with(directory, false)
+    discover_with(directory, None, false)
 }
 
 /// 开发重启在同一进程里重新装载：每个库先拷到新路径再打开，改过的代码才会生效；旧映像留在
@@ -994,15 +1515,36 @@ pub fn discover_all(directory: &Path) -> Discovery {
 /// Reload within one process for a dev restart: every library is copied to a fresh path so
 /// changed code takes effect. The old images stay mapped (a leak); for development only.
 pub fn discover_fresh(directory: &Path) -> Discovery {
-    discover_with(directory, true)
+    discover_with(directory, None, true)
 }
 
-fn discover_with(directory: &Path, fresh: bool) -> Discovery {
+/// 同 [`discover_all`]（`fresh` 时同 [`discover_fresh`]），并让插件在 `on_load` 里就查得到
+/// `world` 里自己的数据目录。
+/// As [`discover_all`], or [`discover_fresh`] when `fresh`, with plugins able to find their data
+/// directory inside `world` from `on_load` on.
+pub fn discover_for_world(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
+    discover_with(directory, world, fresh)
+}
+
+/// 世界里存着各插件数据的目录，相对世界目录。 / Where plugins keep their data, relative to the world.
+pub const WORLD_DATA: &str = "data/bamboo_plugins";
+
+/// `world` 里插件 `id` 的数据目录。插件 ID 只有小写字母、数字、下划线，组件前面多一段 `wasm.`，
+/// 都走不出这个目录。
+/// The data directory of plugin `id` inside `world`. IDs hold only lowercase letters, digits and
+/// underscores, components with `wasm.` in front, so none can leave it.
+pub fn world_directory(world: &Path, id: &str) -> PathBuf {
+    debug_assert!(manifest::valid_id(id.strip_prefix("wasm.").unwrap_or(id)));
+    world.join(WORLD_DATA).join(id)
+}
+
+fn discover_with(directory: &Path, world: Option<&Path>, fresh: bool) -> Discovery {
     let manifest::Found {
         candidates,
         skipped,
     } = manifest::find(directory, false);
-    if candidates.is_empty() && skipped.is_empty() {
+    let strays = words::strays(directory);
+    if candidates.is_empty() && skipped.is_empty() && strays.is_empty() {
         return Discovery {
             hooks: None,
             report: None,
@@ -1012,6 +1554,9 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
     let carried = dev::State::open(directory);
     let mut loader = Loader::default();
     loader.set_directory(directory);
+    if let Some(world) = world {
+        loader.set_world(world);
+    }
     let mut entries = Vec::with_capacity(candidates.len() + skipped.len());
     for candidate in candidates {
         let id = &candidate.manifest.id;
@@ -1077,21 +1622,32 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
                 None
             }
         };
-        entries.push(report::Entry { info, live });
+        // 组件只住在 `wasm_host` 里。 / Components live in `wasm_host` only.
+        let components = loader
+            .plugins
+            .iter()
+            .filter(|p| id == "wasm_host" && live.is_some() && p.component.is_some())
+            .cloned()
+            .collect();
+        entries.push(report::Entry {
+            info,
+            live,
+            components,
+        });
     }
     carried.finish();
     let mut skipped: Vec<_> = skipped.iter().map(manifest::Skipped::info).collect();
     skipped.sort_by(|a, b| a.id.cmp(&b.id));
-    entries.extend(
-        skipped
-            .into_iter()
-            .map(|info| report::Entry { info, live: None }),
-    );
+    entries.extend(skipped.into_iter().map(|info| report::Entry {
+        info,
+        live: None,
+        components: Box::default(),
+    }));
+    let report = Report::new(entries, strays);
+    loader.report = Some(report.clone());
     Discovery {
         hooks: loader.freeze(),
-        report: Some(Report {
-            entries: entries.into_boxed_slice(),
-        }),
+        report: Some(report),
     }
 }
 
@@ -1143,15 +1699,20 @@ pub struct HookTable {
 
 struct Frozen {
     platform: runtime::platform::Platform,
+    anywhere: runtime::Sources,
     channels: channels::Channels,
     executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: HookMask,
     extended: ExtendedHooks,
+    scoped: Box<[ScopedHooks]>,
+    merges: Box<[Merge]>,
+    causes: Box<[u32]>,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
     trees: Box<[CommandTree]>,
+    overrides: std::collections::BTreeMap<String, usize>,
     permissions: std::collections::BTreeMap<String, u8>,
     provider: Option<permissions::Provider>,
     enabled: AtomicBool,
@@ -1159,6 +1720,8 @@ struct Frozen {
     ready: AtomicBool,
     /// 动态发现时的 `plugins/` 目录；静态登记没有。 / `plugins/` of a dynamic discovery.
     directory: Option<PathBuf>,
+    news: words::News,
+    report: Option<Report>,
 }
 
 #[cfg(feature = "test-observer")]
@@ -1168,6 +1731,32 @@ impl HookTable {
     /// 所有启用回调均已返回。 / All enable callbacks have returned.
     pub fn ready(&self) -> bool {
         self.frozen.ready.load(Ordering::Acquire)
+    }
+
+    /// 这张表里已经进去、还没回来的回调：插件、回调、个数。
+    /// Callbacks of this table entered and not yet returned: plugin, callback and count.
+    pub fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.frozen.running()
+    }
+
+    /// 动态发现的插件和没装上的包；静态登记的没有。
+    /// Discovered plugins and packages that did not load; none for static registration.
+    pub fn report(&self) -> Option<&Report> {
+        self.frozen.report.as_ref()
+    }
+
+    /// 每个插件现在怎样，没装上的包也在内。不碰盘，不进插件。
+    /// How each plugin is doing, packages that did not load included. Touches neither the disk nor
+    /// any plugin.
+    pub fn rows(&self) -> Vec<words::Row> {
+        self.report()
+            .map_or_else(|| words::live_rows(self.plugins()), Report::rows)
+    }
+
+    /// 上次问过以后新停用的插件。没有新的时只读一个原子数。
+    /// Plugins stopped since the last call. Reads one atomic number when there are none.
+    pub fn newly_stopped(&self) -> Vec<(String, words::Trouble)> {
+        self.frozen.news.take(&self.frozen.plugins)
     }
 
     /// 对拍表不发布命令。 / Parity tables do not publish commands.
@@ -1190,7 +1779,9 @@ impl HookTable {
         &self.frozen.listeners
     }
 
-    /// 低 128 位，在建岛时复制。 / Low 128 bits, copied when creating a region.
+    /// 低 128 位里全服都听的那些，在建岛时复制；按区域听的见 [`Self::scoped_hooks`]。
+    /// Low 128 bits heard everywhere, copied when creating a region; see [`Self::scoped_hooks`]
+    /// for the rest.
     pub fn hook_mask(&self) -> HookMask {
         self.frozen.hook_mask
     }
@@ -1200,14 +1791,33 @@ impl HookTable {
         self.frozen.extended
     }
 
-    /// 查询任意事件的监听位。 / Test a subscription by event number.
+    /// 用 `listen_in` 的插件，每个一条。 / One entry per plugin using `listen_in`.
+    pub fn scoped_hooks(&self) -> &[ScopedHooks] {
+        &self.frozen.scoped
+    }
+
+    /// 合岛时要插件来并的槽。 / Slots plugins combine when islands merge.
+    pub fn merges(&self) -> &[Merge] {
+        &self.frozen.merges
+    }
+
+    /// 这个插件用 `watch_blocks` 要的 `1 << CAUSE_*`，停用了就是零。
+    /// The `1 << CAUSE_*` this plugin asked for with `watch_blocks`, zero once it is disabled.
+    pub fn watched_causes(&self, plugin: usize) -> u32 {
+        if self.frozen.plugins[plugin].disabled() {
+            0
+        } else {
+            self.frozen.causes[plugin]
+        }
+    }
+
+    /// 有没有插件听这种事件，按区域听的也算。
+    /// Whether any plugin takes this event, inside regions or everywhere.
     #[inline]
     pub fn listens(&self, kind: u16) -> bool {
-        if kind < 128 {
-            self.frozen.hook_mask & (1 << kind) != 0
-        } else {
-            self.frozen.extended.contains(kind)
-        }
+        !self.listeners_for(kind).is_empty()
+            // 网络通道不登记监听器也占一位。 / Channels take a bit without a listener.
+            || kind < 128 && self.frozen.hook_mask & (1 << kind) != 0
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。
@@ -1231,17 +1841,51 @@ impl HookTable {
             return;
         }
         for (i, p) in self.frozen.plugins.iter().enumerate() {
-            self.lifecycle_context(i, true, ctx, p.enable);
+            let status = self.lifecycle_context(i, true, ctx, p.enable);
+            p.started
+                .store(status == abi::Status::OK, Ordering::Release);
         }
         self.frozen.ready.store(true, Ordering::Release);
     }
+    /// 登记过的权限节点和缺省等级，按名字排。 / Registered nodes with their default levels, by name.
+    pub fn permission_nodes(&self) -> impl Iterator<Item = (&str, u8)> {
+        self.frozen
+            .permissions
+            .iter()
+            .map(|(node, level)| (node.as_str(), *level))
+    }
+    /// 有答得出「没有意见」的权限提供者。1.4 以前的只会答是或否，不拿原版命令去问，免得它们没见过的
+    /// 节点一律答否、把原版命令全关掉。旧组件由组件宿主替它们答没有意见。
+    ///
+    /// Whether a provider that can abstain is registered. Providers older than 1.4 only answer yes
+    /// or no and are not asked about vanilla commands, or their "no" to nodes they never heard of
+    /// would switch every one off. The component host abstains for older components.
+    pub fn provider_abstains(&self) -> bool {
+        let provider = self.frozen.provider.as_ref();
+        provider.is_some_and(|provider| self.frozen.plugins[provider.owner].abi_minor() >= 4)
+    }
+    /// 用 `override_command` 占住这个短名的插件。 / The plugin that took over this short name.
+    pub fn overrides(&self, root: &str) -> Option<usize> {
+        self.frozen.overrides.get(root).copied()
+    }
+    /// 全部占住的短名和占它的插件。 / Every name taken over, with the plugin behind it.
+    pub fn overridden(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.frozen
+            .overrides
+            .iter()
+            .map(|(root, plugin)| (root.as_str(), *plugin))
+    }
+
     /// 停用已启用的插件。 / Disable enabled plugins.
     pub fn disable(&self) {
         self.disable_with(&mut ());
     }
 
-    /// 在最终存盘前逆序停用；仍在原生回调中的插件保持常驻。
-    /// Disable in reverse before saving, retaining plugins still executing native code.
+    /// 在最终存盘前逆序停用。运行中 panic 过的插件也有这一次，好把攒着的数据写出去；没启用
+    /// 成功的没有。仍在原生回调中的插件保持常驻。
+    /// Disable in reverse before saving. A plugin that panicked while running still gets this
+    /// call to write out what it holds; one that never enabled does not. Plugins still
+    /// executing native code are retained.
     pub fn disable_with(&self, ctx: &mut dyn Context) {
         if !self.frozen.enabled.load(Ordering::Acquire)
             || self.frozen.stopped.swap(true, Ordering::SeqCst)
@@ -1256,10 +1900,14 @@ impl HookTable {
                     callback,
                     "plugin callback still running; skipping disable"
                 );
-            } else if !p.disabled() {
+            } else if p.running() && (p.component.is_none() || !p.disabled()) {
                 self.lifecycle_context(i, false, ctx, p.disable);
             }
+            // 先装的后停，停用时还能调它们的服务；停过的就不能再叫了。
+            // Earlier plugins stop later and still answer calls until then; stopped ones do not.
+            p.started.store(false, Ordering::Release);
         }
+        self.frozen.platform.close();
     }
 }
 

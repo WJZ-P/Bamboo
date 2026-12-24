@@ -226,9 +226,8 @@ fn run_tail(input: &str, chain: &[ChainStep]) -> Option<String> {
 fn collect_execute_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainStep> {
     // `run` 重定向到根以后，最深一层只带着链尾命令；这一层已经是动作节点。
     // 链上真正的步骤是前面的各层，参数要按层号重新找回去。
-    let is_execute = context.nodes.iter().any(
-        |node| matches!(&graph.node(node.node).kind, NodeKind::Literal(name) if name == "execute"),
-    );
+    let root = graph.vanilla_root("execute");
+    let is_execute = context.nodes.iter().any(|node| Some(node.node) == root);
     if !is_execute {
         return Vec::new();
     }
@@ -237,7 +236,7 @@ fn collect_execute_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainSt
         let mut branches = Vec::new();
         for node in &layer.nodes {
             if let NodeKind::Literal(name) = &graph.node(node.node).kind
-                && name != "execute"
+                && Some(node.node) != root
             {
                 branches.push((name.clone(), node.end));
             }
@@ -275,9 +274,12 @@ fn collect_return_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainSte
                 _ => None,
             })
     };
-    let (Some(("return", _)), Some(("run", end))) = (literal(0), literal(1)) else {
+    let Some(("run", end)) = literal(1) else {
         return Vec::new();
     };
+    if context.nodes.first().map(|node| node.node) != graph.vanilla_root("return") {
+        return Vec::new();
+    }
     let step = |kind: &str, run_cursor| ChainStep {
         level: 0,
         kind: kind.to_owned(),
@@ -347,13 +349,7 @@ impl CommandGraph {
             // `/execute` 的动作处理，链尾命令在执行期单独解析。
             // `/execute run` redirects to the whole tree, so the deepest layer
             // is the tail command; the whole line is still `/execute`'s action.
-            self.node(self.root())
-                .children
-                .iter()
-                .copied()
-                .find(|&child| {
-                    matches!(&self.node(child).kind, NodeKind::Literal(name) if name == chain_root)
-                })
+            self.vanilla_root(chain_root)
         } else {
             deepest.command
         };
@@ -369,7 +365,7 @@ impl CommandGraph {
             arguments: deepest.arguments.clone(),
             cursor: raw.cursor,
             chain,
-            input: input.to_owned(),
+            input: self.canonical(input).to_owned(),
             run_command,
             run_parsed,
         })
@@ -548,7 +544,7 @@ impl CommandGraph {
                 //
                 // Entity-selector permission is gamemaster (2). Official
                 // `Permissions.COMMANDS_ENTITY_SELECTORS`.
-                let allow_selectors = permission_level >= crate::permission::GAMEMASTERS;
+                let allow_selectors = self.allows_selectors(permission_level);
                 let value = kind.parse_with(reader, allow_selectors)?;
                 context.arguments.push((name.clone(), value));
                 context.with_node(node, start, reader.cursor());

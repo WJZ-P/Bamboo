@@ -2421,6 +2421,14 @@ impl LevelEntities for Recording<'_> {
 }
 
 impl Level for Recording<'_> {
+    fn logs_writes(&self) -> bool {
+        self.level.logs_writes()
+    }
+
+    fn blame(&mut self, blame: crate::block_hooks::Blame) -> crate::block_hooks::Blame {
+        self.level.blame(blame)
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.note_entities(50);
         self.level.player_footing(uid)
@@ -3879,6 +3887,11 @@ impl Level for Recording<'_> {
     ) -> Option<crate::entity::mob::PlayerMobAttack> {
         self.note_entities(28);
         self.level.player_mob_attack(uid, source, victim)
+    }
+
+    fn player_weapon(&self, uid: EntityUid) -> Option<ItemStack> {
+        self.note_entities(55);
+        self.level.player_weapon(uid)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {

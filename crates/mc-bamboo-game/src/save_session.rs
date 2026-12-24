@@ -27,6 +27,7 @@ use mc_bamboo_storage::{
     world_dir::{
         LevelSource, LoadedLevel, PlayerTextFile, SessionLock, WorldDir, encode_level_data,
         encode_saved_data, load_level_data, read_saved_data, read_saved_data_at,
+        restore_level_from_old, try_read_saved_data_at,
     },
 };
 use tracing::{info, warn};
@@ -348,6 +349,16 @@ pub fn check_world(root: &std::path::Path) -> io::Result<bool> {
 fn check_loaded(dir: &WorldDir, loaded: &LoadedLevel, chunks_checked: bool) -> io::Result<bool> {
     match loaded.source {
         LevelSource::Legacy => return Err(legacy_layout_error(dir)),
+        LevelSource::Damaged => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} 里的关卡文件读不出来（{}）。服务器没有启动，存档没有改动；请从备份里放回 level.dat。The level files cannot be read, so the server did not start and the save is unchanged; put level.dat back from a backup",
+                    dir.root().display(),
+                    loaded.problems.join("；")
+                ),
+            ));
+        }
         LevelSource::Primary | LevelSource::Fallback
             if loaded.data.data_version != DATA_VERSION =>
         {
@@ -357,7 +368,22 @@ fn check_loaded(dir: &WorldDir, loaded: &LoadedLevel, chunks_checked: bool) -> i
                 DATA_VERSION,
             ));
         }
-        LevelSource::Primary | LevelSource::Fallback | LevelSource::Fresh => {}
+        LevelSource::Primary | LevelSource::Fallback => {
+            // 种子在这个文件里。读坏了要是当成没有，就会换一个新种子再把它盖掉。
+            // The seed is in this file. Treating an unreadable one as missing would pick a new seed
+            // and then write over it.
+            let path = dir.saved_data("minecraft:world_gen_settings");
+            try_read_saved_data_at(&path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{} 读不出来（{error}）。世界的种子存在这个文件里，所以服务器没有启动，存档没有改动；请从备份里放回这个文件。The world's seed is in this file and it cannot be read, so the server did not start and the save is unchanged; put the file back from a backup",
+                        path.display()
+                    ),
+                )
+            })?;
+        }
+        LevelSource::Fresh => {}
     }
     let mark = (CHUNKS_CHECKED.to_owned(), Tag::Int(DATA_VERSION));
     if chunks_checked || loaded.data.root_preserved.contains(&mark) {
@@ -442,13 +468,18 @@ impl SaveSession {
             dir.create_dimension_layout(dim)?;
         }
         match loaded.source {
-            LevelSource::Legacy => {
-                unreachable!("legacy layout rejected before acquiring the session")
+            LevelSource::Legacy | LevelSource::Damaged => {
+                unreachable!("rejected before acquiring the session")
             }
-            LevelSource::Fallback => warn!(
-                path = %dir.level_dat().display(),
-                "level.dat failed to load; restored from level.dat_old"
-            ),
+            LevelSource::Fallback => {
+                warn!(
+                    problem = %loaded.problems.join("; "),
+                    "level.dat failed to load; restored from level.dat_old"
+                );
+                if let Err(error) = restore_level_from_old(&dir) {
+                    warn!(%error, "could not put level.dat_old in the place of level.dat");
+                }
+            }
             LevelSource::Fresh => info!(
                 path = %dir.root().display(),
                 "creating a new world"
@@ -888,6 +919,15 @@ impl SaveSession {
                 });
             }
         }
+        if let Some(session) = &global.plugin_session
+            && let Some(tag) = session.regions.save(&session.hooks)
+        {
+            files.push(EncodedFile {
+                path: self.dir.saved_data(crate::world::SAVED_PLUGIN_TICKETS),
+                backup: None,
+                bytes: encode_saved_data(&tag)?,
+            });
+        }
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在
         // `SavedDataStorage.saveAndJoin` 写脏的命名空间。Bamboo 的 `save-all`
@@ -1022,6 +1062,21 @@ impl PlayerSaves {
             ..Self::default()
         }
     }
+}
+
+/// 一个不在线的人最新的存档：还没写完的从内存里读，别的从盘上读。没有就是没来过。
+/// The latest save of someone offline: from memory while it is being written, from the disk
+/// otherwise. `None` for someone who never played.
+pub(crate) fn load_player_save(
+    root: &std::path::Path,
+    person: uuid::Uuid,
+    files: &PlayerFiles,
+) -> Option<Box<PlayerData>> {
+    let uuid = mc_bamboo_storage::world_dir::player_uuid_string(person.as_bytes());
+    let read = || {
+        mc_bamboo_storage::world_dir::read_player_data(&WorldDir::new(root), &uuid).map(Box::new)
+    };
+    files.unwritten_save(&uuid).or_else(read)
 }
 
 /// 玩家存档的原始 gzip 字节。
@@ -1251,6 +1306,76 @@ mod tests {
             save_level_data(&dir, &LevelData::default()).unwrap();
             assert!(SaveSession::open(&tmp.0).is_ok());
         }
+    }
+
+    /// 两份关卡文件都读不出来时照官方停下来，不能当成新世界接着写；放回一份好的就能开。
+    ///
+    /// With both level files unreadable, stop as vanilla does instead of carrying on as a fresh
+    /// world; one good file put back opens it.
+    #[test]
+    fn unreadable_level_files_keep_the_world_closed() {
+        use mc_bamboo_storage::world_dir::save_level_data;
+
+        let tmp = TempDir::new("bad-level-files");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        save_level_data(&dir, &LevelData::default()).unwrap();
+        let good = std::fs::read(dir.level_dat()).unwrap();
+        std::fs::write(dir.level_dat(), b"cut off").unwrap();
+        std::fs::write(dir.level_dat_old(), &good[..good.len() / 2]).unwrap();
+
+        let error = SaveSession::open(&tmp.0).expect_err("读不出来就不能开");
+        let shown = error.to_string();
+        assert!(shown.contains(&tmp.0.display().to_string()), "{shown}");
+        assert!(shown.contains("level.dat_old"), "{shown}");
+        assert_eq!(std::fs::read(dir.level_dat()).unwrap(), b"cut off");
+
+        std::fs::write(dir.level_dat_old(), &good).unwrap();
+        let (_session, source) = SaveSession::open(&tmp.0).unwrap();
+        assert_eq!(source, LevelSource::Fallback);
+        assert_eq!(std::fs::read(dir.level_dat()).unwrap(), good);
+    }
+
+    /// 种子的文件读坏时不能当成没有：那样会换一个新种子，再把它盖掉。别的世界数据从头开始，
+    /// 旁边留一份副本。
+    ///
+    /// An unreadable seed file must not count as missing: that would pick a new seed and write over
+    /// it. Other world data starts over with a copy kept next to it.
+    #[test]
+    fn an_unreadable_seed_file_keeps_the_world_closed() {
+        use mc_bamboo_storage::world_dir::save_level_data;
+
+        let tmp = TempDir::new("bad-seed-file");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        save_level_data(&dir, &LevelData::default()).unwrap();
+        let settings = dir.saved_data("minecraft:world_gen_settings");
+        let weather = dir.saved_data("minecraft:weather");
+        std::fs::write(&settings, b"cut off").unwrap();
+        std::fs::write(&weather, b"cut off too").unwrap();
+
+        let error = SaveSession::open(&tmp.0).expect_err("种子读不出来就不能开");
+        let shown = error.to_string();
+        assert!(shown.contains(&settings.display().to_string()), "{shown}");
+        assert!(shown.contains("种子") && shown.contains("seed"), "{shown}");
+        let files = || {
+            let mut names: Vec<_> = std::fs::read_dir(settings.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(files(), ["weather.dat", "world_gen_settings.dat"]);
+        assert_eq!(std::fs::read(&settings).unwrap(), b"cut off");
+
+        std::fs::remove_file(&settings).unwrap();
+        assert!(SaveSession::open(&tmp.0).is_ok());
+        let mut kept = files();
+        kept.retain(|name| name.starts_with("weather_corrupted_") && name.ends_with(".dat"));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let kept = settings.with_file_name(&kept[0]);
+        assert_eq!(std::fs::read(kept).unwrap(), b"cut off too");
     }
 
     /// 主世界一个好区块，下界 `pos` 一个 `saved` 版本存的。

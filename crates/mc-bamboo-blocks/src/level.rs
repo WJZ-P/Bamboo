@@ -1238,6 +1238,18 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 有插件要方块变化的记录。没有时 [`Self::blame`] 什么都不做。
+    /// Whether a plugin wants a record of block changes; [`Self::blame`] does nothing otherwise.
+    fn logs_writes(&self) -> bool {
+        false
+    }
+
+    /// 从现在起写的方块算在它头上，返回原来的，用完换回去。
+    /// Blocks written from now on are put down to it. Returns the previous one, to be put back.
+    fn blame(&mut self, _: crate::block_hooks::Blame) -> crate::block_hooks::Blame {
+        crate::block_hooks::Blame::default()
+    }
+
     /// 这个世界能不能跑 `findNearestMapStructure`（游戏层开了结构生成）。为假时海豚找
     /// 宝藏当场按「没找到」处理。
     ///
@@ -2482,6 +2494,11 @@ pub trait Level: LevelSideState + LevelEntities {
         _source: &crate::entity::mob::DamageSource,
         _victim: Option<&crate::enchantment::attack::Struck>,
     ) -> Option<crate::entity::mob::PlayerMobAttack> {
+        None
+    }
+
+    /// 玩家主手的物品，空手和不在本岛是 `None`。 / A player's main-hand item; `None` when empty or absent.
+    fn player_weapon(&self, _uid: EntityUid) -> Option<mc_bamboo_protocol::item::ItemStack> {
         None
     }
 
@@ -4198,6 +4215,14 @@ pub struct PlayerDeathDrops {
     pub items: Vec<(mc_bamboo_protocol::item::ItemStack, mc_bamboo_core::Vec3)>,
     /// 经验值，0 表示不掉。
     pub experience: i32,
+    /// 有人听掉落时记下死者和致命伤害，生成之前问一次。
+    /// The victim and the killing blow, kept when drops are listened for and asked about first.
+    pub heard: Option<
+        Box<(
+            crate::entity::hooks::Subject,
+            crate::entity::mob::DamageSource,
+        )>,
+    >,
 }
 
 /// [`Level::monster_prevents_rest`] 的缺省实现，单独拿出来让覆盖它的假世界也能调到。

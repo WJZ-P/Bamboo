@@ -9,6 +9,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
@@ -350,7 +351,7 @@ fn in_world<R>(region: &mut Region, id: PlayerId, work: impl FnOnce(&mut World) 
     let (result, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let result = work(&mut world);
+        let result = world.causing(Cause::Command, work);
         (result, world.into_effects())
     };
     interaction::send_effects(region, Some(id), &effects);

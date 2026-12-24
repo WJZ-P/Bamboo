@@ -2358,9 +2358,11 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         permission_level: 0,
         is_op: false,
         transferred: false,
+        origin: Default::default(),
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
+        admitted: false,
         saves: Default::default(),
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
@@ -2455,9 +2457,11 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         permission_level: 0,
         is_op: false,
         transferred: false,
+        origin: Default::default(),
         peer_ip: "127.0.0.1".to_owned(),
         address: "/127.0.0.1:50000".to_owned(),
         online_at_login: 0,
+        admitted: false,
         saves: crate::save_session::PlayerSaves::for_test(Some(stale), None),
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
@@ -2480,9 +2484,15 @@ pub(crate) struct D6TempDir(pub(crate) std::path::PathBuf);
 
 impl D6TempDir {
     pub(crate) fn new(tag: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // macOS 的钟只到微秒，同时开始的两个测试会拿到同一个时刻，删掉对方的世界。
+        // The macOS clock only counts microseconds, so two tests starting together could read the
+        // same time and delete each other's world.
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bamboo-d6-{tag}-{}-{}",
+            "bamboo-d6-{tag}-{}-{}-{}",
             std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -6299,7 +6309,7 @@ fn save_all_flush_persists_poi_in_its_own_region_file() {
 
 /// 进服 `player_abilities` 按游戏模式发送（官方 `PlayerList.placeNewPlayer` +
 /// `GameType.updatePlayerAbilities`），服务端 `sync.flying` 与之保持一致；
-/// 创造模式死亡重生清掉 `sync.flying`（匹配 `abilities_for(Creative)`）。
+/// 创造模式死亡重生清掉 `sync.flying`（和发出去的能力包一致）。
 ///
 /// Join `player_abilities` follows the player's game mode (`PlayerList.placeNewPlayer`
 /// and `GameType.updatePlayerAbilities`) and matches server `sync.flying`; respawning

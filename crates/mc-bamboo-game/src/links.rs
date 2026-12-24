@@ -289,6 +289,8 @@ pub(crate) struct Links {
     mail: Vec<FrameMail>,
     depth: usize,
     muted: usize,
+    /// 身体隐掉了的人，见 [`crate::plugin::hiding::Cloak`]。 / Players with hidden bodies.
+    pub(crate) cloak: Option<Box<crate::plugin::hiding::Cloak>>,
     /// 刻末叫醒连接任务的派送口（一组链路一个，即一个岛一个），从第一个给得出的出口要来。
     /// 没有时刷出的线程当场叫醒。
     ///
@@ -516,7 +518,10 @@ impl Links {
     pub(crate) fn split_off(&mut self, players: &std::collections::BTreeSet<PlayerId>) -> Self {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
         self.settle_here();
-        let mut out = Self::default();
+        let mut out = Self {
+            cloak: self.cloak.clone(),
+            ..Self::default()
+        };
         for id in players {
             if let Some(mut link) = self.links.remove(id) {
                 self.multicasts.leave(link.reader);
@@ -536,6 +541,11 @@ impl Links {
         debug_assert!(other.depth == 0 && other.mail.is_empty(), "出站信箱还开着");
         other.settle_here();
         self.for_others.append(&mut other.for_others);
+        // 来的人里有隐身的，在这里弄出的动静也得瞒着。
+        // Hidden people among those arriving keep making no noise here.
+        if let Some(cloak) = other.cloak.take() {
+            crate::plugin::hiding::Cloak::join(&mut self.cloak, *cloak);
+        }
         for (id, mut link) in other.links {
             link.reader = self.multicasts.join();
             let previous = self.links.insert(id, link);

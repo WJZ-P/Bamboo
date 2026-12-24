@@ -488,12 +488,7 @@ pub fn run_scheduled_ticks(level: &mut dyn Level, ticks: &mut BlockTicks, now: i
     ticks.collect_due(now, &can_tick);
     let mut world = World::in_world_tick(level, ticks);
     run_block_ticks(&mut world);
-    world.collect_due_fluids();
-    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
-        world.begin_fluid_trigger(pos, fluid);
-        fluid::tick(&mut world, pos, fluid);
-        world.end_trigger();
-    }
+    run_fluid_ticks(&mut world, true);
     world.run_block_events();
     world.end_handling_tick();
     world.tick_block_entities();
@@ -791,13 +786,32 @@ fn due_ticks<const STOP: bool>(
             Some(stop),
         );
     }
-    world.collect_due_fluids();
-    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
-        world.begin_fluid_trigger(pos, fluid);
-        fluid::tick(&mut world, pos, fluid);
-        world.end_trigger();
-    }
+    run_fluid_ticks(&mut world, true);
     (outcome_from(world, InteractionResult::Pass, false), None)
+}
+
+/// `traced`：要不要报触发的边界。 / `traced`: whether to report trigger boundaries.
+fn run_fluid_ticks(world: &mut World, traced: bool) {
+    world.collect_due_fluids();
+    let Some(mut due) = world.ticks_mut().next_fluid_due() else {
+        return;
+    };
+    world.causing(crate::block_hooks::Cause::Fluid, |world| {
+        loop {
+            let (pos, fluid) = due;
+            if traced {
+                world.begin_fluid_trigger(pos, fluid);
+            }
+            fluid::tick(world, pos, fluid);
+            if traced {
+                world.end_trigger();
+            }
+            let Some(next) = world.ticks_mut().next_fluid_due() else {
+                break;
+            };
+            due = next;
+        }
+    });
 }
 
 /// [`due_ticks`] 的带缓存版本。
@@ -822,10 +836,7 @@ fn due_ticks_cached<const STOP: bool>(
     }
     // 流体刻不进第一版缓存；保持 Off，避免为它付记账开销。
     world.set_record_mode(crate::level::RecordMode::Off);
-    world.collect_due_fluids();
-    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
-        fluid::tick(&mut world, pos, fluid);
-    }
+    run_fluid_ticks(&mut world, false);
     (outcome_from(world, InteractionResult::Pass, false), None)
 }
 

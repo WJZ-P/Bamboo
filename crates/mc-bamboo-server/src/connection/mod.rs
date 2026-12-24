@@ -5,6 +5,7 @@
 
 mod configuration;
 mod forwarding;
+mod listing;
 mod login;
 mod outbound;
 mod pacing;
@@ -14,6 +15,28 @@ mod status;
 
 fn custom_click_action(action: mc_bamboo_protocol::packet::dialog::CustomClickAction) {
     debug!(id = %action.id, payload = %action.payload.as_ref().map_or_else(|| "null".to_owned(), |tag| tag.to_snbt()), "Received custom click action");
+}
+
+/// 拒绝登录的翻译文本写成 JSON 组件。 / A translated refusal as a JSON component.
+fn refusal_json(text: &mc_bamboo_game::admin::RefusalText) -> serde_json::Value {
+    use mc_bamboo_game::admin::RefusalArg;
+    let args: Vec<serde_json::Value> = text
+        .args
+        .iter()
+        .map(|arg| match arg {
+            RefusalArg::Text(value) => json!({ "text": value }),
+            RefusalArg::Translate(key) => json!({ "translate": key }),
+        })
+        .collect();
+    let mut reason = json!({ "translate": text.key });
+    // 官方没有参数时不写 `with`。 / Vanilla leaves `with` out when there are no arguments.
+    if !args.is_empty() {
+        reason["with"] = args.into();
+    }
+    if let Some((key, expires)) = &text.expiration {
+        reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
+    }
+    reason
 }
 
 use std::{
@@ -344,16 +367,11 @@ pub(crate) async fn handle(
 
     // 名额只限制进入游戏之前的连接，玩家数量由玩家表限制。
     drop(slot);
-    let Some(Joined {
-        mut session,
-        client,
-    }) = joined
-    else {
+    let Some(Joined { session, client }) = joined else {
         connection.log_loss(DISCONNECTED);
         return;
     };
 
-    session.entered = true;
     let _ = play::serve(connection, &session, client, &shared, cancel).await;
 }
 
@@ -401,7 +419,7 @@ async fn pre_play(
         }
         Intent::Status => {
             connection.phase = Phase::Status;
-            status::serve(connection, shared).await?;
+            status::serve(connection, shared, &handshake).await?;
             connection.finish().await?;
             Ok(None)
         }
@@ -426,6 +444,7 @@ async fn pre_play(
             Ok(None)
         }
         Intent::Login | Intent::Transfer => {
+            let host = typed_host(handshake.server_address);
             let identity =
                 match forwarding::identity(shared.config.forwarding, handshake.server_address) {
                     Ok(identity) => identity,
@@ -439,14 +458,28 @@ async fn pre_play(
                 return Ok(None);
             };
             session.transferred = handshake.intent == Intent::Transfer;
+            session.origin.host = host;
             // 还没进入 Play 时被同名玩家顶掉，连接直接结束就好，客户端看到的是连接断开。
-            let client = tokio::select! {
+            let (client, brand) = tokio::select! {
                 () = session.kicked() => return Err(ConnectionError::DuplicateLogin),
-                client = configure(connection, &session, shared, clock) => client?,
+                answers = configure(connection, &session, shared, clock) => answers?,
             };
+            session.origin.brand = brand;
             Ok(Some(Joined { session, client }))
         }
     }
+}
+
+/// 玩家填的域名：转发和 Forge 在 NUL 后面附加别的，经 SRV 记录来的末尾带点。
+/// The host name the player typed: forwarding and Forge append after a NUL, and an address
+/// reached through an SRV record ends with a dot.
+fn typed_host(address: &str) -> String {
+    let host = address.split('\0').next().unwrap_or_default();
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .chars()
+        .take(255)
+        .collect()
 }
 
 async fn configure(
@@ -454,7 +487,7 @@ async fn configure(
     session: &PlayerSession,
     shared: &Shared,
     clock: &PrePlayClock,
-) -> Result<ClientInformation, ConnectionError> {
+) -> Result<(ClientInformation, String), ConnectionError> {
     login::finish(connection, session, shared).await?;
     connection.phase = Phase::Configuration;
     configuration::serve(connection, shared, clock).await
@@ -693,6 +726,12 @@ impl Connection {
             .await
     }
 
+    /// 用插件给的 JSON 组件拒绝登录。 / Refuse with a JSON component written by a plugin.
+    async fn refuse_login_json(&mut self, reason: &str) -> Result<(), ConnectionError> {
+        let reason = serde_json::from_str(reason).unwrap_or_else(|_| json!({ "text": reason }));
+        self.send_login_disconnect(&reason, "").await
+    }
+
     /// 用客户端语言文件里的翻译键拒绝登录。Login 阶段的断开原因还是 JSON，不是 NBT。
     async fn refuse_login_translated(&mut self, key: &str) -> Result<(), ConnectionError> {
         self.send_login_disconnect(&json!({ "translate": key }), "")
@@ -704,20 +743,7 @@ impl Connection {
         &mut self,
         text: &mc_bamboo_game::admin::RefusalText,
     ) -> Result<(), ConnectionError> {
-        use mc_bamboo_game::admin::RefusalArg;
-        let args: Vec<serde_json::Value> = text
-            .args
-            .iter()
-            .map(|arg| match arg {
-                RefusalArg::Text(value) => json!({ "text": value }),
-                RefusalArg::Translate(key) => json!({ "translate": key }),
-            })
-            .collect();
-        let mut reason = json!({ "translate": text.key, "with": args });
-        if let Some((key, expires)) = &text.expiration {
-            reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
-        }
-        self.send_login_disconnect(&reason, "").await
+        self.send_login_disconnect(&refusal_json(text), "").await
     }
 
     /// 发出断开原因、记日志、等客户端关闭。`detail` 只进日志，玩家看不到。
@@ -745,5 +771,26 @@ impl Connection {
 
     async fn finish(&mut self) -> io::Result<()> {
         finish(&mut self.stream).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_host;
+
+    #[test]
+    fn the_typed_host_loses_what_others_append() {
+        for (address, host) in [
+            ("play.example.com", "play.example.com"),
+            ("play.example.com.", "play.example.com"),
+            ("play.example.com\0FML3\0", "play.example.com"),
+            (
+                "mc.example.com\u{0}203.0.113.7\u{0}uuid\u{0}[]",
+                "mc.example.com",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(typed_host(address), host);
+        }
     }
 }

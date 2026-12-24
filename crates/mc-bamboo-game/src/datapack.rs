@@ -238,6 +238,9 @@ pub(crate) struct PackState {
     /// `#minecraft:load`.
     pub post_reload: bool,
     pub function_permission: u8,
+    /// 装了插件时的整棵命令树，函数按它编译。
+    /// The whole command tree when plugins are installed; functions are compiled with it.
+    pub commands: Option<Arc<crate::command::Commands>>,
     pub schedule: schedule::TimerQueue,
     /// 这个世界「现在这一代」的单元格：换代时发布，后台线程和连接任务每干一件活绑一次。
     ///
@@ -294,6 +297,7 @@ impl Default for PackState {
             data: Arc::new(DataGeneration::default()),
             post_reload: true,
             function_permission: DEFAULT_FUNCTION_PERMISSION,
+            commands: None,
             schedule: schedule::TimerQueue::default(),
             shared: Arc::default(),
             tags_changed: false,
@@ -312,7 +316,7 @@ fn load(
     repository: &Repository,
     selected: &[String],
     sources: &Sources,
-    permission: u8,
+    compiler: &library::Compiler,
     id: u64,
     previous: Option<&DataGeneration>,
     generated: Option<&std::path::Path>,
@@ -469,7 +473,7 @@ fn load(
     // functions: `#tag` arguments and predicate / modifier names inside a function resolve
     // against this generation at compile time.
     let functions =
-        loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission)))?;
+        loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, compiler)))?;
     Ok((
         DataGeneration {
             world_root: generated
@@ -740,11 +744,17 @@ impl PackState {
         if require_enabled {
             check_enabled_packs(&repository, config)?;
         }
+        let compiler = library::Compiler {
+            commands: plugins
+                .filter(|hooks| !hooks.parity())
+                .map(|hooks| Arc::new(crate::command::plugin_commands(hooks))),
+            permission,
+        };
         let (data, templates) = load(
             &repository,
             &configured.enabled,
             &sources,
-            permission,
+            &compiler,
             1,
             None,
             generated.as_deref(),
@@ -774,6 +784,7 @@ impl PackState {
             data,
             post_reload: true,
             function_permission: permission,
+            commands: compiler.commands,
             schedule: schedule::TimerQueue::default(),
             shared,
             tags_changed: false,
@@ -835,7 +846,10 @@ impl PackState {
         let plugins = self.plugins.clone();
         let discovery = repository.discovery();
         let disabled = self.committed_config.disabled.clone();
-        let permission = self.function_permission;
+        let compiler = library::Compiler {
+            commands: self.commands.clone(),
+            permission: self.function_permission,
+        };
         let id = self.data.id + 1;
         let generated = self.templates.generated().map(std::path::Path::to_owned);
         let scan_sequence = self.templates.sequence();
@@ -859,7 +873,7 @@ impl PackState {
                     &repository,
                     &selected,
                     &sources,
-                    permission,
+                    &compiler,
                     id,
                     Some(&previous),
                     generated.as_deref(),
@@ -986,6 +1000,7 @@ impl PackState {
 pub(crate) fn game_loop_sender(region: &Region) -> Bound {
     Bound {
         permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+        function: false,
         ..Bound::current(region, console::SOURCE).silenced()
     }
 }

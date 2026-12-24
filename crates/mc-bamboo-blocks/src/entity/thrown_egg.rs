@@ -926,7 +926,8 @@ fn hurt_target(me: &Entity, world: &mut World<'_>, target: EggTarget, snowball: 
             world.hurt_player_from_mob(uid, source, 0.0, owner.as_ref());
         }
         EggTarget::Cushion(uid) | EggTarget::Hanging(uid) => {
-            super::hanging::hurt_from_damage_source(world, uid, &damage_source(me, world));
+            let source = damage_source(me, world);
+            super::hanging::hurt_from_damage_source(world, uid, &source, 0.0);
         }
         EggTarget::Vehicle(uid) => {
             let source = damage_source(me, world);

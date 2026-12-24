@@ -14,7 +14,7 @@ use mc_bamboo_worldgen::{
     random::{Random, WorldgenRandom},
 };
 
-use crate::{inbound::PlayerId, interaction, region::Region};
+use crate::{inbound::PlayerId, interaction, plugin::block_log::COMMAND, region::Region};
 
 /// 取中心和 8 个相邻区块的当前方块、群系与高度图（按这个岛所在维度的世界高度）。
 ///
@@ -121,6 +121,7 @@ pub(super) fn apply(
 ) {
     let center = ChunkPos::new(input.center_x, input.center_z);
     let min_y = input.min_y;
+    let outer = region.block_changes.blame(COMMAND);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -162,6 +163,7 @@ pub(super) fn apply(
         }
         world.into_effects()
     };
+    region.block_changes.blame(outer);
     interaction::send_effects(region, Some(id), &effects);
     for ((x, y, z), nbt) in result.block_entities {
         let pos = BlockPos::new(x, y, z);

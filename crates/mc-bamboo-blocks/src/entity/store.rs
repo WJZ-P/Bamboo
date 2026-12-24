@@ -1577,9 +1577,23 @@ impl ChunkEntities {
         }
     }
 
+    /// 重新生成的区块接回它自己存着的实体：存着的排在前面，生成的照旧算新生成。
+    /// A regenerated chunk takes back its saved entities: they come first, and the generated
+    /// ones still count as newly generated.
+    pub fn adopt_saved(&mut self, mut saved: Self) {
+        saved.append_generated(std::mem::take(&mut self.rows));
+        saved.preserved.append(&mut self.preserved);
+        *self = saved;
+    }
+
     /// 原样保留的实体条目。
     pub fn preserved(&self) -> &[Tag] {
         &self.preserved
+    }
+
+    /// 刚从存档读出来，而且有实体带着插件数据。 / Just read from a save, with plugin data on some entity.
+    pub fn arrives_with_data(&self) -> bool {
+        self.from_disk && !self.persistent_data.is_empty()
     }
 
     /// 盒中各实体的持久数据。 / Persistent data traveling with the boxed rows.
@@ -1915,6 +1929,20 @@ impl RowBox {
         starts(first.0, here.0, self.bounds.min_x)
             && starts(first.1, here.1, self.bounds.min_y)
             && starts(first.2, here.2, self.bounds.min_z)
+            || self.is_oversized() && {
+                let (low, _) = indexed_range(&self.bounds);
+                here.0 == low.0.max(first.0)
+                    && here.1 == low.1.max(first.1)
+                    && here.2 == low.2.max(first.2)
+            }
+    }
+
+    /// 大到只登记了一部分段，见 [`indexed_range`]。 / So big that only part of it is indexed.
+    #[inline]
+    fn is_oversized(&self) -> bool {
+        let limit = f64::from(INDEX_REACH * 2 * SECTION_SIZE);
+        let b = &self.bounds;
+        b.max_x - b.min_x > limit || b.max_y - b.min_y > limit || b.max_z - b.min_z > limit
     }
 }
 
@@ -2676,7 +2704,7 @@ impl EntityStore {
         let old_y = entry.public.position.y.floor() as i32 >> 4;
         let old_type = entry.public.kind.type_index();
         let old_hard = is_hard_colliding(&entry.public);
-        let old_sections = section_range(&self.cached_box(row, &entry.public));
+        let old_sections = indexed_range(&self.cached_box(row, &entry.public));
         let old_watch =
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
         let old_uuid = entry.public.uuid;
@@ -3059,7 +3087,7 @@ impl EntityStore {
 
     /// 没有候选路径时，方块更新也无需比较碰撞形状。
     /// Skip collider comparisons when no path is eligible.
-    pub(crate) fn has_navigators(&self) -> bool {
+    pub fn has_navigators(&self) -> bool {
         self.navigating.count != 0
     }
 
@@ -3408,7 +3436,7 @@ impl EntityStore {
         let old_y = entry.public.position.y.floor() as i32 >> 4;
         let old_type = entry.public.kind.type_index();
         let old_hard = is_hard_colliding(&entry.public);
-        let old_sections = section_range(&recorded.bounds);
+        let old_sections = indexed_range(&recorded.bounds);
         let old_watch = watching.then(|| Self::watch_facts(&entry.public));
         // 只把可复用的生物缓冲换出来；占位的值随旧行一起析构，谁也读不到。
         // Swap out only the reusable mob buffer; the placeholder is dropped with the
@@ -3925,7 +3953,7 @@ impl EntityStore {
         order: u64,
     ) {
         let bounds = public.bounding_box();
-        let sections = section_range(&bounds);
+        let sections = indexed_range(&bounds);
         let old_type = self.boxes[row].entity_type;
         self.boxes[row] = RowBox::of(public, bounds, order);
         if previous != Some(sections) {
@@ -3953,7 +3981,7 @@ impl EntityStore {
     }
 
     fn grid_remove(&mut self, row: usize, public: &EntityPublic) {
-        self.grid_remove_range(row, section_range(&self.cached_box(row, public)));
+        self.grid_remove_range(row, indexed_range(&self.cached_box(row, public)));
     }
 
     fn grid_remove_range(&mut self, row: usize, (first, last): SectionRange) {
@@ -4146,7 +4174,7 @@ impl EntityStore {
                 .push(super::thrown_egg::PearlEvent::Remove(uid));
         }
         let chunk = entry.public.chunk_position();
-        let sections = section_range(&bounds);
+        let sections = indexed_range(&bounds);
         self.slots[row] = None;
         self.chunk_index_remove(uid, chunk);
         self.grid_remove_range(row, sections);
@@ -4653,7 +4681,7 @@ impl EntityStore {
         self.update_grid(
             row,
             &new.public,
-            previous_bounds.as_ref().map(section_range),
+            previous_bounds.as_ref().map(indexed_range),
             order,
         );
         self.record_tick(row, &new);
@@ -4699,7 +4727,7 @@ impl EntityStore {
         self.chunk_index_remove(uid, slot.chunk);
         self.type_index_remove(uid, slot.type_index);
         self.release_uuid(slot.uuid, uid);
-        self.grid_remove_range(slot.row, section_range(&self.boxes[slot.row].bounds));
+        self.grid_remove_range(slot.row, indexed_range(&self.boxes[slot.row].bounds));
         self.clear_bits(slot.row);
         self.free.push(slot.row);
     }
@@ -5591,18 +5619,24 @@ impl EntityStore {
 
     /// 放置模板时加入新实体树。 / Admit a newly placed template tree and its riders.
     pub fn insert_template_tree(&mut self, rows: Vec<EntityRow>) {
+        self.insert_template_tree_with_data(rows, EntityPersistentData::new());
+    }
+
+    /// 同 [`Self::insert_template_tree`]，带上各成员的持久复合标签。
+    /// As [`Self::insert_template_tree`], with each member's persistent compound.
+    pub fn insert_template_tree_with_data(
+        &mut self,
+        rows: Vec<EntityRow>,
+        data: EntityPersistentData,
+    ) {
         use super::hooks::{SPAWN, SpawnReason};
         if self.hooks.mask & SPAWN == 0 {
-            self.insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
+            let entities = ChunkEntities::from_parts(rows, Vec::new()).with_persistent_data(data);
+            self.insert_chunk(entities);
             return;
         }
         let mut orders = SectionOrders::new(rows.len());
-        for row in self.load_rows(
-            rows,
-            true,
-            Some((0, SpawnReason::Command)),
-            EntityPersistentData::new(),
-        ) {
+        for row in self.load_rows(rows, true, Some((0, SpawnReason::Command)), data) {
             self.insert_row(row, orders.take());
         }
     }
@@ -5882,6 +5916,35 @@ pub(crate) fn section_range(area: &Aabb) -> ((i32, i32, i32), (i32, i32, i32)) {
             (area.max_z.floor() as i32).div_euclid(SECTION_SIZE),
         ),
     )
+}
+
+/// 每根轴上往两边最多登记几段，盖得住体型属性放到最大的任何生物（巨人高 192 格）。
+///
+/// Sections indexed to each side per axis, enough for any mob at the largest scale (a giant is
+/// 192 blocks tall).
+const INDEX_REACH: i32 = 12;
+
+/// 实体登记进空间索引的段：碰撞箱盖到的，太大的只取脚下周围那些。交互实体的宽高没有上限，
+/// 照着登记一条命令就能吃光内存；官方也只在实体所在段附近找得到它
+/// （`EntitySectionStorage.forEachAccessibleNonEmptySection`）。
+///
+/// The sections an entity is indexed in: those its box covers, or only the ones around its feet
+/// when it is huge. An interaction's size is unbounded, so indexing all of it lets one command
+/// exhaust memory; vanilla likewise finds an entity only near its home section
+/// (`EntitySectionStorage.forEachAccessibleNonEmptySection`).
+#[inline]
+fn indexed_range(bounds: &Aabb) -> SectionRange {
+    let (mut first, mut last) = section_range(bounds);
+    let around = |low: &mut i32, high: &mut i32| {
+        if *high - *low > INDEX_REACH * 2 {
+            let middle = *low + (*high - *low) / 2;
+            (*low, *high) = (middle - INDEX_REACH, middle + INDEX_REACH);
+        }
+    };
+    around(&mut first.0, &mut last.0);
+    around(&mut first.2, &mut last.2);
+    last.1 = last.1.min(first.1 + INDEX_REACH * 2);
+    (first, last)
 }
 
 #[cfg(test)]
@@ -7941,6 +8004,47 @@ mod grid_box_tests {
             checked += expected.len();
         }
         assert!(checked > 10_000);
+    }
+
+    /// 大得离谱的实体只登记脚下周围，在附近照样找得到、只找到一次，挪走删掉以后不剩。
+    ///
+    /// An absurdly large entity is indexed around its feet only; it is still found there, once,
+    /// and leaves nothing behind when moved and removed.
+    #[test]
+    fn a_huge_entity_stays_cheap_to_index() {
+        use crate::entity::decor::{DecorKind, InteractionData};
+        let mut store = EntityStore::new();
+        let mut entity = Entity::decor(
+            mc_bamboo_data::registries::entity_type::INTERACTION,
+            Vec3::new(8.0, 64.0, 8.0),
+        )
+        .unwrap();
+        entity.decor_mut().unwrap().kind = DecorKind::Interaction(InteractionData {
+            width: 1e9,
+            height: 1e9,
+            ..InteractionData::default()
+        });
+        let uid = store.spawn(entity);
+        assert!(store.grid.len() <= 25 * 25 * 25);
+        for at in [Vec3::new(8.0, 64.0, 8.0), Vec3::new(-700.0, 10.0, 90.0)] {
+            store.with_mut(uid, |e| e.position = at);
+            for half in [0.5, 20.0, 5000.0] {
+                let area = Aabb::new(
+                    at.x - half,
+                    at.y - half,
+                    at.z - half,
+                    at.x + half,
+                    at.y + half,
+                    at.z + half,
+                );
+                let mut found = Vec::new();
+                store.for_each_in(area, &mut |e| found.push(e.uid));
+                store.for_each_in_section_order(area, &mut |e| found.push(e.uid));
+                assert_eq!(found, [uid, uid], "{at:?} {half}");
+            }
+        }
+        store.remove(uid);
+        assert!(store.grid.is_empty());
     }
 
     #[test]

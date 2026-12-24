@@ -164,7 +164,8 @@ fn throws(
         let mut reader = mc_bamboo_command::StringReader::new(pattern);
         match parse_entity(&mut reader, false, false) {
             Ok(Value::Entity(selector)) if !reader.can_read() => {
-                select::targets_with(region, source::of(region.here(), source), level, &selector)
+                let reach = select::Reach::of(region, source, level);
+                select::targets_with(region, source::of(region.here(), source), reach, &selector)
                     .ok()
             }
             _ => None,
@@ -445,9 +446,8 @@ fn nbt_source_tags(
         if reader.can_read() {
             return Vec::new();
         }
-        let Ok(targets) =
-            select::targets_with(region, command_source, level_of(region, source), &selector)
-        else {
+        let reach = select::Reach::of(region, source, level_of(region, source));
+        let Ok(targets) = select::targets_with(region, command_source, reach, &selector) else {
             return Vec::new();
         };
         return targets
@@ -608,7 +608,7 @@ pub(crate) fn message(
     let Some(first) = message.parts.first() else {
         return Ok(Component::text(message.text.clone()));
     };
-    if level < mc_bamboo_command::permission::GAMEMASTERS {
+    if !super::rights::may_select(world, source, level) {
         return Ok(Component::text(message.text.clone()));
     }
     let chars: Vec<char> = message.text.chars().collect();

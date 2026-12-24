@@ -215,6 +215,13 @@ impl Plugin for Extension {
         assert_ne!((request.uuid.high, request.uuid.low), (0, 0));
         let prefix = request.arguments.text("prefix")?;
         SUGGESTIONS.lock().unwrap().push(prefix.to_owned());
+        if prefix == "wrong" {
+            // 排任务也不行；最后没做成的那次写进日志。
+            // Scheduling is out too; the last failed call goes to the log.
+            assert_eq!(self.0.run_global(1, 0), Err(Status::NO_CONTEXT));
+            assert_eq!(self.0.run_async(0), Err(Status::NO_CONTEXT));
+            self.0.player_name(1)?;
+        }
         if prefix == "stall" {
             STALLED.store(true, Ordering::Release);
             while !RELEASE.load(Ordering::Acquire) {
@@ -600,6 +607,20 @@ fn suggestions_coalesce_and_timeout_without_waiting_on_the_master() {
     assert_eq!(
         std::mem::take(&mut *SUGGESTIONS.lock().unwrap()),
         ["stall", "new", "else"]
+    );
+    suggest(&mut h, &player, 13, "/choices wrong ");
+    let error = || {
+        let session = h.world.plugins.as_ref().unwrap();
+        session.hooks.plugins()[0].last_error()
+    };
+    let begun = std::time::Instant::now();
+    while error().is_empty() && begun.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        error(),
+        "suggestion choices: NO_CONTEXT; player_name returned NO_CONTEXT: on_suggestion only \
+         sees its request; keep what it needs in the plugin beforehand"
     );
     h.shut_down();
 }

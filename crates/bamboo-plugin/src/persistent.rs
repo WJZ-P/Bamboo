@@ -1,52 +1,37 @@
 //! 类型化的插件持久数据和回调内的物品副本。 / Typed persistent data and callback-scoped stack copies.
+pub use crate::nbt::Tag;
 use crate::{
     Api, Status, abi,
-    context::{bytes, read, result},
+    context::{bytes, read, result, with_bytes},
 };
-pub use mc_bamboo_nbt::Tag;
-use mc_bamboo_nbt::{Accounter, DEFAULT_QUOTA, Reader};
 use std::{collections::BTreeMap, marker::PhantomData};
 
 /// 带原始 NBT 类型的复合字段。 / Compound fields retaining their NBT types.
 pub type Compound = Vec<(String, Tag)>;
 
-fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
-    let mut r = Reader::new(bytes, Accounter::new(DEFAULT_QUOTA));
-    let tag = r.tag().map_err(|_| Status::INVALID)?;
-    if r.read() != bytes.len() {
-        return Err(Status::INVALID);
-    }
-    Ok(tag)
+pub(crate) fn unpack(bytes: &[u8]) -> Result<Tag, Status> {
+    Tag::decode(bytes).ok_or(Status::INVALID)
 }
-fn pack(tag: &Tag) -> Result<Vec<u8>, Status> {
-    let mut bytes = Vec::new();
-    tag.write_network(&mut bytes);
-    // 存档字符串有长度上限；发现截断时让写入失败。
-    // Detect string truncation before submitting the value.
-    let decoded = unpack(&bytes)?;
-    if !same_value(tag, &decoded) {
-        return Err(Status::INVALID);
+/// 编成字节；存不下原样的值不提交，日志里写明是 `what` 的哪一项。多大算太大由宿主判断。
+/// Encodes a value. One that would not be stored as given is not submitted, and the log names
+/// the part of `what` that is at fault. The host decides how large is too large.
+pub(crate) fn pack(api: Api, what: &str, tag: &Tag) -> Result<Vec<u8>, Status> {
+    let Some(at) = tag.flaw() else {
+        return Ok(tag.encode());
+    };
+    let refused = format!(
+        "{what}{at} cannot be stored: a string or a key takes at most 65535 bytes, a compound \
+         takes each key once, and nesting stops at 512 levels"
+    );
+    if let Some(log) = api.0.log {
+        unsafe { log(abi::LOG_ERROR, abi::Str::borrowed(&refused)) };
     }
-    Ok(bytes)
-}
-fn same_value(a: &Tag, b: &Tag) -> bool {
-    match (a, b) {
-        (Tag::Double(x), Tag::Double(y)) => x.to_bits() == y.to_bits(),
-        (Tag::Float(x), Tag::Float(y)) => x.to_bits() == y.to_bits(),
-        (Tag::Compound(x), Tag::Compound(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .zip(y)
-                    .all(|((k, a), (l, b))| k == l && same_value(a, b))
-        }
-        (Tag::List(x), Tag::List(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
-        }
-        _ => a == b,
-    }
+    Err(Status::INVALID)
 }
 
-/// 可存入插件复合的值。 / A value accepted in a plugin compound.
+/// 能存成一项持久数据的值：整数、小数、文本、字节、数组、列表和复合。
+/// A value that can be stored under a key: integers, floats, text, bytes, arrays, lists and
+/// compounds.
 pub trait PersistentValue: Sized {
     /// NBT 类型编号。 / NBT type identifier.
     const KIND: u8;
@@ -76,6 +61,11 @@ value!(i8, 1, Byte);
 value!(i32, 3, Int);
 value!(i64, 4, Long);
 value!(f64, 6, Double);
+value!(i16, 2, Short);
+value!(f32, 5, Float);
+value!(Vec<Tag>, 9, List);
+value!(Vec<i32>, 11, IntArray);
+value!(Vec<i64>, 12, LongArray);
 value!(String, 8, String);
 value!(Compound, 10, Compound);
 impl PersistentValue for Vec<u8> {
@@ -108,8 +98,12 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
     /// 读一项；存在但类型错误时返回 INVALID。 / Read a value with an exact type match.
     pub fn get(&self, api: Api, target: abi::DataTarget) -> Result<Option<T>, Status> {
         let f = api.0.persistent_get.ok_or(Status::TOO_OLD)?;
-        match bytes(|out| unsafe { f(target, abi::Str::borrowed(self.name), T::KIND, out) }) {
-            Ok(v) => Ok(Some(T::from_tag(unpack(&v)?)?)),
+        let value = with_bytes(
+            |out| unsafe { f(target, abi::Str::borrowed(self.name), T::KIND, out) },
+            |bytes| T::from_tag(unpack(bytes)?),
+        );
+        match value {
+            Ok(value) => Ok(Some(value)),
             Err(Status::NOT_FOUND) => Ok(None),
             Err(e) => Err(e),
         }
@@ -117,7 +111,7 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
     /// 写入一个值。 / Store a typed value.
     pub fn set(&self, api: Api, target: abi::DataTarget, value: &T) -> Result<(), Status> {
         let f = api.0.persistent_set.ok_or(Status::TOO_OLD)?;
-        let data = pack(&value.to_tag())?;
+        let data = pack(api, self.name, &value.to_tag())?;
         result(unsafe {
             f(
                 target,
@@ -140,7 +134,7 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
 }
 /// 当前回调内宿主持有的完整物品副本。 / A complete stack copy owned by the current callback.
 #[derive(Clone, Copy)]
-pub struct ItemCopy(abi::Handle);
+pub struct ItemCopy(pub(crate) abi::Handle);
 impl Api {
     /// 打开 1–6 行只读箱子。物品在返回前复制，None 留空。返回窗口号。
     /// Open 1–6 read-only rows. Icons are copied before returning the window ID.
@@ -189,13 +183,16 @@ impl Api {
         serde_json::from_slice(&bytes(|out| unsafe { f(target, out) })?)
             .map_err(|_| Status::INVALID)
     }
-    /// 从背包、容器或生物装备槽取得副本。 / Copy inventory, container or mob equipment.
-    /// Mob slots: hands 98–99, feet to head 100–103, body 105, saddle 106.
+    /// 取一格的副本。玩家：0–35 背包、36–39 靴裤甲盔、40 副手，手里那件用 98，末影箱 200–226。
+    /// 实体用原版命令的槽号：手 98–99、靴到盔 100–103、身体 105、鞍 106，掉落物和展示框是 0。
+    /// Copy one slot. Players: 0–35 inventory, 36–39 boots to helmet, 40 off hand, 98 for the
+    /// item in hand, 200–226 the ender chest. Entities use the official command ids: hands
+    /// 98–99, feet to head 100–103, body 105, saddle 106, and 0 for ground items and frames.
     pub fn copy_slot(self, target: abi::DataTarget, slot: i32) -> Result<ItemCopy, Status> {
         let f = self.0.item_from_slot.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(target, slot, out) }).map(ItemCopy)
     }
-    /// 覆盖背包、容器或生物装备槽。 / Replace inventory, container or mob equipment.
+    /// 覆盖一格，槽号同 [`Self::copy_slot`]。 / Replace one slot, numbered as in [`Self::copy_slot`].
     pub fn write_slot(
         self,
         target: abi::DataTarget,
@@ -258,7 +255,7 @@ impl ItemCopy {
     }
     /// 按注册名写非文本组件的存档 NBT。 / Write a non-text component using its archive codec.
     pub fn set_component(self, api: Api, name: &str, value: &Tag) -> Result<(), Status> {
-        self.set(api, name, &pack(value)?)
+        self.set(api, name, &pack(api, name, value)?)
     }
     /// 读取名称的 JSON 文本。 / Read the JSON name.
     pub fn custom_name(self, api: Api) -> Result<String, Status> {

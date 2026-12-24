@@ -118,25 +118,25 @@ fn ignored(path: &str, inside: &[(String, Tag)], key: &str) -> bool {
         )
 }
 
-fn compare(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
+fn compare<'a>(path: &str, saved: &'a Tag, now: &'a Tag) -> Result<(), String> {
     match (saved, now) {
         (Tag::Compound(saved), Tag::Compound(now)) => {
-            let find = |entries: &[(String, Tag)], key: &str| {
-                entries
-                    .iter()
-                    .find(|(k, _)| k == key)
-                    .map(|(_, v)| v.clone())
+            let find = |entries: &'a [(String, Tag)], key: &str| {
+                entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
             };
-            for (key, _) in saved.iter().chain(now) {
+            // 两边都有的只比一次：每层比两次的话，嵌套几十层就比不完了。
+            // A key on both sides is compared once; twice per level never ends a few dozen deep.
+            let added = now.iter().filter(|(key, _)| find(saved, key).is_none());
+            for (key, _) in saved.iter().chain(added) {
                 if ignored(path, now, key) {
                     continue;
                 }
                 let at = format!("{path}.{key}");
                 match (find(saved, key), find(now, key)) {
                     (Some(saved), Some(now)) if key == "block_ticks" || key == "fluid_ticks" => {
-                        compare_ticks(&at, &saved, &now)?;
+                        compare_ticks(&at, saved, now)?;
                     }
-                    (Some(saved), Some(now)) => compare(&at, &saved, &now)?,
+                    (Some(saved), Some(now)) => compare(&at, saved, now)?,
                     (saved, now) => return Err(format!("{at}：盘上 {saved:?}，现在 {now:?}")),
                 }
             }
@@ -180,5 +180,26 @@ fn compare_ticks(path: &str, saved: &Tag, now: &Tag) -> Result<(), String> {
     match now.iter().map(place).find(|tick| !saved.contains(tick)) {
         Some(tick) => Err(format!("{path}：盘上没有计划刻 {tick:?}")),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 插件能存四百多层的数据，也要比得完，最里面的差别也要看得出来。
+    /// Plugins may store data over four hundred levels deep: the comparison ends and still sees a
+    /// difference at the very bottom or a key only one side has.
+    #[test]
+    fn deeply_nested_data_is_compared_to_the_bottom() {
+        let nested = |inner: &str| {
+            let leaf = Tag::Compound(vec![(inner.to_owned(), Tag::Int(1))]);
+            (0..447).fold(leaf, |tag, _| Tag::Compound(vec![("in".to_owned(), tag)]))
+        };
+        assert_eq!(compare("", &nested("a"), &nested("a")), Ok(()));
+        assert!(compare("", &nested("a"), &nested("b")).is_err());
+        let more = Tag::Compound(vec![("only".to_owned(), Tag::Int(1))]);
+        assert!(compare("", &Tag::Compound(Vec::new()), &more).is_err());
+        assert!(compare("", &more, &Tag::Compound(Vec::new())).is_err());
     }
 }

@@ -62,7 +62,9 @@ export function validateCatalog(entries) {
       seen.set(command, n);
     }
     if (source.startsWith("plugins/")) {
-      check(/^plugins\/[a-z0-9_-]+$/.test(source) && existsSync(new URL(`${source}/plugin.toml`, root)),
+      // wasm-host keeps its plugin in host/, beside the component SDK.
+      const packaged = ["", "/host"].some(dir => existsSync(new URL(`${source}${dir}/plugin.toml`, root)));
+      check(/^plugins\/[a-z0-9_-]+$/.test(source) && packaged,
         "source", "local path lacks a plugin.toml; community entries need a public HTTPS URL");
       check(source === "plugins/" + id.replaceAll("_", "-"), "source", "local plugin path does not match this ID");
       check(runtime === "native", "runtime", "bundled plugins are native");

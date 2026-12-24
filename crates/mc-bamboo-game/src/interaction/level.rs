@@ -2,6 +2,7 @@
 
 use std::slice;
 
+use mc_bamboo_blocks::block_hooks::Blame;
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockGameRules, BlockState, Combined, Container, EntityStore,
     EntityTables, HopperEntity, Level, LevelRandom, LevelTables, RedstoneMemory, ShulkerSlots,
@@ -33,7 +34,7 @@ use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_le
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
 /// Bump the block-change stamp (`wrapping_add` can never panic on overflow).
-fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
+pub(crate) fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
     stamp.set(stamp.get().wrapping_add(1));
 }
 
@@ -422,6 +423,14 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn logs_writes(&self) -> bool {
+        self.changes.log.is_some()
+    }
+
+    fn blame(&mut self, blame: Blame) -> Blame {
+        self.changes.blame(blame)
+    }
+
     fn locates_structures(&self) -> bool {
         self.world_gen.generate_structures
     }
@@ -566,6 +575,9 @@ impl Level for RegionLevel<'_> {
         let id = PlayerId(target);
         let side = self.player_side.as_mut()?;
         if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || self
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::REGION_CROSS)
             || !self
                 .chunks
                 .is_loaded(ChunkPos::containing(position.x, position.z))
@@ -644,7 +656,7 @@ impl Level for RegionLevel<'_> {
             player.id == target
                 || (!player.dead
                     && player.health.health > 0.0
-                    && player.game_mode != GameMode::Spectator
+                    && !player.absent()
                     && player.position().distance_to_sqr(center)
                         < PLAYER_SEARCH_RADIUS * PLAYER_SEARCH_RADIUS)
         };
@@ -734,11 +746,7 @@ impl Level for RegionLevel<'_> {
 
     fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
         for p in self.players.values() {
-            visit(
-                p.join_order,
-                p.position(),
-                p.game_mode == GameMode::Spectator,
-            );
+            visit(p.join_order, p.position(), p.absent());
         }
     }
 
@@ -984,7 +992,7 @@ impl Level for RegionLevel<'_> {
                 range,
                 position,
                 player.game_mode == GameMode::Creative,
-                player.game_mode == GameMode::Spectator,
+                player.absent(),
             ) {
                 continue;
             }
@@ -1133,7 +1141,7 @@ impl Level for RegionLevel<'_> {
         let squared = range * range;
         self.players
             .values()
-            .filter(|player| player.game_mode != GameMode::Spectator)
+            .filter(|player| !player.absent())
             .filter(|player| {
                 let block = BlockPos::containing(player.position());
                 let dx = i64::from(block.x - pos.x);
@@ -1410,6 +1418,9 @@ impl Level for RegionLevel<'_> {
                     .lodestones
                     .insert(pos, state.0 == blocks::LODESTONE);
             }
+            if let Some(log) = &mut self.changes.log {
+                log.note(pos, old, state.0, flags);
+            }
         }
         // 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了。
         // 区块里那份 `getUpdateTag` 由 `Chunk::set_block` 自己丢。
@@ -1461,8 +1472,14 @@ impl Level for RegionLevel<'_> {
     }
 
     /// 发起者自己也算：客户端预测失败时也会发这个包，不查的话方块会放进玩家身体里。
+    /// 官方查的是 `NO_SPECTATORS`，旁观者和从世界里隐掉的人不挡。
+    /// The placer counts too: a client that mispredicted still sends the packet. Vanilla looks
+    /// for `NO_SPECTATORS`, so spectators and players hidden from the world do not block.
     fn is_unobstructed(&self, boxes: &[Aabb]) -> bool {
         !self.players.values().any(|player| {
+            if player.absent() {
+                return false;
+            }
             let body = player.bounding_box();
             shape::join_is_not_empty(boxes, slice::from_ref(&body), BooleanOp::And)
         })
@@ -1538,7 +1555,7 @@ impl Level for RegionLevel<'_> {
     fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
         let chunk = pos.chunk();
         self.players.values().any(|player| {
-            player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+            !player.absent()
                 && mc_bamboo_blocks::entity::mob::natural::is_close_to_spawn_chunk(
                     player.position(),
                     chunk,
@@ -3051,6 +3068,15 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn player_weapon(&self, uid: i32) -> Option<ItemStack> {
+        let held = self
+            .players
+            .get(&PlayerId(uid))?
+            .inventory
+            .held(mc_bamboo_core::Hand::Main);
+        (!held.is_empty()).then(|| held.clone())
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,
@@ -3388,7 +3414,7 @@ fn equip_target(player: &Player) -> EquipTarget {
     EquipTarget {
         entity_id: player.id.0,
         bounds: player.bounding_box(),
-        spectator: player.game_mode == GameMode::Spectator,
+        spectator: player.absent(),
         entity_type: entity_type::PLAYER,
         baby: false,
         equipment: [

@@ -54,6 +54,9 @@ pub(crate) struct Bound {
     /// The output is the `/debug function` tracer (vanilla `withSource(tracer)`).
     pub traced: bool,
     pub permission: Option<u8>,
+    /// 是从函数里的一条命令绑来的，交给主控以后还认得出来。
+    /// Bound from a command of a function, so the master can still tell after a hand-over.
+    pub function: bool,
 }
 
 impl Bound {
@@ -67,6 +70,7 @@ impl Bound {
             silent: feedback::is_silent(),
             traced: feedback::is_traced(),
             permission: source::bound_permission(id),
+            function: in_function(),
         }
     }
 
@@ -86,7 +90,10 @@ impl Bound {
     pub(crate) fn enter<T>(self, f: impl FnOnce() -> T) -> T {
         source::with_override(self.id, self.source, || {
             source::with_permission(self.id, self.permission, || {
-                feedback::with_output(self.silent, self.traced, f)
+                let outer = FUNCTION.replace(self.function);
+                let result = feedback::with_output(self.silent, self.traced, f);
+                FUNCTION.set(outer);
+                result
             })
         })
     }
@@ -324,6 +331,7 @@ thread_local! {
     static CONTEXT: RefCell<Context> = const { RefCell::new(Context::new()) };
     static MODE: Cell<TailMode> = const { Cell::new(TailMode { returning: false, wants_result: false, forked: false }) };
     static RESULT: Cell<TailResult> = const { Cell::new(TailResult::Plain) };
+    static FUNCTION: Cell<bool> = const { Cell::new(false) };
     static PRIMARY: Cell<bool> = const { Cell::new(true) };
     static BATCH: Cell<Batch> = const { Cell::new(Batch::Off) };
 }
@@ -454,6 +462,11 @@ pub(crate) fn share(parsed: &ParsedCommand) -> SharedCommand {
         None
     });
     found.unwrap_or_else(|| SharedCommand::Tail(Arc::new(parsed.clone())))
+}
+
+/// 正在执行的命令是不是函数里的一条。 / Whether the running command belongs to a function.
+pub(crate) fn in_function() -> bool {
+    FUNCTION.get() || context(|ctx| ctx.active && ctx.current.depth > 0)
 }
 
 /// 当前线程是否已经在执行外层命令队列。

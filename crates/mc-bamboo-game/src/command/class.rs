@@ -274,14 +274,14 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("reload", CommandScope::Players),
 ];
 
-/// 一行命令（可以带开头的 `/`）的范围，按它的第一个词查 [`SCOPES`]。认不出来的词解析
-/// 不过，只会发一条反馈，按 `Players` 算。
+/// 一条命令（开头的 `/` 已经去掉）的范围，按它的第一个词查 [`SCOPES`]。认不出来的词解析
+/// 不过，只会发一条反馈，按 `Players` 算。插件的命令可以叫 `/fill`（玩家打 `//fill`），所以
+/// 这里不能再去一次 `/`。
 ///
-/// The scope of a command line (a leading `/` allowed), by its first word in
-/// [`SCOPES`]. An unknown word does not parse and only produces feedback, so
-/// it counts as `Players`.
+/// The scope of a command, already without its leading `/`, by its first word in [`SCOPES`]. An
+/// unknown word does not parse and only produces feedback, so it counts as `Players`. A plugin
+/// may call its command `/fill` (typed `//fill`), so no further `/` is removed here.
 pub(crate) fn scope_of(line: &str) -> CommandScope {
-    let line = line.strip_prefix('/').unwrap_or(line);
     let root = line.split_whitespace().next().unwrap_or("");
     SCOPES
         .iter()
@@ -298,7 +298,6 @@ pub(crate) fn scope_of(line: &str) -> CommandScope {
 ///
 /// [`CommandWorld::pooled`]: super::CommandWorld::pooled
 pub(crate) fn pools(line: &str) -> bool {
-    let line = line.strip_prefix('/').unwrap_or(line);
     let root = line.split_whitespace().next().unwrap_or("");
     !matches!(root, "particle" | "playsound") && scope_of(root) == CommandScope::Players
 }
@@ -394,7 +393,9 @@ mod tests {
     #[test]
     fn the_scope_of_a_line_follows_its_first_word() {
         assert_eq!(scope_of("setblock 1 2 3 stone"), CommandScope::World);
-        assert_eq!(scope_of("/fill 1 2 3 4 5 6 stone"), CommandScope::World);
+        assert_eq!(scope_of("fill 1 2 3 4 5 6 stone"), CommandScope::World);
+        assert_eq!(scope_of("/fill 1 2 3 4 5 6 stone"), CommandScope::Players);
+        assert!(pools("/fill 1 2 3 4 5 6 stone"));
         assert_eq!(scope_of("gamemode creative @a"), CommandScope::World);
         assert_eq!(scope_of("msg someone hi"), CommandScope::Players);
         assert_eq!(scope_of("give @a minecraft:stone"), CommandScope::World);
@@ -409,25 +410,19 @@ mod tests {
     #[test]
     fn a_command_the_sender_may_not_use_borrows_only_players() {
         use mc_bamboo_command::permission;
+        let may_use_root = |line, level| {
+            crate::command::may_use_root(&crate::command::commands().graph, line, level)
+        };
         // 权限门：不够用这条命令的顶层字面量时不能因为一条命令让全服顿一下。
         // Permission gate: a level that may not use the root must not be able
         // to stall the whole server with one command.
-        assert!(crate::command::may_use_root(
+        assert!(may_use_root(
             "setblock 1 2 3 stone",
             permission::GAMEMASTERS
         ));
-        assert!(!crate::command::may_use_root(
-            "setblock 1 2 3 stone",
-            permission::ALL
-        ));
-        assert!(!crate::command::may_use_root(
-            "/gamemode creative",
-            permission::ALL
-        ));
-        assert!(crate::command::may_use_root("msg a hi", permission::OWNERS));
-        assert!(crate::command::may_use_root(
-            "fill 0 0 0 1 1 1 stone",
-            permission::OWNERS
-        ));
+        assert!(!may_use_root("setblock 1 2 3 stone", permission::ALL));
+        assert!(!may_use_root("gamemode creative", permission::ALL));
+        assert!(may_use_root("msg a hi", permission::OWNERS));
+        assert!(may_use_root("fill 0 0 0 1 1 1 stone", permission::OWNERS));
     }
 }

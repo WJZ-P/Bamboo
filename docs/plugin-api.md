@@ -17,7 +17,28 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.4。清单填 `abi = 1`，描述符声明插件需要的最低小版本（Rust 用 `export_plugin!(P, min_abi = 2)`，不写就是编译时的 SDK 版本，见[装到更老的服务端](#装到更老的服务端)）。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)、[1.3](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_3.h)（随 0.1.0-beta.2 发布）。更新头文件时逐份核对快照前缀。1.1 在 1.0 的 `world_stats` 之后追加 17 个函数，以 `player_channel` 结尾；1.2 在 1.1 的 `player_channel` 之后追加 6 个函数，以 `set_event_items` 结尾；1.3 在 1.2 的 `set_event_items` 之后追加 124 个函数，以 `currency_supply` 结尾；1.4 在 1.3 的 `currency_supply` 之后追加 125 个函数，以 `world_directory` 结尾，64 位的表共 2,800 字节。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时写回所需字节数并返回 `TOO_OLD`，1.4 加的函数返回 `TOO_SMALL`。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+
+### 装到更老的服务端
+
+用新 SDK 编的插件缺省只能装在同样新的服务端上。插件用到的新函数有别的办法可以代替时，声明低一些的版本，再在运行时问一下：
+
+```rust,ignore
+bamboo_plugin::export_plugin!(MyPlugin, min_abi = 2);
+
+fn look_at(api: Api, player: u64) -> Result<(), Status> {
+    if !api.supports(3) {
+        return api.message(player, "这台服务端太旧，看不了");
+    }
+    // 1.3 才有的函数
+    api.show_dialog(player, DIALOG)
+}
+```
+
+- 宿主的版本低于 `min_abi` 时拒绝装载，日志写明两边的版本。
+- 宿主没有的函数返回 `TOO_OLD`，不会崩，也不会停用插件。`api.supports(minor)` 为真时，这个小版本为止的函数都在。
+- 宿主没有的事件监听不上：`on_load` 里登记前同样先问 `supports`。
+- 以后的版本会加新事件，`match event.data` 时要留一条 `_ =>`，升级 SDK 才不用改代码。
 
 改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
 
@@ -28,9 +49,23 @@ cargo test --locked -p mc-bamboo-plugin-abi --test header
 
 | 回调 | 可用操作 |
 | --- | --- |
-| `on_load(host, info)` | 读取配置和登记事件、命令。第二个参数 `LoadInfo` 携带插件根目录的绝对 UTF-8 路径。SDK 的 `Registrar::plugin_dir()` 持有其副本。 |
-| `on_enable()` | 世界已打开，主控尚未开始第一刻。可以解析方块名、排任务、发消息。 |
-| `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。 |
+| `on_load(host, info)` | 读取配置和登记事件、命令。第二个参数 `LoadInfo` 携带插件根目录的绝对 UTF-8 路径。SDK 的 `Registrar::plugin_dir()` 持有其副本。世界还没有，但可以按名字[查表](#查名字和编号)，配置里写错的方块名、物品名当场就能报出来。 |
+| `on_enable()` | 世界已打开，主控尚未开始第一刻。可以排任务、发消息，也查得到随数据包来的群系、伤害类型和标签。 |
+| `on_disable()` | 正常关服时，各岛已交回，最终保存玩家之前逆装载序执行，这时没有别的回调在跑。在线的玩家在这之前各发一次 `PlayerQuit`，「进服时读、离服时写」的插件照常存得上；`on_disable` 自己碰不到玩家。返回 `Status`，关闭失败会记录插件名，其余插件继续停用。运行中 panic 过的插件也会收到，用来把攒着的数据写出去；`on_enable` 没成功的不会。 |
+
+**回调返回错误只算这一次没做成。** 事件、命令、任务里可以放心用 `?`：宿主丢掉这次回调还没提交的修改（改过的数值和列表），出错之前已经设好的取消照算，记一条日志（同一种回调隔一阵才记下一条，中间压下的条数写在后面），累计次数放进插件快照，插件照常收下一次回调，周期任务照常排下一次。已经写进世界的改动和发出去的消息不撤回。命令返回错误时，执行的人看到的和官方命令内部出错一样（`command.failed`）。权限提供者返回错误，那一次查询按节点的缺省等级算。
+
+那条日志的 `last_failed_call` 写明这次回调里最后一次没做成的宿主函数和原因，不用逐行加打印去找：
+
+```text
+WARN plugin callback returned an error; its pending edits were dropped plugin="demo" callback="command hello" status=INVALID last_failed_call="message returned INVALID: bad text component JSON: trailing comma at line 1 column 13" suppressed=0
+WARN … status=INVALID last_failed_call="parse_state returned INVALID: minecraft:oak_log has no property axis=w"
+WARN … status=REFUSED last_failed_call="none, the plugin returned this error itself"
+```
+
+`on_load`、`on_enable` 失败时的日志同样带这一项。自己处理掉的失败不写日志。问长度时缓冲不够大（`TOO_OLD`）不算失败，除非回调最后返回的就是它。
+
+只有 panic（C 插件返回 `PANICKED`）和 `on_enable` 返回错误才停用插件，停用后要重启服务端，或者在桌面端停服再开。
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
@@ -92,7 +127,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- |
 | `UseBlock` | 已通过距离和建造边界检查的命中格、面、手和物品 ID。取消后跳过方块使用及物品使用，回传两格现状并确认序号。 |
 | `UseAir` | 玩家脚所在格、手和物品 ID。取消后跳过本次物品行为，保留确认序号。 |
-| `UseEntity` | 可交互距离内的目标实体编号、目标所在格、手和物品 ID。取消后跳过互动和消耗。 |
+| `UseEntity` | 可交互距离内的目标、目标所在格、手和物品 ID，点别的玩家也算。`entity` 是目标的网络编号，加一就是它的句柄，玩家和实体都一样；1.4 起直接用 `target`，还分得出是不是玩家。取消后跳过互动和消耗。 |
 | `SignEdit` | 登记的编辑者提交的四行原文和面（背面 0，正面 1）。取消后保留原文字，结束本次编辑并同步告示牌。 |
 | `BucketFill`、`BucketEmpty` | 对流体源、可含水方块、细雪、炼药锅换桶和生物装入或放出进行检查，提供桶、使用的手、最终作用格的原状态及拟写状态。相邻格重试后才分发。取消后保留方块和桶，跳过桶的音效和生物放出。细雪桶放置先检查倒桶，再检查放置。炼药锅报告自身的两种状态。装入生物时目标方块不变，两个状态相同，拒绝保留生物与手中桶。拴绳交互优先于装入。 |
 
@@ -133,15 +168,47 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 26.3 客户端先验签，再应用聊天类型装饰。签名输入含正文、时间、盐、已读签名以及发件人的链身份。发件人、会话相同且链序号递增即可通过链检查，允许跳号。系统重发在发件人验签之后发生，所以发件人的链继续推进，接收连接的发包序号、缓存和待确认状态继续只随实际发出的玩家聊天变化。保留正文的类型装饰不改签名，也适用于仅显示安全聊天的客户端。客户端仍以渲染结果是否包含签名正文判断是否标记消息已修改。
 
+`Api::chat_recipients` 挑这句话发给谁，发送者自己总收得到；几个监听器都挑过就取交集，空列表是只有自己看得到。`Api::chat_content` 只换显示的正文，走协议的 `unsigned_content`，签名链不断，客户端会标成改过。后面的监听器读到的都是原话，返回错误的监听器改的不算。
+
+### 谁在执行命令
+
+`sender_info` 把「真正敲命令的人」和「以谁的身份执行」分开给：
+
+| `kind` | 从哪来 | `player` | `level` |
+| --- | --- | --- | --- |
+| `SENDER_PLAYER` | 玩家敲的，或者点了告示牌、书里的命令 | 这名玩家 | 玩家自己的等级，告示牌固定 2 |
+| `SENDER_CONSOLE` | 控制台、`run_command(None, ..)` | 0 | 4，`run_command` 按传的 |
+| `SENDER_RCON` | RCON | 0 | 4 |
+| `SENDER_COMMAND_BLOCK` | 命令方块、命令方块矿车 | 0 | 2 |
+| `SENDER_FUNCTION` | 数据包函数 | 玩家用 `/function` 跑的是这名玩家，`#tick` 之类是 0 | 玩家跑的是玩家自己的，其余是函数的等级，缺省 2 |
+| `SENDER_ENTITY` | 不属于上面几种的实体 | 0 | 0 |
+
+`entity` 是当前的执行者：`/execute as 某人 run 插件命令` 时是某人，`player` 仍是敲命令的那个人，`level` 也仍是他的，不会因为换了执行者就变高。`location` 跟着 `/execute at`、`positioned` 走。`on_command` 的第一个参数是真正敲命令的玩家，没有就是 0。要问「谁付钱」看 `player`，要问「对谁生效」看 `entity`。
+
+插件的命令在命令方块、告示牌、数据包函数里都能用，和原版命令一样按来源的等级判断。绑着权限节点的命令，来源不是玩家时按节点的缺省等级判断。
+
+`override_command` 让短名归插件，原版那条留着 `minecraft:` 开头的全名。数据包函数和命令方块里写的短名也归插件，装之前先看看有没有数据包在用。插件运行中崩了被停用时，短名这一次运行里不还给原版，用全名；重启或开发重启时没装上它就还回去了。
+
 ### 参数命令和补全
 
-`Registrar::command_tree(scope, nodes)` 登记一棵父节点在前的树。根必须是字面量，`parent = None`，每个子节点写它的父下标和权限等级。节点有 `execute` 时可执行，参数节点有 `suggest` 时客户端向服务器请求补全。命令同时登记 `<id>:<根>` 形式，未加前缀的根由装载顺序决定。旧式 `Registrar::command` 仍支持一个根加可选的贪婪原文。
+`Registrar::command_tree(scope, nodes)` 登记一棵父节点在前的树。根必须是字面量，`parent = None`，每个子节点写它的父下标和权限等级。节点有 `execute` 时可执行，参数节点有 `suggest` 时客户端向服务器请求补全。旧式 `Registrar::command` 仍支持一个根加可选的贪婪原文。
+
+命令叫什么：
+
+- 命令和子命令的名字 1–64 个字符，除了空白、控制字符和 `§` 都能用，`warp-set`、`领地`、`创建:圆形` 都行。参数名不限，可以有空格。
+- 名字不带玩家敲的第一个斜杠。要让玩家敲 `//set`，就登记 `/set`。
+- 每个命令都同时有一个带插件 ID 的全名，例如 `/guard:claim`，不会和别人重名。短名字先到先得：官方命令和服务端自带的最先，其次按插件装载的先后。被占的短名字归先来的，日志写明归谁、该用哪个全名。
+- 名字不合规矩，或者同一个插件登记了两次，登记返回 `INVALID`，日志写明是哪个名字、为什么。
 
 `on_parsed_command` 得到 `Arguments`。整数、浮点、布尔、引用字符串、资源标识符和坐标由现有命令解析器校验。坐标已按发起者的位置和朝向解算，`block_pos` 取方块格。选择器返回句柄、维度和玩家标志，`players` 专用于在线玩家选择器。选择结果可含其它岛的在线玩家，后续同步访问仍检查命令的借用范围。
 
-`CommandScope::Sender` 借发起人的岛，控制台使用家岛。`CommandScope::World` 等全部岛停放，在主控按维度临时合并各岛，执行期间全服等待。控制台来源句柄为 0。原生插件类型实现 `Send + Sync`，它的全局状态可以同时被多个岛、主控和补全线程访问。
+`CommandScope::Sender` 借发起人的岛，控制台使用家岛。`CommandScope::World` 等全部岛停放，在主控按维度临时合并各岛，执行期间全服等待。控制台来源句柄为 0。
 
-主控用玩家名字、UUID、权限、完整输入、UTF-16 光标和已解析参数生成快照。登记补全的插件第一次被请求时启动一条线程，一次跑一件活。同一玩家新请求会替换尚未开始的旧请求，旧结果也会被丢弃。主控继续处理本刻，在后续处理点按原事务号投递结果。250 ms 后的结果丢弃并记告警，超时包含排队时间。原生线程可自行继续返回。关服不会等待仍在运行的补全，对应插件的停用回调跳过。`on_suggestion` 只使用快照和插件自有线程安全状态，全部宿主上下文函数返回 `NO_CONTEXT`。最多回传 1000 项。
+插件的命令也能接在 `/execute … run` 和 `/return run` 后面：坐标按 `/execute` 换过的位置解算，发起人仍是敲命令的人。命令方块、告示牌和数据包函数里目前用不了插件的命令。
+
+原生插件类型实现 `Send + Sync`，它的全局状态可以同时被多个岛、主控和补全线程访问。
+
+主控用玩家名字、UUID、权限、完整输入、UTF-16 光标和已解析参数生成快照。登记补全的插件第一次被请求时启动一条线程，一次跑一件活。同一玩家新请求会替换尚未开始的旧请求，旧结果也会被丢弃。主控继续处理本刻，在后续处理点按原事务号投递结果。250 ms 后的结果丢弃并记告警，超时包含排队时间。原生线程可自行继续返回。关服不会等待仍在运行的补全，对应插件的停用回调跳过。`on_suggestion` 只使用快照和插件自有线程安全状态，能调的宿主函数只有写日志、[查编在程序里的表](#查名字和编号)和标着「任何线程」的那些（在线名单、方块资料等，见[接口速查](plugin-reference.md)），别的返回 `NO_CONTEXT`，排任务也一样。最多回传 1000 项。
 
 ### 实体事件和岛线程
 
@@ -149,13 +216,13 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- | --- | --- |
 | 27 | `EntitySpawn` | 世界所有者在新实体入表之前调用。自然生成发生在区块刻，实体刻内的生成在精确驱动中当场调用，并行驱动在提交相应命令时调用 | 拒绝加入。自然生成跳过计数、骑手和生成收尾，命令召唤检查整棵乘客树 |
 | 28 | `EntityRemove` | 世界所有者销毁实体行时调用，主体是最终行，每行只调用一次。并行驱动在发布时当场离表并解除跟踪，回调按实体 UID 顺序补发：排在 UID 更小的实体的命令之后，本实体有末次命令时排在这些命令及其生成的 27 之后，与精确驱动的 27、28 先后一致 | 只读 |
-| 29 | `EntityHurt` | 持岛线程在伤害结算前调用，包括实体自己一刻内的伤害 | 返回原伤害拒绝结果，后续按未命中处理 |
+| 29 | `EntityHurt` | 持岛线程在伤害结算前调用，包括实体自己一刻内的伤害。[画、展示框、拴绳结和坐垫](#画展示框拴绳结和坐垫)挨打、被推也问 | 返回原伤害拒绝结果，后续按未命中处理 |
 | 30 | `EntityDeath` | 持岛线程确认活体死亡时调用 | 只读 |
-| 31 | `PlayerAttackEntity` | 玩家的岛在接收入站攻击或处理武器刻时调用 | 中止对该目标的攻击 |
+| 31 | `PlayerAttackEntity` | 玩家的岛在接收入站攻击或处理武器刻时调用，打的是别的玩家也一样 | 中止对该目标的攻击 |
 | 42 | `EntityTame` | 玩家岛的喂食互动、实体岛的马科 AI 刻。驯服抽签成功、写入主人前分发 | 沿用抽签失败的行为 |
 | 43 | `EntityBreed` | 幼体即将入表时在所属岛分发，给出幼体和双亲句柄。龟蛋、蛙卵、嗅探兽蛋及投掷鸡蛋孵化时双亲为零 | 拒绝幼体加入，保留已经结算的亲本冷却和蛋的孵化状态 |
 | 44 | `ProjectileHit` | 弹射物所在岛在确定碰撞目标后、处理命中前分发。实体命中时给出目标句柄、面为 -1，方块命中时给出格和面 | 跳过本次伤害、方块反应、附着、偏转和命中引发的爆炸或消失。箭继续检查同批剩余候选，独立的移动碰撞和寿命逻辑照常执行 |
-| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。原生插件[为普通僵尸指定或清除目标](plugin-api-1.3.md#普通僵尸的攻击目标)也走此事件。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
+| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。插件[为生物指定或清除目标](plugin-api-1.3.md#生物的攻击目标)也走此事件。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
 | 46 | `EntityRide` | 玩家请求在玩家岛，生物 AI、载具接客和离场在实体岛。给出乘客、载具、上车标志、`RIDE_*` 原因及 `can_cancel` | 主动上、下车可拒绝，两端关系保留。乘客或载具移除（含死亡）、维度移交及其它强制操作只读 |
 | 109 | `EntityPickupItem` | 生物在自己的实体刻里看中脚边一个掉落物、要捡起来之前（Paper 的 `EntityPickupItemEvent` 的生物那一半）：通用的装备拾取（僵尸、骷髅、劫掠兽一类，海豚、硫磺方块怪）、熊猫、狐狸、村民、猪灵和悦灵。`item` 是地上的掉落物，`item_id`、`count` 是地上那一堆。通用拾取在「想要」判断之后、比较能不能换上装备之前问，所以有些放行的拾取最后不会真的换上。并行驱动在算阶段按刻初快照里的那一堆同步询问，几只生物可能同时问到同一堆，落地时按地上实际剩余结算，先落地的拿走，后落地的拿不到的部分从手里或背包里退回 | 这一堆这一刻不捡，接着看下一堆 |
 | 110 | `EntityTeleport` | 非玩家实体在自己的实体刻里找好落点、要传送过去之前（Paper 的 `EntityTeleportEvent`）：末影人、潜影贝、吃紫颂果的生物（狐狸）、跟丢主人的宠物（狼、猫、鹦鹉一类）、猫。`subject` 的位置是出发点，`to` 是落点。命令传送实体和传送门不经过本事件（传送门是 104） | 当成这次没找到落点：末影人和潜影贝这次传送失败，吃紫颂果的接着试下一个随机点，宠物接着试下一格 |
@@ -188,7 +255,22 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
 
-仅登记上表第二行的事件时，空监听保持无插件的并行驱动结果，详见[同步裁决如何工作](#同步裁决如何工作)。带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
+仅登记上表第二行的事件时，空监听保持无插件的并行驱动结果，详见[同步裁决如何工作](#同步裁决如何工作)。带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID；31 打的是玩家时照样填，句柄就是他的玩家句柄，类型是玩家。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时（近战、横扫、长矛、箭、药水）`player` 为该玩家的句柄，`attacker_uuid` 一定有，可以拿它排入 `run_on_player`。点了 TNT 就下线的人也算：炸的时候句柄已经失效，记账、查权限用 UUID。19 `PlayerHurt` 的载荷里没有攻击者，在回调里用 `damage_source` 查，填法相同。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
+
+#### 画、展示框、拴绳结和坐垫
+
+它们没有血量，挨一下就掉，动手之前都先问 29。`subject` 是它自己，伤害类型和攻击者照生物受伤那样填。取消以后原样留着，框里的东西也不掉。
+
+| 怎么掉的 | 29 报什么 |
+| --- | --- |
+| 玩家打、箭射、爆炸，坐垫还有火、岩浆和雷 | 照常的伤害类型。玩家动手打的 `amount` 是 0 |
+| 被推下来：爆炸的气浪、长矛的冲击、活塞 | `damage_type` 是 -1，`amount` 是 0。攻击者照填，活塞推的没有攻击者 |
+| 背后的方块没了，自己掉下来 | 不算伤害，不问 |
+
+- 爆炸和长矛先伤害再推，各问一次，要护住就两次都取消。看 `subject.entity_type` 决定、不看伤害类型，就不会漏。
+- 取消了活塞的推动，它留在原处，可背后的墙已经挪走时，过一会儿照样掉。护墙要拦 52 `PistonMove`。
+- 玩家打框里的东西，29 放行以后再问 150 的 `FRAME_REMOVE`。
+- 官方本来就打不动的不问，例如固定的展示框、关了 `mobGriefing` 时的生物。伤害量改不了，`set_event_damage` 返回 `REFUSED`。
 
 #### 范围与视线
 
@@ -205,14 +287,15 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `entity_subject`、`entity_by_id`、`entity_by_uuid` | 仅当前主体的快照或句柄，其他目标含攻击者为 `UNAVAILABLE` | 同左，读取调用点副本 |
 | `event_amount`、`set_event_amount`、`event_blocks`、`set_event_blocks`、`event_items`、`set_event_items` | `UNAVAILABLE`。29 的浮点伤害量只读，只可按监听规则修改取消位。30 只读 | 同左，29 的拒绝立即返回原调用点 |
 | `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in`、`raycast_entity`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
-| `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE`，效果接口针对玩家 | 同左，不能从伤害来源取得玩家访问权 |
+| `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE` | 同左，不能从伤害来源取得玩家访问权 |
 | `read_block`、`write_block`、`read_block_entity`、`write_block_entity`、`container_slot`、`set_container_slot`、`biome`、`heightmap`、`item_from_slot`、`item_to_slot` | `UNAVAILABLE` | 同左，不读取共享区块 |
 | `persistent_get`、`persistent_set`、`persistent_remove`、`persistent_has`、`persistent_keys` | 世界对象不可用，回调内的物品副本可用 | 同左，副本当场生效 |
 | `item_new`、`item_info`、`item_count`、`item_encode`、`item_decode`、`item_component`、`set_item_component` | 回调私有物品 | 同左，当场生效，句柄随回调失效 |
-| `game_tick`、`find_block`、`block_name`、`log`、`island_random`、`island_value`、`set_island_value` | 当前刻、静态表、日志、插件独立的岛随机流与槽 | 同左，岛线程当场执行，后续回调能读到已写入的槽 |
+| `game_tick`、`log`、`island_random`、`island_value`、`set_island_value` | 当前刻、日志、插件独立的岛随机流与槽 | 同左，岛线程当场执行，后续回调能读到已写入的槽 |
+| `find_block`、`block_name`、`parse_state`、`format_state`、`registry_id`、`registry_key`、`in_tag` | [查表](#查名字和编号)，和借着什么无关 | 同左 |
 | `has_permission`、`scoreboard_read`、`boss_bar_read` | 读全局快照 | 同左，本轮尚未提交的写入不可见 |
-| `message`、`kick`、`scoreboard_write`、`tab_header_footer`、`tab_display_name`、`boss_bar_write`、`acquire_chunk_ticket`、`release_chunk_ticket` | 记录全局作用 | 同左，按本岛回调顺序追加，在原全局阶段落地 |
-| `open_chest`、`chest_user`、`finish_chest`、`title`、`action_bar`、`show_dialog`、`sound`、`particles`、`send_payload`、`player_channel`、`chat_replace`、`chat_decorate`、`chat_decorate_inline` | `UNAVAILABLE` | 同左，不直接触碰连接或聊天 |
+| `message`、`kick`、`title`、`action_bar`、`sound`、`particles`、`scoreboard_write`、`tab_header_footer`、`tab_display_name`、`boss_bar_write`、`acquire_chunk_ticket`、`release_chunk_ticket` | 记录全局作用 | 同左，按本岛回调顺序追加，在原全局阶段落地 |
+| `open_chest`、`chest_user`、`finish_chest`、`show_dialog`、`send_payload`、`player_channel`、`chat_replace`、`chat_decorate`、`chat_decorate_inline` | `UNAVAILABLE` | 同左，不直接触碰连接或聊天 |
 | `run_global`、`run_at`、`run_on_player`、`run_on_entity`、`run_exclusive` | 记录任务，最早下一刻执行 | 同左，按本岛回调顺序入队，到期按任务目标分派 |
 | `run_async` | 提交后台任务 | 同左，当场提交，无世界访问权，不保证异步完成顺序 |
 | `world_stats` | `NOT_OWNED`，需要独占任务 | 同左 |
@@ -304,7 +387,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 **玩家近战试算。** 复制行试算产生的玩家近战命令会被丢弃，真正攻击由提交阶段的 `PlayerMeleeTick` 重跑。为避免重复通知，先在降频计划和上刻寻路结果就绪后、取走私有行之前，从公开位置、活着的非创造非旁观玩家、普通目标或脑的攻击记忆中筛选四格内的候选。复用原近战条件，在禁用回调的临时行和独立随机视图上试算。确认会重跑的 UID 在原计算位置只排重跑命令，所有插件决定留到原提交点。其余行用原私有状态正常计算，试算命令和随机状态全部丢弃。候选不会让全岛切换驱动，也不会在通知后回滚。付出的代价是一次候选检查，以及未触发重跑的候选多算一遍。
 
-**等待与故障。** 设配置的实体线程数为 P。持岛线程先拿第一批，常驻池最多有 P−1 个助手，P 个入口中始终有一个留给持岛线程。助手只在领取任务时持有队列锁，请求只含值，等待答复时释放槽锁。持岛线程在回调前也释放槽锁。没有事件的批次只标记完成。助手展开栈时标记完成，持岛线程展开栈时唤醒未答复的助手并停止后续请求。池正忙时，另一个岛沿用本线程执行的路径。慢插件仍会拖慢本岛。回调失败、禁用和租约失效沿用原分发规则，失败的取消位无效。仅登记 30 时仍同步通知，保持死亡保护之后、掉落之前的时点。
+**等待与故障。** 设配置的实体线程数为 P。持岛线程先拿第一批，常驻池最多有 P−1 个助手，P 个入口中始终有一个留给持岛线程。助手只在领取任务时持有队列锁，请求只含值，等待答复时释放槽锁。持岛线程在回调前也释放槽锁。没有事件的批次只标记完成。助手展开栈时标记完成，持岛线程展开栈时唤醒未答复的助手并停止后续请求。池正忙时，另一个岛沿用本线程执行的路径。慢插件仍会拖慢本岛。回调失败、禁用和租约失效沿用原分发规则，panic 的监听器设的取消位无效。仅登记 30 时仍同步通知，保持死亡保护之后、掉落之前的时点。
 
 ##### 原型测量
 
@@ -555,7 +638,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 107 | `PlayerItemDamage` | 玩家物品按耐久附魔取完数、有正的扣减量且尚未写回时触发。`original` 是附魔前的扣减量，`Api::event_amount` 读附魔后的扣减量，`Api::set_event_amount` 可改为非负整数。创造模式、完全抵消和发射器内的物品不触发 | 本次不扣耐久，攻击、格挡和工具效果照常 |
 | 108 | `PlayerItemBreak` | 耐久耗尽，物品数量减一后触发 | 只通知 |
 
-107、108 的 `hand` 使用装备槽编号，主手、副手、脚、腿、胸、头依次为 `WEAR_MAIN_HAND`（0）到 `WEAR_HEAD`（5）。手持物品包括挖掘、近战、打火石、剪刀、刷子、钓竿、弓弩和三叉戟等。三叉戟投出前至少保留 1 点耐久，即使调高扣减量也不会用坏。装备损耗包括头盔单独受击、护甲受击、盾牌格挡、鞘翅滑翔、荆棘反伤和灵魂疾行。一次伤害可以触发多次，每个槽、每种损耗分别结算。装备在游戏层串行结算，回调能读主体玩家资料，不能读方块。单独登记这两个事件不改变实体并行度。
+107、108 的 `hand` 使用装备槽编号，主手、副手、脚、腿、胸、头依次为 `WEAR_MAIN_HAND`（0）到 `WEAR_HEAD`（5）。插件用 `damage_item` 磨背包里既没拿着也没穿着的一格时是 255。手持物品包括挖掘、近战、打火石、剪刀、刷子、钓竿、弓弩和三叉戟等。三叉戟投出前至少保留 1 点耐久，即使调高扣减量也不会用坏。装备损耗包括头盔单独受击、护甲受击、盾牌格挡、鞘翅滑翔、荆棘反伤和灵魂疾行。一次伤害可以触发多次，每个槽、每种损耗分别结算。装备在游戏层串行结算，回调能读主体玩家资料，不能读方块。单独登记这两个事件不改变实体并行度。
 
 登记 100 时保留实体并行度。浮漂刻的三个状态在算阶段的原检查点同步询问持岛线程，浮漂所在批次等待答复，其他批次照常计算。抛竿和收竿仍在玩家岛的玩家动作里询问，不经过实体驱动。浮漂刻中的回调运行在浮漂所属岛，使用实体事件的访问权限。`hook` 是浮漂句柄，`caught` 为零，`hand` 取主人当前拿竿的手，双手都拿竿时取主手。
 
@@ -622,6 +705,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 163–169 | `SheepDyeWool`、`SheepRegrowWool`、`SlimeSplit`、`CreeperPower`、`PigZap`、`StriderTemperatureChange`、`BatToggleSleep` |
 | 170–176 | `PiglinBarter`、`VillagerCareerChange`、`VillagerAcquireTrade`、`VillagerReplenishTrade`、`HorseJump`、`EntityEnterLoveMode`、`EntitySpellCast` |
 | 177–180 | `PlayerChangedMainHand`、`PlayerReadyArrow`、`PlayerVelocity`、`PlayerFlowerPotManipulate` |
+| 181–204 | 见[状态变化通知](#状态变化通知) |
+| 205–216 | 见[1.4 的事件](#14-的事件) |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -697,17 +782,17 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | Paper 事件 | 这里 |
 | --- | --- |
 | `PlayerJoinEvent`、`PlayerQuitEvent` | 0 `PlayerJoin`、1 `PlayerQuit` |
-| `AsyncPlayerPreLoginEvent`、`PlayerLoginEvent` | 48 `PreLogin` |
+| `AsyncPlayerPreLoginEvent`、`PlayerLoginEvent` | 48 `PreLogin`、213 `LoginVerdict` |
 | `AsyncChatEvent`、`AsyncPlayerChatEvent` | 2 `PlayerChat`（另见[聊天格式](#聊天格式)） |
 | `PlayerCommandPreprocessEvent`、`ServerCommandEvent` | 3 `PlayerCommand`、47 `ConsoleCommand` |
-| `PaperServerListPingEvent`、`ServerListPingEvent` | 49 `ServerListPing` |
+| `PaperServerListPingEvent`、`ServerListPingEvent` | 49 `ServerListPing`，图标、版本名和人数都能改 |
 | `PlayerChannelEvent`、`PlayerRegisterChannelEvent` | 50 `PluginMessage` |
 | `PlayerInteractEvent` | 8 `UseBlock`、9 `UseAir` |
-| `PlayerInteractEntityEvent`、`PlayerInteractAtEntityEvent`、`PlayerArmorStandManipulateEvent` | 10 `UseEntity` |
-| `PrePlayerAttackEntityEvent` | 31 `PlayerAttackEntity` |
+| `PlayerInteractEntityEvent`、`PlayerInteractAtEntityEvent`、`PlayerArmorStandManipulateEvent` | 10 `UseEntity`，点别的玩家也触发 |
+| `PrePlayerAttackEntityEvent` | 31 `PlayerAttackEntity`，打别的玩家也触发 |
 | `PlayerBucketFillEvent`、`PlayerBucketEmptyEvent`、`PlayerBucketEntityEvent` | 6 `BucketFill`、7 `BucketEmpty`（含生物装桶） |
-| `PlayerMoveEvent` | 129 `PlayerMove`，只关心跨格可用 12 `MoveBlock` 或 13 `MoveChunk` |
-| `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，载荷里没有传送原因） |
+| `PlayerMoveEvent` | 129 `PlayerMove`，只关心跨格可用 12 `MoveBlock` 或 13 `MoveChunk`（骑马、坐船、坐矿车也算） |
+| `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，1.4 起 `cause` 说明原因） |
 | `PlayerRespawnEvent`、`PlayerPostRespawnEvent` | 16 `PlayerRespawn`（只通知，落点不能改） |
 | `PlayerGameModeChangeEvent` | 17 `ChangeGameMode` |
 | `PlayerDeathEvent` | 18 `PlayerDeath` |
@@ -758,6 +843,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `ItemDespawnEvent`、`ItemMergeEvent` | 112 `ItemDespawn`、113 `ItemMerge`，可取消。只有实际移除才会收到 28 |
 | `EntityTransformEvent` | 新实体走 27 的 `SPAWN_CONVERSION`，旧实体走 28 的 `REMOVE_CONVERSION` |
 | `EntityDamageEvent`、`EntityDamageByEntityEvent`、`EntityDamageByBlockEvent` | 29 `EntityHurt`（生物），玩家是 19 `PlayerHurt` |
+| `HangingBreakEvent`、`HangingBreakByEntityEvent` | 29 `EntityHurt`，见[画、展示框、拴绳结和坐垫](#画展示框拴绳结和坐垫)；背后的方块没了自己掉下来的不问 |
+| `VehicleMoveEvent` | 载具自己没有事件；上面坐着玩家时，跨格报 12 `MoveBlock`、13 `MoveChunk` |
 | `EntityDeathEvent` | 30 `EntityDeath`（只通知） |
 | `EntityExplodeEvent` | 51 `BlockExplode` |
 | `ExplosionPrimeEvent` | 103 `ExplosionPrime` |
@@ -833,6 +920,39 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 采样开销用 `cargo test --locked --release -p mc-bamboo-game --lib measure_state_notifications -- --ignored --nocapture` 量。一个岛上 5,000 只状态不变的牛，只计采样，不含生成、AI、物理和回调本身。7 轮里各轮 p50 的中位数：只订阅生命变化 0.101 ms，订阅全部 13 种生物变化 0.623 ms；p95 的中位数分别是 0.109 ms 和 0.995 ms。这组数不能用来推算整服 TPS 或大量回调的耗时。
 
+### 1.4 的事件
+
+编号 205–216。组件插件也收得到。
+
+| 编号 | 事件 | 什么时候来 | 能做什么 |
+|---|---|---|---|
+| 205 | `EntityDrops` | 玩家或生物的掉落算好、掉出来之前 | 用 `set_event_item_copies` 改物品，用 `set_event_amount` 改经验，不能取消 |
+| 206 | `EntityDamaged` | 玩家或生物扣完血之后 | 只读。给出扣掉多少、吸收多少、有没有打死 |
+| 207 | `EntityLoaded` | 带着本插件持久键的实体随区块载入 | 只读，给重启后找回自己的实体用 |
+| 208 | `CustomClick` | 玩家点了对话框或聊天里的自定义点击 | 只读，只发给命名空间等于插件 ID 的插件 |
+| 209 | `WindowClick` | 点了插件开的窗口，应用之前 | 可取消，只发给开窗的插件。`region` 说明点在窗口、自己背包还是窗外；`slot` 在窗口里从 0 数，在自己背包里同 `copy_slot`，窗外是 -1。`input` 是点法（0 点、1 Shift、2 数字键、4 丢、5 拖、6 双击），拖动每划过一格报一次 |
+| 210 | `WindowClose` | 插件开的窗口关掉了 | 只读，只发给开窗的插件，回调里还能用 `window_item`，读过的格子归插件。`reason` 说明是玩家关的、插件关的、被别的窗口换掉，还是人死了、走了、换了岛；掉线时比 `PlayerQuit` 早到 |
+| 211 | `PlayerDying` | 血量归零、进入死亡流程之前，虚空和 `/kill` 也问 | 可取消，取消后停在 1 点血 |
+| 212 | `Announcement` | 进服、离服、死亡、进度广播之前。`kind` 是 `ANNOUNCE_*`，死亡时 `killer` 是凶手的句柄 | 可取消，用 `set_event_text` 换文字，控制台记的也是换过的；关服时还在线的人的离服也会问，那时只写日志 |
+| 213 | `LoginVerdict` | 原版的封禁、白名单、满员检查做完之后 | 取消位先按原版结论置好，清掉就放行，置上就拒绝，用 `deny_login_json` 写原因 |
+| 214 | `ContainerChange` | 点击以后容器里真变了一格，配方书往熔炉里摆料也算 | 只读，每格一次，完整物品用 `event_item_copy(0)` 和 `(1)`。只报方块、实体和末影箱里的，工作台、商人和插件窗口不报，漏斗搬的也不报 |
+| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因，没说的插件收不到。见[方块变化](#方块变化14) |
+| 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 只发给圈这片区域的插件。进一次、出一次各报一次，坐骑、传送、重生、换维度、进服离服都算。区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
+
+1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
+
+212 在主控上问，原版本来就不广播的（规则关了、队伍设了不显示）不问。改字只改聊天栏里的那句，死者自己的死亡画面不变。有人对进出广播隐身时照样问，只是看不见他的人收不到。
+
+205 在一次死亡的战利品、装备和经验全算好之后问一次，这时一件都还没掉出来。物品用 `event_items`、`set_event_items`（带组件的用 `event_item_copy`、`set_event_item_copies`），经验最多改到 1,000,000。换掉的物品接着用原来那几件的位置和速度，多出来的掉在脚下。玩家死亡也问，`keepInventory` 开着时列表是空的。盔甲架被打掉也问；船和矿车不是死亡，只有 146。放行以后每件物品照旧再走 146。监听方借到的是方块写入阶段，能用的函数和 75 一样。
+
+206 在护甲、附魔、吸收和击退之后，不死图腾和 211 裁定之后、死亡流程之前通知。`dealt` 是这一下打掉的血，被图腾或 211 救回来的不减回去；血和吸收都没少的那一下不来。取消的伤害没有 206。
+
+207 只发给在那个实体上存过持久数据（键以自己的插件 ID 开头）的插件，在区块并进岛以后的那一刻、能读写整座岛时来。`spawn_entity` 新生成的、从别的岛走过来的不算载入。
+
+211 排在不死图腾后面：有图腾先用图腾。取消后留 1 点血，物品、经验、状态效果和位置都不动，客户端也不会看到死亡画面。虚空里取消的，下一次虚空伤害照样再问。它和 19、18 一样在玩家自己的岛上同步问，不参与实体并行。
+
+`PlayerTeleport.cause` 按 `TELEPORT_BY_*` 说明原因：插件、命令、末影珍珠、紫颂果、传送门、旁观者。重生走 `PlayerRespawn`，所以 `TELEPORT_BY_RESPAWN_POINT` 目前不会出现；从末地出来睡过床的算传送门。`PlayerDeath.attacker` 是造成者的句柄，没有是 0；他可能已经走远或下线，拿去用之前照样会收到 `NOT_OWNED`，要记人用 `attacker_uuid`。
+
 ### 玩家状态事件
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
@@ -849,7 +969,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 144 `EntityPotionEffect` 在玩家或生物状态变化前提供只读 `subject`、`previous` 和 `proposed`。缺失的效果用编号 -1 表示。首次施加 `POTION_ADD`、同种合并尝试 `POTION_UPDATE` 在免疫检查后，后者提供传入值，允许后仍按原规则决定是否覆盖或隐藏。`POTION_REMOVE` 是单项移除，`POTION_CLEAR` 按每个清除目标独立裁定。`POTION_EXPIRE` 和 `POTION_RESTORE` 在倒数后、移除或恢复隐藏层之前触发。取消保留原效果，已归零的当前层回到 1 刻，下刻再问，已发生的本刻效果不回滚。瞬时结算、加载存档和周期同步不触发。使用实体事件访问范围。并行算阶段在原位置等待持岛线程返回决定。
 
-136 `PlayerKick` 在已入服玩家收到世界侧踢出决定后、清理链路前，只读通知一次，先于 `PlayerQuit`。注册在进服时生效。只有监听者需要保留断开包的文本组件，`reason` 是原始网络 NBT 字节，不含帧长或包号，回调结束即失效。重复踢出、普通断线、登录拒绝、连接层自行断开和不经离服处理的停服不触发。该通知不能撤销踢出。
+136 `PlayerKick` 在已入服玩家收到世界侧踢出决定后、清理链路前，只读通知一次，先于 `PlayerQuit`。注册在进服时生效。只有监听者需要保留断开包的文本组件，`reason` 是原始网络 NBT 字节，不含帧长或包号，回调结束即失效。重复踢出、普通断线、登录拒绝、连接层自行断开和停服不触发（停服时在线的玩家只发 `PlayerQuit`）。该通知不能撤销踢出。
 
 135 `PlayerJump` 在非乘客移动通过速度检查、开始模拟碰撞前触发。玩家原来落地、移动包未落地、目标高于上次有效位置三项同时成立才问一次，忽略传送确认。取消时校正到原位置，不提交跳跃冲量、统计和消耗，也不再询问 129。放行后即使后续碰撞或 129 拒绝位移，已发生的起跳仍然计入统计。
 
@@ -859,7 +979,18 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 129 `PlayerMove` 在玩家岛校验通过后、提交位置前触发，先于 12 和 13。每个非乘客普通移动包最多一次，含同格位移和单独转向。规范化后位置与朝向都不变的包合并忽略，单改落地标志、等待传送期间和传送确认不触发 129。取消后不再询问跨格事件，发原位置和原朝向的校正包，等待客户端确认。移动和传送目标均只读，避免绕过碰撞、区块归属及目的地加载校验。需要改道时取消，再在玩家任务里请求传送。监听会为每次实际变化同步进入插件，使用借用的玩家视图和栈上事件，无需切换实体驱动。
 
-`MoveBlock`、`MoveChunk` 在玩家岛处理移动包时触发。只有位置通过碰撞校验且跨了方块，才检查监听位。跨区块时先通知跨方块监听器，放行后再通知跨区块监听器。两者均可取消，客户端会收到与移动校验拒绝相同的位置校正。同格移动和传送确认不触发这两个事件。
+`MoveBlock`、`MoveChunk` 在玩家岛处理移动包时触发。只有位置通过碰撞校验且跨了方块，才检查监听位。跨区块时先通知跨方块监听器，放行后再通知跨区块监听器。两者均可取消，客户端会收到与移动校验拒绝相同的位置校正。同格移动和传送确认不触发这两个事件。坐骑带着人走也照样触发，取消时坐骑停在原来那格。
+
+`RegionCross`（216）排在它们后面：别的插件都放行了，才问用 `WATCH_ASK` 圈的区域。重生、换维度、进服这些来不及先问的，在玩家这一刻末尾对一次账再报。没有插件圈报进出的区域时不查。
+
+骑马、坐船、坐矿车也算走路：座位跨了格，车上每名玩家各报一次，`from`、`to` 是他自己的位置。
+
+- 取消时，玩家自己驾驶的坐骑拉回原处，和移动太快一样；被带着走的（矿车、被水冲的船）整辆退回上一刻的位置停下。
+- 坐骑停在半空时，骑手不会因此被当成飞行踢下线。
+- 骑着东西下线不问。`PlayerQuit` 之后只有 46 还会报一次下车。
+- 上下坐骑跨了格也先问，`/ride` 也算。不让去就坐不上，或者在座位上原地下来。这时 46 已经报过上车，会再报一次下车。
+- 问过以后坐骑又被别的规则拉回去时，按人最后在的位置补报一次，那一次取消不起作用。所以骑着东西时，后一次的 `from` 总接得上前一次放行的 `to`。
+- 129 `PlayerMove` 只管玩家自己走，骑着东西时不报。
 
 `ChangeGameMode` 在处理模式切换的线程上、模式和能力写入之前触发。取消会保留原模式，客户端不会收到模式更新。移动和模式回调可读主体身份和位置，需要完整玩家上下文的操作请提交给 `run_on_player`。
 
@@ -873,11 +1004,11 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 `PlayerTeleport` 和 `ChangeDimension` 分别携带出发及目的维度和坐标。在实际处理传送的线程上借主体玩家触发。跨维度先发传送事件，放行后再发换维度事件。两者都可取消，玩家保留原位置。位置校正包和重生定位有各自的流程。
 
-`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，原生插件可[读取来源和调整本次伤害](plugin-api-1.3.md#属性与战斗)，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前只读通知。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
+`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，原生插件可[读取来源和调整本次伤害](plugin-api-1.3.md#属性与战斗)，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前通知，不能取消，原生插件可以用 `set_death_outcome` 决定留不留东西。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
 
-监听器按优先级、插件装载序、插件内登记序执行。普通登记使用 `Registrar::event`。参数 `ignore_cancelled = true` 时跳过已经取消的事件。最后的 `Registrar::monitor` 在 SDK 层只收到只读事件。宿主给每个监听器一份独立的事件记录。只有可取消事件才采纳成功返回的普通监听器写回的取消位。另有三组[可编辑数据](#可编辑的事件数据)通过宿主入口提交。嵌套最多八层。
+监听器按优先级、插件装载序、插件内登记序执行。普通登记使用 `Registrar::event`。参数 `ignore_cancelled = true` 时跳过已经取消的事件。最后的 `Registrar::monitor` 在 SDK 层只收到只读事件。宿主给每个监听器一份独立的事件记录。只有可取消事件才采纳普通监听器写回的取消位，监听器随后返回错误也算数，panic 不算。另有三组[可编辑数据](#可编辑的事件数据)通过宿主入口提交。嵌套最多八层。
 
-`Registrar::command("hello", 0, cookie)` 登记根字面量和可选的贪婪字符串参数。权限等级为 0 到 4。插件 `guard` 登记的命令也可写成 `/guard:hello`。遇到官方重名时使用带前缀的形式，插件间相同的短名由最先登记者取得。插件命令都在主控线程执行。玩家命令借用发起人的岛，控制台命令借用家岛，控制台的玩家句柄为零。`/plugins` 列出装载的插件。
+`Registrar::command("hello", 0, cookie)` 登记根字面量和可选的贪婪字符串参数。权限等级为 0 到 4。名字的规矩、带插件 ID 的全名和重名的处理同[参数命令](#参数命令和补全)。插件命令都在主控线程执行。玩家命令借用发起人的岛，控制台命令借用家岛，控制台的玩家句柄为零。`/plugins` 对控制台和 3 级以上的管理员列出每个插件的状态、原因和怎么办，对其他人只列名字。
 
 ### 实体击退、掉落与姿态
 
@@ -1004,18 +1135,18 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 | `PlayerJoin`、`PlayerKick`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| 152–156、177、`AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| 152–156、177、`AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`RegionCross`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148、157–161、163–176、178–180 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99、130、139、141–142、149–151、162 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
-玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
+玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及传送请求。各类有效回调都能给任何在线玩家发消息、标题、动作栏、声音和粒子，也能提交踢出、安排任务、[查注册名](#查名字和编号)和游戏刻。
 
 `inventory_slot(player, slot)` 和 `set_inventory_slot(player, slot, Item { id, count })` 使用玩家背包下标。0–8 是快捷栏，9–35 是主背包，36–39 从靴子到头盔，40 是副手。读取空格返回空气和数量 0。写入同种物品保留其组件并按实际堆叠上限检查数量。更换物品使用新物品的默认组件，合法写入同步到客户端。受限回调中可先读 `player(handle)?.uuid`，再用 `run_on_player` 排到完整玩家岛上下文。
 
 ### 完整物品和组件
 
-生物装备使用 `DataTarget::entity(entity)`。主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。通过 `copy_slot` 读取、`write_slot` 写入，按原版命令的装备规则校验。实体装备不在 `commit_slots` 的原子交易范围内。见[双僵尸示例](plugin-ecosystem.md)。
+生物装备使用 `DataTarget::entity(entity)`。主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。通过 `copy_slot` 读取、`write_slot` 写入，按原版命令的装备规则校验。98–103 对玩家同样有效，98 就是正拿着的那一格。其他槽号也和原版命令一致：玩家的末影箱 200–226、光标 499，掉落物、展示框和物品展示的 0，箱船和容器矿车从 0 数起的格。实体的格不在 `commit_slots` 的原子交易范围内。见[双僵尸示例](plugin-ecosystem.md)。
 
 `api.copy_slot(target, slot)` 返回由宿主持有的完整 `ItemCopy`，包含组件补丁、移除标记和收纳袋当前选中格。目标可用 `DataTarget::player(player)` 指向背包，或用 `DataTarget::block_entity(dimension, pos)` 指向方块容器。容器使用该方块实体的零起算格号。也可用 `new_item(id, count)` 新建副本。组件编辑和数量修改只作用于副本。`write_slot(target, slot, item)` 在写入时重新校验岛归属、格号、物品、组件组合和堆叠数上限，校验通过才整格覆盖。容器格由现有菜单同步把变化发送给观看者，每个变化的格子发一次。即使原格在取出之后已被替换，写回仍覆盖此刻的格子。背包和容器可以互为来源和目标。
 
@@ -1025,7 +1156,15 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 
 ### 持久数据
 
-`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i32`、`i64`、`f64`、`String`、`Vec<u8>` 和 `Compound`；复合可以嵌套，子值同样检查类型。读现有键要求 NBT 类型完全一致，类型错误返回 `INVALID`，缺键返回 `Ok(None)`。`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
+`PersistentKey::<i32>::new("kills")` 由宿主限定到当前插件，写盘键为 `<插件 id>:<键名>`。可传键名或带本插件前缀的全名；键名允许小写 ASCII 字母、数字、点、下划线、连字符和斜杠。用其它插件前缀返回 `INVALID`。SDK 支持 `i8`、`i16`、`i32`、`i64`、`f32`、`f64`、`String`、`Vec<u8>`、`Vec<i32>`、`Vec<i64>`、`Vec<Tag>`（列表）和 `Compound`。列表和复合里面可以放官方的任何一种标签，包括空列表和元素种类混着的列表，嵌套最多 448 层。读写要求最外面一层的 NBT 种类和声明的完全一致，不一致返回 `INVALID`，缺键返回 `Ok(None)`。存不成时日志说出是哪一项：
+
+```text
+ERROR plugin::demo: saved.effects[2].id cannot be stored: a string or a key takes at most 65535 bytes
+WARN  … last_failed_call="persistent_set returned INVALID: saved.effects[2].id is bad NBT, after 97 bytes: …"
+WARN  … last_failed_call="persistent_get returned INVALID: kills is of the kind list, not int"
+```
+
+`has` 单独查存在性，`remove` 对缺键也成功，`api.persistent_keys(target)` 按名字排序列出本插件的全名键。
 
 | 目标 | 存档位置 |
 | --- | --- |
@@ -1035,12 +1174,19 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 | 区块 `DataTarget::chunk(dimension, x, z)` | 区块根 `ChunkBukkitValues`，坐标单位为区块 |
 | 方块实体 `DataTarget::block_entity(dimension, pos)` | 方块实体根 `PublicBukkitValues`，坐标单位为方块 |
 
+玩家、实体和区块的数据就地读写，只按名字逐个找键：几十个键时读一个数字几十纳秒，上千个键时几微秒到几十微秒。写同样的值不会让区块再存一次盘。物品和方块实体要慢一些：
+
+- **物品**每次读写都要把整份自定义数据解开再编回去，用时随这件物品上的数据量增长。物品上只放编号和少量数字，大块数据用编号去别处查。
+- **方块实体**读取就地进行，每次写入要复制它的整份插件数据。每刻都要改的数，在内存里攒着，隔一阵写一次。
+
+一个插件在一个玩家、实体、方块实体或一件物品上最多存 1 MiB，在一个区块上最多 4 MiB，按官方 NBT 配额的算法计（每一项比实际字节多算几十字节）。再写会让总量变大时返回 `REFUSED`，原来的值不变；改小、删除和读取不受限制。单个值最多 2 MiB、嵌套 448 层，超过返回 `INVALID`。更大的数据写进插件自己的目录。这些限制保证写进去的都读得回来：官方读档到 512 层就放弃整个区块或玩家，客户端收到超过 2 MiB 的物品会断线。
+
 位置和实体读写要求当前回调持有对应的已加载岛，越界或越岛返回 `NOT_OWNED`，受限回调按第二期规则返回 `UNAVAILABLE`。物品 PDC 随副本写回，玩家数据由玩家存档持有，其他三类世界内改动标记所属实体文件或区块待存。以上键采用 Paper 存档布局。官方服务端忽略额外的存档根键；物品上的数据则作为其原生 `custom_data` 不透明内容随堆保存。官方重存实体或区块时可以省略它忽略的键。
 
 C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以类型字节起始，根节点无名。名称和描述的组件入口直接传 UTF-8 JSON。输出缓冲区用 `TextBuffer` 的字节长度，不含终止符。容量不足返回 `TOO_OLD` 并带回所需长度。
 
 
-从 `Registrar::api()` 取得可保存的函数表。每次调用都使用当前线程正在执行的插件回调。可以读取本岛玩家的名字、UUID、坐标、维度和游戏模式，用 `read_block` 读方块，用 `write_block` 走标准方块更新路径。全局回调没有同步借到任何岛。`find_block` 以注册名解析默认状态，`block_name` 反查注册名，`game_tick` 读取主控刻或本岛收到的快照。
+从 `Registrar::api()` 取得可保存的函数表。每次调用都使用当前线程正在执行的插件回调。可以读取本岛玩家的名字、UUID、坐标、维度和游戏模式，用 `read_block` 读方块，用 `write_block` 写方块，[写的时候会发生什么](#写方块会发生什么)另有一节。全局回调没有同步借到任何岛。`game_tick` 读取主控刻或本岛收到的快照。
 
 `message` 发送纯文本，`message_json` 发送经过组件解析的 JSON，玩家句柄零表示广播。给别的岛上的玩家发消息时，效果交给主控，经目标岛投递。全局写的时限取决于岛交回的时间：
 
@@ -1048,9 +1194,11 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 - 慢岛在实际交回时落地。
 - 岛被判死后，其未交回的效果丢弃。
 
-`run_async(cookie)` 首次使用时启动两条插件工作线程，队列最多等待 256 项，满时返回 `REFUSED`。异步任务没有世界上下文，计分板、Boss 栏、Tab、聊天和权限入口同样返回 `NO_CONTEXT`。异步任务可继续提交异步工作，或用 `run_global`、`run_at`、`run_on_player` 回到世界，延时自主控接收该任务起算。关服先停止接新工作并丢弃等待项，已开始的工作共享 100 毫秒宽限。到期记录警告，仍在运行的原生回调保留自身资源。
+`run_async(cookie)` 用一组专门的后台线程：排上活才起线程，最多 16 条，闲满 30 秒收掉，没有插件用时一条都没有。一个插件最多同时占 15 条，再多的排队，排满 256 件后返回 `REFUSED`，别的插件不受影响。这些线程可以等网络、等磁盘；登录检查和服务器列表另有自己的线程，后台任务占不到它们。异步任务没有世界上下文，计分板、Boss 栏、Tab、聊天和权限入口同样返回 `NO_CONTEXT`。异步任务可继续提交异步工作，或用 `run_global`、`run_at`、`run_on_player` 回到世界，延时自主控接收该任务起算。关服先停止接新工作并丢弃等待项，再等已开始的工作，最多 5 秒，没有就不等。到期还没做完的记一条警告，这个插件收不到 `on_disable`，资源留着。
 
-`run_global(delay, cookie)` 在主控执行。`run_at(dim, chunk_x, chunk_z, delay, cookie)` 在到期时拥有区块的岛执行。`run_on_player(uuid, delay, cookie)` 在到期时重新解析玩家的位置，传送和换维度后仍跟随。延时以全局游戏刻计，最短一刻。主控在数据包函数阶段后按到期刻和提交序取出本刻的任务，先运行全局任务。收包后、派出岛之前，主控解析岛任务的目标；每个岛在自己的数据包函数后按序运行任务。慢岛交回后继续派发，跨岛回调的实际先后可能变化。区块未加载或玩家离线时，宿主在主控调用 `on_retired(cookie)`。任务不会主动加载区块。齐步驱动中，相同入站序列和确定性的插件会产生相同的事件及任务序列。混合驱动中，插件自己的跨岛共享状态仍需同步；需要固定顺序的全局改动可以放进全局任务。
+`run_global(delay, cookie)` 在主控执行。`run_at(dim, chunk_x, chunk_z, delay, cookie)` 在到期时拥有区块的岛执行。`run_on_player(uuid, delay, cookie)` 在到期时重新解析玩家的位置，传送和换维度后仍跟随。延时以全局游戏刻计，最短一刻。主控在数据包函数阶段后按到期刻和提交序取出本刻的任务，先运行全局任务。收包后、派出岛之前，主控解析岛任务的目标；每个岛在自己的数据包函数后按序运行任务。慢岛交回后继续派发，跨岛回调的实际先后可能变化。区块未加载或玩家离线时，宿主在主控调用 `on_retired(cookie)`，里面用 `retire_reason()` 问为什么。任务不会主动加载区块，要等区块就用 `when_loaded`。齐步驱动中，相同入站序列和确定性的插件会产生相同的事件及任务序列。混合驱动中，插件自己的跨岛共享状态仍需同步；需要固定顺序的全局改动可以放进全局任务。
+
+`run_global`、`run_at`、`run_on_player`、`run_on_entity`、`run_exclusive`，加上 1.4 里做完才回头叫你的那些（`restore_player`、`teleport`、`when_loaded` 等），合起来一个插件最多有 65536 件在等，再排返回 `REFUSED`，等着的执行完就又能排。正常插件远远用不到这么多，碰到了多半是任务里又排了不止一件后续。`schedule` 的定时器另算，每个插件 4096 个。关服开始以后排任务一律返回 `NO_CONTEXT`，因为已经没有机会执行；要在关服时保存的东西直接写在 `on_disable` 里。
 
 | 结果 | 插件的处理 |
 | --- | --- |
@@ -1058,7 +1206,7 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 | `UNAVAILABLE` | 这次回调只借到了部分岛状态。用 `run_on_player` 或 `run_on_entity` 在目标岛执行。 |
 | `NOT_OWNED` | 当前岛没有目标实体、玩家或区块。按持久身份或位置排任务，在目标岛执行。 |
 | `REFUSED` | 玩家状态或监听器拒绝本次请求。读取当前值后决定下一步。 |
-| `PANICKED` | 宿主记录失败的插件和回调，禁用其监听器和任务。查看日志，修复后重启。 |
+| `PANICKED` | 宿主记录失败的插件和回调，停用其监听器和任务。查看日志，修复后重启。其他结果从回调里返回出来都不会停用插件。 |
 
 ## 玩家 API
 
@@ -1068,13 +1216,76 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 `food` 和 `set_food` 使用饥饿值与饱和度。`experience` 和 `set_experience` 使用等级、累计点数和等级内进度（含 0，不含 1）。`FoodChange`、`ExperienceChange` 提供变更前后的值。取消会阻止这次写入。食物可被吃掉，饥饿消耗计数照常推进。回调借用主体玩家，需要读写完整状态时使用 `run_on_player`。
 
-`effect`、`add_effect`、`remove_effect` 使用效果注册编号。效果包括剩余刻数（-1 为无限）、零起算等级和环境、粒子、图标三个标志。查找或移除未生效的效果返回 `NOT_FOUND`。
+`effect`、`add_effect`、`remove_effect` 对玩家和生物都有效，使用效果注册编号。效果包括剩余刻数（-1 为无限）、零起算等级和环境、粒子、图标三个标志。查找或移除未生效的效果返回 `NOT_FOUND`。1.4 起 `remove_effect` 传 -1 清掉全部。
 
 `title` 发送标题和副标题，`action_bar` 发送动作栏文字。`sound` 在玩家位置播放注册声音，音量和音高取非负有限值，种子固定为零。`particles` 在玩家位置发送指定数量的粒子，选项沿用游戏粒子命令语法。`kick` 接受玩家句柄和文本原因，可从全局或其它岛提交，写出口由拥有连接的一方处理。
+
+`title`、`action_bar`、`sound`、`particles` 和 `message` 一样，在哪种回调里调、对方在哪座岛上都送得到，同一次回调里和消息的先后不变，声音和粒子出现在送到那一刻他站的地方。只有不在线才返回 `NOT_OWNED`。
+
+### 名单快照（1.4）
+
+`online_players`、`find_player`、`player_by_uuid`、`known_name`、`player_text` 读主控发布的一份不可变名单，哪条线程都能调。进出服和改语言时换一份新的；每条线程留着上次读到的那份，没换过就只看一个版本号，不碰锁。换岛、换维度、看片尾都不动名单，所以不会漏人，也不会同一个人出现两次。延迟是名单里原地改的数，不换快照。
+
+同一次回调里先后两次读，中间可能有人进出。要前后一致就只读一次，存着用。
+
+来过的人记在内存里：启动时读 `usercache.json`，进服时记上。文件只留最近的 1,000 人，更早来过的重启以后查不到。
+
+### 只涉及一个人的显示（1.4）
+
+标题、动作栏、侧栏、经验条、资源包和踢人不用持有那个人。他在手里就当场发；在别的岛上由主控转过去，同一名插件先后调的几次次序不变。返回 `OK` 时可能还没到，中间人走了就算了。
+
+侧栏在客户端是一个只有他知道的计分板目标。真计分板的普通侧栏和十六个队伍颜色的侧栏都会被盖住，后台换了显示的目标，岛的下一刻重新盖上；全部撤掉后按那时真的显示放回去。
+
+### 飞行许可（1.4）
+
+`set_flight` 给的是官方 `Abilities.mayfly`，不改游戏模式。服务端跟着认：悬空不踢，摔落不受伤，移动检查按给的速度放宽，客户端双击起飞会来 105 号事件。收回时人还在半空就往下掉，摔落高度从收回那一刻算起。许可按插件分开记，跟着玩家换岛、换维度，存档里写的还是模式本来的样子。
+
+### 存一份、还一份（1.4）
+
+`capture_player` 的数据就是 `playerdata` 里的几个键，加上 `DataVersion`。所以反过来，一份完整的 `playerdata` 文件解压、去掉根名字以后，也能交给 `restore_player`。各部分写哪些键：
+
+| 部分 | 键 |
+|---|---|
+| `PART_INVENTORY` | `Inventory`、`equipment`、`SelectedItemSlot` |
+| `PART_ENDER_CHEST` | `EnderItems` |
+| `PART_EXPERIENCE` | `XpLevel`、`XpP`、`XpTotal`、`XpSeed` |
+| `PART_HEALTH` | `Health`、`AbsorptionAmount`、`foodLevel`、`foodTickTimer`、`foodSaturationLevel`、`foodExhaustionLevel` |
+| `PART_EFFECTS` | `active_effects` |
+| `PART_GAME_MODE` | `playerGameType` |
+| `PART_ATTRIBUTES` | `attributes`，不含装备、效果和插件临时加的修饰符 |
+| `PART_LOCATION` | `Pos`、`Rotation`、`Dimension` |
+
+`restore_player` 的先后是固定的：查完整份数据，换模式（可能被拦下），关窗，写背包、末影箱、属性、效果、生命和经验，最后请求传送。前两步过不去就一样都没写。生命和吸收血量超过那时的上限时夹到上限，所以只还生命、不还效果时没有黄心。开着的窗口里还没拿走的光标物品和合成材料算在换下来的背包里，不会掉到地上。
+
+旧版本存下的数据照样试着读，读不全就是 `INVALID`，玩家身上不变。「读不全」包括：物品里有不认识的键（1.20.5 以前的 `Count`、`tag`）、盔甲还在背包的 100–103 格（1.21.5 以前）、不认识的属性名（`generic.max_health`）、该是数的键不是数、格子重复。读存档时这些会跳过或换成缺省值，这里一样都不写。竞技场这类用法先把原来的背包存进持久键或文件，再清背包；还回去、确认返回 `OK` 之后再删。
+
+### 离线玩家的存档（1.4）
+
+```rust,ignore
+let who = api.find_player("Alex")?.uuid;
+api.open_player(who, OPEN)?;
+// on_task，user 是 OPEN：第一个参数是存档句柄。
+let save = abi::DataTarget::player_file(data);
+api.give_item(save, diamond)?;
+api.close_player(data, true)?;
+```
+
+在存档上能用的：持久数据、`copy_slot`、`write_slot`、`commit_slots`（背包 0–40、98–103，末影箱 200–226）、`give_item`、`take_items`、`count_items`、`teleport`，还有把句柄直接当玩家传的 `capture_player`、`restore_player`。别的是 `INVALID`。改动先留在内存里，全局任务和任何岛上都能改。
+
+- **一个人同时只有一份。** 已经有插件开着时 `open_player` 返回 `BUSY`，过会儿再试。句柄只有打开它的插件能用，别的插件拿着读写、关闭都是 `NOT_FOUND`。
+- **他中途进服**：改过的那份当场交给他并写盘，登录不用等插件。句柄接着能用，指的就是在线的他，规矩和 `DataTarget::player` 一样，要在他的岛上。他再走，句柄就是 `GONE`，仍然要 `close_player`。
+- 打开时就在线的，回调在他的岛上，句柄同样指着在线的他。
+- `close_player(data, false)` 丢掉这次改的。他已经进服就丢不掉了。
+- **忘了关**：别人一直打不开。插件停用和关服时，改过的替你存好。
+- 崩溃：回到上一次写好的那份，和在线玩家一样。
+- `teleport` 改的是他下次进服落在哪里，区块不用加载，也不发 `PlayerTeleport`。回执下一刻来。
+- 存盘时死着的人，拿放物品、`capture_player`、`restore_player` 都是 `REFUSED`。
 
 ### 传送回执
 
 `request_teleport(player, location, yaw, pitch, user)` 在完整玩家岛回调中提交请求。`OK` 表示已经登记。服务器沿正常流程跨岛、换维度，等目的区块和玩家交给同一座岛后，在玩家的岛线程调用 `on_task(player, user)`。取消、被后来的请求替换、离线和在途超时经主控的 `on_retired(user)` 报告。回执绑定提交时的连接。
+
+骑着东西的玩家也传得走，和 `/tp` 一样：先问 14 `PlayerTeleport`，被拒绝就还坐在上面，通过了才下坐骑、过去，坐骑留在原地。
 
 ### 实体服务
 
@@ -1085,11 +1296,11 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 | 玩家单体或方块放置受限回调 | `UNAVAILABLE` | `UNAVAILABLE` | 可用 | 可用 |
 | 主控全局回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | 可用 |
 
-`entity_by_uuid` 和 `entity_by_id` 查当前岛可见的非玩家实体。`entity_subject` 读取类型和位置，`set_entity_position` 只接受已加载的本岛坐标。`entity_velocity` 和 `set_entity_velocity` 的单位为格每刻，每轴接受有限的 −10 至 10。`entity_health` 和 `set_entity_health` 作用于活体，写 0 走致死伤害。`set_entity_type` 使用已建模的注册类型、保留运行时编号和 UUID，涉及末影龙的连续分体编号或已有骑乘关系时返回 `REFUSED`。`entity_name` 和 `set_entity_name` 使用 JSON 文本组件，空串表示清除。标签由 `entity_tags` 读成 JSON 字符串数组，用 `set_entity_tag` 逐个增删。`spawn_entity` 返回加入成功的句柄。`remove_entity` 永久移除目标。`ride_entity` 把第一个实体挂到第二个实体，传入零载具表示下坐骑。访问别岛实体时返回 `NOT_OWNED`。
+`entity_by_uuid` 和 `entity_by_id` 查当前岛可见的非玩家实体。`entity_subject` 读取类型和位置，`set_entity_position` 只接受已加载的本岛坐标。`entity_velocity` 和 `set_entity_velocity` 的单位为格每刻，每轴接受有限的 −10 至 10。`entity_health` 和 `set_entity_health` 作用于活体，写 0 走致死伤害。`set_entity_type` 使用已建模的注册类型、保留运行时编号和 UUID，涉及末影龙的连续分体编号或已有骑乘关系时返回 `REFUSED`。`entity_name` 和 `set_entity_name` 使用 JSON 文本组件，空串表示清除。标签由 `entity_tags` 读成 JSON 字符串数组，用 `set_entity_tag` 逐个增删。`spawn_entity` 返回加入成功的句柄。`remove_entity` 永久移除目标。`ride_entity` 把第一个实体挂到第二个实体，传入零载具表示下坐骑。两个都要是实体，不能传玩家。访问别岛实体、传了玩家都返回 `NOT_OWNED`。
 
 `run_on_entity(uuid, delay, user)` 到期时逐岛查 UUID，执行时向 `on_task` 传目标的当前句柄。在途实体和暂未交回的岛留待下一批解析，确认消失后在主控调用 `on_retired`。受限回调可用此入口延后读写。
 
-`IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。
+`IslandLocal<T>::new(slot)` 用插件内稳定的槽号标识数据，`get`、`set` 在当前岛保存支持序列化的值。新岛从 `T::default()` 开始，永久合并保留接收岛的值；用 `registrar.on_islands_merged(slot, user)` 登记过的槽，两边的值交给插件并成一个。命令临时借岛时，实体回调按实体位置使用原岛的槽和随机游标。拆回后各岛继续处理自己的到期任务，永久合并则由接收岛接手到期任务。插件卸载或关服结束这批内存状态。哪种回调在哪条线程、合岛时该怎么写，见[教程](plugin-guide.md#你的代码会在哪条线程上跑)。
 
 `island_random()` 每次返回一个 64 位值。派生输入是世界种子、含维度的岛编号，以及插件清单 ID 的 UTF-8 字节。ID 使用 64 位 FNV-1a，世界种子和岛号分别经 SplitMix64 的终结函数混合，与 ID 散列异或后再混合作为初态；每次按 SplitMix64 步进。各插件和各岛各有游标，调用不会推进世界或实体的随机源。示例 `entity_rules` 禁止幻翼生成、按岛累计玩家击杀数，并在击杀者所在岛给一颗带描述及自定义数据的绿宝石。玩家的 `entity_rules:kills` 随存档保留，`/islandkills` 同时显示玩家和岛内计数。
 
@@ -1102,6 +1313,136 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 - `biome` 返回经过官方八角插值的群系注册编号。若插值选中邻列，该列也必须已加载且属于当前岛。
 - `heightmap` 返回对应高度图中最高匹配方块上面一格的 Y，空列返回世界底部。种类为 `HEIGHT_WORLD_SURFACE`、`HEIGHT_OCEAN_FLOOR`、`HEIGHT_MOTION_BLOCKING`、`HEIGHT_MOTION_BLOCKING_NO_LEAVES`。
 
+### 写方块会发生什么
+
+`write_block` 和玩家放下一个方块走同一条路，固定用官方的 `Block.UPDATE_ALL`，没有别的选项：
+
+- 原方块的移除回调和新方块的放置回调都会跑，周围的方块收到更新。沙子会掉，水会流，靠着它的火把会掉，红石跟着变。
+- 换掉箱子、熔炉一类的容器，里面的东西掉出来。原来那个方块自己不掉落。
+- 不问 `BlockPlace` 和 `BlockBreak`，它们只管玩家动手。但返回之前可能同步触发 `BlockForm`、`BlockDropItem`、`EntitySpawn` 和收到游戏事件的监听器，也许就是你自己的。拿着自己的锁时不要写方块。
+- 写的和原来一样时什么都不发生。
+- 每格约 0.6 微秒，全算在这一刻里，一百万格要 0.6 秒。大片的改动分到几刻写。
+
+### 查名字和编号
+
+`registry_id` 和 `registry_key` 在名字和编号之间转换，`find_block` 和 `block_name` 查方块，`parse_state` 和 `format_state` 读写带属性的方块状态，`in_tag` 查标签。名字不写命名空间就是 `minecraft:`，和官方一样，例如 `parse_state("oak_log[axis=x]")`。
+
+| 查什么 | 在哪儿能查 |
+| --- | --- |
+| 方块、方块状态、物品、实体类型、状态效果、声音、属性 | 编在程序里，什么时候、哪条线程都行，包括 `on_load`、后台任务、登录检查、补全和插件自己开的线程 |
+| 群系、伤害类型、所有标签 | 随数据包来，从 `on_enable` 起在事件、命令和任务回调里能查。`on_load` 和刚说的那些没有世界的地方返回 `UNAVAILABLE` |
+
+配置里的方块和物品在 `on_load` 里就能换成编号，写错了当场装不上，比进了游戏才发现好：
+
+```rust
+fn on_load(registrar: &Registrar) -> Result<Self, Status> {
+    let api = registrar.api();
+    let wall = api.parse_state("polished_andesite_slab[type=top]")?;
+    let wand = api.registry_id(abi::REGISTRY_ITEM, "golden_axe")?;
+    Ok(Self { api, wall, wand })
+}
+```
+
+### 批量写方块和结构（1.4）
+
+`edit` 决定一格写进去以后还做什么：
+
+| 位 | 做什么 |
+|---|---|
+| `EDIT_QUIET`（0） | 只写方块。光照、高度图、方块实体、兴趣点、发给客户端、标记存盘照做；不通知邻居、不检查站不站得住、不排计划刻 |
+| `EDIT_NEIGHBORS` | 通知六面的邻居，红石和比较器会反应 |
+| `EDIT_SHAPES` | 让邻居重算形状：栅栏连起来，火把掉下来 |
+| `EDIT_CALLBACKS` | 放置和移除时的回调：水、沙子排计划刻，箱子把东西撒出来 |
+| `EDIT_ALL` | 三样都做，和 `write_block` 一样 |
+
+安静写按 16³ 的段整段处理，结果和一格一格安静写相同；一样的段整个跳过，不发包、不标存盘、不重算光照。带方块实体或兴趣点的格（箱子、床、传送门、讲台这些）仍然一格一格写。安静写进去的水和沙子停在原地，直到旁边有别的东西动它。
+
+模板是宿主里的一份，不随回调失效，任何线程都能查、能放。抓的时候整片都要在手里。存的是方块状态、方块实体的完整内容和（要求时）实体；计划刻不存。模板里的 `structure_void` 表示这一格不动。
+
+`place_structure` 的 `at` 是模板最低角那一格放到哪里，先按 `mirror` 镜像、再按 `rotation` 绕这一格顺时针转，和 `/place template` 相同。只有展示框和画不学官方：转 90° 又镜像时 `/place template` 放出来的会从墙上掉，边长是偶数的画会挪一格，这里一直贴着原来那面墙。没有 `PLACE_NOW` 时：
+
+- 任何有世界的回调里都能调，也包括全局回调；范围可以跨岛、可以没加载、可以没有人。宿主替它挂只加载、不走动的票，一块写完放掉一块。
+- 每座岛每刻最多写约 65,536 格，光照积压时降到约 4,096 格。和现状一样的段几乎不占份额。
+- 一个区块的方块和方块实体在同一刻写完，除非它自己就超过一刻的份额；实体等四周的区块都写好再放，画和展示框才有墙可贴。
+- 同一片地方的几次放置按调用先后做，后一次等前一次做完。
+- 安静放置还会清掉范围里原来排着的计划刻，旧的水流和沙子不会接着动。
+- `PLACE_CLEAR_ENTITIES` 清掉范围里原有的实体，不算玩家；放完以前掉进来的也清。放下的实体换新 UUID，乘客跟着坐骑，展示框和画跟着转。每个实体照发 `EntitySpawn`，可以拦；写方块不发事件。
+
+结果只来一次，要么 `on_task`，要么 `on_retired`：
+
+| 情形 | 结果 |
+|---|---|
+| 全部写完 | 在 `at` 那座岛上 `on_task`。整片写完，`at` 那个区块这几刻里一定还加载着，别的区块没人时可能已经卸载并存盘 |
+| 区块正在卸载 | 照常等它重新加载再写，写完的会存盘 |
+| 一分钟（1,200 刻）没有任何进展，排队等前面的放完、等份额不算 | `on_retired`，写了的留着 |
+| 正在写的那座岛卡死，被服务器丢弃 | 过一分钟 `on_retired`；那座岛没来得及存盘的部分回到上次存盘的样子，再放一次就好 |
+| 关服 | 没写完的在 `on_disable` 之前 `on_retired`，写了的留着并存盘。这以后再调返回 `UNAVAILABLE` |
+| 插件出错被停用 | 停在写到的地方，不再回调；模板、假方块一起收回 |
+
+```rust
+// 开服抓一次。/ Once at startup.
+let map = api.capture_structure(arena, true)?;
+// 每局结束贴一次：清掉这局留下的实体，盔甲架、展示框、画都回来。/ After every round.
+let spec = abi::PlaceSpec {
+    at: arena.min,
+    edit: abi::EDIT_QUIET,
+    flags: abi::PLACE_ENTITIES | abi::PLACE_CLEAR_ENTITIES,
+    ..Default::default()
+};
+api.place_structure(map, spec, ROUND_READY)?;
+// on_task(_, ROUND_READY) 里开下一局。/ Start the next round in on_task.
+```
+
+### 方块变化（1.4）
+
+给圈地日志、回滚、反作弊和地图用。`on_load` 里先 `watch_blocks` 说要哪些原因，再登记 `BLOCK_CHANGES`：
+
+```rust,ignore
+registrar.watch_blocks(1 << abi::CAUSE_PLAYER | 1 << abi::CAUSE_EXPLOSION)?;
+registrar.monitor(abi::BLOCK_CHANGES, false, 0)?;
+```
+
+每座岛每刻在方块、实体都跑完以后交一次，超过 4,096 条分几批，接着交完。一条是一格从什么变成什么，按发生的先后排；同一格一刻里改几次就有几条，`/clone` 先铺屏障再放方块也照记。这一刻稍后（玩家自己的那一段）和回调里改的，归下一刻。
+
+| 原因 | 什么算 |
+|---|---|
+| `CAUSE_PLAYER` | 玩家点、挖、放，踩着附魔改的，编辑界面里改的。`actor` 是他 |
+| `CAUSE_DROP` | 没了依托掉下来，沙子落下和落地。是谁弄掉的，`actor` 就是谁 |
+| `CAUSE_FLUID` | 水和岩浆流、干、变成石头 |
+| `CAUSE_FIRE` | 着火、烧掉、熄灭 |
+| `CAUSE_EXPLOSION` | 爆炸。`actor` 是炸的那个实体，TNT、苦力怕、水晶 |
+| `CAUSE_MOB` | 别的实体改的，弹射物也算。`actor` 是那个实体，不是射它的人 |
+| `CAUSE_PISTON` | 活塞推拉，含移动中的方块 |
+| `CAUSE_GROWTH` | 随机刻，和其他自己变的：长大、融化、结冰、熔炉点着、海绵 |
+| `CAUSE_REDSTONE` | 通电断电引起的状态变化、被点着的 TNT。拉杆和按钮按下去算玩家的，弹起来算红石的 |
+| `CAUSE_PLUGIN` | 插件写的，自己写的也收得到，别拿它再去写方块，会没完没了 |
+| `CAUSE_COMMAND` | `/setblock`、`/fill`、`/clone`、`/place` 写的。`actor` 是发命令的玩家，写到别的岛、别的维度也是；控制台、命令方块是 0 |
+
+- 计划刻、方块事件里的变化从前后状态认原因，因为红石缓存命中时逻辑没有真跑。登记这个事件**不会**停掉红石缓存。
+- 被别的插件拦下、写回原样的不记。
+- 区块加载、生成、`regenerate_chunk` 不是方块变化，不记。
+- `before`、`after` 是状态编号，箱子里的东西不在里面。
+- 一座岛一刻最多记 524,288 格，再多的不记，服务端日志里写明少了多少。
+- `actor_type` 是实体种类编号，玩家也有，没有人是 -1。实体可能已经没了，要记住就记 `actor_uuid`。
+- 用 `listen_in` 登记时，一批里只要有一格在自己的区域里，整批都给，自己再按坐标挑。没有区域的岛连记都不记。
+
+### 读一块、重新生成一块（1.4）
+
+`read_chunk` 把一块抄一份，到后台线程上交给 `on_chunk`。副本有方块、高度图、方块实体和实体数，不随世界变，用完就放掉。
+
+- 这一块正在自己手里（在这座岛上，或在 `run_exclusive` 里）时，抄的是**调用那一刻**的，同一次回调里后面再改的不在里面。不在手里时由主控在两刻之间抄。
+- 抄一块占岛几微秒到几十微秒，另外每个方块实体约 0.15 µs，几千个箱子的一块要大半毫秒，这种别在一刻里连读上百块。主控抄的自己会分到几刻里。
+- 没加载：加了 `READ_FROM_DISK` 读盘，不加载进世界；刚卸载、还在写盘的也读得到新的。盘上没有：再加 `READ_GENERATE` 现生成一份给你，不进世界、不存盘。
+- 盘上那份坏了、只生成到一半、是别的版本存的，都当作没有，文件不动。
+- 每个插件同时最多等 256 块。`on_chunk` 里调不了碰世界的函数，要改就排 `run_at`。
+- 插件停用或关服时还没读好的，不再回调。
+
+`regenerate_chunk` 丢掉一块：内存里的、盘上的方块、实体和兴趣点，下次加载从种子重新生成。箱子里的东西和生物一起没了，没有后悔药，先用 `read_chunk` 或 `capture_structure` 存一份。
+
+- 有人看着、附近有人、有票持着、无限超平坦世界，都进 `on_retired`，原因是 `REFUSED`，世界原样不动。
+- 正忙的（在加载、在写盘）等它空下来，等满 60 秒进 `on_retired`，原因是 `TIMEOUT`。盘上删不掉时也是 `REFUSED`，还是原来那块。
+- 不管出生点保护：那只管玩家动手，要不要避开自己判断。
+
 ### 加载票与独占任务
 
 `acquire_chunk_ticket(dim, x, z)` 返回一张本插件持有的临时票，可跨岛或维度申请。通过已有的加载等级表让该列达到 Full，游戏模拟仍由模拟票控制。齐步和混合驱动都在主控收到操作后生效，区块实际交付要等加载流水线。同区块的票独立计数，最后一张释放后才撤掉插件的加载需求。其它插件的句柄返回 `NOT_OWNED`，释放本插件已释放的票可重复。插件停用时清除全部自有票。
@@ -1112,7 +1453,7 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 | 通知 | 回调位置和时点 |
 | --- | --- |
-| `ChunkDelivered` | 交付该柱的岛在下次开刻通知。齐步由主控持岛，混合驱动由岛线程持岛。 |
+| `ChunkDelivered` | 交付该柱的岛在下次开刻通知。齐步由主控持岛，混合驱动由岛线程持岛。已经加载着的区块不会补发：拿了加载票以后先 `run_at` 过去，退役了再等它，不然可能一直等不到。 |
 | `ChunkReclaimed` | 收回该柱的岛在下次开刻通知，载荷保留收回时的岛编号、维度和区块代数。永久拆分把交付通知随其柱转移，已收回柱的通知留在处理回执的一方。合并后由接收岛按原批次顺序分发。 |
 | `WeatherChange` | 主控的主世界天气切换，涵盖自然倒计时、睡眠清雨和天气命令。 |
 | `TimeJump` | 主控的时钟设定、快进、标记跳转或睡眠跳时，载荷记录受影响时钟的维度与前后总刻数。 |
@@ -1129,11 +1470,27 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 分数和队伍成员使用计分对象的名称。在线玩家使用玩家名，其它实体使用 UUID 字符串。`Display` 的 0、1、2 分别为列表、侧栏、名牌下，3–18 为按颜色区分的侧栏。目标和队伍标题、前缀以及后缀使用 JSON 文本组件。队伍颜色用 0–15，缺省颜色用 `None`。名牌可见性用 0–3，顺序为始终、从不、对其它队伍隐藏、对本队伍隐藏。
 
+碰撞规则（`TEAM_COLLISION`）和名牌可见性用同一套编号，`TEAM_SEE_INVISIBLE` 用 0 和 1。
+
 C 入口 `scoreboard_read` 输出 JSON。查询目标和队伍时，字段与 SDK 的 `Objective` 和 `Team` 相同。分数查询返回整数。显示位置和所属队伍查询返回字符串或 `null`。写入入口按操作取用相应的 `id`、`argument`、`number` 和 `component`。三种名称写入和前后缀用 `component`，新增目标另用 `argument` 指定准则，加入队伍及分数操作用 `argument` 指定计分对象。显示位置及队伍数值选项用 `number`。清除显示位置传空 `id`，缺省颜色传 -1。
+
+### 名牌
+
+`Api::set_name_tag` 给一个人的名牌加前后缀、颜色和显示规则，每个插件一层，不碰存档里的计分板。发给客户端的是合成后的一份：
+
+- 前缀按插件装载的先后排在前面，真队伍的前缀在最后，挨着名字；后缀反过来，真队伍的先，插件的跟在后面。
+- 颜色、可见性、碰撞、看不看得见隐身队友各取最后一层写了的，都没写就用真队伍的，没有队伍用原版缺省。
+- Tab 名单里的名字也跟着变，因为客户端按队伍画名字；聊天里的不变，要改用 `decorate_chat`。`/team`、选择器的 `team=` 和存档只认真队伍。
+
+客户端按队伍决定三件事：名牌只给本队看、按队碰撞、看得见隐身队友。真队伍用了其中一样，而队员的名牌又各不相同，拆开就会改了玩法，所以这一队整个照真队伍显示。`/team add` 建的队缺省就看得见隐身队友，想给队员各配前后缀，先 `/team modify <队> seeFriendlyInvisibles false`。
+
+碰撞规则服务端也按合成后的算。人走了，他身上的几层一起撤掉，进服时再设一次；插件停用时撤掉它的那一层。
 
 ### Tab 列表
 
 `Api::set_tab_header_footer` 给指定玩家发送页眉和页脚，`None` 清除对应位置。`Api::set_tab_display_name` 修改名单中的显示名，在线及随后加入的客户端都能看到，`None` 恢复通常的显示。组件接受 JSON，写入由主控按提交顺序应用。
+
+`Api::set_tab_order` 定列表里的次序，大的在前，缺省 0。几个插件都设过时后装载的算数，人走了或者插件停用就还原成 0。
 
 ### Boss 栏
 
@@ -1143,19 +1500,97 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 
 ### 权限节点
 
-`Registrar::permission_node` 登记节点及缺省最低 OP 等级（0–4），例如 `guard.bypass`。`Api::has_permission` 查询在线玩家。没有提供者时，已登记节点比较玩家等级，未知节点返回 false。跨岛查询读取在线名单快照。
+`Registrar::permission_node` 登记节点及缺省最低 OP 等级（0–4），例如 `guard.bypass`。名字 1–255 字节，不能有空白和控制字符，命令叫 `//set` 时节点就可以叫 `edit.//set`。`Api::has_permission` 查询在线玩家。没有提供者时，已登记节点比较玩家等级，未知节点返回 false。跨岛查询读取在线名单快照。
 
-`Registrar::permission_provider` 登记唯一提供者。后到的登记返回 `REFUSED` 并记录告警。提供者接收玩家姓名、UUID、句柄与 OP 等级，回答每次玩家节点查询，包括未登记的节点。回调可以并发执行，宿主提供本次查询的资料。提供者返回错误会停用，并关闭已由它接管的查询。
+`Registrar::permission_provider` 登记唯一提供者。后到的登记返回 `REFUSED` 并记录告警。提供者接收玩家姓名、UUID、句柄与 OP 等级，回答每次玩家节点查询，包括未登记的节点。回调可以并发执行，宿主提供本次查询的资料。提供者答 `PERMISSION_DEFAULT`（SDK 里是 `on_permission_query` 返回 `None`）表示没有意见，按节点登记的缺省等级算，没登记过的节点不允许。提供者返回错误，或 panic 停用以后，也按缺省等级算，所以要拒绝就明确答 0。
 
 参数树用 `Registrar::command_tree_with_permissions` 随节点提供同样长度的权限名单。`None` 沿用该节点的 OP 等级。指定节点名时填写等级 0。宿主用同一权限策略过滤客户端命令树和补全，并在执行时检查从根到执行节点的权限。控制台及其它无在线玩家的来源按已登记的最低等级检查。
+
+有提供者时，原版命令也归它管。节点是 `minecraft.command.<顶层命令>`，例如 `minecraft.command.gamemode`，选择器是 `minecraft.command.selector`；`permission_node_at` 会把它们连同缺省等级一起列出来。顶层放行，它下面不比顶层要求更高的节点一起放行；要求更高的那几个（例如需要 3 级的子命令）仍看等级。提供者没意见就照原版的等级，所以没配过的服务器行为不变。
+
+组件写的提供者也管原版命令。用 1.3 编的组件答不出「没有意见」，原版命令和选择器不问它，一律照原来的等级。
+
+答案记在玩家身上，等级、维度没变就一直用，出错那次按缺省等级算的也记着；改了权限、数据读好了都要调 `refresh_commands`，它同时重发命令树。提供者停用时宿主替它重算一次。提供者拿到的 `PermissionPlayer::dimension` 是玩家所在的维度，进服途中按主世界算。
+
+## 隐身
+
+`Api::set_hidden` 按 UUID 记，重进还在，到插件停用或关服为止；要跨重启就自己存下来，在 `PlayerJoin` 里再设。几个插件各记各的，加起来算。`Api::set_sees_hidden` 让一个人看得见所有隐身的人。自己总看得见自己。没有人用时每处最多多看一个字节。
+
+| 位 | 藏什么 |
+| --- | --- |
+| `HIDE_BODY` | 身体、名牌、定位栏和地图上的标记；他弄出的声音、粒子、挖掘裂纹；他开的箱子盖子不动也不响，对谁都一样 |
+| `HIDE_LISTED` | Tab 名单、`/list`、命令补全、选择器和按名字找人、旁观者菜单、服务器列表和查询协议的人数和名字 |
+| `HIDE_PHYSICAL` | 世界当他不在：不被选为目标，不撞人也不被撞，不踩压力板、不绊线，不捡东西，不挡别人放方块，不算睡觉人数，不引来刷怪、袭击和巡逻队，不触发幽匿感测体和尖啸体 |
+| `HIDE_ANNOUNCED` | 进服、离服、死亡、进度广播；控制台和日志照样有 |
+
+身体和名单是两位：只隐身体的人还在名单上；只隐名单的人看得见，客户端仍认得他，只是不列。两位都隐的，客户端完全不知道有这个人，他说的话改用不带签名的系统格式发给看不见他的人。
+
+命令看不看得见他，看是谁敲的：控制台和 RCON 看得见；`set_sees_hidden` 的玩家看得见；其余玩家、命令方块和数据包函数看不见，像他不在线一样报「没有找到」。`@s` 总是自己。
+
+这些不藏：他改掉的方块和方块带来的后果（门、红石、音符盒），他射出去的箭、扔出去的东西和骑着的坐骑，别人的死亡消息里的凶手名字，`set_name_tag` 和队伍包里的名字，管理员看到的命令反馈，以及插件自己的查询，例如 `online_players`。
+
+`HIDE_PHYSICAL` 的人，弹射物、爆炸和横扫这类范围伤害都碰不到他；直接点中身体的近战、摔落、岩浆和窒息照常受伤，不想受伤就在 `PlayerHurt` 里取消。他也能把方块放进自己站的地方。
+
+### 逐玩家隐藏一个目标
+
+`hide_from`、`show_to` 只管一对人：这名观察者看不见这个目标。目标可以只给 UUID，人不在线、实体没加载也先记着，来了就藏。它只管追踪，声音、名单和选择器不受影响，要全面隐身用 `set_hidden`。
 
 ## 网络与数据包 API
 
 ### 登录前和服务器列表
 
-登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。启用后从提交到工作池开始计时，2 秒内未完成或队列已满则告警、放行，原有封禁和白名单照常检查。
+登录前事件 `PreLogin` 携带认证后的名字、UUID 和实际玩家地址。可调用 `event.deny_login(reason)` 返回文本原因。插件拒绝之外，原有的封禁和白名单照常检查。
 
-服务器列表事件 `ServerListPing` 只影响本次请求。在 `event.server_list()?` 返回的副本上修改 `motd`、`online` 和 `sample`，用 `event.set_server_list(&value)?` 写回。连接等待监听器顺序执行，150 毫秒超时返回原缓存，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
+检查在专门的线程上跑，同时最多 32 个人，多出来的连接自己等着，最多等 15 秒；轮到以后插件有 10 秒，够查一次远端数据库。两段加起来仍在登录原有的 30 秒之内。组件的检查要等空闲实例时最多等 5 秒，等不到算没查成。监听器会在几条线程上同时运行，共用的数据要自己上锁。
+
+| 普通监听器的情况 | 结果 |
+| --- | --- |
+| 都按时返回，没有拒绝 | 放行 |
+| 有一个拒绝 | 拒绝，显示它给的原因 |
+| 超时，或者一直没轮到 | 拒绝 |
+| 返回错误或 panic | 拒绝 |
+| 插件因为 panic 已被停用 | 拒绝，直到修好重启 |
+| 都答了，观察者还没回来 | 按普通监听器的结论 |
+| 一个都没有，只有观察者 | 放行 |
+
+观察者（`MONITOR`）在有了结论以后另外排队跑，登录不等它，它慢、出错或停用都不影响谁进服；所以它可能比这个人的 `PlayerJoin` 还晚。要在进服之前把数据备好，用普通优先级并返回 `Ok(())`。一个插件的观察者积压超过 271 次时，再来的登录不告诉它，日志每分钟最多提醒一次。
+
+没查成一律不放行，被挡下的人看到「登录检查没有及时完成，请稍后再试」。装着封禁插件的服不能因为数据库慢一下就放人进来。出错时想放行，就在监听器里处理掉这个错误并返回 `Ok(())`。超时的警告写明占着线程的是哪个插件的哪个回调。
+
+`LoginVerdict`（213）在原版的封禁、白名单、IP 封禁和满员都查完之后问，取消位先按原版的结论置好，`reason` 是原版要显示的原因。清掉取消位就放他进来，满员也进；置上就拒绝，用 `event.deny_login_json(api, json)` 写带颜色的原因。检查完又被人抢了最后一个位置时，会带着「满员」再问一次。和 `PreLogin` 同一条规矩：能改结论的监听器超时、出错或者插件已停用，都算没查成，谁也不放进来；原版已经拒绝的，显示原版的原因。观察优先级在有了结论以后才收到，不碍登录。
+
+服务器列表事件 `ServerListPing` 只影响本次请求。连接等待监听器顺序执行，同时最多问 8 份，150 毫秒内没有答复就用服务端自己的那一份，取消会关闭状态连接。两个事件都不持有世界；观察优先级只能读取前面监听器的结果。
+
+用 `event.server_list()?` 读出来，改好再用 `event.set_server_list(&listing)?` 写回。前面的监听器改过的读得到，没动的项保持原样：
+
+```rust
+if let EventData::ServerListPing(_) = event.data {
+    let mut listing = event.server_list()?;
+    listing.description = Some(r#"{"text":"竹林","color":"green"}"#.into());
+    listing.max = Some(200);
+    if listing.host.as_deref() == Some("test.example.com") {
+        listing.version = Some("测试服，八点开放".into());
+        listing.protocol = Some(-1);
+    }
+    event.set_server_list(&listing)?;
+}
+```
+
+以前写 `ServerList { motd, online, sample }` 的插件升级后会报缺字段，换成 `ServerList::new(motd, online, sample)`，意思不变。只想改一项的，照上面从 `server_list()` 读出来的改起：自己拼一份时，没管的介绍和人数会被一起换掉。
+
+C 和 WASM 收发的是同样几项的 JSON，只写要改的就行，没写和写 `null` 都是不改。`description` 直接放组件，不用再包成字符串。
+
+| 项 | 内容 |
+| --- | --- |
+| `description` | 介绍，JSON 文本组件，能带颜色 |
+| `motd` | 同一句介绍的纯文字。改哪个都行，两个都改时用 `description` |
+| `online`、`max` | 在线人数和上限，不能是负数 |
+| `sample` | 鼠标停在人数上看到的名单 |
+| `version`、`protocol` | 版本名和协议号。协议号和客户端的不同时，人数那一栏换成红字的版本名 |
+| `favicon` | 图标，`data:image/png;base64,` 开头的 64×64 PNG，空字符串去掉图标 |
+| `client_protocol`、`host`、`address` | 只读：对方的协议号、他填的域名、他的 IP，按域名或版本给不同的回答 |
+
+有一项不合格（负数、解析不了的组件、尺寸不对的图标，或者整份超过 32767 个字符）返回 `INVALID`，这一次写的整份都不算。
 
 ### Play 插件消息
 
@@ -1184,20 +1619,32 @@ plugins/wasm_host/
     greeter.toml                     # 可选，原文作为 load(config) 的参数
 ```
 
-契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.3 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
+契约是 WIT 包 `bamboo:plugin@1.4.0`，文件在 [`plugins/wasm-host/wit/1.4.0/plugin.wit`](../plugins/wasm-host/wit/1.4.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 的契约生成，1.4 里不接到组件的部分列在 [`wit/pending.py`](../plugins/wasm-host/wit/pending.py)。导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。任务调用用 user 标识替代原生回调指针，物品交易的冲突槽、快照的缺失格和写方块时「不动」的格用 option 表示。
 
-原生与 WASM 都提供 **224 个宿主接口、205 个事件**。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，不重复计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
+里面有两个世界：`base` 是全部导入加上必须有的 `manifest`、`load` 两个导出；`plugin` 是 `base` 加上全部导出。**导出按需写**：宿主装载时看组件有哪些，缺哪个只是用不了哪个，登记时返回 `TOO_OLD`，日志写明缺的名字。SDK 会替你全部导出；用别的语言时 `include` `base` 再写自己要的几个，见 [C 示例](../plugins/wasm-host/examples/c/chat_filter.wit)。
+
+**发布过的契约不再变。** 用 1.3.0 编的组件不用重编，照样能装；清单里的 `abi` 写编它时的版本。1.4 给 `UseEntity`、`PlayerTeleport`、`PlayerDeath`、`ContainerOpen`、`ContainerClose`、`PlayerTrade` 加了字段，新记录叫 `use-entity-v2` 这样的名字，导出收新旧哪一种都行；权限提供者的 `permission-subject` 加了维度，也是这样。每个发布过的版本在 [`tests/samples`](../plugins/wasm-host/tests/samples) 留一个编好的组件，测试装一遍、跑一遍。
+
+组件有 **346 个宿主接口、217 个事件**，原生的事件都有，接口只差 3 个。`remote`、`remote_schedule`、`remote_log` 三个不提供：它们让插件自己起的线程在回调外面排任务、写日志，组件起不了线程，代码只在宿主叫它时跑，那时 `schedule`、`run_*`、`log` 都能直接用。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，六个 `kv-*` 存[组件自己的数据](#组件自己的数据)，都不计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
 
 | 场景 | WASM Rust 用法 | 执行边界 |
 |---|---|---|
 | 预登录 | 在 `PreLogin` 中执行 `event.deny_login("维护中")?` | 拒绝原因由宿主验证，只在本次可写监听期间有效 |
-| 服务器列表 | 从 `ServerListPing` 读取 `listing`，调用 `event.set_server_list(json)?` | 传入服务端列表示例同结构的 JSON。网络事件不能直接访问世界 |
+| 登录结论 | 在 `LoginVerdict` 中执行 `event.deny_login("今天不行")?`，或 `event.set_cancelled(false)` 放行被官方拒绝的人 | 带颜色的原因用 `event.deny_login_json(json)?`，`PreLogin` 也能用 |
+| 服务器列表 | 从 `ServerListPing` 读取 `listing`，调用 `event.set_server_list(json)?` | 传 JSON，[各项](#登录前和服务器列表)和原生一样，只写要改的。网络事件不能直接访问世界 |
 | Play 消息 | `registrar.channel("demo:ui")?`，另登记 `kind::PLUGIN_MESSAGE` | 仅分发给登记该通道的组件，载荷复制为字节列表 |
-| 权限 | `registrar.permission_node("gate.enter", 3)?`，提供者登记 `registrar.permission_provider(17)?` | 在 `on_permission` 读取玩家快照和节点，全服只登记一个提供者。回调不能直接借用世界 |
+| 权限 | `registrar.permission_node("gate.enter", 3)?`，提供者登记 `registrar.permission_provider(17)?` | 在 `on_permission` 或 `on_permission_query` 读取玩家快照和节点，全服只登记一个提供者。后者答 `None` 是没有意见；实例都忙、叫不进去时也算没有意见，按节点的缺省等级定，这个答案会记到下一次 `api::refresh_commands`，所以提供者用 `pooled`，名单放 `Shared`。回调不能直接借用世界 |
+| 运行命令 | `api::run_command(None, 4, "say hi", Some(user))?`，结果值进 `on_task(result, user)` | 第一项写 `None` 是以控制台的身份，写玩家是以他的身份。没做成时结果是 0。最后一项写 `None` 就不要结果，也不占任务名额 |
+| 接管原版命令 | 先 `registrar.command("list", 0, 1)?`，再 `registrar.override_command("list")?` | 原版的改叫 `minecraft:list`。要先登记同名命令，不然返回 `INVALID` |
+| 离线存档 | `api::open_player(uuid, user)?`，在 `on_task(data, user)` 里用 `DataTarget::player_file(data)` 读写，再 `api::close_player(data, true)?` | 规矩和[原生](#离线玩家的存档14)一样 |
+| 读一块区块 | `api::read_chunk(dim, x, z, abi::READ_FROM_DISK, user)?`，副本进 `on_chunk(chunk, user)` | 抄的是哪一刻的、一刻抄多少和[原生](#读一块重新生成一块14)一样，一次要很多块会分几刻到。`on_chunk` 在后台线程上，碰不到世界，要说话、改方块就排任务。副本整份抄进组件，方块实体的数据加起来超过 4 MiB 时，放不下的那几个读出来是 `REFUSED`，日志会写。先用 `chunk.states()` 看有没有要找的方块，再逐格扫 |
+| 方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_PLAYER)?`，再 `registrar.monitor(kind::BLOCK_CHANGES, false, 0)?` | `event.changes` 一批最多 4,096 条，见[方块变化](#方块变化14) |
+| 失败原因 | 调用返回错误后马上 `api::last_error()?` | 只记本次回调里最近的一次失败。组件宿主自己拒绝的以 `the component host refused:` 开头 |
+| 查名字 | `api::find_block("stone")?`、`api::registry_id(registry::ITEM, "apple")?` | `load` 里就能用，随数据包的留到 `enable`，见[查名字和编号](#查名字和编号) |
 | 异步任务 | `api::run_async(user)?` 进入 `on_task(0, user)` | 异步回调不能读写世界。可用 `api::run_global`、`api::run_at` 或 `api::run_on_player` 回到对应上下文 |
 | 状态变化 | `registrar.event(kind::PLAYER_HEALTH_CHANGE, priority::NORMAL, false, 0)?` | 181–204 与原生共享刻末采样和只读语义，详见[状态变化通知](#状态变化通知) |
 
-网络回复只传字符串。原生记录中的函数指针留在宿主，WIT 事件字段见[组件事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。本开发版与旧组件导出集合不兼容，升级时须同步重编宿主和组件。
+网络回复只传字符串。原生记录中的函数指针留在宿主，WIT 事件字段见[组件事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。1.3 发布前的开发版编的组件要重编。
 
 ### 清单和生命周期
 
@@ -1206,25 +1653,27 @@ guest 导出 `manifest()`，返回一段 TOML：
 ```toml
 id = "greeter"          # 必须等于文件名，字符集和原生插件 ID 相同
 version = "1.0.0"
-abi = "1.3"             # 主版本必须是 1，次版本不高于宿主的 3
-instances = "pooled"    # 或 "single"，缺省是 pooled
+abi = "1.4"             # 主版本必须是 1，次版本不高于宿主的 4
+instances = "pooled"    # 或 "single"，不写是 pooled；Rust SDK 要求写明，见下一节
 ```
 
-`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志；本次装载登记的命令、通道、权限和监听器全部丢弃。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
+`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志和[统计](#统计)；本次装载登记的命令、通道、权限和监听器全部丢弃。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
 
 ### 实例池
 
 缺省每个 guest 有一个实例池，池的大小是逻辑核数加一，没有配置项。实例在第一次用到时才创建；新实例会重新执行一次 `load(config)`，这次的登记调用直接返回成功、不产生新的登记。所以：
 
 - `load` 必须是确定的，只依赖配置文本；
-- **实例内存里的状态不在线程之间共享**。要跨岛一致的数据放进持久数据或岛内值，或者声明 `instances = "single"`；
-- `single` 的 guest 只有一个实例，所有岛排队使用，适合把共享状态放在内存里的小插件（示例 `warp`）。
+- **实例内存里的状态不在线程之间共享**，字段、`static`、`Mutex`、原子变量都一样：每个实例各有一份。全服共用的数据放[组件自己的数据](#组件自己的数据)，跟着岛的放岛内值，跟着玩家和方块的放持久数据，或者声明 `instances = "single"`；
+- `single` 的 guest 只有一个实例，所有岛排队使用，适合把共享状态放在内存里的小插件（示例 `warp`）。出错换实例时内存从头来。
+
+Rust SDK 的 `Manifest` 要写 `.pooled()` 或 `.single()`，两个都不写编译不过：这一条选错了，单人测试看不出来，人多了数据才对不上。
 
 取实例的规则对两种模式相同：
 
-1. 顶层回调先取本线程固定的那个实例；它正忙就找任何空闲实例；全都忙时等本线程的实例，最多 5 ms。
-2. 等不到就跳过这一次回调：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
-3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
+1. 顶层回调先取本线程固定的那个实例；它正忙就找任何空闲实例；全都忙时等本线程的实例，最多 5 ms。占着实例的那次回调卡在很久的宿主调用里时，事件和权限查询等满一回就不再等它，直接按下一条处理；命令、任务和服务每次都等。
+2. 等不到就跳过这一次回调（`PreLogin` 和 `LoginVerdict` 例外：最多等 5 秒，还等不到或组件已停用时算没查成，不放行；`on_chunk` 也最多等 5 秒）：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
+3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件，别的插件这时同步调用它的服务（`call_service`）得到 `BUSY`，稍后再试。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
 
 宿主借出实例期间不持有任何全局锁。
 
@@ -1235,16 +1684,32 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 | 事件、任务、命令、补全 | 5 ms |
 | `load`、`enable`、`disable`、新实例的初始化 | 50 ms |
 
-预算按本线程花在 guest 代码里的 CPU 时间计，宿主函数里的时间和被别的线程抢走的时间不算；另有 2 秒的墙上时间硬上限兜底，机器太忙、线程分不到 CPU 时不会误停。停用原因里写着用了多少 CPU、过了多久。Windows 上目前按墙上时间计预算，机器很忙时仍可能误停。计时的时钟周期是 1 ms，只在有 guest 运行时走，服务器空闲约 2 秒后时钟线程睡下去，下一次回调把它叫醒。
+预算按本线程花在 guest 代码里的 CPU 时间计，宿主函数里的时间和被别的线程抢走的时间不算；另有 2 秒的墙上时间硬上限兜底，机器太忙、线程分不到 CPU 时不会误停。日志里写着用了多少 CPU、过了多久。Windows 的线程 CPU 时间最细只有 15.6 ms，所以那里按线程用掉的时钟周期换算，按见过的最快频率算：处理器降频时算得偏少，组件会多得到一点时间，不会误停。计时的时钟周期是 1 ms，只在有 guest 运行时走，服务器空闲约 2 秒后时钟线程睡下去，下一次回调把它叫醒。
 
-以下情况停用这个 guest，并把原因写进日志和快照：超出预算被打断、trap（包括 Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力）、回调返回了错误状态或未定义的标志位、新实例初始化失败。停用只影响这一个 guest：
+回调超出预算被打断，或者 trap（Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力），这一次就没做成，**出事的实例连同它的内存一起丢掉**，下一次调用新建一个，guest 接着工作：
 
-- 对应组件的宿主身份被标记为停用，`wasm_host` 和其他组件继续运行。
-- 出故障的这次事件回调里设置的取消位被丢弃，本次监听器暂存的方块列表、数量、物品、伤害和网络回复不会提交。
-- **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**；
-- 停用后它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票被释放。重新启用要重启服务端。
+- 出故障的这次事件回调里设置的取消位被丢弃，本次监听器暂存的方块列表、数量、物品、伤害和网络回复不会提交；登录检查出故障时拒绝这一次登录。
+- **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**。
+- 日志写明是哪个回调、什么原因、停在组件的哪几个函数里（最里面的在前），例如 `on-command trapped: wasm trap: ... in shop::sell < shop::on_command`。函数名来自组件的 name 段，用 `strip = true` 编的只剩函数编号。
+- `single` 的 guest 内存里的状态从头来，日志会说。新实例只跑 `load`，不再跑 `enable`，所以要在 `load` 里把状态读回来；要留住的放[组件自己的数据](#组件自己的数据)。
+- **结构模板的句柄由宿主替它收回**（`capture_structure`、`decode_structure` 得到的，一个组件最多 256 份）。只有出事的实例用过的，跟着它一起放掉，句柄从此返回 `NOT_FOUND`，哪怕已经写进 `Shared`；别的实例也用过的留着，到组件停用时放掉。要跨过故障留住一份模板，就存 `api::encode_structure` 的字节。
+- **打开着的离线存档也由宿主收回**，规则和模板一样：改过的都存好再关掉，别的插件马上又打得开；组件停用时关掉全部。
 
-回调返回负数表示 guest 自己报告的错误（`Status` 取负），和原生插件的回调返回非 `OK` 状态一样按故障处理：停用这个 guest。可以预料的失败（玩家不在本岛、区块没加载）要在 guest 里处理掉，不要从回调里返回出来。
+宿主按下面的办法处理别的句柄，新实例都接得上：
+
+| 句柄 | 换实例以后 |
+| --- | --- |
+| 物品副本 | 本来就只在创建它的那次回调里有效 |
+| 读来的区块副本 | 是组件自己内存里的一份，没有句柄，跟着实例一起没了。还没读好的照常交给新实例 |
+| 任务、定时器 | 照常到期，进新实例的 `on_task`。令牌只在取消时用得着，要取消就放 `Shared` |
+| 窗口、村民交易 | 照常开着，点击和关闭事件带着 `user` 进新实例；玩家关掉就没了 |
+| 加载票 | 还在加载。`api::chunk_tickets` 列得出来，列出来就能释放 |
+| 监听的区域 | 继续发事件，事件里带着区域句柄。宿主不会自己撤，不然领地保护会悄悄失效；要撤的把句柄放 `Shared` |
+| 地图、Boss 栏、服务、货币 | 按编号或名字找，不会丢。没答完的服务请求到时限就作废 |
+
+一分钟里超过 5 次、`enable` 返回错误或者任何回调返回 `PANICKED`，就停用这个 guest，原因写进日志和快照。停用只影响它一个：`wasm_host` 和其他组件继续运行，它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票（`persist` 的留着）和结构模板被释放，打开着的离线存档存好关掉，它藏起来的人重新露面，名牌撤掉。重新启用要重启服务端。
+
+其余回调返回的错误和原生插件一样只算这一次没做成：这次监听器暂存的修改不提交，出错之前设好的取消照算，记日志，次数和最近的错误算进快照里 `wasm_host` 那一项（`errors`、`last_error`，写明是哪个组件），guest 照常工作。出错的监听器可以加上取消，不能撤掉前面的监听器设好的取消。事件导出返回未定义的标志位按 `INVALID` 算。
 
 ### 资源上限
 
@@ -1258,17 +1723,48 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 | 每张表的元素 | 100 000 |
 | 每个组件实例的核心实例、表、内存 | 32、32、4 |
 | guest 调用栈 | 256 KiB |
-| 传给导入的一段文本或一个列表 | 1 MiB |
+| 传给导入的一段文本或一个列表 | 1 MiB；玩家数据、实体 NBT 和结构文件 16 MiB |
+| 一次回调里的空间查询 | 64 次，用完返回 `REFUSED` 并写日志 |
+| 一次回调里的权限查询 | 256 次，另算 |
+| `kv-*` | 键 128 字节，值 256 KiB，每个 guest 一共 16 MiB |
 | 一行日志 | 4096 字节，超出截断 |
 | 日志 | 每个 guest 每秒 100 行，超出丢弃 |
 | 未执行的任务 | 每个 guest 4096 个 |
-| 加载票 | 每个 guest 256 张 |
+| 离线存档 | 每个 guest 同时开着 256 份，出事的实例独有的自动存好关掉 |
+| 在读的区块 | 每个 guest 同时 256 块；交给 `on_chunk` 的一块里，方块实体的数据一共 4 MiB |
+| 结构模板 | 每个 guest 256 份，出事的实例独有的自动收回 |
+| 加载票 | 每个 guest 256 张，`persist` 的另算，和原生插件一样连别的一共 1024 张 |
 | 监听器、命令和命令节点回调 | 每个 guest 4096 个 |
 | guest 数量 | 1024 |
 
 超过上限的导入调用返回 `REFUSED` 或 `INVALID`；内存和表增长失败按 WebAssembly 的规则返回失败值，由 guest 自己处理。
 
-文件系统、网络、环境变量、进程和线程一律不可用。组件里对这些 WASI 接口的导入可以存在（Rust 标准库会带上），但调用即 trap；标准输出和标准错误也在其中，日志要走 `log` 导入。只有时钟（`wasi:clocks`）、随机数（`wasi:random`，不是密码学强度）和空的环境变量表可用。
+文件系统、网络、环境变量、进程和线程一律不可用。标准库碰到它们得到的是普通的错误，不会停用插件：`std::fs` 打不开任何文件，连不上网，环境变量表是空的，标准输入一读就结束。`println!` 按 `INFO`、`eprintln!` 按 `WARN` 写进插件日志，攒够一行才写，每秒的行数和 `log` 合在一起算；直接用 WASI 写的，一次最多 4096 字节，多了 trap。时钟（`wasi:clocks`）和随机数（`wasi:random`，不是密码学强度）能用；`sleep` 马上返回，要等就排任务。其余的 WASI 导入可以存在，调用即 trap。
+
+### 组件自己的数据
+
+组件没有文件，领地、传送点、封禁名单、全服设置这类数据存在宿主保管的一张键值表里。所有实例看到同一份，哪座岛都能读写，不等磁盘。Rust 用这几样：
+
+```rust
+use bamboo_wasm::{Counter, Shared, Status, kv};
+
+const VISITS: Counter = Counter::saved("visits");
+const BANNED: Shared<Vec<String>> = Shared::saved("banned");
+
+fn ban(name: &str) -> Result<(), Status> {
+    // 读、改、写一步做完；别的岛同时在改就拿新值再来一次。
+    BANNED.update(|names| names.push(name.to_owned()))?;
+    VISITS.add(1)?;
+    kv::set("last", name.as_bytes(), false)
+}
+```
+
+- `saved`（`keep` 为真）的存进这个世界的 `data/bamboo_plugins/wasm.<id>/store.bin`，备份、换世界都跟着走，约一秒内落盘，关服时写完；服务端崩了最多丢最后一秒左右的改动。世界不存盘时和 `new` 的一样只在内存里。
+- `new`（`keep` 为假）的重启就没了。
+- `load` 里只能读，写从 `enable` 开始：每个新实例都要跑一遍 `load`。
+- 文件坏了不会被覆盖：改名成 `store.broken-<时间>` 留着，写日志，从空的开始。读不了时返回 `UNAVAILABLE`。
+- 每次读写都要编码、解码整个值。大的名单一人一个键（`ban/<uuid>`），用 `kv::list("ban/", "", 1024)` 翻页，不要全塞进一个 `Shared`。
+- 别的语言用 WIT 的 `kv-get`、`kv-set`、`kv-remove`、`kv-add`、`kv-swap`、`kv-list`。`kv-add` 的值是 8 个字节的小端整数。
 
 ### 和其他 guest 的隔离
 
@@ -1277,13 +1773,15 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 - 组件 `shop` 写入的持久键 `kills` 存成 `wasm.shop:kills`。读取键列表时只返回本组件的相对路径。不会导入旧的共享身份数据。
 - 岛内值：每个组件拥有独立的完整 `u64` 槽号空间。
 - 任务令牌和加载票：只能由登记它的 guest 使用和释放。
+- 结构模板和离线存档的句柄：只有拿到它的 guest 能用，别人的返回 `NOT_FOUND`。
 - 命令使用 `wasm.<id>:<命令>` 限定。两个组件登记同名命令时，先成功装载的组件取得该名字，后一个返回 `REFUSED`。
+- 对话框自定义点击的编号用 `wasm.<id>:<名字>`，只有这个命名空间的 `CustomClick` 发给它。
 - 服务请求以独立身份校验发送者。货币账本仅允许提供者写入，宿主保存到 `plugins/wasm_host/components/<id>/ledger/wasm.<id>/`。详见[账本约束](plugin-api-1.3.md#经济账本)。
 - 开发重启时，宿主调用 `disable` 后用 `save_dev_state` 取回最多 1 MiB 的字节，写到 `plugins/.dev-state/wasm.<id>.bin`。下一次装载的初始实例在 `load` 后、`enable` 前收到 `restore_dev_state`。成功装载后删除文件。普通关服不写。需要跨回调共享内存时选择 `single`。
 
 ### 统计
 
-动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。
+动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、出错次数、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数（`pending_tasks`）、还没释放的结构模板数（`structures`）、打开着的离线存档数（`open_saves`）。没装上的组件也在里面，`state` 是 `failed`，`reason` 写着为什么。
 
 ## 示例
 

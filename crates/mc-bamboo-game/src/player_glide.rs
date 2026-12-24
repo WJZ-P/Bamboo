@@ -215,7 +215,7 @@ fn update_fall_flying(region: &mut Region, id: PlayerId) -> bool {
     let position = player.position();
     let context = EventContext {
         sneaking: player.sync.shift_key_down,
-        spectator: player.game_mode == GameMode::Spectator,
+        spectator: player.absent(),
         source_player: Some(id.0),
         source_entity: Some(id.0),
         ..Default::default()

@@ -18,7 +18,7 @@ use std::{
 };
 
 use mc_bamboo_core::{ChunkPos, scope_profile::scope};
-use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, FileBytes, Reply};
+use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, ChunkPart, FileBytes, Reply};
 use mc_bamboo_world::{
     director::{
         DemandSnapshot, Director, DirectorConfig, Effect, Event, Owner, RegionId, RegionMessage,
@@ -49,6 +49,8 @@ use crate::{
     worldgen::GeneratedChunk,
     worldgen_features::{FeatureWrites, GenerateOutput},
 };
+
+pub(crate) mod plugin;
 
 /// 编解码累计耗时（纳秒）。解析/序列化内联在世界线程上做，这里量出总耗时，
 /// 关服时记进日志，写进汇报；以后挪进计算池时可以直接对比。
@@ -351,6 +353,14 @@ pub(crate) struct DirectorHost {
     /// Upper-layer content of a decoded non-full chunk; stage functions replace
     /// the block layer, so assembly moves this back into the delivered box.
     disk_upper_bytes: BTreeMap<ChunkPos, Vec<u8>>,
+    /// 本体坏了、正在重新生成的区块在 `entities/` 里完好的那一份，等组装或停放时装回。区块被忘掉
+    /// 时不清：取消了的生成任务可能之后才交回半成品，停放写盘时要带上它们，不然就把盘上的删了。
+    ///
+    /// The intact `entities/` part of chunks being regenerated because their blocks were damaged,
+    /// put back when they are assembled or parked. Forgetting a chunk keeps the entry: a cancelled
+    /// generation job may hand back its half-built box later, and parking writes that box, which
+    /// would delete the entities on disk if it lacked them.
+    saved_entities: BTreeMap<ChunkPos, Arc<[u8]>>,
     /// 盘上 `Status >= FEATURES` 的区块：完工组装不能重建方块层。
     disk_saved_after_features: BTreeMap<ChunkPos, bool>,
     /// 盘上 `Status` 已经过了 `SPAWN` 的半成品区块：续跑完工时不再生成期刷怪。
@@ -640,6 +650,7 @@ impl DirectorHost {
             generated_light: BTreeMap::new(),
             generated_structures: BTreeMap::new(),
             disk_upper_bytes: BTreeMap::new(),
+            saved_entities: BTreeMap::new(),
             disk_saved_after_features: BTreeMap::new(),
             resumed_after_spawn: BTreeSet::new(),
             pool: None,
@@ -1207,6 +1218,7 @@ impl DirectorHost {
         &mut self,
         pos: ChunkPos,
         error: crate::region::chunk_content::Error,
+        bytes: &[u8],
         cancelled: bool,
     ) -> TaskResult<Box<RegionColumn>> {
         use crate::region::chunk_content::Error;
@@ -1237,10 +1249,52 @@ impl DirectorHost {
             error => {
                 let error = error.to_string();
                 if let Some(io) = &self.io {
+                    io.keep_aside(pos, ChunkPart::Region);
                     crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
                 }
+                let entities = PackedChunk::unpack(bytes).ok().and_then(|all| all.entities);
+                self.save_entities_from_regeneration(pos, entities);
                 TaskResult::DecodeFailed { error }
             }
+        }
+    }
+
+    /// 区块本体没有或者坏了、要从头生成。`entities/` 里那一份和官方一样单独算：读得懂就等生成好了装
+    /// 回去，读不懂就先留一份副本，它马上会被盖掉。
+    ///
+    /// The blocks are missing or damaged and get generated from scratch. As in vanilla the
+    /// `entities/` part stands on its own: when readable it is put back into the new chunk, and
+    /// otherwise a copy is kept, since it is about to be replaced.
+    #[cold]
+    fn save_entities_from_regeneration(&mut self, pos: ChunkPos, entities: Option<Vec<u8>>) {
+        self.saved_entities.remove(&pos);
+        let Some(entities) = entities else {
+            return;
+        };
+        // 解码 panic 过的字节可能再 panic 一次，这里在世界线程上。
+        // Bytes whose decoding panicked may panic again, and this runs on the world thread.
+        let facts = self.decode_facts();
+        let readable = std::panic::catch_unwind(|| {
+            crate::chunk_codec::decode_saved_entities(pos, &entities, facts).is_some()
+        });
+        if matches!(readable, Ok(true)) {
+            self.saved_entities.insert(pos, entities.into());
+        } else {
+            tracing::error!(
+                x = pos.x,
+                z = pos.z,
+                "the entities of this chunk cannot be read either"
+            );
+            self.keep_entities_aside(pos);
+        }
+    }
+
+    /// 实体那一份读不懂，当成空的，下次存盘就盖掉：先留一份副本。
+    /// The entity part makes no sense, counts as empty and is replaced by the next save: keep a
+    /// copy first.
+    fn keep_entities_aside(&self, pos: ChunkPos) {
+        if let Some(io) = &self.io {
+            io.keep_aside(pos, ChunkPart::Entities);
         }
     }
 
@@ -2068,6 +2122,9 @@ impl DirectorHost {
         }
         if self.disk_upper_bytes.contains_key(&pos) {
             out.push("disk_upper_bytes");
+        }
+        if self.saved_entities.contains_key(&pos) {
+            out.push("saved_entities");
         }
         if self.disk_saved_after_features.contains_key(&pos) {
             out.push("disk_saved_after_features");
@@ -3382,9 +3439,7 @@ impl DirectorHost {
                         }
                         Effect::Park { pos, column } => {
                             self.profiler.start_sub(SubPhase::DirectorEvents);
-                            self.save_orphan(pos, &column);
-                            self.parking.park(pos, column);
-                            self.parked += 1;
+                            self.park_unwanted(pos, column);
                             self.profiler.end_sub();
                         }
                         Effect::DropSnapshot { pos, seq } => {
@@ -3524,6 +3579,8 @@ impl DirectorHost {
             disk_saved_after_features,
             runs_spawn,
             disk_upper_bytes,
+            // 组装任务可能被取消，做完才从表里拿掉。 / Assembly may be cancelled; it leaves the table when done.
+            saved_entities: self.saved_entities.get(&pos).cloned(),
             generated_light,
             generated_structures,
             world_gen_config: self.generator_config().clone(),
@@ -3634,6 +3691,9 @@ impl DirectorHost {
                     }
                     match decode_packed(pos, &bytes, self.decode_facts()) {
                         Ok(decoded) => {
+                            if decoded.entities_unreadable {
+                                self.keep_entities_aside(pos);
+                            }
                             let status = decoded.persisted_status;
                             self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
                             TaskResult::Decoded {
@@ -3641,7 +3701,7 @@ impl DirectorHost {
                                 status,
                             }
                         }
-                        Err(error) => self.decode_failure(pos, error, false),
+                        Err(error) => self.decode_failure(pos, error, &bytes, false),
                     }
                 } else {
                     TaskResult::Decoded {
@@ -3737,6 +3797,7 @@ impl DirectorHost {
                     return None;
                 }
                 let column = crate::chunk_assemble::assemble(column, inputs);
+                self.saved_entities.remove(&pos);
                 // 这个区块的 features / light 不会再读世界生成缓存：给周围的缓存
                 // 条目记上「这个使用者完工」，使用者全完工的条目立刻释放。
                 // This chunk's features / light will not read the worldgen caches
@@ -3935,6 +3996,23 @@ impl DirectorHost {
                 tracing::error!(%error, ?pos, "could not encode a parked chunk")
             }
         }
+    }
+
+    /// 停放一个没人要的盒子并排好它的写。重新生成到一半的先接回盘上完好的实体，不然这次写会把
+    /// 它们删掉。
+    ///
+    /// Park a box nobody wants and queue its write. One abandoned half way through regeneration
+    /// first takes back the intact entities on disk, which that write would otherwise delete.
+    fn park_unwanted(&mut self, pos: ChunkPos, mut column: Box<RegionColumn>) {
+        if let Some(bytes) = self.saved_entities.remove(&pos)
+            && let Some(saved) =
+                crate::chunk_codec::decode_saved_entities(pos, &bytes, self.decode_facts())
+        {
+            column.adopt_saved_entities(*saved);
+        }
+        self.save_orphan(pos, &column);
+        self.parking.park(pos, column);
+        self.parked += 1;
     }
 
     /// 把卸载的这一列排进写盘队列，记好回执要清的账。
@@ -4348,9 +4426,14 @@ impl DirectorHost {
         let cancelled = self.cancelled_compute.remove(&id);
         let result = match outcome {
             // 取消之前已经开始跑的解析：结果没人要了，盘上的字节还在。
-            ChunkOutcome::Decoded(Err(error)) => self.decode_failure(pos, error, cancelled),
+            ChunkOutcome::Decoded(Err((error, bytes))) => {
+                self.decode_failure(pos, error, &bytes, cancelled)
+            }
             ChunkOutcome::Decoded(Ok(_)) if cancelled => TaskResult::Cancelled,
             ChunkOutcome::Decoded(Ok((decoded, bytes))) => {
+                if decoded.entities_unreadable {
+                    self.keep_entities_aside(pos);
+                }
                 let status = decoded.persisted_status;
                 self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
                 TaskResult::Decoded {
@@ -4385,6 +4468,7 @@ impl DirectorHost {
             // non-pristine box, the same class as a cancelled generation.
             ChunkOutcome::Assembled { column } => {
                 crate::worldgen_cache::chunk_finished(&self.world_gen_config, pos);
+                self.saved_entities.remove(&pos);
                 TaskResult::Assembled { column }
             }
             // 组装任务 panic：沿用 `PoolJob::finish` 的失败回执，按 `BadChunk` 走。
@@ -4548,7 +4632,7 @@ impl DirectorHost {
                     let bytes = match error {
                         Some(message) => {
                             self.check_disk_space();
-                            tracing::error!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            tracing::error!(%message, ?pos, generation, "chunk read failed; generating it anew");
                             if let Some(io) = &self.io {
                                 crate::diagnostics::chunk_io_failure(
                                     io, pos, "load", "chunk", &message,
@@ -4567,9 +4651,15 @@ impl DirectorHost {
                         Some((folder, saved)) => self.decode_failure(
                             pos,
                             crate::region::chunk_content::Error::OtherVersion { folder, saved },
+                            &[],
                             false,
                         ),
-                        None => TaskResult::Read { bytes },
+                        None => {
+                            if bytes.is_none() {
+                                self.save_entities_from_regeneration(pos, packed.entities);
+                            }
+                            TaskResult::Read { bytes }
+                        }
                     };
                     done.push(Event::TaskDone {
                         id: task_id,
@@ -4830,13 +4920,7 @@ impl DirectorHost {
                     self.loaded_save_tick.remove(&pos);
                     // 生成期的半成品快照、累计增量和光照也在这里清掉。
                     // Clear the generation-time snapshot, deltas and light.
-                    self.partials.remove(&pos);
-                    self.feature_deltas.remove(&pos);
-                    self.generated_light.remove(&pos);
-                    self.generated_structures.remove(&pos);
-                    self.disk_upper_bytes.remove(&pos);
-                    self.disk_saved_after_features.remove(&pos);
-                    self.resumed_after_spawn.remove(&pos);
+                    self.forget_generated(pos);
                 }
                 return;
             }
@@ -6144,6 +6228,32 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 0, "poll_io already consumed all read replies");
+    }
+
+    /// 重新生成到一半没人要了：半成品会停放、写盘，得带着盘上的实体，不然写盘就把它们删了。
+    ///
+    /// Regeneration abandoned half way: the half-built box is parked and written, so it must carry the
+    /// entities on disk or writing it would delete them.
+    #[test]
+    fn a_half_regenerated_chunk_is_parked_with_its_saved_entities() {
+        use crate::chunk_codec::encode_entities;
+        use mc_bamboo_blocks::entity::{ChunkEntities, Entity};
+        const POS: ChunkPos = ChunkPos::new(0, 0);
+
+        let mut saved = ChunkEntities::default();
+        saved.append_generated(vec![Entity::cow(Vec3::new(4.5, -60.0, 4.5)).split()]);
+        let uuid = saved.rows()[0].public.uuid;
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.save_entities_from_regeneration(POS, encode_entities(POS, &saved));
+        assert_eq!(host.assemble_table_residue(POS), ["saved_entities"]);
+        let mut half_built = Box::new(RegionColumn::from_template());
+        half_built.add_generated_entities(vec![Entity::cow(Vec3::new(9.5, -60.0, 9.5)).split()]);
+        host.park_unwanted(POS, half_built);
+        assert!(host.assemble_table_residue(POS).is_empty());
+        let parked = host.parking.take(POS).unwrap();
+        let rows = parked.entities().rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].public.uuid, uuid);
     }
 
     /// 进服那刻的票 pump 在 `region.add_player` 之前派读任务，`region.players`

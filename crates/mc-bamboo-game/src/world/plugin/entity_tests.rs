@@ -69,7 +69,7 @@ fn entity_listener_mask_selects_the_world_random_stream() {
 mod entity_services {
     use crate::world::{PlayRequest, tests::Harness};
     use bamboo_plugin::{Api, Event, EventData, IslandLocal, Plugin, Registrar, Status, abi};
-    use mc_bamboo_data::registries::entity_type::{COW, PIG, SHEEP};
+    use mc_bamboo_data::registries::entity_type::{COW, MAGMA_CUBE, PIG, SHEEP, SLIME};
     use std::sync::Mutex;
     const COUNT: IslandLocal<u64> = IslandLocal::new(0);
     const COMMAND_SHEEP: IslandLocal<u64> = IslandLocal::new(1);
@@ -140,6 +140,22 @@ mod entity_services {
             }
             if args.trim() == "count" {
                 CALLS.lock().unwrap().push((4, COUNT.get(api)?));
+                return Ok(());
+            }
+            if args.trim() == "dash" {
+                let dash = abi::Velocity {
+                    x: 1.5,
+                    y: 0.4,
+                    z: 0.0,
+                };
+                api.set_entity_velocity(p, dash)?;
+                assert_eq!(api.entity_velocity(p)?, dash);
+                return Ok(());
+            }
+            if args.trim() == "morph" {
+                let slime = api.spawn_entity(SLIME, pos)?;
+                api.set_entity_type(slime, MAGMA_CUBE)?;
+                CALLS.lock().unwrap().push((9, slime));
                 return Ok(());
             }
             let cow = api.spawn_entity(COW, pos)?;
@@ -242,6 +258,40 @@ mod entity_services {
             h.tick();
             h.request(&guest, PlayRequest::unsigned_command("entities count"));
             h.tick();
+            // 换了种类，别处看到的属性也要跟着换，不能还是史莱姆那张表。
+            // After a change of type everyone else must see the new attributes too, not the
+            // slime's.
+            h.request(&guest, PlayRequest::unsigned_command("entities morph"));
+            h.tick();
+            let (9, morphed) = CALLS.lock().unwrap().pop().unwrap() else {
+                panic!("the entity was not changed");
+            };
+            let region = h.player_region(&guest);
+            let row = region.entities.get((morphed - 1) as i32).unwrap();
+            let actual = &row.kind.mob().unwrap().attributes;
+            let seen = region.entities.public_at((morphed - 1) as i32).unwrap();
+            let mc_bamboo_blocks::KindPublic::Mob(public) = &seen.kind else {
+                panic!("not a mob: {:?}", seen.kind);
+            };
+            assert_eq!(seen.kind.entity_type(), MAGMA_CUBE);
+            assert_eq!(&public.attributes, actual);
+            let slime = mc_bamboo_blocks::entity::Entity::by_mob_type(
+                mc_bamboo_blocks::entity::mob::MobType::Slime,
+                seen.position,
+            );
+            assert_ne!(actual, &slime.kind.mob().unwrap().attributes);
+            // 玩家的移动由客户端算，速度得发给他本人才动得起来。
+            // A player's client computes the movement, so the motion must reach that player.
+            guest.take_frames();
+            h.request(&guest, PlayRequest::unsigned_command("entities dash"));
+            h.tick();
+            h.tick();
+            let pushed = guest.take_frames().into_iter().any(|frame| {
+                frame.id == mc_bamboo_data::packets::play::clientbound::SET_ENTITY_MOTION
+                    && mc_bamboo_protocol::codec::Reader::new(&frame.body).varint()
+                        == Ok(guest.id.0)
+            });
+            assert!(pushed, "the pushed player was not told");
             let mut row = h
                 .world
                 .islands

@@ -99,6 +99,17 @@ pub trait Waking: Send {
     fn wake_all(&mut self, wakes: Vec<std::task::Waker>);
 }
 
+/// 客户端从哪来、是什么客户端，没报的是空串。
+/// Where the client came from and what it is; empty when not reported.
+#[derive(Debug, Clone, Default)]
+pub struct ClientOrigin {
+    /// 握手里的地址，去掉转发和模组附加的部分。
+    /// The handshake address without what forwarding and mod loaders append.
+    pub host: String,
+    /// `minecraft:brand`。
+    pub brand: String,
+}
+
 /// 一名玩家进入世界需要的全部信息。
 pub struct JoinRequest {
     pub id: PlayerId,
@@ -131,8 +142,14 @@ pub struct JoinRequest {
     ///
     /// The address for the join log line, `IP hidden` with `log-ips` off.
     pub address: String,
+    /// 连接时填的域名和客户端品牌，只给插件看。
+    /// The host name the client connected to and its brand, for plugins only.
+    pub origin: ClientOrigin,
     /// 连接层判断满员时那一刻的在线人数，供世界线程按权威名单复查。
     pub online_at_login: usize,
+    /// 插件看过原版的登录结论还是放行，世界线程不再按名单复查。
+    /// A plugin let the player in despite the vanilla verdict; the lists are not checked again.
+    pub admitted: bool,
     /// 连接层读出并解析好的存档。
     /// The save files, read and parsed by the connection layer.
     pub saves: PlayerSaves,
@@ -442,13 +459,15 @@ impl InboundSender {
     /// receiver goes into [`JoinRequest::inbox`].
     pub fn player_channel(&self) -> (PlayerSender, PlayerInbox) {
         let (sender, receiver) = mpsc::channel();
+        let inbox = PlayerInbox::from_receiver(receiver, Arc::clone(&self.bell));
         (
             PlayerSender {
                 stamp: self.stamp.clone(),
                 bell: Arc::clone(&self.bell),
                 sender,
+                farewell: inbox.farewell.clone(),
             },
-            PlayerInbox::from_receiver(receiver, Arc::clone(&self.bell)),
+            inbox,
         )
     }
 }
@@ -588,6 +607,44 @@ impl InboundReceiver {
     }
 }
 
+/// 一名玩家的离开消息由谁写进日志。平时世界处理他的离开时写；关服时世界不再处理离开，照官方也
+/// 要在 `lost connection` 之后有这一行，就把话留在这里，由连接结束时写。两边先后不定，恰好一次。
+///
+/// Who logs a player's leave message. Normally the world does when it handles the leave. At
+/// shutdown it no longer handles leaves, yet vanilla still writes the line after `lost
+/// connection`, so the words are left here for the end of the connection to write. Whichever side
+/// comes last writes it, exactly once.
+#[derive(Clone, Default)]
+pub(crate) struct Farewell(Arc<Mutex<FarewellState>>);
+
+#[derive(Default)]
+enum FarewellState {
+    #[default]
+    Connected,
+    Lost,
+    Words(Component),
+}
+
+impl Farewell {
+    fn turn(&self, next: FarewellState) -> FarewellState {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut state, next)
+    }
+
+    /// 世界不会再处理他的离开了。 / The world will not handle this leave any more.
+    pub(crate) fn leave_words(&self, words: Component) {
+        if let FarewellState::Lost = self.turn(FarewellState::Words(words.clone())) {
+            crate::chat::log_told(&words);
+        }
+    }
+
+    fn lost(&self) {
+        if let FarewellState::Words(words) = self.turn(FarewellState::Lost) {
+            crate::chat::log_told(&words);
+        }
+    }
+}
+
 /// 一名玩家自己的队列的发端，连接任务持有，只发这名玩家的
 /// [`Request`](Inbound::Request) 和 [`Leave`](Inbound::Leave)。
 ///
@@ -599,9 +656,18 @@ pub struct PlayerSender {
     stamp: Stamp,
     bell: Arc<Bell>,
     sender: Sender<Sequenced>,
+    farewell: Farewell,
 }
 
 impl PlayerSender {
+    /// 连接结束了，告诉世界他走了。世界已经停下时不用通知，它留了话就写进日志。
+    /// The connection ended: tell the world the player left. A world that has stopped needs no
+    /// telling; the words it left are logged.
+    pub fn leave(&self, player: PlayerId) {
+        let _ = self.send(Inbound::Leave { player });
+        self.farewell.lost();
+    }
+
     /// 盖上序号发出。世界已经不收这名玩家的消息时失败。
     pub fn send(&self, message: Inbound) -> Result<(), Closed> {
         debug_assert!(matches!(
@@ -632,6 +698,7 @@ impl PlayerSender {
 pub struct PlayerInbox {
     state: Mutex<InboxState>,
     bell: Arc<Bell>,
+    pub(crate) farewell: Farewell,
 }
 
 struct InboxState {
@@ -691,6 +758,21 @@ impl PlayerInbox {
         }
     }
 
+    /// 替这名玩家按一次「重生」，和他自己发来的走同一条路。
+    /// Press "respawn" for this player, taking the same road as their own request.
+    pub(crate) fn respawn(&self, player: PlayerId) {
+        self.defer(Sequenced {
+            seq: 0,
+            message: Inbound::Request {
+                player,
+                request: PlayRequest::ClientCommand {
+                    action: mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn,
+                },
+                in_flight: InFlight(Arc::new(AtomicUsize::new(1))),
+            },
+        });
+    }
+
     /// 有没有交还主控的消息。
     pub(crate) fn has_deferred(&self) -> bool {
         !self.state().deferred.is_empty()
@@ -728,6 +810,7 @@ impl PlayerInbox {
                 deferred: Vec::new(),
             }),
             bell,
+            farewell: Farewell::default(),
         }
     }
 }

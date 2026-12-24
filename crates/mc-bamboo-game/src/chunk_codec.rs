@@ -159,6 +159,9 @@ fn take_blob<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>, String> {
 pub struct DecodedColumn {
     pub column: Box<RegionColumn>,
     pub persisted_status: ChunkStatus,
+    /// `entities/` 里那一份读不懂，当成了空的，下次存盘就会盖掉。
+    /// The `entities/` part made no sense; it counts as empty and the next save replaces it.
+    pub entities_unreadable: bool,
     /// 三份都读得出，没有跳过任何一项。 / All three parts were readable and nothing was skipped.
     pub(crate) intact: bool,
 }
@@ -328,7 +331,9 @@ fn decode_packed(
     });
     let mut decoded =
         chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)?;
-    let intact = decoded.problems.is_empty() && entities_tag.is_some() == packed.entities.is_some();
+    let entities_unreadable =
+        decoded.entities_unreadable || packed.entities.is_some() && entities_tag.is_none();
+    let intact = decoded.problems.is_empty() && !entities_unreadable;
     for problem in &decoded.problems {
         warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
     }
@@ -354,8 +359,40 @@ fn decode_packed(
     Ok(DecodedColumn {
         column: decoded.column,
         persisted_status: decoded.persisted_status,
+        entities_unreadable,
         intact,
     })
+}
+
+/// 只读 `entities/` 那一份：区块本体坏了要重新生成，实体还在。读不懂时是 `None`。交回的盒子只有
+/// 实体有用。
+///
+/// Read just the `entities/` part of a chunk whose blocks are damaged and get regenerated.
+/// `None` when it makes no sense; only the entities of the returned box matter.
+pub(crate) fn decode_saved_entities(
+    pos: ChunkPos,
+    entities: &[u8],
+    facts: &DimensionFacts,
+) -> Option<Box<RegionColumn>> {
+    let entry = |name: &str, tag| (name.to_owned(), tag);
+    let blank = Tag::Compound(vec![
+        entry(
+            "DataVersion",
+            Tag::Int(mc_bamboo_data::version::DATA_VERSION),
+        ),
+        entry("Status", Tag::String(ChunkStatus::Empty.disk_name())),
+        entry("xPos", Tag::Int(pos.x)),
+        entry("zPos", Tag::Int(pos.z)),
+        entry("LastUpdate", Tag::Long(0)),
+        entry("InhabitedTime", Tag::Long(0)),
+        entry("sections", Tag::List(Vec::new())),
+    ]);
+    let tag = parse_named(entities).ok()?;
+    let height = LevelHeight::of(facts);
+    chunk_content::decode_in(pos, &blank, Some(&tag), height, facts.has_skylight)
+        .ok()
+        .filter(|decoded| !decoded.entities_unreadable)
+        .map(|decoded| decoded.column)
 }
 
 /// 一格 `poi/` 的字节解成一列（传送门索引读盘用）；解不开是 `None`。
@@ -392,8 +429,7 @@ fn named_bytes(tag: &Tag) -> Vec<u8> {
 }
 
 fn parse_named(bytes: &[u8]) -> Result<Tag, String> {
-    let (name, entries) =
-        read_named(bytes, Accounter::uncompressed_quota()).map_err(|e| e.to_string())?;
+    let (name, entries) = read_named(bytes, Accounter::saved()).map_err(|e| e.to_string())?;
     if !name.is_empty() {
         return Err(format!("chunk NBT root name is {name:?}, expected empty"));
     }

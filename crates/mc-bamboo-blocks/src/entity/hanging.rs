@@ -28,7 +28,7 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityPublic, EntityUid, KindPublic,
         ctx::{BlockView, Command, EntityCtx},
-        mob::DamageKind,
+        mob::{DamageKind, DamageSource},
     },
     game_event::{GameEvent, dispatch::EventContext},
     shape::{Aabb, CollisionContext},
@@ -1000,7 +1000,7 @@ pub fn create_painting(world: &mut World, pos: BlockPos, direction: Direction) -
 }
 
 /// 伤害悬挂 / 依附实体时的来源分类，对应官方 `BlockAttachedEntity.hurtServer` / `ItemFrame.hurtServer`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HangingHurt {
     /// 攻击者是否是创造模式玩家（不掉物品，且能拆 `Fixed` 展示框）。
     pub creative_player: bool,
@@ -1014,92 +1014,78 @@ pub struct HangingHurt {
     ///
     /// `DamageSource.getEntity()`: source entity for `ENTITY_DIE` / `BLOCK_CHANGE`.
     pub source_entity: Option<EntityUid>,
+    /// 插件的受伤事件要报的来源。推动的种类是 [`DamageKind::PUSH`]，造成者照样填。
+    ///
+    /// The source told to the plugin hurt event. A push has the kind [`DamageKind::PUSH`] and
+    /// still names who caused it.
+    pub told: DamageSource,
+    /// 插件的受伤事件要报的数值；依附实体没有血量，落地不看它。
+    ///
+    /// The amount told to the plugin hurt event; attached entities have no health and ignore it.
+    pub amount: f32,
 }
 
 impl HangingHurt {
-    pub const fn player(creative: bool) -> Self {
-        Self {
-            creative_player: creative,
-            attacker_is_mob: false,
-            is_explosion: false,
-            bypasses_invulnerability: false,
-            source_entity: None,
-        }
-    }
-
-    /// 没有来源实体的环境伤害（着火、岩浆）。
+    /// 一次 `hurtServer(source, amount)`。
     ///
-    /// Environmental damage without a source entity (fire, lava).
-    pub const fn environment() -> Self {
+    /// One `hurtServer(source, amount)`.
+    pub const fn new(source: &DamageSource, amount: f32) -> Self {
         Self {
-            creative_player: false,
-            attacker_is_mob: false,
-            is_explosion: false,
-            bypasses_invulnerability: false,
-            source_entity: None,
+            creative_player: source.creative_player,
+            attacker_is_mob: source.scale_when_non_player,
+            is_explosion: matches!(
+                source.kind,
+                DamageKind::Explosion | DamageKind::PlayerExplosion | DamageKind::BadRespawnPoint
+            ),
+            bypasses_invulnerability: matches!(
+                source.kind,
+                DamageKind::GenericKill | DamageKind::OutOfWorld
+            ),
+            source_entity: source.attacker,
+            told: *source,
+            amount,
         }
     }
 
-    pub const fn explosion(attacker_is_mob: bool) -> Self {
-        Self {
-            creative_player: false,
-            attacker_is_mob,
-            is_explosion: true,
-            bypasses_invulnerability: false,
-            source_entity: None,
-        }
+    /// `BlockAttachedEntity.skipAttackInteraction` 里的 `playerAttack(player)`，数值是 0。
+    ///
+    /// The `playerAttack(player)` of `BlockAttachedEntity.skipAttackInteraction`, for 0.
+    pub const fn player(creative: bool) -> Self {
+        let mut source = DamageSource::environment(DamageKind::PlayerAttack);
+        source.attacker_is_player = true;
+        source.creative_player = creative;
+        Self::new(&source, 0.0)
     }
 
     /// `BlockAttachedEntity.push` / `move`：非零推动直接 `kill` 加 `dropItem(null)`，不经过
     /// `hurtServer`，`Invulnerable` 和 `mobGriefing` 都挡不住。调用方要先排除 `ItemFrame.push`
-    /// 什么都不做的固定展示框。
+    /// 什么都不做的固定展示框。`by` 是谁推的，只报给插件。
     ///
     /// `BlockAttachedEntity.push` / `move`: a nonzero push kills and drops with no source,
     /// skipping `hurtServer`, so neither `Invulnerable` nor `mobGriefing` stops it. Callers
-    /// must leave out fixed item frames, whose `ItemFrame.push` does nothing.
-    pub const fn push() -> Self {
+    /// must leave out fixed item frames, whose `ItemFrame.push` does nothing. `by` is who
+    /// pushed and is only told to plugins.
+    pub const fn push(by: &DamageSource) -> Self {
+        let mut told = *by;
+        told.kind = DamageKind::PUSH;
         Self {
             creative_player: false,
             attacker_is_mob: false,
             is_explosion: true,
             bypasses_invulnerability: true,
             source_entity: None,
+            told,
+            amount: 0.0,
         }
     }
 
-    pub const fn from_damage_kind(
-        kind: DamageKind,
-        creative_player: bool,
-        attacker_is_mob: bool,
-    ) -> Self {
-        let is_explosion = matches!(
-            kind,
-            DamageKind::Explosion | DamageKind::PlayerExplosion | DamageKind::BadRespawnPoint
-        );
-        let bypasses_invulnerability =
-            matches!(kind, DamageKind::GenericKill | DamageKind::OutOfWorld);
-        Self {
-            creative_player,
-            attacker_is_mob,
-            is_explosion,
-            bypasses_invulnerability,
-            source_entity: None,
-        }
-    }
-
-    /// 附上 `DamageSource.getEntity()`，供游戏事件上下文使用。
+    /// 附上 `DamageSource.getEntity()`，它自己动手（`getDirectEntity()` 也是它）。
     ///
-    /// Attach `DamageSource.getEntity()` for game-event contexts.
+    /// Attach `DamageSource.getEntity()`, acting itself (also `getDirectEntity()`).
     pub const fn with_source(mut self, source_entity: Option<EntityUid>) -> Self {
         self.source_entity = source_entity;
-        self
-    }
-
-    /// 标记创造模式玩家来源（如玩家点燃的 TNT）。
-    ///
-    /// Mark a creative-player cause (such as player-ignited TNT).
-    pub const fn with_creative(mut self, creative: bool) -> Self {
-        self.creative_player = creative;
+        self.told.attacker = source_entity;
+        self.told.direct = source_entity;
         self
     }
 }
@@ -1183,7 +1169,8 @@ pub(crate) const fn is_block_attached_public(kind: &super::KindPublic) -> bool {
 pub(crate) fn hurt_from_damage_source(
     world: &mut World,
     uid: EntityUid,
-    source: &crate::entity::mob::DamageSource,
+    source: &DamageSource,
+    amount: f32,
 ) -> bool {
     let Some(public) = world.level().entity_public(uid) else {
         return false;
@@ -1195,15 +1182,54 @@ pub(crate) fn hurt_from_damage_source(
     {
         return false;
     }
-    world.hurt_hanging(
-        uid,
-        HangingHurt::from_damage_kind(
-            source.kind,
-            source.creative_player,
-            source.scale_when_non_player,
+    world.hurt_hanging(uid, HangingHurt::new(source, amount))
+}
+
+/// 官方在 `hurtServer` 落地前的两道判断，挡得住时什么都不发生。`isInvulnerableToBase`：永久无敌
+/// 只有创造模式玩家和绕过无敌的来源打得动，固定的展示框（`canHurtWhenFixed`）一样。`mobGriefing`
+/// 关着时生物打不掉，只有展示框里的东西照样打得掉（那一支不看它）。
+///
+/// The two vanilla checks before `hurtServer` lands; nothing happens when either holds.
+/// `isInvulnerableToBase`: a permanently invulnerable entity only takes damage from a creative
+/// player or a bypassing source, and so does a fixed frame (`canHurtWhenFixed`). With
+/// `mobGriefing` off mobs break nothing, except that they still pop the item out of a frame
+/// (that branch does not read the rule).
+fn withstands(entity: &Entity, source: &HangingHurt, mob_griefing: bool) -> bool {
+    let (shielded, pops_item) = match &entity.kind {
+        EntityKind::Cushion(cushion) => (cushion.base.invulnerable, false),
+        EntityKind::Painting(painting) => (painting.invulnerable, false),
+        EntityKind::LeashKnot(knot) => (knot.invulnerable, false),
+        EntityKind::ItemFrame(frame) => (
+            frame.fixed || frame.invulnerable,
+            pops_item(frame, source.is_explosion),
+        ),
+        _ => return true,
+    };
+    shielded && !source.bypasses_invulnerability && !source.creative_player
+        || !mob_griefing && source.attacker_is_mob && !pops_item
+}
+
+/// `ItemFrame.shouldDamageDropItem`：没固定的框里有东西时，爆炸以外的第一下只打掉里面的东西。
+///
+/// `ItemFrame.shouldDamageDropItem`: the first hit on an unfixed frame holding something only
+/// pops the item, unless it is an explosion.
+fn pops_item(frame: &ItemFrame, explosion: bool) -> bool {
+    !frame.fixed && !explosion && !frame.item.is_empty()
+}
+
+/// 落地之前问插件的受伤事件，返回真表示取消，实体原样留着。没人听时只测一位。
+///
+/// Ask the plugin hurt event before anything lands; true cancels and leaves the entity as it
+/// was. Unheard it costs one bit test.
+pub(crate) fn vetoed(world: &World, entity: &Entity, source: &HangingHurt) -> bool {
+    use super::hooks::{EntityEvent, HURT, Subject};
+    let hooks = world.level().entity_hooks();
+    hooks.mask & HURT != 0
+        && hooks.notify_attack(
+            Subject::of(entity, entity.kind.entity_type()),
+            EntityEvent::Hurt(&source.told, source.amount),
+            &|| world.attacking_item(&source.told),
         )
-        .with_source(source.attacker),
-    )
 }
 
 /// 对悬挂 / 依附实体施加一次伤害，返回是否生效（`hurtServer` 返回值）。
@@ -1213,7 +1239,10 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return false;
     };
-    if entity.removed {
+    if entity.removed
+        || withstands(&entity, &source, world.block_game_rules().mob_griefing)
+        || vetoed(world, &entity, &source)
+    {
         world.put_entity_for_hanging(entity);
         return false;
     }
@@ -1234,22 +1263,24 @@ pub fn hurt(world: &mut World, uid: EntityUid, source: HangingHurt) -> bool {
 
 /// `BlockAttachedEntity.push(double, double, double)` 的一次非零推动：坐垫打碎掉落，画、
 /// 展示框和拴绳结 `kill` 加 `dropItem(null)`，固定展示框（`ItemFrame.push`）不理。不经过
-/// `hurtServer`，`Invulnerable` 挡不住。
+/// `hurtServer`，`Invulnerable` 挡不住。`by` 是谁推的，只报给插件的受伤事件。
 ///
 /// One nonzero `BlockAttachedEntity.push(double, double, double)`: a cushion breaks and
 /// drops, paintings, frames and fence knots `kill` and `dropItem(null)`, and a fixed frame
 /// (`ItemFrame.push`) ignores it. It skips `hurtServer`, so `Invulnerable` cannot stop it.
-pub fn push(world: &mut World, uid: EntityUid) {
+/// `by` is who pushed, told only to the plugin hurt event.
+pub fn push(world: &mut World, uid: EntityUid, by: &DamageSource) {
     let Some(public) = world.level().entity_public(uid) else {
         return;
     };
+    let source = HangingHurt::push(by);
     match &public.kind {
-        super::KindPublic::Cushion(_) => super::cushion::break_and_drop(world, uid, false),
+        super::KindPublic::Cushion(_) => super::cushion::break_and_drop(world, uid, source),
         super::KindPublic::ItemFrame(frame) if frame.fixed => {}
         super::KindPublic::Painting(_)
         | super::KindPublic::ItemFrame(_)
         | super::KindPublic::LeashKnot { .. } => {
-            hurt(world, uid, HangingHurt::push());
+            hurt(world, uid, source);
         }
         _ => {}
     }
@@ -1262,17 +1293,6 @@ pub fn push(world: &mut World, uid: EntityUid) {
 /// `kill` (emits `ENTITY_DIE`) then plays `LEAD_UNTIED`; leashed mobs drop their leads
 /// on their next `tickLeash`.
 fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
-    let EntityKind::LeashKnot(knot) = &entity.kind else {
-        return false;
-    };
-    // `BlockAttachedEntity.hurtServer` 先看 `isInvulnerableToBase`，再看 `mobGriefing`。
-    // `BlockAttachedEntity.hurtServer` checks `isInvulnerableToBase` before `mobGriefing`.
-    if refused_by_invulnerable(knot.invulnerable, source) {
-        return false;
-    }
-    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-        return false;
-    }
     let position = entity.position;
     let uid = entity.id;
     remove_killed(world, entity);
@@ -1288,27 +1308,10 @@ fn hurt_leash_knot(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     true
 }
 
-/// `Entity.isInvulnerableToBase` 里 `Invulnerable` 那一条：永久无敌时只有创造模式玩家和
-/// `#bypasses_invulnerability` 的伤害打得动。
-///
-/// The `Invulnerable` clause of `Entity.isInvulnerableToBase`: a permanently invulnerable
-/// entity only takes damage from a creative player or a `#bypasses_invulnerability` source.
-const fn refused_by_invulnerable(invulnerable: bool, source: HangingHurt) -> bool {
-    invulnerable && !source.bypasses_invulnerability && !source.creative_player
-}
-
 fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
     let EntityKind::Painting(p) = &entity.kind else {
         return false;
     };
-    // `BlockAttachedEntity.hurtServer` 先看 `isInvulnerableToBase`，再看 `mobGriefing`。
-    // `BlockAttachedEntity.hurtServer` checks `isInvulnerableToBase` before `mobGriefing`.
-    if refused_by_invulnerable(p.invulnerable, source) {
-        return false;
-    }
-    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-        return false;
-    }
     let position = entity.position;
     let uid = entity.id;
     let direction = p.direction;
@@ -1335,28 +1338,19 @@ fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) ->
 }
 
 fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) -> bool {
-    let (fixed, has_item, glowing, pos, direction, custom_name, drop_chance, invulnerable) =
-        match &entity.kind {
-            EntityKind::ItemFrame(f) => (
-                f.fixed,
-                !f.item.is_empty(),
-                f.glowing,
-                f.pos,
-                f.direction,
-                f.custom_name.clone(),
-                f.drop_chance,
-                f.invulnerable,
-            ),
-            _ => return false,
-        };
+    let (fixed, pops_item, glowing, pos, direction, custom_name, drop_chance) = match &entity.kind {
+        EntityKind::ItemFrame(f) => (
+            f.fixed,
+            pops_item(f, source.is_explosion),
+            f.glowing,
+            f.pos,
+            f.direction,
+            f.custom_name.clone(),
+            f.drop_chance,
+        ),
+        _ => return false,
+    };
     if fixed {
-        let can_hurt = source.bypasses_invulnerability || source.creative_player;
-        if !can_hurt {
-            return false;
-        }
-        if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-            return false;
-        }
         let position = entity.position;
         let uid = entity.id;
         remove_killed(world, entity);
@@ -1373,18 +1367,8 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         emit_block_change(world, position, source.source_entity);
         return true;
     }
-    // `ItemFrame.hurtServer` 不固定的那一支：先 `isInvulnerableToBase`，再决定是只打掉框内物品
-    // 还是交给 `BlockAttachedEntity.hurtServer`。固定的那一支 `canHurtWhenFixed` 已经要求创造或
-    // 绕过无敌，`Invulnerable` 挡不住。
-    // The unfixed branch of `ItemFrame.hurtServer` asks `isInvulnerableToBase` before popping
-    // the item or deferring to `BlockAttachedEntity.hurtServer`. The fixed branch already needs
-    // a creative player or a bypassing source through `canHurtWhenFixed`, which `Invulnerable`
-    // cannot stop.
-    if refused_by_invulnerable(invulnerable, source) {
-        return false;
-    }
     // 第一下：非爆炸且框里有物品时只打掉框内物品，框留在墙上。
-    if !source.is_explosion && has_item {
+    if pops_item {
         use crate::block_hooks::{BlockChange, FRAME, FrameAction};
         if world.watches(FRAME)
             && let Some(player) = source.source_entity
@@ -1427,9 +1411,6 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
         return true;
     }
     // 第二下（空框）或爆炸：打掉整个展示框。
-    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-        return false;
-    }
     let dropped = if let EntityKind::ItemFrame(f) = &mut entity.kind {
         std::mem::replace(&mut f.item, ItemStack::empty())
     } else {
@@ -1724,6 +1705,98 @@ mod tests {
             Some(1)
         );
         assert_eq!(seen(&sink), [FRAME, FRAME]);
+    }
+
+    /// 插件拒绝以后依附实体原样留着，挨打、被推、被方块挤开都一样；官方本来就打不动的不问。
+    ///
+    /// A refused hit, push or block move leaves the attached entity as it was, and what vanilla
+    /// would not hurt anyway is never asked about.
+    #[test]
+    fn a_refused_hit_or_push_leaves_every_attached_entity_as_it_was() {
+        use crate::entity::hooks::{self, testing};
+        let pos = BlockPos::new(0, 64, 1);
+        let frame = |held: bool, fixed: bool| {
+            let mut entity = Entity::item_frame(pos, Direction::South, false);
+            if let EntityKind::ItemFrame(f) = &mut entity.kind {
+                f.fixed = fixed;
+                f.item = ItemStack::new(items::STONE, i32::from(held));
+            }
+            entity
+        };
+        let painting = || Entity::painting(pos, Direction::South, painting_data::DEFAULT_VARIANT);
+        let zombie = DamageSource {
+            scale_when_non_player: true,
+            ..DamageSource::environment(DamageKind::MobAttack)
+        };
+        let nobody = DamageSource::environment(DamageKind::Generic);
+        for (name, entity, asks) in [
+            ("painting", painting(), true),
+            ("empty frame", frame(false, false), true),
+            ("frame", frame(true, false), true),
+            ("fixed frame", frame(true, true), false),
+            ("knot", Entity::leash_knot(pos), true),
+            (
+                "cushion",
+                Entity::cushion(Vec3::new(0.5, 64.0, 1.5), 3),
+                true,
+            ),
+        ] {
+            let mut level = TestLevel::new();
+            let sink = testing::listen(&mut level, hooks::HURT, true);
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(entity);
+            let before = world.entity(uid).unwrap();
+            let asked = |world: &World, what: &str, expected: bool| {
+                assert_eq!(world.entity(uid).as_ref(), Some(&before), "{name} {what}");
+                let seen = std::mem::take(&mut *sink.seen.lock().unwrap());
+                assert_eq!(seen, vec!["hurt"; usize::from(expected)], "{name} {what}");
+            };
+            assert!(!world.hurt_hanging(uid, HangingHurt::player(false)));
+            asked(&world, "hit", asks);
+            assert!(!world.hurt_hanging(uid, HangingHurt::new(&zombie, 2.0)));
+            asked(&world, "zombie", asks);
+            world.push_attached(uid, &nobody);
+            asked(&world, "push", asks);
+            world.move_by_shulker_lid(uid, false, Vec3::new(0.0, 0.5, 0.0));
+            asked(&world, "lid", asks);
+            // 创造模式玩家拆得了固定的框，那就要问。 / A creative player breaks a fixed frame, so it is asked.
+            assert!(!world.hurt_hanging(uid, HangingHurt::player(true)));
+            asked(&world, "creative", true);
+            assert!(world.live_entities().iter().all(|e| e.id == uid), "{name}");
+        }
+
+        // `mobGriefing` 关着时生物打不掉，只有框里的东西照样打得掉；`Invulnerable` 只挡伤害。
+        // With `mobGriefing` off mobs only pop framed items; `Invulnerable` stops damage alone.
+        for (entity, griefing, asks) in [
+            (painting(), false, false),
+            (frame(false, false), false, false),
+            (frame(true, false), false, true),
+            (painting(), true, true),
+        ] {
+            let mut level = TestLevel::new();
+            level.rules.mob_griefing = griefing;
+            let sink = testing::listen(&mut level, hooks::HURT, true);
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = world.spawn_entity(entity);
+            assert!(!world.hurt_hanging(uid, HangingHurt::new(&zombie, 2.0)));
+            assert_eq!(testing::seen(&sink).len(), usize::from(asks));
+        }
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::HURT, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut armored = painting();
+        if let EntityKind::Painting(p) = &mut armored.kind {
+            p.invulnerable = true;
+        }
+        let uid = world.spawn_entity(armored);
+        assert!(!world.hurt_hanging(uid, HangingHurt::player(false)));
+        assert!(testing::seen(&sink).is_empty());
+        world.push_attached(uid, &nobody);
+        assert_eq!(testing::seen(&sink), ["hurt"]);
+        assert!(world.entity(uid).is_some());
     }
 
     #[test]
