@@ -3,6 +3,7 @@
 //! Common mistakes must not compile, with an error that explains itself. Each comes with the right
 //! way to write it, so nothing passes here by failing for another reason.
 use std::{
+    collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -223,7 +224,7 @@ fn mistakes_do_not_compile_and_the_error_says_why() {
 struct Rustc {
     kit: PathBuf,
     serde: PathBuf,
-    deps: PathBuf,
+    deps: BTreeSet<PathBuf>,
 }
 impl Rustc {
     /// 让 cargo 说出这次用的库文件；测试前刚编过，不会再编一遍。
@@ -263,12 +264,15 @@ impl Rustc {
             let mut found = files.filter_map(|file| file.as_str().filter(|f| f.ends_with(".rlib")));
             PathBuf::from(found.next_back().unwrap_or_else(|| panic!("no {name}")))
         };
+        // 有的 cargo 把依赖都放进 `deps/`，有的给每个包一个目录。
+        // Some versions of cargo keep every dependency in `deps/`, others give each its own directory.
+        let files = lines.iter().filter_map(|line| line["filenames"].as_array());
+        let files = files.flatten().filter_map(|file| file.as_str());
+        let mut deps: BTreeSet<_> = files
+            .filter_map(|file| Some(Path::new(file).parent()?.to_owned()))
+            .collect();
         let kit = library("bamboo_plugin");
-        let top = kit.parent().unwrap();
-        let deps = match top.ends_with("deps") {
-            true => top.to_owned(),
-            false => top.join("deps"),
-        };
+        deps.insert(kit.parent().unwrap().join("deps"));
         Self {
             serde: library("serde"),
             kit,
@@ -281,7 +285,11 @@ impl Rustc {
         let mut child = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
             .args(["--edition=2024", "--crate-type=lib", "--crate-name=mine"])
             .args(["--emit=metadata=-", "--color=never", "-"])
-            .arg(format!("-Ldependency={}", self.deps.display()))
+            .args(
+                self.deps
+                    .iter()
+                    .map(|dir| format!("-Ldependency={}", dir.display())),
+            )
             .args(["--extern", &lib("bamboo_plugin", &self.kit)])
             .args(["--extern", &lib("serde", &self.serde)])
             .stdin(Stdio::piped())
