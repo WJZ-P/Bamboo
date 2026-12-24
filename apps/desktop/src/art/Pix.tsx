@@ -1,7 +1,11 @@
 import { memo } from "react";
 
 import { grassBlockIcon } from "./blockIcon";
-import { GLYPHS, type GlyphName, HEAD, ITEMS, type ItemName, PALETTE } from "./pixels";
+import { GLYPHS, type GlyphName, HEAD, type ItemName as Icon, ITEMS, PALETTE } from "./pixels";
+import { INK, THINGS } from "./things";
+
+/** 一套图里有的都能用：界面图标和方块世界里的东西。 */
+type ItemName = Icon | keyof typeof THINGS;
 
 /** 一段横着连在一起的同色像素：[x, y, 宽, 颜色]。 */
 type Run = readonly [x: number, y: number, width: number, color: string];
@@ -13,7 +17,7 @@ interface Sprite {
 }
 
 /** 把字符画变成一组矩形，同一行相邻的同色像素并成一条。 */
-function toSprite(rows: readonly string[], name: string): Sprite {
+function toSprite(rows: readonly string[], name: string, palette: Record<string, string>): Sprite {
   const width = rows[0].length;
   const runs: Run[] = [];
   rows.forEach((row, y) => {
@@ -28,7 +32,7 @@ function toSprite(rows: readonly string[], name: string): Sprite {
         end += 1;
       }
       if (char !== ".") {
-        const color = char === "#" ? "currentColor" : PALETTE[char];
+        const color = char === "#" ? "currentColor" : palette[char];
         if (import.meta.env.DEV && !color) {
           throw new Error(`像素图 ${name} 用了调色板里没有的字符 ${char}`);
         }
@@ -42,10 +46,10 @@ function toSprite(rows: readonly string[], name: string): Sprite {
 
 const cache = new Map<string, Sprite>();
 
-function spriteOf(key: string, rows: readonly string[]) {
+function spriteOf(key: string, rows: readonly string[], palette = PALETTE) {
   let sprite = cache.get(key);
   if (!sprite) {
-    sprite = toSprite(rows, key);
+    sprite = toSprite(rows, key, palette);
     cache.set(key, sprite);
   }
   return sprite;
@@ -95,7 +99,10 @@ export const Item = memo(function Item({ name, scale = 2, className }: ItemProps
       />
     );
   }
-  return <Svg sprite={spriteOf(`item:${name}`, ITEMS[name])} scale={scale} className={className} />;
+  const sprite = name in THINGS
+    ? spriteOf(`thing:${name}`, THINGS[name as keyof typeof THINGS], INK)
+    : spriteOf(`item:${name}`, ITEMS[name as Icon]);
+  return <Svg sprite={sprite} scale={scale} className={className} />;
 });
 
 interface GlyphProps {

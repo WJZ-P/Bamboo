@@ -93,6 +93,8 @@ export const theme = {
   motion: {
     /** 位移类动画共用的缓动：出发快、收尾柔。 */
     ease: "cubic-bezier(0.2, 0.9, 0.3, 1)",
+    /** 悬停、松手时略微过头再回来。 / A slight overshoot for hovering and letting go. */
+    spring: "cubic-bezier(0.3, 1.5, 0.5, 1)",
     easeIn: "cubic-bezier(0.4, 0, 1, 1)",
     press: 120,
     quick: 160,

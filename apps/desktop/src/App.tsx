@@ -14,6 +14,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { PlayersPage } from "./pages/PlayersPage";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { WorldPage } from "./pages/WorldPage";
 import { NavContext, PAGES, type PageId } from "./state/nav";
 import { useColorMode, usePref } from "./state/prefs";
 import { ServerProvider, useServer } from "./state/ServerContext";
@@ -105,6 +106,7 @@ const PAGE_VIEWS = {
   overview: OverviewPage,
   console: ConsolePage,
   players: PlayersPage,
+  world: WorldPage,
   plugins: PluginsPage,
   settings: SettingsPage,
 };
@@ -136,7 +138,7 @@ function Workspace() {
     return () => window.clearTimeout(timer);
   }, [page, shown]);
 
-  // 数字键 1–5 切页，正在输入框里打字时不响应；Ctrl / ⌘ + F 跳到这一页的搜索框，
+  // 数字键 1–6 切页，正在输入框里打字时不响应；Ctrl / ⌘ + F 跳到这一页的搜索框，
   // 浏览器自带的查找搜不到虚拟列表里没画出来的日志。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -159,10 +161,8 @@ function Workspace() {
       ) {
         return;
       }
-      const index = ["1", "2", "3", "4", "5"].indexOf(event.key);
-      if (index >= 0) {
-        go(PAGES[index].id);
-      }
+      const next = PAGES[Number(event.key) - 1];
+      if (next) go(next.id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

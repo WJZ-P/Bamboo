@@ -7,7 +7,8 @@ import { useSettingsDraft } from "../../state/SettingsDraft";
 import { appear, textShadow } from "../../theme/mixins";
 
 const SLOT = 60;
-const STEP = 100;
+/** 一格连名字占多高。窗口矮的时候收紧，六格都放得下，不出滚动条。 / Tightens in a short window. */
+const STEP = "clamp(80px, (max(100dvh, 580px) - 80px - var(--banner, 0px)) / 6, 100px)";
 
 const Nav = styled.nav`
   position: relative;
@@ -27,6 +28,7 @@ const Nav = styled.nav`
 `;
 
 const Track = styled.div`
+  --step: ${STEP};
   position: relative;
   display: flex;
   flex-direction: column;
@@ -63,7 +65,7 @@ const Entry = styled.button`
   flex-direction: column;
   align-items: center;
   width: ${({ theme }) => theme.layout.hotbar}px;
-  height: ${STEP}px;
+  height: var(--step);
   @media (max-width: 899px) {
     flex: 1;
     height: auto;
@@ -106,11 +108,15 @@ const Cell = styled.span`
     inset 4px 4px 0 0 rgba(0, 0, 0, 0.35);
   @media (prefers-reduced-motion: no-preference) {
     & > :is(svg, img) {
-      transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
+      transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring};
     }
 
-    ${Entry}:hover & > :is(svg, img) { transform: translateY(-2px); }
-    ${Entry}:active & > :is(svg, img) { transform: translateY(2px); }
+    /* 选中的那格图标大一圈，像拿在手上；按下时一缩，松手弹起来。 */
+    ${Entry}[aria-current] & > :is(svg, img) { transform: scale(1.06); }
+    @media (hover: hover) {
+      ${Entry}:hover & > :is(svg, img) { transform: translateY(-3px) scale(1.1); }
+    }
+    ${Entry}:active & > :is(svg, img) { transform: translateY(2px) scale(0.9); transition-duration: 40ms; }
   }
 
   ${Entry}:hover & {
@@ -169,22 +175,24 @@ const Key = styled.span`
 `;
 
 const Label = styled.span`
-  margin-top: 8px;
+  margin-top: min(8px, var(--step) - 80px);
   line-height: 20px;
   @media (max-width: 899px) { margin-top: 0; }
+  @media (max-width: 420px) { font-size: 14px; }
 `;
 
 const ICONS: Record<PageId, ItemName | "head" | "grass"> = {
   overview: "grass",
   console: "terminal",
   players: "head",
+  world: "map",
   plugins: "plugin",
   settings: "gear",
 };
 
 /**
- * 侧栏做成一条竖着的快捷栏：五个物品格直接浮在世界上，选中框在格子之间滑动，
- * 数字键 1–5 也能切页。「玩家」那一格右下角像物品堆叠数一样写着在线人数。
+ * 侧栏做成一条竖着的快捷栏：六个物品格直接浮在世界上，选中框在格子之间滑动，
+ * 数字键 1–6 也能切页。「玩家」那一格右下角像物品堆叠数一样写着在线人数。
  */
 export function Hotbar() {
   const { page, go } = useNav();
@@ -196,7 +204,7 @@ export function Hotbar() {
   return (
     <Nav aria-label="页面导航">
       <Track>
-        <Selector style={{ transform: `translateY(${index * STEP}px)` }} />
+        <Selector style={{ transform: `translateY(calc(var(--step) * ${index}))` }} />
         {PAGES.map(({ id, label }, position) => (
           <Entry
             key={id}

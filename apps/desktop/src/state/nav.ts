@@ -1,11 +1,12 @@
 import { createContext, useContext } from "react";
 
-export type PageId = "overview" | "console" | "players" | "plugins" | "settings";
+export type PageId = "overview" | "console" | "players" | "world" | "plugins" | "settings";
 
 export const PAGES: readonly { id: PageId; label: string }[] = [
   { id: "overview", label: "总览" },
   { id: "console", label: "控制台" },
   { id: "players", label: "玩家" },
+  { id: "world", label: "世界" },
   { id: "plugins", label: "插件" },
   { id: "settings", label: "设置" },
 ];

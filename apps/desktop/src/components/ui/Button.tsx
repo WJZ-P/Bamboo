@@ -34,12 +34,14 @@ interface ButtonProps {
 
 /**
  * 方块游戏里的那种按钮：材质面、黑描边、上亮下暗的斜面，底边厚一些像有厚度。
- * 悬停时描边变亮（不做过渡，和游戏里一样干脆），按下时整体下沉 2px、斜面反过来。
+ * 悬停时描边变亮（不做过渡，和游戏里一样干脆）、浮起 2px，图标跟着轻轻一跳；按下时马上沉 2px、
+ * 斜面反过来，松手弹回去。
  *
- * A block-game button: textured face, black outline and a bevel with a thicker bottom
- * edge. Hover lights the outline instantly; pressing sinks it 2px and flips the bevel.
+ * A block-game button: textured face, black outline and a bevel with a thicker bottom edge. Hover
+ * lights the outline, lifts it 2px and nudges the icon; pressing sinks it at once and flips the bevel.
  */
 export const Button = styled.button<ButtonProps>`
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -55,7 +57,8 @@ export const Button = styled.button<ButtonProps>`
     `}
   border: 2px solid ${({ theme }) => theme.color.ink};
   background-color: ${({ theme, $variant = "stone" }) => theme.color[$variant].face};
-  background-image: var(--tex-${({ $variant = "stone" }) => $variant});
+  /* 竹子的亮条上白字看不清，盖一层很淡的暗色。 / A faint shade keeps white text readable on bamboo. */
+  background-image: ${({ $variant = "stone" }) => $variant === "bamboo" && "linear-gradient(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.14)), "}var(--tex-${({ $variant = "stone" }) => $variant});
   background-size: 32px 32px;
   box-shadow:
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.34),
@@ -78,21 +81,33 @@ export const Button = styled.button<ButtonProps>`
       inset -2px -2px 0 0 rgba(255, 255, 255, 0.2);
   }
 
-  /* 不能点的按钮：面压暗、字变灰、去掉投影，和游戏里灰掉的按钮一样。 */
+  /* 不能点的按钮：面压暗、字变灰、去掉投影，和游戏里灰掉的按钮一样。压暗的是面，字还读得清。 */
   &:disabled {
-    color: #dedee4;
+    background-image: linear-gradient(rgba(34, 34, 40, 0.62), rgba(34, 34, 40, 0.62)), var(--tex-${({ $variant = "stone" }) => $variant});
+    color: #cfcfd6;
     text-shadow: none;
     cursor: not-allowed;
-    filter: saturate(0.3) brightness(0.76);
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    transition: transform ${({ theme }) => theme.motion.press}ms ${({ theme }) => theme.motion.ease};
+    transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring};
+    & svg { transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring}; }
 
     @media (hover: hover) {
       &:hover:not(:disabled) { transform: translateY(-2px); }
+      &:hover:not(:disabled) svg { transform: scale(1.12); }
+      /* 浮起来以后底下补上那一条，指针停在边上时不会来回跳。 / Fills the gap, so hovering the edge never flickers. */
+      &:hover:not(:disabled)::after {
+        content: "";
+        position: absolute;
+        inset: 100% 0 -6px;
+      }
     }
-    &:active:not(:disabled) { transform: translateY(2px); }
+    &:active:not(:disabled) {
+      transform: translateY(2px);
+      transition-duration: 40ms;
+    }
+    &:active:not(:disabled) svg { transform: scale(0.94); }
   }
 `;
 
@@ -110,5 +125,12 @@ export const LinkButton = styled.button`
 
   &:hover {
     color: ${({ theme }) => theme.color.gold};
+  }
+
+  /* 后面跟着的小箭头往前挪一点。 */
+  @media (prefers-reduced-motion: no-preference) {
+    & > svg:last-child { transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring}; }
+    &:hover > svg:last-child { transform: translateX(3px); }
+    &:active > svg:last-child { transform: translateX(5px); }
   }
 `;

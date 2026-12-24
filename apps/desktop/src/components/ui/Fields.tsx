@@ -183,6 +183,14 @@ const Knob = styled.span<{ $on: boolean }>`
   transform: translateX(${({ $on }) => ($on ? 24 : 0)}px);
   transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
 
+  /* 悬停时往要去的那边探一点，按下时缩一点。 / Leans towards where it would go. */
+  @media (prefers-reduced-motion: no-preference) {
+    @media (hover: hover) {
+      ${SwitchRoot}:hover:not(:disabled) & { transform: translateX(${({ $on }) => ($on ? 21 : 3)}px); }
+    }
+    ${SwitchRoot}:active:not(:disabled) & { transform: translateX(${({ $on }) => ($on ? 20 : 4)}px) scale(0.88); }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
@@ -226,7 +234,9 @@ const SegmentButton = styled.button<{ $on: boolean }>`
   padding: 0 14px 2px;
   border: 0;
   background-color: ${({ theme, $on }) => ($on ? theme.color.bamboo.face : theme.color.stone.face)};
-  background-image: var(--tex-${({ $on }) => ($on ? "bamboo" : "stone")});
+  background-image: ${({ $on }) => $on
+    ? "linear-gradient(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.14)), var(--tex-bamboo)"
+    : "linear-gradient(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.18)), var(--tex-stone)"};
   background-size: 32px 32px;
   box-shadow: ${({ $on }) =>
     $on
@@ -236,14 +246,26 @@ const SegmentButton = styled.button<{ $on: boolean }>`
   line-height: 1;
   ${textShadow("rgba(0, 0, 0, 0.6)")}
   white-space: nowrap;
-  filter: ${({ $on }) => ($on ? "none" : "brightness(0.82)")};
+
+  /* 字跟着按：悬停抬一点，按下沉一点，选中的停在按下的位置。只动字，外框不动，相邻的不会错开。 */
+  & > span {
+    display: inline-block;
+    transform: translateY(${({ $on }) => ($on ? 1 : 0)}px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & > span { transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring}; }
+    @media (hover: hover) {
+      &:hover:not(:disabled) > span { transform: translateY(${({ $on }) => ($on ? 1 : -2)}px); }
+    }
+    &:active:not(:disabled) > span { transform: translateY(2px); transition-duration: 40ms; }
+  }
 
   & + & {
     border-left: 2px solid ${({ theme }) => theme.color.ink};
   }
 
-  &:hover:not(:disabled) {
-    filter: brightness(1.12);
+  @media (hover: hover) {
+    &:hover:not(:disabled) { filter: brightness(1.18); }
   }
 
   &:focus-visible {
@@ -289,7 +311,7 @@ export function Segmented<T extends string>({ value, options, label, disabled, o
           disabled={disabled}
           onClick={() => onChange(option.value)}
         >
-          {option.label}
+          <span>{option.label}</span>
         </SegmentButton>
       ))}
     </SegmentRow>

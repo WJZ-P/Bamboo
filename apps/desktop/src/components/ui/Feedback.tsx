@@ -339,10 +339,10 @@ const Overlay = styled.div`
   }
 `;
 
-const Dialog = styled(Container)`
+const Dialog = styled(Container)<{ $width: number }>`
   display: flex;
   flex-direction: column;
-  width: min(600px, 100%);
+  width: min(${({ $width }) => $width}px, 100%);
   max-height: 100%;
   animation: ${pop} ${({ theme }) => theme.motion.enter}ms ${({ theme }) => theme.motion.ease};
 
@@ -353,12 +353,14 @@ const Dialog = styled(Container)`
 
 interface ModalProps {
   labelledBy: string;
+  /** 最宽多少像素，缺省 600。 */
+  width?: number;
   onClose: () => void;
   children: ReactNode;
 }
 
 /** 浅灰「容器」样子的确认弹窗。Esc 或者点外面关闭，打开时焦点落到弹窗里。 */
-export function Modal({ labelledBy, onClose, children }: ModalProps) {
+export function Modal({ labelledBy, width = 600, onClose, children }: ModalProps) {
   const dialogRef = useRef<HTMLElement>(null);
   // 调用方每次渲染都会给一个新的 onClose，放进 ref 里，免得弹窗开着时反复抢焦点。
   const closeRef = useRef(onClose);
@@ -367,18 +369,20 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const root = document.getElementById("root");
+    const outer = root?.inert ?? false;
     if (root) root.inert = true;
     // 小屏上长弹窗的按钮在最底下，聚焦时别把开头滚走。
     dialogRef.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      // 窗口上又开了一个窗口时，只关最上面那个。 / Only the topmost dialog closes.
+      if (event.key === "Escape" && [...document.querySelectorAll('[role="dialog"]')].at(-1) === dialogRef.current) {
         closeRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      if (root) root.inert = false;
+      if (root) root.inert = outer;
       previous?.focus();
     };
   }, []);
@@ -391,7 +395,7 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
         }
       }}
     >
-      <Dialog ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
+      <Dialog ref={dialogRef} $width={width} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
         {children}
       </Dialog>
     </Overlay>,
@@ -458,9 +462,10 @@ const Confirmation = styled.div`
 /** 危险操作前多问一句。焦点先落在「取消」上，误按回车不会真的执行。 */
 export function ConfirmDialog({ title, confirm, cancel = "取消", onConfirm, onCancel, children }: {
   title: string;
-  confirm: string;
+  /** 按钮上的字；要按住的给一个 `HoldButton`。 */
+  confirm: ReactNode;
   cancel?: string;
-  onConfirm: () => void;
+  onConfirm?: () => void;
   onCancel: () => void;
   children: ReactNode;
 }) {
@@ -472,7 +477,7 @@ export function ConfirmDialog({ title, confirm, cancel = "取消", onConfirm, on
         {children}
         <footer>
           <Button type="button" onClick={onCancel}>{cancel}</Button>
-          <Button type="button" $variant="redstone" onClick={onConfirm}>{confirm}</Button>
+          {onConfirm ? <Button type="button" $variant="redstone" onClick={onConfirm}>{confirm}</Button> : confirm}
         </footer>
       </Confirmation>
     </Modal>
