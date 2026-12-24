@@ -123,7 +123,7 @@ function Found({ query }: { query: string }) {
           <Empty
             icon="search"
             title={places.length ? t("设置里没有，去上面那里看看。", "Not among the settings. Try the place above.") : t("没有找到。", "Nothing found.")}
-            note={places.length ? undefined : t("换个说法试试，比如「难度」「端口」「view」。", "Try another word, such as “difficulty” or “port”.")}
+            note={places.length ? undefined : t("换个说法试试，比如「难度」「端口」「view」。", 'Try another word, such as "difficulty" or "port".')}
           />
         )}
       </Stack>

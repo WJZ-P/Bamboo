@@ -176,7 +176,7 @@ export function SettingRow({ field, target, extra }: { field: SettingField; targ
   useEffect(() => {
     if (!target) return;
     box.current?.scrollIntoView({ block: "center" });
-    box.current?.querySelector<HTMLElement>("input, textarea, button")?.focus({ preventScroll: true });
+    (box.current?.querySelector<HTMLElement>("input, textarea") ?? box.current?.querySelector("button"))?.focus({ preventScroll: true });
   }, [target]);
   if (!saved) return null;
   const value: ServerSettings = { ...saved, ...draft };
