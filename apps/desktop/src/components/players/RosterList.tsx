@@ -10,7 +10,7 @@ import type { RosterControl } from "../../state/useRosters";
 import { textShadow, wellSurface } from "../../theme/mixins";
 import { Button, StateMessage, TextInput } from "../ui";
 import { BanDialog } from "./BanDialog";
-import { DeopDialog } from "./ManagePlayerDialog";
+import { banText, DeopDialog } from "./ManagePlayer";
 
 export type RosterTab = "whitelist" | "operators" | "bans";
 
@@ -73,14 +73,7 @@ const Section = styled.h3`
   font-size: 18px;
 `;
 
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-});
-
 type Entry = { id: string; name: string; level?: number } & Partial<BanDetail>;
-
-const banText = ({ reason, expiresAtMs }: Partial<BanDetail>) =>
-  `${reason ? `原因：${reason}` : "没有写原因"} · ${expiresAtMs ? `到 ${dateFormat.format(expiresAtMs)}` : "永久"}`;
 
 const EMPTY: Record<RosterTab, { title: string; hint: string }> = {
   whitelist: { title: "白名单是空的", hint: "打开白名单之后，只有名单里的人和管理员能进服。" },

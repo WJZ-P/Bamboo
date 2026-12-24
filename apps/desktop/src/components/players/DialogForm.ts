@@ -21,6 +21,7 @@ export const DialogForm = styled.form`
   @media (max-width: 460px) { code { font-size: 12px; } }
   label { justify-content: space-between; margin-bottom: 4px; }
   textarea { display: block; min-height: 80px; }
+  & > [role="radiogroup"] { justify-self: start; }
   footer { justify-content: flex-end; flex-wrap: wrap; }
   [role="alert"] { color: #8a170d; }
 `;

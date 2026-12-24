@@ -2,8 +2,13 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import { MAX_PLAYER_TEXT } from "../../lib/playerActions";
 import type { RosterControl } from "../../state/useRosters";
-import { Button, Modal, TextArea } from "../ui";
+import { Button, HoldButton, Modal, Segmented, TextArea } from "../ui";
 import { DialogForm, Name } from "./DialogForm";
+
+const DAY = 86_400_000;
+const TERMS = [
+  { value: "0", label: "永久" }, { value: "1", label: "1 天" }, { value: "7", label: "7 天" }, { value: "30", label: "30 天" },
+];
 
 /** 封禁前确认并填原因。`id` 是在线玩家的 UUID，只知道名字时不给。 */
 export function BanDialog({ name, id, control, onClose, onDone }: {
@@ -15,6 +20,7 @@ export function BanDialog({ name, id, control, onClose, onDone }: {
 }) {
   const { busy, live, change } = control;
   const [reason, setReason] = useState("");
+  const [days, setDays] = useState("0");
   const editor = useRef<HTMLTextAreaElement>(null);
   const heading = useId();
   const problem = !live
@@ -26,13 +32,12 @@ export function BanDialog({ name, id, control, onClose, onDone }: {
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const submit = async () => {
     if (problem || busy) return;
     const target = id ? { id } : { name };
     const text = reason.trim();
     const done = await change(
-      { list: "bans", add: true, ...target, ...(text && { reason: text }) },
+      { list: "bans", add: true, ...target, ...(text && { reason: text }), ...(days !== "0" && { untilMs: Date.now() + Number(days) * DAY }) },
       { title: "已封禁", body: name, avatar: id },
     );
     if (done) onDone();
@@ -40,7 +45,7 @@ export function BanDialog({ name, id, control, onClose, onDone }: {
 
   return (
     <Modal labelledBy={heading} onClose={() => { if (!busy) onClose(); }}>
-      <DialogForm onSubmit={submit}>
+      <DialogForm onSubmit={(event: FormEvent) => event.preventDefault()}>
         <h2 id={heading}>封禁 <Name>{name}</Name></h2>
         <p>封禁后进不了服，在线的话马上断开。之后可以在「封禁」名单里解除。</p>
         <div>
@@ -56,12 +61,13 @@ export function BanDialog({ name, id, control, onClose, onDone }: {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
             }} />
         </div>
+        <Segmented value={days} options={TERMS} label="封多久" disabled={busy} onChange={setDays} />
         {problem && <p role="alert">{problem}</p>}
         <footer>
           <Button type="button" disabled={busy} onClick={onClose}>取消</Button>
-          <Button type="submit" $variant="redstone" disabled={busy || !!problem}>
-            {busy ? "正在封禁…" : "封禁"}
-          </Button>
+          <HoldButton $variant="redstone" disabled={busy || !!problem} onDone={() => void submit()}>
+            {busy ? "正在封禁…" : "按住封禁"}
+          </HoldButton>
         </footer>
       </DialogForm>
     </Modal>

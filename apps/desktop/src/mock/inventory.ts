@@ -89,7 +89,7 @@ export const inventory = {
       uuid,
       source: online ? "live" : "save",
       atMs: online ? Date.now() : Date.now() - 5 * HOUR,
-      ...KITS[index % KITS.length],
+      ...KITS[index % 7 === 3 ? 3 : index % 3],
       unreadable: index === 1 ? 2 : 0,
       damaged: !online && index === 10,
     };
