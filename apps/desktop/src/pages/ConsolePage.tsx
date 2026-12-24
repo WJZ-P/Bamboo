@@ -1,21 +1,23 @@
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import styled, { useTheme } from "styled-components";
 
 import type { LogLevel, LogLine, MetricsSample } from "../api/bamboo";
 import { isPanel } from "../api/panel";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { PixelChart, type Series } from "../components/console/charts";
+import { CommandAnswer } from "../components/console/CommandAnswer";
 import { CommandBar } from "../components/console/CommandBar";
 import { LogView } from "../components/console/LogView";
 import { logReader, logText } from "../components/console/logSelection";
-import { Button, Panel, SearchBox, Split, Switch } from "../components/ui";
+import { days, findDay, useDay } from "../components/console/useDay";
+import { Button, Panel, SearchBox, Select, Split, Switch } from "../components/ui";
 import { copyText } from "../lib/copy";
-import { formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
+import { formatBytes, formatDay, formatNumber, formatPercent, formatSize, formatSystemMemory, memoryScale } from "../lib/format";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
-import { toastStore } from "../state/toastStore";
+import { errorText, toastStore } from "../state/toastStore";
 import { enter, focusRing, springy, textShadow, wellSurface } from "../theme/mixins";
 
 
@@ -289,7 +291,7 @@ const Tools = styled.div`
 `;
 
 /** 筛选档多出来的时候，更早换成下拉框。 / More tiers switch to the dropdown sooner. */
-const compactBelow = ({ $many }: { $many: boolean }) => ($many ? 1080 : 760);
+const compactBelow = ({ $many }: { $many: boolean }) => ($many ? 1200 : 900);
 
 const Filters = styled.div<{ $many: boolean }>`
   ${wellSurface}
@@ -350,6 +352,15 @@ const SearchSlot = styled.div`
 const Count = styled.span`
   color: ${({ theme }) => theme.color.textDim};
   margin-right: auto;
+  @container (max-width: 400px) { flex: 1; font-size: 0; }
+`;
+
+/** 看哪天、翻到几点。和搜索框一样高。 */
+const DaySlot = styled.div<{ $width: number }>`
+  flex: none;
+  width: ${({ $width }) => $width}px;
+  & > button { height: 36px; }
+  @container (max-width: 400px) { width: ${({ $width }) => Math.min($width, 116)}px; }
 `;
 
 const Exports = styled.div`
@@ -382,6 +393,22 @@ function downloadLogs(text: string) {
   }
 }
 
+/** 停下打字一会儿才去翻文件，别打一个字就从头找一遍。 / Wait for a pause in typing. */
+function useSettled(value: string) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), 300);
+    return () => window.clearTimeout(timer);
+  }, [value]);
+  return settled;
+}
+
+const HOURS = [
+  { value: "", label: "几点" },
+  ...Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: `${hour} 点` })),
+  { value: "last", label: "最后" },
+];
+
 function LogConsole() {
   const { phase, settings } = useServer();
   const { go } = useNav();
@@ -389,13 +416,38 @@ function LogConsole() {
   const [search, setSearch] = useState("");
   const [paused, setPaused] = useState<LogLine[] | null>(null);
   const followTail = paused === null;
-  const query = search.trim().toLowerCase();
+  const typed = search.trim().toLowerCase();
+  /** 在翻哪天的日志，空的是现在的。 / The day being read, or live when empty. */
+  const [day, setDay] = useState("");
+  const settled = useSettled(typed);
+  const query = day ? settled : typed;
+  const levels = FILTERS.find(item => item.id === filter)?.levels ?? null;
+  const known = days.useAnswer().value;
+  const old = useDay(day, query, levels);
+  const [finding, setFinding] = useState(false);
+  const goDay = (next: string) => {
+    setDay(next);
+    setPaused(null);
+  };
+  /** 从 `list` 里新的往旧的翻，停在头一个写着这个词的那天。 */
+  const find = async (list: readonly { day: string }[]) => {
+    setFinding(true);
+    try {
+      const found = await findDay(list, typed);
+      if (found) goDay(found);
+      else toastStore.push({ kind: "info", title: "都翻过了，没有", body: `更早的日志里也没有「${search.trim()}」。`, icon: "scroll" });
+    } catch (reason) {
+      toastStore.push({ kind: "error", title: "没找成", body: errorText(reason), icon: "warning" });
+    }
+    setFinding(false);
+  };
 
   const getSelection = useMemo(
-    () => logReader(logStore.getSnapshot, FILTERS.find(item => item.id === filter)?.levels ?? null, query, paused),
-    [filter, query, paused],
+    () => logReader(logStore.getSnapshot, levels, typed, paused),
+    [levels, typed, paused],
   );
-  const { lines, visible: visibleLines, trace, debug, unread } = useSyncExternalStore(logStore.subscribe, getSelection);
+  const { lines, visible, trace, debug, unread } = useSyncExternalStore(logStore.subscribe, getSelection);
+  const visibleLines = day ? old.lines : visible;
   const setFollowTail = (follow: boolean) => setPaused(follow ? null : lines);
 
   // 正选着的那一档一直留着，免得日志滚走之后按钮自己消失。
@@ -404,6 +456,9 @@ function LogConsole() {
   const shownFilters = FILTERS.filter(({ id, onlyWith }) =>
     id === filter || !onlyWith || onlyWith.some(level => level === "TRACE" ? trace : debug),
   );
+
+  /** 比正在看的更早的那些天。 */
+  const earlier = (known ?? []).slice(day ? (known ?? []).findIndex((each) => each.day === day) + 1 : 0);
 
   const filtered = filter !== "ALL" || query.length > 0;
   const resetFilters = () => {
@@ -450,11 +505,24 @@ function LogConsole() {
           <SearchSlot>
             <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
           </SearchSlot>
-          <Count title={filtered ? "命中条数 / 当前日志条数" : "当前日志条数"}>
-            {filtered ? `${visibleLines.length} / ${lines.length} 条` : `${lines.length} 条`}
+          <DaySlot $width={150}>
+            <Select value={day} label="看哪天的日志" onChange={goDay} options={[
+                { value: "", label: "现在" },
+                ...(known ?? []).map(({ day: each, bytes }) => ({ value: each, label: formatDay(each), note: formatSize(bytes) })),
+              ]} />
+          </DaySlot>
+          {day && (
+            <DaySlot $width={94}>
+              <Select value="" label="翻到几点" options={HOURS} disabled={query !== "" || levels?.length === 1}
+                onChange={(to) => { if (to) old.seek(to === "last" ? "last" : Number(to)); }} />
+            </DaySlot>
+          )}
+          <Count title={day ? "已经读出来的条数，往下翻接着读" : filtered ? "命中条数 / 当前日志条数" : "当前日志条数"}>
+            {day ? (old.loading ? (query ? "正在找…" : "正在读…") : `${formatNumber(old.lines.length)}${old.more ? "+" : ""} 条`)
+              : filtered ? `${visibleLines.length} / ${lines.length} 条` : `${lines.length} 条`}
           </Count>
-          <Switch checked={followTail} aria-label="跟随最新" onChange={setFollowTail}
-            label={followTail ? <span>跟随<Optional>最新</Optional></span> : "已暂停"} />
+          {!day && <Switch checked={followTail} aria-label="跟随最新" onChange={setFollowTail}
+            label={followTail ? <span>跟随<Optional>最新</Optional></span> : "已暂停"} />}
           <Exports>
             <Button type="button" $size="small" aria-label="复制筛选日志" title="复制所有匹配的日志，含未滚动到的内容"
               disabled={!visibleLines.length} onClick={() => void exportLogs(false)}>
@@ -466,7 +534,7 @@ function LogConsole() {
                 <Glyph name="save" /><span>保存</span>
               </Button>
             )}
-            <Button
+            {!day && <Button
               type="button"
               $size="small"
               aria-label="清空日志"
@@ -479,17 +547,23 @@ function LogConsole() {
               }}
             >
               <Glyph name="trash" /><span>清空</span>
-            </Button>
+            </Button>}
           </Exports>
         </Tools>
       </Toolbar>
       <LogView
         lines={visibleLines}
+        key={day}
         query={query}
-        follow={followTail}
+        follow={!day && followTail}
         onFollowChange={setFollowTail}
+        pages={day ? old : undefined}
         containsPrivateValue={containsPrivateValue}
-        overlay={!followTail && (
+        overlay={day ? old.error != null && (
+          <Jump type="button" $size="small" $variant="redstone" title={errorText(old.error)} onClick={old.again}>
+            <Glyph name="restart" />后面的没读出来，再试一次
+          </Jump>
+        ) : !followTail && (
           <Jump type="button" $size="small" $variant="bamboo" title="回到最新并恢复跟随"
             aria-label={`回到最新，${unread} 条未读`} onClick={() => setFollowTail(true)}>
             <Glyph name="toBottom" />
@@ -497,21 +571,32 @@ function LogConsole() {
           </Jump>
         )}
         empty={
-          filtered ? (
+          day && old.error != null ? (
             <>
-              没有匹配的日志
-              <Button type="button" $size="small" onClick={resetFilters}>清除筛选</Button>
+              这天的日志没读出来：{errorText(old.error)}
+              <Button type="button" $size="small" onClick={old.again}>再读一次</Button>
             </>
-          ) : phase === "stopped" ? (
+          ) : day && old.loading ? (query ? "正在找，日志大的话要几秒…" : "正在读这天的日志…") : filtered ? (
+            <>
+              {day ? `${formatDay(day)}没有匹配的日志` : "没有匹配的日志"}
+              <Button type="button" $size="small" onClick={resetFilters}>清除筛选</Button>
+              {typed && earlier.length > 0 && (
+                <Button type="button" $size="small" $variant="bamboo" disabled={finding} onClick={() => void find(earlier)}>
+                  {finding ? "正在翻…" : day ? "往前几天找" : "在旧日志里找"}
+                </Button>
+              )}
+            </>
+          ) : day ? "这天没有日志" : phase === "stopped" ? (
             <>
               启动服务器后可在这里查看日志、发送命令
               <Button type="button" $size="small" onClick={() => go("overview")}>前往总览</Button>
             </>
           ) : phase === "starting"
             ? "正在启动，等待服务器输出日志…"
-            : "等待新的日志，可在服务器目录的 logs/latest.log 查看历史记录。"
+            : "等待新的日志，以前的可以在上面按天翻。"
         }
       />
+      <CommandAnswer />
       <CommandBar />
     </LogPanel>
   );

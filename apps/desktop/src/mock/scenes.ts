@@ -47,6 +47,8 @@ export const PARAMS = {
   uptime: "uptime",
   /** 扮成哪个系统：`windows`、`macos`、`linux`。 */
   os: "os",
+  /** `panel` 是网页面板的样子：插件从浏览器上传，装之前再输一次令牌（随便填，`wrong` 算输错）。 */
+  host: "host",
 } as const;
 
 export type Param = keyof typeof PARAMS;

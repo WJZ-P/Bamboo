@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { explain, formatLasted, isWork, placeName, sideNotes, spotContents, thingName, topCosts } from "../src/lib/lag.ts";
+import { explain, formatLasted, isWork, placeName, remedyOf, sideNotes, spotContents, thingName, topCosts } from "../src/lib/lag.ts";
 import { tickHealth } from "../src/lib/tickHealth.ts";
 import { demoLag } from "../src/mock/lag.ts";
 
@@ -61,4 +61,13 @@ test("durations stay short", () => {
   assert.equal(formatLasted(300), "1 秒");
   assert.equal(formatLasted(42_000), "42 秒");
   assert.equal(formatLasted(260_000), "4 分钟");
+});
+
+test("advice that names a setting or a plugin comes with a way there", () => {
+  assert.equal(remedyOf({ kind: "plugin", name: "shop" }).page, "plugins");
+  assert.equal(remedyOf({ kind: "generating", chunks: 4 }).page, "settings");
+  assert.equal(remedyOf({ kind: "work", cost: "entities" }), null);
+  const { now } = demoLag("mobs", 0);
+  const busy = { ...now, costs: [{ kind: "plugins", ms: 100 }], plugins: [{ name: "shop", ms: 90 }] };
+  assert.equal(topCosts(busy)[0].name, "插件（最多的是 shop）");
 });

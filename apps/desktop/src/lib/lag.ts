@@ -113,10 +113,26 @@ export function spotContents(spot: LagSpot): string[] {
   ].filter(Boolean);
 }
 
+/** 建议里说到的事在哪一页能做。 / Where the advice can be carried out. */
+export function remedyOf(cause: LagCause): { page: "plugins" | "settings"; label: string } | null {
+  const cost = cause.kind === "work" ? cause.cost : null;
+  if (cause.kind === "plugin" || cost === "plugins") return { page: "plugins", label: "去看插件" };
+  if (cause.kind === "generating" || cost === "chunks" || cost === "sending") return { page: "settings", label: "去调视距" };
+  if (cost === "growth") return { page: "settings", label: "去调模拟距离" };
+  if (cost === "other") return { page: "settings", label: "去调日志级别" };
+  return null;
+}
+
+/** 插件、数据包这两类里最花时间的那一个是谁。 */
+function worst({ plugins, functions }: LagDetail, kind: LagCost) {
+  const most = (kind === "plugins" ? plugins : kind === "functions" ? functions : [])[0];
+  return most ? `（最多的是 ${most.name}）` : "";
+}
+
 /** 占一刻至少 5% 的几类，最多四条。 */
 export function topCosts(detail: LagDetail) {
   return detail.costs
-    .map((cost) => ({ name: costName(cost.kind), percent: Math.min(100, (cost.ms / Math.max(detail.tickMs, 0.001)) * 100) }))
+    .map((cost) => ({ name: costName(cost.kind) + worst(detail, cost.kind), percent: Math.min(100, (cost.ms / Math.max(detail.tickMs, 0.001)) * 100) }))
     .filter((cost) => cost.percent >= 5)
     .slice(0, 4);
 }

@@ -38,6 +38,14 @@ const ActionLabel = styled.span`
   ${appear}
 `;
 
+/** 「按住才停」写在按钮的字下面，小小一行。 / A small line that says the button has to be held. */
+const Held = styled.span`
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  small { font-size: ${({ theme }) => theme.font.tiny}; line-height: 12px; opacity: 0.85; }
+`;
+
 /** 有玩家在线时要多点一下的操作；没人在线就直接做，不多问。 */
 function useOnlineCount() {
   const { snapshot } = useServer();
@@ -99,7 +107,7 @@ export function PowerControls() {
   const face = (
     <ActionLabel key={label}>
       <Glyph name={showStop ? "stop" : "play"} scale={3} />
-      {label}
+      {phase === "running" ? <Held>{label}<small>按住一秒才停</small></Held> : label}
     </ActionLabel>
   );
 

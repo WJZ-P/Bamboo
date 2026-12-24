@@ -30,10 +30,10 @@ export function snapshot(): ServerSnapshot {
     waiting: on ? waiting(on) : [],
     restartPlanned,
     host: {
-      kind: "app",
+      kind: params.host === "panel" ? "panel" : "app",
       os: (params.os as "macos") ?? "macos",
-      openFolders: true,
-      pickFiles: true,
+      openFolders: params.host !== "panel",
+      pickFiles: params.host !== "panel",
     },
     bambooVersion: "0.1.0-beta.2",
     gameVersion: GAME,

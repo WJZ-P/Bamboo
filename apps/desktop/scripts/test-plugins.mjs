@@ -15,7 +15,7 @@ test("case-insensitive multi-field plugin search includes version, author, descr
     assert.deepEqual(ids(running, query), ["economy"], query);
   }
   assert.deepEqual(ids(running, "矿石"), []);
-  assert.deepEqual(ids(running, "依赖成环"), ["chat-format", "teams"]);
+  assert.deepEqual(ids(running, "互相等着"), ["chat-format", "teams"]);
 });
 
 test("registered commands support short and namespaced search, and exactly one leading slash for copy", () => {

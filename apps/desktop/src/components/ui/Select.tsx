@@ -82,11 +82,13 @@ const Option = styled.li<{ $active: boolean }>`
   color: ${({ theme, $active }) => $active ? theme.color.bamboo.text : theme.color.text};
   white-space: nowrap;
   cursor: pointer;
+  small { margin-left: auto; font-size: ${({ theme }) => theme.font.tiny}; opacity: 0.8; }
 `;
 
 interface SelectProps<T extends string> {
   value: T;
-  options: readonly { value: T; label: string }[];
+  /** `note` 写在选项右边，选好以后不显示。 */
+  options: readonly { value: T; label: string; note?: string }[];
   label: string;
   disabled?: boolean;
   invalid?: boolean;
@@ -221,6 +223,7 @@ export function Select<T extends string>({ value, options, label, disabled, inva
                 onClick={() => choose(index)}
               >
                 {option.label}
+                {option.note && <small>{option.note}</small>}
                 {index === selected && <Glyph name="check" />}
               </Option>
             ))}

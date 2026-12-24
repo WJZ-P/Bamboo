@@ -70,6 +70,15 @@ export function formatWhen(at: number, now = Date.now()) {
   return `${(sameYear ? monthDay : yearDay).format(at)} ${clock}`;
 }
 
+/** 「2026-12-23」这样的一天：今天、昨天、12月20日。 */
+export function formatDay(day: string, now = Date.now()) {
+  const noon = new Date(`${day}T12:00:00`).getTime();
+  const days = dayNumber(now) - dayNumber(noon);
+  if (days === 0) return "今天";
+  if (days === 1) return "昨天";
+  return (new Date(noon).getFullYear() === new Date(now).getFullYear() ? monthDay : yearDay).format(noon);
+}
+
 /** 有多久：40 秒、26 分钟、3 小时 24 分、2 天 3 小时。只写最大的两级，超过十小时不写分。 */
 export function formatSpan(ms: number) {
   if (ms < MINUTE - 500) return `${Math.max(0, Math.round(ms / 1000))} 秒`;
@@ -108,3 +117,7 @@ export const placeText = (x: number, y: number | null, z: number) =>
 export const MODE_NAMES = { survival: "生存", creative: "创造", adventure: "冒险", spectator: "旁观" } as const;
 export const WEATHER_NAMES = { clear: "晴", rain: "下雨", thunder: "打雷" } as const;
 export const DIFFICULTY_NAMES = { peaceful: "和平", easy: "简单", normal: "普通", hard: "困难" } as const;
+
+/** 文件多大，小文件也说得清：312 B、41 KB、3.4 MB。 */
+export const formatSize = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < MIB ? `${Math.round(bytes / 1024)} KB` : bytes < GIB ? `${(bytes / MIB).toFixed(1)} MB` : formatBytes(bytes);

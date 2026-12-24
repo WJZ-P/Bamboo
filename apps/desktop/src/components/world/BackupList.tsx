@@ -35,7 +35,7 @@ const Top = styled.div`
 `;
 
 /** 正在备份、恢复：一条经验条，亮的那段只用 `transform` 伸缩。 */
-const Bar = styled.div`
+export const Bar = styled.div`
   height: 10px;
   border: 2px solid ${({ theme }) => theme.color.ink};
   overflow: hidden;
