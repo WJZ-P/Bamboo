@@ -523,7 +523,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 | `paint_map` | 画地图 | `api.paint_map(map, MapRect::ALL, &colors)?` | 颜色是官方 0–247 调色板，一个像素一字节。所有拿着这张图的人都看得到，也存盘。同一刻画几次合成一次发。没有这张图 `NOT_FOUND`。 |
 | `send_map` | 只给一个人看的地图画面 | `api.send_map(player, map, MapRect::ALL, &colors)?` | 不存盘，别人看不到。不用持有这个人，已经不在线 `GONE`。真的地图以后变了，变的那块会盖回去。 |
 | `read_chunk` | 在后台线程读一块区块 | `api.read_chunk(dim, 0, 0, abi::READ_FROM_DISK, 1)?` | 副本交给 `Plugin::on_chunk`，不占岛的时间。没加载时要加 `READ_FROM_DISK`，盘上也没有要再加 `READ_GENERATE`，否则收到 `None`。每个插件同时最多等 256 块，超了 `REFUSED`。副本是哪一刻的、坏区块怎样见[读一块、重新生成一块](plugin-api.md#读一块重新生成一块14)。 |
-| `regenerate_chunk` | 丢掉一块，下次重新生成 | `api.regenerate_chunk(dim, 0, 0, 1)?` | 丢掉以后 `on_task`，箱子和实体一起没了。有人看着、有票持着、在出生点保护里进 `on_retired`（`REFUSED`），世界原样不动。 |
+| `regenerate_chunk` | 丢掉一块，下次重新生成 | `api.regenerate_chunk(dim, 0, 0, 1)?` | 丢掉以后 `on_task`，箱子和实体一起没了。有人看着、有票持着进 `on_retired`（`REFUSED`），世界原样不动。 |
 | `watch_blocks` | 要哪些原因的方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_EXPLOSION)?` | 只在 `on_load`，说几次就加在一起。另外照常用 `monitor` 或 `listen_in` 登记 `BLOCK_CHANGES`。没人要的原因不记。 |
 
 ## 维度、区域和区块票（1.4）

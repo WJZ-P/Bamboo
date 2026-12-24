@@ -231,6 +231,29 @@ mod tests {
         assert_eq!(stored(&dir)[0].as_deref(), Some(&b"again"[..]));
     }
 
+    /// 先抄一份再丢，这时有人走近、读插了队：抄到的还是丢之前的。
+    /// Copy first, then discard, and someone walking up makes the read jump the queue: the copy is
+    /// still of what was there before.
+    #[test]
+    fn a_copy_asked_for_before_a_discard_is_not_overtaken_by_it() {
+        let (_tmp, dir) = world("copy-then-discard");
+        let mut io = ChunkIo::open(&dir).unwrap();
+        write(&io, 1, b"old".to_vec());
+        io.flush().unwrap();
+        let (ready, release) = io.pause_for_test();
+        ready.recv().unwrap();
+        let (send, copied) = mpsc::channel();
+        io.copy_chunk(POS, move |stored| send.send(stored).unwrap());
+        let gone = io.discard_chunk(POS);
+        io.submit_read(POS, 1, 1);
+        release.send(()).unwrap();
+        let (chunk, _) = copied.recv().unwrap().unwrap().unpack().unwrap();
+        assert_eq!(chunk.as_deref(), Some(&b"old"[..]));
+        assert_eq!(gone.recv().unwrap(), Ok(()));
+        io.close();
+        assert_eq!(stored(&dir), [None, None, None]);
+    }
+
     #[test]
     fn a_failed_discard_leaves_every_part() {
         let (_tmp, dir) = world("discard-fails");

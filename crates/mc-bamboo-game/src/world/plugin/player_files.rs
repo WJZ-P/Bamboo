@@ -23,14 +23,14 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 /// Ticks to wait for someone online but on no island: between dimensions, in the credits, joining.
 const WAITING: u32 = super::super::transits::TRANSIT_TIMEOUT as u32;
 
-struct Opening {
+pub(super) struct Opening {
     asked: Asked,
     left: u32,
-    reading: Option<Receiver<Option<Box<PlayerData>>>>,
+    pub(super) reading: Option<Receiver<Option<Box<PlayerData>>>>,
 }
 
 #[derive(Default)]
-pub(super) struct Openings(Vec<Opening>);
+pub(super) struct Openings(pub(super) Vec<Opening>);
 
 /// 一份打开得怎么样了。 / How an opening stands.
 enum Step {
@@ -169,15 +169,24 @@ impl World {
             }
         }
         if let Some(mut data) = session.files.hand_back(person) {
-            self.settle_unread(&mut data);
+            self.settle_unread(person, &mut data);
             self.master.host.replace_player_save(person, data, saves);
         }
     }
 
     /// 存档里原先读不出来的那几项，写回去之前补成进服时会用的。
     /// Fields that could not be read are filled in with what a join would use before writing.
-    fn settle_unread(&self, data: &mut PlayerData) {
-        let spawn = self.master.global.view().spawn;
+    fn settle_unread(&self, person: uuid::Uuid, data: &mut PlayerData) {
+        let view = self.master.global.view();
+        let spawn = view.spawn;
+        if data.unread.uuid {
+            let bytes = person.as_u128().to_be_bytes();
+            let int = |at: usize| i32::from_be_bytes(bytes[at * 4..][..4].try_into().unwrap());
+            data.uuid = std::array::from_fn(int);
+        }
+        if data.unread.game_type {
+            data.game_type = view.default_game_mode as i32;
+        }
         crate::player_save::fill_unread_for_join(data, spawn);
         if data.unread.position {
             let pos = spawn.pos;
@@ -189,7 +198,7 @@ impl World {
     /// `ended`.
     fn write_player_files(&mut self, session: &Session, ended: impl Fn(usize) -> bool) {
         for (person, mut data) in session.files.take_closed(ended) {
-            self.settle_unread(&mut data);
+            self.settle_unread(person, &mut data);
             self.master
                 .host
                 .replace_player_save(person, data, &mut PlayerSaves::default());

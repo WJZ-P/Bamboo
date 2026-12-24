@@ -216,6 +216,37 @@ fn a_chunk_of_another_island_is_copied_between_its_ticks() {
     }
 }
 
+/// 别的岛上满是方块实体的一块，一口气要 256 份：分几刻抄，一份不少，全服不会停在那里等。
+/// 256 copies at once of a chunk full of block entities on another island: spread over several
+/// ticks with none missing, so the server does not stop for them.
+#[test]
+fn many_expensive_copies_are_spread_over_ticks() {
+    let mut s = Stage::new(0);
+    let _bob = s.far("Bob", 408.5);
+    let full = ChunkPos::new(25, 0);
+    let region = s.region_at(full);
+    for i in 0..4096 {
+        let at = BlockPos::new(25 * 16 + (i & 15), 60 + (i >> 8), i >> 4 & 15);
+        region.chunks.set_block(at, blocks::CHEST);
+    }
+    s.ask(At::Global, |api, _| {
+        for id in 0..256 {
+            api.read_chunk(0, 25, 0, 0, 6000 + id).unwrap();
+        }
+    });
+    let mut left = vec![256];
+    s.until("抄完", |h| {
+        left.push(h.world.plugin_tickets.chunks.reads.len());
+        left.len() > 3 && left.ends_with(&[0])
+    });
+    let most = left.windows(2).map(|w| w[0].saturating_sub(w[1])).max();
+    assert!((1..=8).contains(&most.unwrap()), "{left:?}");
+    for id in 0..256 {
+        assert_eq!(s.copy(6000 + id).unwrap().block_entities.len(), 4096);
+    }
+    assert_eq!(s.reading(), 0);
+}
+
 #[test]
 fn a_damaged_chunk_reads_as_missing_and_stays_on_disk() {
     let (dir, mut s) = saved("damaged", 0);
@@ -451,6 +482,80 @@ fn a_chunk_generated_for_a_plugin_matches_the_pipeline() {
         let made = Copied::from_column(&made, pos);
         assert!(loaded.pack() == made.pack(), "{dim} {pos:?}");
     }
+}
+
+/// 一步步生成的世界里，邻居正按它的阶段记着账的一块也丢得掉：之后加载出来和从没动过一样，邻居不变。
+/// In a world generated step by step, a chunk its neighbours only track a stage of can be discarded
+/// too: loading it gives what was generated the first time, and the neighbours stay as they are.
+#[test]
+fn a_chunk_neighbours_depend_on_generates_the_same_after_a_discard() {
+    use crate::{
+        director_host::plugin::{Discard, Whereabouts},
+        plugin::chunks::Copied,
+        world_options::*,
+    };
+    let dir = WorldDir::new("chunks-neighbours");
+    let (_inbox, receiver) = crate::inbound::channel();
+    let config = WorldConfig {
+        world_gen: WorldGenConfig {
+            seed: 2026,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        },
+        world_dir: Some(dir.root().to_path_buf()),
+        chunk_worker_threads: 2,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(config, receiver);
+    let (at, beside) = (ChunkPos::new(40, -3), ChunkPos::new(41, -3));
+    let ticket = |pos| (TicketType::Plugin, pos, FULL_CHUNK_LEVEL);
+    let add = |(ty, pos, level)| TicketOp::Add { ty, pos, level };
+    let remove = |(ty, pos, level)| TicketOp::Remove { ty, pos, level };
+    let until = |world: &mut World, what: &str, ready: &dyn Fn(&World) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !ready(world) {
+            assert!(std::time::Instant::now() < deadline, "等不到：{what}");
+            let _ = world.tick();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    let loaded = |world: &World, pos| world.islands.island_of_chunk(pos).is_some();
+    let copy = |world: &World, pos| {
+        let home = world.islands.island_of_chunk(pos).unwrap();
+        let region = &world.islands.get(home).unwrap().region;
+        Copied::from_region(region, pos).unwrap().pack()
+    };
+    let away = |world: &World, pos| {
+        let host = &world.master.host;
+        matches!(host.whereabouts(pos), Whereabouts::Away) && host.io().unwrap().has_chunk(pos)
+    };
+
+    world.apply_ticket_ops([add(ticket(at))]);
+    until(&mut world, "第一次生成", &|w| loaded(w, at));
+    let first = copy(&world, at);
+    let home = world.islands.island_of_chunk(at).unwrap();
+    let region = &mut world.islands.get_mut(home).unwrap().region;
+    let mark = BlockPos::new(at.x * 16 + 3, 200, at.z * 16 + 3);
+    region.chunks.set_block(mark, blocks::GOLD_BLOCK);
+    region.dirty.mark(at);
+    world.apply_ticket_ops([remove(ticket(at))]);
+    until(&mut world, "存好卸载", &|w| away(w, at));
+
+    // 只加载旁边那一块：这一块只剩一个阶段。 / With only its neighbour loaded it is a mere stage.
+    world.apply_ticket_ops([add(ticket(beside))]);
+    until(&mut world, "旁边加载", &|w| loaded(w, beside));
+    let neighbour = copy(&world, beside);
+    assert!(away(&world, at), "没跟着加载");
+    let Discard::Sent(result) = world.master.host.discard_chunk(at) else {
+        panic!("没人看的一块丢得掉")
+    };
+    assert_eq!(result.recv().unwrap(), Ok(()));
+    world.master.host.forget_discarded(at);
+
+    world.apply_ticket_ops([add(ticket(at))]);
+    until(&mut world, "重新生成", &|w| loaded(w, at));
+    assert!(copy(&world, at) == first, "和第一次生成的一样");
+    assert!(copy(&world, beside) == neighbour, "邻居不变");
 }
 
 /// 岛上花多少（只算这条线程真在跑的时间），256 块多久到齐。

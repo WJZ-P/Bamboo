@@ -6308,6 +6308,9 @@ impl World {
         self.stop_director();
         if self.plugins.is_some() {
             warn!("岛超时未归还，跳过插件停用回调");
+            // 离线的人的存档在主控手里，插件改过的照样存。
+            // The saves of offline players are here, so what plugins edited is still written.
+            self.write_all_player_files();
         }
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),

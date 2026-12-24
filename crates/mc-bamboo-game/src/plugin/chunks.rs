@@ -238,6 +238,12 @@ impl Copied {
         }
     }
 
+    /// 抄它花了多少，一个方块实体算一份，约 0.15 µs。
+    /// What copying it took, in block entities of about 0.15 µs each.
+    pub(crate) fn cost(&self) -> usize {
+        100 + self.extras.len()
+    }
+
     pub(crate) fn pack(self) -> Packed {
         Packed::new(&self, self.pos, self.entities)
     }

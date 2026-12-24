@@ -23,6 +23,10 @@ const LOOKS: usize = 1024;
 /// 每刻最多交给 IO 线程丢这么多块，别把玩家的读写堵住。
 /// Discards handed to the IO thread per tick, so players' reads and writes are not held up.
 const DISCARDS: usize = 256;
+/// 两刻之间替插件抄岛上的区块，每刻最多这么多（[`Copied::cost`]），约 5 ms；剩下的下一刻接着抄。
+/// Copying of loaded chunks between ticks, per tick and in [`Copied::cost`]: about 5 ms. The rest
+/// waits for the next tick.
+const COPYING: usize = 1 << 15;
 /// 关服时等 IO 线程丢完，一共最多这么久。 / Total wait for the IO thread to finish discarding on shutdown.
 const LAST: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -81,9 +85,10 @@ impl World {
             return;
         };
         let disabled = |plugin: usize| session.hooks.plugins()[plugin].disabled();
+        let mut copied = 0;
         for read in std::mem::take(&mut chunks.reads) {
             if !disabled(read.reading.plugin())
-                && let Some(read) = self.find_chunk(read)
+                && let Some(read) = self.find_chunk(read, &mut copied)
             {
                 self.plugin_tickets.chunks.reads.push(read);
             }
@@ -167,15 +172,20 @@ impl World {
         }
     }
 
-    /// 还在进出岛、或者它的岛还在跑时原样还回来。 / Gives the read back while the chunk is moving or
-    /// its island is running.
-    fn find_chunk(&mut self, read: Read) -> Option<Read> {
+    /// 还在进出岛、它的岛还在跑、或者这一刻抄够了时原样还回来。
+    /// Gives the read back while the chunk is moving, its island is running, or enough was copied
+    /// this tick.
+    fn find_chunk(&mut self, read: Read, spent: &mut usize) -> Option<Read> {
         let Read {
             dim, pos, flags, ..
         } = read;
         if let Some(home) = self.islands.island_of_chunk_in(dim, pos) {
+            if *spent >= COPYING {
+                return Some(read);
+            }
             let region = &self.islands.get(home).expect("刚查过的岛").region;
             let copied = Copied::from_region(region, pos).expect("刚查过加载着");
+            *spent += copied.cost();
             read.reading
                 .hand_over(|reading| reading.answer(Some(copied.pack())));
             return None;

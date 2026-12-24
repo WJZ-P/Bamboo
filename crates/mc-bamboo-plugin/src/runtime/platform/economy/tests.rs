@@ -639,8 +639,17 @@ fn islands_moving_money_at_once_keep_the_total() {
         bank.post("", issue(1 + i as u64, id, 1000)).unwrap();
     }
     bank.sync().unwrap();
+    /// 断言失败、提前退出时也叫停检查线程，不然 `scope` 一直等它。
+    /// Stops the checking thread on a failed assertion too, or `scope` would wait for it forever.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Relaxed);
+        }
+    }
     let running = AtomicBool::new(true);
     std::thread::scope(|scope| {
+        let _stop = Stop(&running);
         let islands: Vec<_> = (0..4u64)
             .map(|island| {
                 let (bank, people) = (&bank, &people);
@@ -687,7 +696,6 @@ fn islands_moving_money_at_once_keep_the_total() {
             island.join().unwrap();
         }
         bank.sync().unwrap();
-        running.store(false, Ordering::Relaxed);
     });
     let last = balances(&bank);
     let seq = bank.read(|books| books.seq).unwrap();

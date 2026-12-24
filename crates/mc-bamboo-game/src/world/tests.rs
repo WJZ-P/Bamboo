@@ -2482,9 +2482,15 @@ pub(crate) struct D6TempDir(pub(crate) std::path::PathBuf);
 
 impl D6TempDir {
     pub(crate) fn new(tag: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // macOS 的钟只到微秒，同时开始的两个测试会拿到同一个时刻，删掉对方的世界。
+        // The macOS clock only counts microseconds, so two tests starting together could read the
+        // same time and delete each other's world.
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bamboo-d6-{tag}-{}-{}",
+            "bamboo-d6-{tag}-{}-{}-{}",
             std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
