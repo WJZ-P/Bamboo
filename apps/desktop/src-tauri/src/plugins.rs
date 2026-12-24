@@ -172,7 +172,7 @@ impl PluginsView {
             dev_restart,
             directory: directory.display().to_string(),
             restart_needed: plugins.iter().any(|plugin| plugin.pending.is_some()),
-            trouble: plugins.iter().filter(|plugin| in_trouble(plugin)).count(),
+            trouble: plugins.iter().map(troubles).sum(),
             plugins: plugins
                 .into_iter()
                 .map(|plugin| {
@@ -189,14 +189,19 @@ impl PluginsView {
     }
 }
 
-fn in_trouble(plugin: &Compared) -> bool {
+/// 一个插件和住在它里面的组件一共有几个出了毛病，和 `/plugins` 数的一样。
+/// How many of a plugin and the components living in it are in trouble, counted as `/plugins` does.
+fn troubles(plugin: &Compared) -> usize {
     let wrong = match plugin.info.state {
         PluginState::Disabled { .. } => true,
         PluginState::Skipped { reason, .. } => reason != SkipReason::TurnedOff,
         PluginState::Enabled | PluginState::Ready => false,
     };
     // 马上要没了的不用再催。 / One about to go needs no attention.
-    wrong && plugin.pending != Some(Pending::Remove)
+    if plugin.pending == Some(Pending::Remove) {
+        return 0;
+    }
+    usize::from(wrong) + plugin.info.stopped_components
 }
 
 /// 选好了、还没装的包，界面上的 `PluginDraft`。
@@ -471,6 +476,7 @@ mod tests {
             callback_calls: 3,
             errors: 0,
             last_error: String::new(),
+            stopped_components: 0,
             async_nanos: 64_000,
             async_calls: 2,
             stats: String::new(),
@@ -589,5 +595,9 @@ mod tests {
         assert_eq!(first["msPerTick"], 1.5);
         assert_eq!(first["canReload"], false);
         assert_eq!(view(vec![compared(failed, None)])["restartNeeded"], false);
+        // 组件不单独列，停了也得数上。 / Components are not listed but count when they stop.
+        let mut host = compared(PluginState::Enabled, None);
+        host.info.stopped_components = 2;
+        assert_eq!(view(vec![host])["trouble"], 2);
     }
 }

@@ -151,10 +151,14 @@ pub struct PluginInfo {
     /// components.
     pub errors: u64,
     /// 最近记进日志的错误（哪个回调、什么状态），没有时为空。组件的写成「组件的插件编号 (次数): 错误」，
-    /// 用分号隔开。
+    /// 用分号隔开；停用的组件写的是停用的原因。
     /// The latest logged error, naming the callback and status, or empty. Those of components
-    /// read `id (count): error`, separated by semicolons.
+    /// read `id (count): error`, separated by semicolons; a stopped one gives why it stopped.
     pub last_error: String,
+    /// `wasm_host` 里停用了几个组件；别的插件总是 0。它们不单独列出来，数有问题的插件时要加上。
+    /// How many components in `wasm_host` have stopped, 0 for any other plugin. They have no entry
+    /// of their own and are to be added when counting plugins in trouble.
+    pub stopped_components: usize,
     /// `run_async` 任务的耗时估算，抽样同上。 / Estimated `run_async` task time, sampled alike.
     pub async_nanos: u64,
     /// `run_async` 任务的次数，精确值。 / Number of `run_async` tasks run, exact.
@@ -198,6 +202,7 @@ impl PluginInfo {
             callback_calls: 0,
             errors: 0,
             last_error: String::new(),
+            stopped_components: 0,
             async_nanos: 0,
             async_calls: 0,
             stats: String::new(),
@@ -222,24 +227,28 @@ impl Entry {
     /// 自己的和各组件的错误次数，以及每一个最近的错误。组件不单独列出来，算在宿主名下。
     /// Its own errors plus its components', with the latest of each. Components have no entry of
     /// their own and count towards their host.
+    ///
+    /// 停用的组件至少算一次：崩掉的那一下不进错误计数。
+    /// A stopped component counts once at least, as the crash itself is not among its errors.
     fn errors(&self, plugin: &Plugin) -> (u64, String) {
         let mut total = plugin.errors();
         let mut last = plugin.last_error();
         for component in &self.components {
-            let errors = component.errors();
+            let stopped = component.disabled();
+            let errors = component.errors().max(u64::from(stopped));
             if errors == 0 {
                 continue;
             }
+            let error = if stopped {
+                component.failure().unwrap_or_default()
+            } else {
+                component.last_error()
+            };
             total += errors;
             if !last.is_empty() {
                 last.push_str("; ");
             }
-            let _ = write!(
-                last,
-                "{} ({errors}): {}",
-                component.id(),
-                component.last_error()
-            );
+            let _ = write!(last, "{} ({errors}): {error}", component.id());
         }
         (total, last)
     }
@@ -288,6 +297,8 @@ impl Report {
                     (info.callback_nanos, info.callback_calls) = plugin.timing();
                     (info.async_nanos, info.async_calls) = plugin.async_timing();
                     (info.errors, info.last_error) = entry.errors(plugin);
+                    info.stopped_components =
+                        entry.components.iter().filter(|c| c.disabled()).count();
                     info.stats = plugin.stats();
                 }
                 info
@@ -295,24 +306,36 @@ impl Report {
             .collect()
     }
 
-    /// 没装上的（服主自己关掉的不算）和装上以后停用的：在报告里排第几、id、原因。
-    /// Those that did not load, except turned off ones, and those that stopped since: position in
-    /// the report, id and reason.
-    pub fn failures(&self) -> impl Iterator<Item = (usize, &str, String)> {
+    /// 没装上的（服主自己关掉的不算）和装上以后停用的：id 和原因。组件也算，用它自己的插件编号；
+    /// 第一项每个都不一样，再问也不变。
+    /// Those that did not load, except turned off ones, and those that stopped since: id and
+    /// reason. Components are among them under their own ids. The first item tells them all apart
+    /// and stays the same between calls.
+    pub fn failures(&self) -> impl Iterator<Item = ((usize, usize), &str, String)> {
+        let stopped = |plugin: &Plugin| {
+            plugin
+                .disabled()
+                .then(|| plugin.failure().unwrap_or_default())
+        };
         self.entries
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| {
-                let reason = match (&entry.live, &entry.info.state) {
-                    (Some(plugin), _) if plugin.disabled() => plugin.failure().unwrap_or_default(),
+            .flat_map(move |(index, entry)| {
+                let own = match (&entry.live, &entry.info.state) {
+                    (Some(plugin), _) => stopped(plugin),
                     (None, PluginState::Skipped { reason, detail })
                         if *reason != SkipReason::TurnedOff =>
                     {
-                        detail.clone()
+                        Some(detail.clone())
                     }
-                    _ => return None,
+                    _ => None,
                 };
-                Some((index, entry.info.id.as_str(), reason))
+                let own = own.map(|reason| ((index, 0), entry.info.id.as_str(), reason));
+                let components = entry.components.iter().zip(1..);
+                own.into_iter()
+                    .chain(components.filter_map(move |(plugin, at)| {
+                        Some(((index, at), plugin.id(), stopped(plugin)?))
+                    }))
             })
     }
 
@@ -330,5 +353,60 @@ impl Report {
     /// 至少有一个插件装上了。 / Whether any plugin loaded.
     pub fn any_loaded(&self) -> bool {
         self.entries.iter().any(|entry| entry.live.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::Status;
+
+    /// 组件停了，宿主自己还好好的：快照、停用名单和 `/plugins` 都得说有一个停了。
+    /// A component has stopped while its host is fine: the snapshot, the failures and `/plugins`
+    /// all have to say that one stopped.
+    #[test]
+    fn a_stopped_component_shows_although_its_host_runs() {
+        extern "C" fn fine() -> Status {
+            Status::OK
+        }
+        let plugin =
+            |id| crate::load_frame(id, ".", 0, fine, fine, None, 0, false, None, None).plugin;
+        let path = PathBuf::from("wasm_host");
+        let source = PluginSource::Directory { path };
+        let components = [plugin("wasm.shop"), plugin("wasm.warps")];
+        let report = Report::new(
+            vec![Entry {
+                info: PluginInfo::from_manifest(None, "wasm_host", source, PluginState::Enabled),
+                live: Some(plugin("wasm_host")),
+                components: components.clone().into(),
+            }],
+            Vec::new(),
+        );
+        let seen = || {
+            let info = report.snapshot().remove(0);
+            let (_, bad) = words::summary(&report.rows());
+            (info.state, info.stopped_components, info.errors, bad)
+        };
+        assert_eq!(seen(), (PluginState::Enabled, 0, 0, false));
+        assert_eq!(report.failures().count(), 0);
+
+        components[1].stop("on_event", "the component stopped in on_event".to_owned());
+        assert_eq!(seen(), (PluginState::Enabled, 1, 1, true));
+        assert_eq!(
+            report.snapshot()[0].last_error,
+            "wasm.warps (1): the component stopped in on_event"
+        );
+        let warps = |failures: &[((usize, usize), &str, String)]| {
+            failures.iter().find(|f| f.1 == "wasm.warps").map(|f| f.0)
+        };
+        let first: Vec<_> = report.failures().collect();
+        assert_eq!(first.len(), 1);
+        components[0].stop("on_event", String::new());
+        let both: Vec<_> = report.failures().collect();
+        assert_eq!(both.len(), 2);
+        // 后来又停一个，先前那个还是同一个，不会再记一遍。
+        // Another stopping later leaves the first one's key alone, so it is not told twice.
+        assert_eq!(warps(&first), warps(&both));
+        assert_ne!(both[0].0, both[1].0);
     }
 }

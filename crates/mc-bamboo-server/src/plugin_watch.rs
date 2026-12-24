@@ -33,8 +33,8 @@ pub(crate) async fn attend(
     }
     let mut told = HashSet::new();
     loop {
-        for (index, id, reason) in report.failures() {
-            if told.insert(index) {
+        for (which, id, reason) in report.failures() {
+            if told.insert(which) {
                 journal.record(&Event::Plugin {
                     by: Who::Auto,
                     plugin: id.to_owned(),
