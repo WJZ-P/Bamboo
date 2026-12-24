@@ -28,6 +28,14 @@ const PAGES = [
   { name: "shell-stopped", path: "/?scene=broken&host=panel&quiet=1", ready: "#main > *", nodes: 1200 },
   { name: "shell-offline", path: "/?scene=offline&host=panel&quiet=1", ready: "[role=alert]", nodes: 1200 },
   { name: "shell-backup", path: "/?scene=backup&host=panel&quiet=1", ready: "[role=progressbar]", nodes: 1200 },
+  { name: "home", path: "/?scene=lag&host=panel&quiet=1", hash: "#/home", ready: "[data-area=lately] li", nodes: 1200 },
+  { name: "home-crashed", path: "/?scene=crashed&host=panel&quiet=1", hash: "#/home", ready: "[data-area=side] ol", nodes: 1000 },
+  { name: "home-first", path: "/?scene=first&host=panel&quiet=1", hash: "#/home/first/3", ready: "[role=radio]", nodes: 1000 },
+  { name: "home-events", path: "/?scene=running&host=panel&quiet=1", hash: "#/home/events", ready: "time", nodes: 1600 },
+  { name: "settings", path: "/?scene=running&host=panel&quiet=1", hash: "#/settings", ready: "#main input", nodes: 1200 },
+  { name: "settings-network", path: "/?scene=running&host=panel&quiet=1", hash: "#/settings/network/port", ready: "#main input", nodes: 1400 },
+  { name: "settings-panel", path: "/?scene=panel&host=panel&quiet=1", hash: "#/settings/panel", ready: "#main h1", nodes: 1200 },
+  { name: "settings-broken", path: "/?scene=broken&host=panel&quiet=1", hash: "#/settings", ready: "#main section", nodes: 1000 },
   { name: "login", path: "/?scene=login&host=panel&quiet=1", ready: "form", nodes: 200 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
@@ -125,7 +133,7 @@ async function walkFocus(page, most = 160) {
   return stops;
 }
 
-for (const { name, path, ready, nodes } of PAGES) {
+for (const { name, path, hash = "", ready, nodes } of PAGES) {
   test(`${name}: every size and language`, { skip, concurrency: 4 }, async (group) => {
     await Promise.all(
       SIZES.flatMap(([width, height]) =>
@@ -134,7 +142,7 @@ for (const { name, path, ready, nodes } of PAGES) {
             const page = await chrome.tab();
             const touch = width < 768;
             await page.size(width, height, { touch });
-            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}`, ready);
+            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}${hash}`, ready);
             const found = {
               errors: [...page.errors],
               overflow: await page.run(overflow),
