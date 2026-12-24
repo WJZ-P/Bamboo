@@ -33,6 +33,8 @@ use std::{
 use chrono::NaiveDate;
 use mc_bamboo_core::Vec3;
 
+pub(crate) mod native;
+
 /// 崩溃报告目录和版本信息，启动时由 `mc-bamboo-server::logging` 配置一次。
 ///
 /// The crash-report directory and build info, configured once at startup by
@@ -70,6 +72,7 @@ pub fn set_background(background: Background) {
 /// Only the first call takes effect.
 pub fn configure(dir: &Path, build_info: &str) {
     let _ = fs::create_dir_all(dir);
+    native::install(dir, build_info);
     let _ = STATE.set(CrashState {
         dir: dir.to_path_buf(),
         build_info: build_info.to_owned(),
@@ -202,6 +205,7 @@ pub fn write_island_dead_report(log_body: &str) -> Option<String> {
     body.push_str(log_body);
     body.push_str("\n\n-- All island progress beacons --\n");
     push_beacons(&mut body);
+    push_plugins(&mut body);
     body.push_str("\n-- Online player positions --\n");
     push_players(&mut body);
     let path = report_path("island-dead")?;
@@ -352,6 +356,7 @@ fn write_panic_report(thread_name: &str, location: &str, message: &str) -> Optio
     body.push_str(&format!("{backtrace}\n"));
     body.push_str("\n-- Island progress beacons --\n");
     push_beacons(&mut body);
+    push_plugins(&mut body);
     body.push_str("\n-- Online player positions --\n");
     push_players(&mut body);
     let path = report_path("crash")?;
@@ -370,6 +375,7 @@ pub(crate) fn write_watchdog_report(message: &str) {
         message
     );
     push_beacons(&mut body);
+    push_plugins(&mut body);
     body.push_str("\n-- Online players --\n");
     push_players(&mut body);
     if let Some(path) = report_path("crash") {
@@ -377,6 +383,22 @@ pub(crate) fn write_watchdog_report(message: &str) {
             Ok(()) => tracing::error!(?path, "saved watchdog crash report"),
             Err(error) => tracing::error!(?path, %error, "could not save watchdog crash report"),
         }
+    }
+}
+
+/// 卡死时服主最想知道是哪个插件：列出进去了还没回来的回调。没有就不写这一段。
+/// A hang is often one plugin: list the callbacks entered but not returned, or write nothing.
+fn push_plugins(body: &mut String) {
+    let running = mc_bamboo_plugin::running_callbacks();
+    if running.is_empty() {
+        return;
+    }
+    body.push_str("\n-- Plugin callbacks still running --\n");
+    for (plugin, callback, count) in running {
+        body.push_str(&format!("{plugin}: {callback} x{count}\n"));
+    }
+    if let Some((plugin, callback)) = mc_bamboo_plugin::current_callback() {
+        body.push_str(&format!("On this thread: {plugin} {callback}\n"));
     }
 }
 

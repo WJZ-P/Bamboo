@@ -62,7 +62,11 @@ pub(crate) fn ride(
     // `wrong_dimension` (official `target.level() != vehicle.level()`).
     let dim = region.dim_of(target).unwrap_or(region.current());
     let same = vehicle.is_none_or(|vehicle| region.dim_of(vehicle).unwrap_or(dim) == dim);
-    region.with_dim(dim, |region| ride_in(region, id, target, vehicle, same))
+    let involved: Vec<Target> = std::iter::once(target).chain(vehicle).collect();
+    region.with_dim(dim, |region| {
+        region.stand_to_ride(dim, &involved);
+        ride_in(region, id, target, vehicle, same)
+    })
 }
 
 /// [`ride`] 的主体：目标在当前那一份里；`same` 是载具和它在同一个维度。
@@ -237,6 +241,9 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
                     mc_bamboo_blocks::entity::hooks::RideReason::Voluntary,
                 )
             {
+                return false;
+            }
+            if crate::riding::refuses_seat(region, id, vehicle) {
                 return false;
             }
             let Some(player) = region.players.get_mut(&id) else {

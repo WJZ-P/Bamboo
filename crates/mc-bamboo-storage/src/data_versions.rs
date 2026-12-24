@@ -24,10 +24,10 @@ use std::{
     time::Instant,
 };
 
-use flate2::{Decompress, FlushDecompress};
+use flate2::{Decompress, FlushDecompress, Status};
 use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_data::version::DATA_VERSION;
-use mc_bamboo_nbt::MAX_DEPTH;
+use mc_bamboo_nbt::SAVED_DEPTH;
 
 use crate::{
     anvil::{AnvilError, CompressedCell, RegionCompression, RegionPos, RegionReader},
@@ -46,6 +46,10 @@ const EXAMPLES: usize = 5;
 ///
 /// Inflated first, which is enough for what Bamboo saved; everything is inflated otherwise.
 const FIRST_BYTES: usize = 1024;
+/// 接着解压到这么多，几乎所有区块都够；更大的才另外要一块。
+///
+/// Inflated next, which is enough for nearly every chunk; larger ones get room of their own.
+const USUAL_BYTES: usize = 1 << 24;
 
 /// 一份区块、实体或 POI 的 NBT 字节（解压好的）不是当前版本存的时，是哪个版本。读到 `DataVersion`
 /// 之前就坏了的是 `None`。
@@ -211,9 +215,9 @@ enum Cell {
 /// 一条线程反复用的解压状态。 / The inflate state one thread reuses.
 struct Inflater {
     state: Decompress,
-    /// 够放最大的一份；没写到的内存页系统不会真的分配。
+    /// 没写到的内存页系统不会真的分配。
     ///
-    /// Room for the largest cell; the system does not back pages that are never written.
+    /// The system does not back pages that are never written.
     out: Vec<u8>,
 }
 
@@ -221,7 +225,7 @@ impl Default for Inflater {
     fn default() -> Self {
         Self {
             state: Decompress::new(true),
-            out: vec![0; READ_LIMIT],
+            out: vec![0; USUAL_BYTES],
         }
     }
 }
@@ -303,11 +307,19 @@ impl Inflater {
     fn zlib(&mut self, input: &[u8]) -> Option<i32> {
         self.state.reset(true);
         let mut search = Search::default();
-        for wanted in [FIRST_BYTES, READ_LIMIT] {
+        for wanted in [FIRST_BYTES, USUAL_BYTES, READ_LIMIT] {
             let (read, filled) = (
                 self.state.total_in() as usize,
                 self.state.total_out() as usize,
             );
+            if self.out.len() < wanted {
+                // 新要一块，不在原地撑大：撑大会把整块清零，没写到的页也跟着占内存。
+                // A new buffer rather than growing this one: growing zeroes all of it, and pages
+                // that are never written would take memory too.
+                let mut out = vec![0; wanted];
+                out[..filled].copy_from_slice(&self.out[..filled]);
+                self.out = out;
+            }
             // 解坏了也看一眼已经解出来的：版本要是在里面，这个区块就不能盖掉。
             // Look at whatever came out even after an error: a version found there still means the
             // chunk must not be overwritten.
@@ -318,7 +330,7 @@ impl Inflater {
             );
             match search.look(&self.out[..self.state.total_out() as usize]) {
                 Ok(version) => return Some(version),
-                Err(Stop::More) if inflated.is_ok() => {}
+                Err(Stop::More) if matches!(inflated, Ok(Status::Ok | Status::BufError)) => {}
                 Err(_) => return None,
             }
         }
@@ -414,7 +426,7 @@ impl<'a> Walk<'a> {
     }
 
     fn skip(&mut self, kind: u8, depth: u32) -> Result<(), Stop> {
-        if depth > MAX_DEPTH {
+        if depth > SAVED_DEPTH {
             return Err(Stop::Damaged);
         }
         match kind {
@@ -543,11 +555,27 @@ mod tests {
             &[9, 0, 0][..],
             &[10, 0, 0, 13, 0, 1, b'a', 0],
             &[10, 0, 0, 7, 0, 1, b'a', 0xff, 0xff, 0xff, 0xff],
-            &[&[10, 0, 0, 9, 0, 1, b'a'][..], &[9, 0, 0, 0, 1].repeat(600)].concat(),
+            &[&[10, 0, 0, 9, 0, 1, b'a'][..], &[9, 0, 0, 0, 1].repeat(700)].concat(),
         ] {
             assert_eq!(Search::default().look(bad), Err(Stop::Damaged), "{bad:?}");
             assert_eq!(other_version(bad), None);
         }
+    }
+
+    /// 官方存的区块版本排在最后，再大也要解到底才知道；断在半路的才算坏。
+    ///
+    /// Vanilla puts the version last, so however large a chunk is, all of it is inflated to find
+    /// it; only one that stops half way is damaged.
+    #[test]
+    fn the_version_of_a_huge_chunk_is_found_too() {
+        let huge = Tag::ByteArray(vec![3; USUAL_BYTES + 100]);
+        let whole = bytes(&[("sections", huge), version(3465)]);
+        let mut inflater = Inflater::default();
+        let zlib = |bytes: &[u8]| RegionCompression::Zlib.compress(bytes).unwrap();
+        assert_eq!(inflater.zlib(&zlib(&whole)), Some(3465));
+        assert_eq!(inflater.zlib(&zlib(&whole[..whole.len() / 2])), None);
+        assert_eq!(inflater.zlib(&zlib(&bytes(&[version(12)]))), Some(12));
+        assert_eq!(inflater.zlib(&zlib(&[10, 0, 0, 1])), None);
     }
 
     struct Save(PathBuf);

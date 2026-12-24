@@ -313,6 +313,14 @@ impl MobEquipment {
         self.generation.0
     }
 
+    /// 顶替 `old` 时代数要接着它往上走，见 [`super::Mob::follow_tables_of`]。
+    /// Continue past the generation of `old` when taking its place; see
+    /// [`super::Mob::follow_tables_of`].
+    pub(super) fn follow(&mut self, old: &Self) {
+        self.generation = old.generation;
+        self.generation.bump();
+    }
+
     /// `getItemBySlot`。不建模的槽恒空。
     pub fn get(&self, slot: EquipmentSlot) -> &ItemStack {
         static EMPTY: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();

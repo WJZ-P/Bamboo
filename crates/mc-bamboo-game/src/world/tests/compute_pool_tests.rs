@@ -318,6 +318,13 @@ fn run_scenario_reloading(
         .collect();
     force(&mut server, &first, true);
     settle(&mut server, director_thread);
+    // 从改动起就按住：已经存好的区块卸载时不再写，也就不停放。
+    // Held from the edits on: a chunk already saved is not written at unload, nor parked.
+    server
+        .world
+        .master
+        .host
+        .hold_paced_writes(reload == Reload::WhileParked);
     for (index, pos) in first.iter().enumerate() {
         if index % 3 == 0 {
             let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5);
@@ -330,11 +337,6 @@ fn run_scenario_reloading(
     // 2. 卸载左边那块：序列化在池子里做，改过的写盘、原样的丢掉。
     let (gone, kept): (Vec<ChunkPos>, Vec<ChunkPos>) =
         first.iter().copied().partition(|pos| pos.x < 0);
-    server
-        .world
-        .master
-        .host
-        .hold_paced_writes(reload == Reload::WhileParked);
     force(&mut server, &gone, false);
     settle(&mut server, director_thread);
     for pos in &gone {

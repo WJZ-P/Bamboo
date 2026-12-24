@@ -9,7 +9,10 @@
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
 use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
-use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
+use mc_bamboo_blocks::entity::{
+    JavaRandom,
+    mob::{DamageSource, PostAttack},
+};
 use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::sounds;
@@ -399,7 +402,7 @@ impl HurtParts<'_> {
         };
         mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.is_crouching(),
-            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+            spectator: player.absent(),
             source_player: Some(id.0),
             source_entity: Some(id.0),
             ..Default::default()
@@ -540,12 +543,11 @@ fn hurt_in_region(
 /// 直接写零生命值时也结算死亡及掉落。 / Settle death and drops when health is explicitly set to zero.
 pub(crate) fn die_at_zero_health(region: &mut Region, id: PlayerId) {
     let mut parts = region.hurt_parts();
-    let drops = crate::player_death::die_in(
-        &mut parts,
-        id,
-        DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Generic),
-        &mut None,
-    );
+    let source = DamageSource::environment(mc_bamboo_blocks::entity::mob::DamageKind::Generic);
+    if spared(&mut parts, id, &source) {
+        return;
+    }
+    let drops = crate::player_death::die_in(&mut parts, id, source, &mut None);
     let events = std::mem::take(&mut parts.game_events);
     finish_damage(region, id, events, drops);
 }
@@ -672,9 +674,7 @@ pub(crate) fn apply_player_knockback(
         dy,
         delta.z / 2.0 - dz / length * strength,
     );
-    if rejects_knockback(hooks, player, strength, velocity) {
-        return None;
-    }
+    let velocity = accepted_knockback(hooks, player, strength, velocity)?;
     player.sync.needs_sync = true;
     player.motion.delta = velocity;
     Some(velocity)
@@ -686,9 +686,7 @@ pub(crate) fn apply_player_knockback(
 pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
     let player = parts.players.get_mut(&id)?;
     let next = player.motion.delta.add(push);
-    if rejects_velocity(&parts.entities.hooks, player, next) {
-        return None;
-    }
+    let next = accepted_velocity(&parts.entities.hooks, player, next)?;
     player.motion.delta = next;
     player.motion.travel_active = true;
     player.sync.needs_sync = true;
@@ -702,9 +700,9 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     let resistance = knockback_resistance(player);
     if let Some(push) = source.arrow_push(resistance) {
         let next = player.motion.delta.add(push);
-        if rejects_velocity(&parts.entities.hooks, player, next) {
+        let Some(next) = accepted_velocity(&parts.entities.hooks, player, next) else {
             return;
-        }
+        };
         player.motion.delta = next;
         let packet = crate::links::encode_frames(&SetEntityMotion {
             entity_id: id.0,
@@ -932,6 +930,35 @@ pub(crate) fn settle_hit(
     }
 }
 
+/// 不死图腾，或者插件不让死。 / A totem, or a plugin that refuses the death.
+fn survives(
+    parts: &mut HurtParts<'_>,
+    id: PlayerId,
+    source: &DamageSource,
+    random: &mut Option<JavaRandom>,
+) -> bool {
+    crate::player_totem::check(parts, id, source, random) || spared(parts, id, source)
+}
+
+/// 插件取消了这次死亡就停在 1 点血。没人听时只测一位。
+/// One health point left when a plugin cancels this death. One bit test when unheard.
+fn spared(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
+    if !parts
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_DYING)
+        || !crate::plugin::entities::refuses_dying(parts, id, source)
+    {
+        return false;
+    }
+    let Some(player) = parts.players.get_mut(&id) else {
+        return false;
+    };
+    let max = crate::player_effects::max_health(player);
+    player.health.health = 1.0_f32.min(max);
+    player.sync.metadata_dirty = true;
+    true
+}
+
 fn hurt_player_damage(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
@@ -953,6 +980,8 @@ fn hurt_player_damage(
     };
     let position = player.position();
     let max_health = crate::player_effects::max_health(player);
+    let before = (parts.entities.hooks.mask & hooks::DAMAGED != 0)
+        .then_some((player.health.health, player.health.absorption));
     let armor = {
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
@@ -1056,7 +1085,7 @@ fn hurt_player_damage(
         }
         // 官方 `dealDefaultKnockback` 里 `indicateDamage` 先发 hurt_animation，
         // 之后才播死亡 / 受伤音效；挡下的那一下击退照推，但不 `indicateDamage`。
-        if outcome.knockback {
+        if outcome.knockback && source.post_attack != PostAttack::Still {
             let player = parts.players.get_mut(&id).expect("玩家刚才还在");
             knockback(&parts.entities.hooks, player, &source, position, random);
             if !shield_blocked {
@@ -1072,7 +1101,7 @@ fn hurt_player_damage(
         // `LivingEntity.hurtServer` 在 `isDeadOrDying()` 时播 `getDeathSound()`
         // （玩家的 `entity.player.death`），否则播受伤音效（完全挡下也照放）。
         if dying_now {
-            saved = crate::player_totem::check(parts, id, &source, random);
+            saved = survives(parts, id, &source, random);
             if !saved {
                 play_sound(parts, id, "minecraft:entity.player.death", position);
             }
@@ -1080,7 +1109,7 @@ fn hurt_player_damage(
             play_hurt_sound(parts, id, &source, position);
         }
     } else if dying_now {
-        saved = crate::player_totem::check(parts, id, &source, random);
+        saved = survives(parts, id, &source, random);
     }
     // 官方 `Player.actuallyHurt` 对完整受击和冷却期内的部分受击都写
     // `CombatTracker.recordDamage`、设置击杀归属，只要真正扣了血。
@@ -1159,6 +1188,17 @@ fn hurt_player_damage(
         );
     }
     let dying = dying_now && !saved;
+    if let Some(before) = before
+        && let Some(hit) =
+            hooks::Damaged::between(before, (outcome.health, outcome.absorption), dying)
+    {
+        crate::plugin::entities::damaged_player(parts, id, &source, hit);
+    }
+    // 救下来以后血量又变了，要按现在的发。 / A save changed the health again; sync what it is now.
+    let sync = match parts.players.get(&id) {
+        Some(player) if saved => HealthSync::of(player),
+        _ => sync,
+    };
     // 官方 `ServerPlayer.doTick` 在 `die` 之后才补 `set_health`；
     // 死亡流程里的 player_combat_kill / system_chat / entity_event 必须排前面。
     let send_health = |parts: &mut HurtParts<'_>| {
@@ -1415,36 +1455,47 @@ fn knockback(
         delta.y
     };
     let velocity = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
-    if !rejects_knockback(hooks, player, strength, velocity) {
+    if let Some(velocity) = accepted_knockback(hooks, player, strength, velocity) {
         player.sync.needs_sync = true;
         player.motion.travel_active = true;
         player.motion.delta = velocity;
     }
 }
 
+/// 问过速度事件以后真正用的速度，拒绝了是 `None`。没人听时只测一位。
+/// The velocity to use after asking the velocity event, `None` when vetoed. One bit test when
+/// unheard.
 #[inline]
-pub(crate) fn rejects_velocity(
+pub(crate) fn accepted_velocity(
     hooks: &hooks::EntityHooks,
     player: &Player,
     velocity: Vec3,
-) -> bool {
-    hooks.mask & hooks::VELOCITY != 0
-        && hooks.notify(player.entity_subject(), EntityEvent::Velocity(velocity))
+) -> Option<Vec3> {
+    if hooks.mask & hooks::VELOCITY == 0 {
+        return Some(velocity);
+    }
+    let velocity = std::cell::Cell::new(velocity);
+    let refused = hooks.notify(player.entity_subject(), EntityEvent::Velocity(&velocity));
+    (!refused).then(|| velocity.get())
 }
 
+/// 同上，先问击退事件。 / As above, asking the knockback event first.
 #[inline]
-fn rejects_knockback(
+fn accepted_knockback(
     hooks: &hooks::EntityHooks,
     player: &Player,
     strength: f64,
     velocity: Vec3,
-) -> bool {
-    hooks.mask & hooks::KNOCKBACK != 0
-        && hooks.notify(
-            player.entity_subject(),
-            EntityEvent::Knockback(strength, velocity),
-        )
-        || rejects_velocity(hooks, player, velocity)
+) -> Option<Vec3> {
+    if hooks.mask & hooks::KNOCKBACK == 0 {
+        return accepted_velocity(hooks, player, velocity);
+    }
+    let velocity = std::cell::Cell::new(velocity);
+    let event = EntityEvent::Knockback(strength, &velocity);
+    if hooks.notify(player.entity_subject(), event) {
+        return None;
+    }
+    accepted_velocity(hooks, player, velocity.get())
 }
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。

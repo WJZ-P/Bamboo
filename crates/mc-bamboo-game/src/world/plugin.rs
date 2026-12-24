@@ -1,7 +1,19 @@
 use super::*;
 use crate::plugin::{Call, GlobalSnapshot, IslandPlugins, Session};
-use mc_bamboo_plugin::{Scheduled, Target};
-use std::collections::BTreeMap;
+use mc_bamboo_plugin::{Scheduled, Target, abi};
+use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
+use std::collections::{BTreeMap, btree_map};
+#[path = "plugin/chunks.rs"]
+mod chunks;
+#[path = "plugin/player_files.rs"]
+mod player_files;
+#[path = "plugin/regions.rs"]
+mod regions;
+#[path = "plugin/server.rs"]
+mod server;
+pub(crate) const SAVED_PLUGIN_TICKETS: &str = regions::SAVED_TICKETS;
+#[path = "plugin/placing.rs"]
+pub(super) mod placing;
 type Due = Vec<((i64, u64), Scheduled)>;
 
 impl World {
@@ -15,16 +27,59 @@ impl World {
         }
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
+        // 开世界时函数已经按这棵树编译过。 / Functions were compiled with this tree at world open.
+        let packs = &mut self.master.global.packs;
+        if !public_commands {
+            packs.commands = None;
+        } else if packs.commands.is_none() {
+            packs.commands = Some(Arc::new(crate::command::plugin_commands(&hooks)));
+        }
+        let commands = packs.commands.clone();
+        let roster = crate::plugin::Roster::new();
+        let blocks = Arc::new(crate::plugin::blocks::Shared::new(
+            self.master.global.maps().index.clone(),
+            roster.clone(),
+        ));
+        hooks.serve_blocks(blocks.clone());
+        let directory = self.master.save.as_ref().map(|save| save.dir().root());
+        let directory = directory.and_then(|root| std::path::absolute(root).ok());
+        let shared = crate::plugin::regions::Shared::new(&hooks, directory);
+        let saved = self.master.save.as_ref().and_then(|save| {
+            mc_bamboo_storage::world_dir::read_saved_data(save.dir(), regions::SAVED_TICKETS)
+        });
+        let restored = saved.map(|tag| shared.restore(&hooks, &tag));
+        let restored = restored.unwrap_or_default().into_iter();
+        let restored = restored.map(mc_bamboo_plugin::TicketChange::Place);
+        self.master.global.plugin_ticket_changes.extend(restored);
+        hooks.serve_regions(shared.board.clone());
+        let first = crate::plugin::regions::initial_hooks(&hooks);
         let session = Arc::new(Session {
+            regions: shared,
             controls_used: Default::default(),
-            names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
-                .then(|| self.master.global.share_plugin_names()),
-            commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
+            extras_used: Default::default(),
+            blocks,
+            commands,
+            nodes: crate::plugin::permissions::nodes(&hooks),
+            roster,
+            files: Default::default(),
+            reads: crate::plugin::chunks::Reads::new(hooks.plugins().len()),
             hooks,
         });
+        session
+            .hooks
+            .serve_server(Arc::new(crate::plugin::Nodes(session.nodes.clone())));
+        session
+            .roster
+            .learn(&self.master.global.admin.user_cache.saved_entries());
+        // 开服时还没有人；测试会在有人之后才装插件。
+        // Nobody is online at startup; tests install plugins later than that.
+        for (id, uuid, name) in self.master.global.roster_players() {
+            let profile = crate::plugin::players::Profile::named(name);
+            session.roster.join(id, uuid, profile, 0);
+        }
+        session.hooks.serve_players(session.roster.clone());
         let install = |r: &mut Region| {
-            r.hook_mask = session.hooks.hook_mask();
-            r.extended_hooks = session.hooks.extended_hooks();
+            (r.hook_mask, r.extended_hooks) = first;
             r.plugins = Some(IslandPlugins::new(session.clone()));
             crate::plugin::bind_entities(r);
         };
@@ -45,7 +100,19 @@ impl World {
         if session.hooks.has_permissions() {
             self.master.global.install_permission_view();
         }
+        // 世界已经锁住：先把各插件的目录建好，`on_enable` 起就能写。
+        // The world is locked: create the plugins' directories so they can write from `on_enable`.
+        if self.master.save.is_some() {
+            for plugin in session.hooks.plugins() {
+                let _ = mc_bamboo_plugin::RegionsAnywhere::world_directory(
+                    &*session.regions.board,
+                    plugin.id(),
+                );
+            }
+        }
+        self.publish_plugin_board(&session);
         self.with_global_plugin(|ctx| session.hooks.enable_with(ctx));
+        crate::plugin::status::log_summary(&session.hooks);
         self.plugin_suggestions = (public_commands
             && session
                 .hooks
@@ -121,7 +188,12 @@ impl World {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
                 }
+                GlobalEffect::PluginRegion(request) => {
+                    self.master.global.plugin_requests.push(request)
+                }
                 GlobalEffect::PluginWorld(..)
+                | GlobalEffect::PluginRule { .. }
+                | GlobalEffect::PluginSpawn(_)
                 | GlobalEffect::PluginScoreboard(_)
                 | GlobalEffect::PluginBoss { .. }
                 | GlobalEffect::PluginTabHeader { .. }
@@ -132,19 +204,31 @@ impl World {
                         }
                     }));
                 }
+                GlobalEffect::PluginServer(change) => self.apply_plugin_server(*change),
                 GlobalEffect::PluginTask { at, task } => {
                     self.master.global.plugin_timers.insert(at, task)
                 }
                 GlobalEffect::GameMode { player, mode } => {
                     if let Some(frames) = self.master.global.set_game_mode(player, mode) {
-                        self.broadcast_all(&frames);
+                        self.broadcast_list(frames);
                     }
                 }
                 GlobalEffect::PluginMessage { target, content } => {
-                    self.route_plugin_delivery(Arc::new(move |r| {
-                        crate::plugin::deliver(r, target, &content)
-                    }));
+                    self.route_plugin_delivery(match target {
+                        Some(id) => Arc::new(move |r| {
+                            crate::chat::send_system_message(r, id, &content, false);
+                        }),
+                        None => {
+                            let frames = crate::chat::system_frames(&content);
+                            Arc::new(move |r| {
+                                let Region { players, links, .. } = r;
+                                let nobody = Default::default();
+                                crate::chat::send_system_frames(players, links, &frames, &nobody);
+                            })
+                        }
+                    });
                 }
+                GlobalEffect::PluginDeliver { task, .. } => self.route_plugin_delivery(task),
                 GlobalEffect::PluginKick { target, reason } => {
                     self.route_plugin_delivery(Arc::new(move |r| r.links.kick(target, &reason)));
                 }
@@ -162,7 +246,27 @@ impl World {
         self.post_fan_out(&self.islands.away_ids(), deliveries);
     }
 
+    /// 刚停用的插件告诉在线的管理员。没有新的时只读一个原子数。
+    /// Tell administrators about plugins that just stopped; one atomic read when there are none.
+    fn tell_stopped_plugins(&mut self) {
+        let Some(session) = &self.plugins else { return };
+        let stopped = session.hooks.newly_stopped();
+        if stopped.is_empty() {
+            return;
+        }
+        for (plugin, trouble) in &stopped {
+            let words = crate::plugin::status::notice(plugin, trouble);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.zh);
+            tracing::error!(target: crate::plugin::status::LOG, "{}", words.en);
+        }
+        self.route_plugin_delivery(Arc::new(move |region| {
+            crate::plugin::status::announce(region, &stopped)
+        }));
+    }
+
     pub(super) fn start_plugin_tasks(&mut self) -> Due {
+        self.serve_plugin_desk();
+        self.tell_stopped_plugins();
         let now = self.master.global.time().0.saturating_add(i64::from(
             self.master.global.tick_rate.snapshot.runs_normally,
         ));
@@ -195,12 +299,12 @@ impl World {
                 let task = *task;
                 self.run_or_hold(Box::new(move |world| world.run_exclusive_plugin_task(task)));
                 false
-            } else if matches!(task.target, Target::Global | Target::Retired) {
+            } else if matches!(task.target, Target::Global | Target::Retired(_)) {
                 let mut ctx = Call::global(now, GlobalSnapshot::from_global(&self.master.global));
                 session.hooks.task(
                     *task,
                     0,
-                    matches!(task.target, Target::Retired),
+                    matches!(task.target, Target::Retired(_)),
                     &mut ctx,
                     None,
                 );
@@ -263,7 +367,7 @@ impl World {
         let session = self.plugins.as_ref().unwrap().clone();
         for (key, task) in due {
             let (owner, player) = match task.target {
-                Target::Global | Target::Retired | Target::Exclusive => {
+                Target::Global | Target::Retired(_) | Target::Exclusive => {
                     unreachable!("global tasks ran before inbound")
                 }
                 Target::At(dim, x, z) => {
@@ -444,6 +548,9 @@ mod inventory_tests;
 #[path = "plugin/book_tests.rs"]
 mod book_tests;
 #[cfg(test)]
+#[path = "plugin/combat14_tests.rs"]
+mod combat14_tests;
+#[cfg(test)]
 #[path = "plugin/connection_tests.rs"]
 mod connection_tests;
 #[cfg(test)]
@@ -508,13 +615,53 @@ mod world_api_tests;
 
 #[derive(Default)]
 pub(super) struct Tickets {
-    owned: BTreeMap<u64, (DimId, ChunkPos)>,
-    columns: BTreeMap<(DimId, ChunkPos), usize>,
+    owned: BTreeMap<u64, abi::ChunkTicket>,
+    columns: BTreeMap<Hold, usize>,
+    ground: regions::Ground,
+    chunks: chunks::Chunks,
+    files: player_files::Openings,
+}
+
+/// 票表里的一格：维度、区块、种类、等级。同样的只挂一张，数着有几个人要。
+/// One entry of the ticket table: dimension, chunk, type and level. Equal ones are placed once and
+/// counted.
+type Hold = (DimId, ChunkPos, TicketType, i32);
+
+/// 一张插件的票要挂哪些。
+///
+/// 只加载的挂一张，等级从中间往外升，边上正好是整块。要跑的每块各挂一张：从中间往外升的话，
+/// 「方块照走」那档中间几块的实体也会动起来。
+///
+/// What a plugin ticket places. Loading takes one ticket whose level rises outward and is just
+/// full at the edge. Ticking takes one per chunk: with rising levels, the chunks in the middle of
+/// a block-ticking square would tick entities as well.
+fn holds(ticket: &abi::ChunkTicket) -> impl Iterator<Item = Hold> + use<> {
+    let &abi::ChunkTicket {
+        x,
+        z,
+        radius,
+        level,
+        ..
+    } = ticket;
+    let (ty, spread, level) = match level {
+        abi::TICKET_LOAD => (TicketType::Plugin, 0, FULL_CHUNK_LEVEL - radius),
+        abi::TICKET_BLOCKS => (TicketType::PluginActive, radius, FULL_CHUNK_LEVEL - 1),
+        _ => (TicketType::PluginActive, radius, FULL_CHUNK_LEVEL - 2),
+    };
+    let dim = DimId::from_index(ticket.dimension as usize);
+    dim.into_iter().flat_map(move |dim| {
+        (-spread..=spread).flat_map(move |dx| {
+            (-spread..=spread).map(move |dz| (dim, ChunkPos::new(x + dx, z + dz), ty, level))
+        })
+    })
 }
 
 impl World {
     /// 停用时移除插件拥有的所有 Boss 栏。 / Remove all boss bars owned by disabled plugins.
     pub(super) fn purge_plugin_boss_bars(&mut self, shutdown: bool) {
+        if !shutdown {
+            self.purge_plugin_server();
+        }
         let Some(session) = &self.plugins else { return };
         let frames = self.master.global.boss_bars_mut().purge(|owner| {
             shutdown
@@ -551,22 +698,37 @@ impl World {
         let mut affected = std::collections::BTreeMap::new();
         for change in changes {
             match change {
-                TicketChange::Acquire { ticket, dim, x, z }
+                TicketChange::Acquire { .. } | TicketChange::Place(_)
                     if !shutdown && !session.hooks.plugins()[change.owner()].disabled() =>
                 {
-                    let Some(dim) = DimId::from_index(dim as usize) else {
-                        continue;
+                    let ticket = match change {
+                        TicketChange::Acquire { ticket, dim, x, z } => abi::ChunkTicket {
+                            ticket,
+                            dimension: dim,
+                            x,
+                            z,
+                            ..Default::default()
+                        },
+                        TicketChange::Place(ticket) => ticket,
+                        TicketChange::Release(_) => unreachable!(),
                     };
-                    let key = (dim, ChunkPos::new(x, z));
-                    if self.plugin_tickets.owned.insert(ticket, key).is_none() {
-                        let count = self.plugin_tickets.columns.entry(key).or_default();
-                        affected.entry(key).or_insert(*count != 0);
-                        *count += 1;
+                    if let btree_map::Entry::Vacant(owned) =
+                        self.plugin_tickets.owned.entry(ticket.ticket)
+                    {
+                        owned.insert(ticket);
+                        for key in holds(&ticket) {
+                            let count = self.plugin_tickets.columns.entry(key).or_default();
+                            affected.entry(key).or_insert(*count != 0);
+                            *count += 1;
+                        }
                     }
                 }
-                TicketChange::Acquire { .. } => {}
+                TicketChange::Acquire { .. } | TicketChange::Place(_) => {}
                 TicketChange::Release(ticket) => {
-                    if let Some(key) = self.plugin_tickets.owned.remove(&ticket) {
+                    let Some(ticket) = self.plugin_tickets.owned.remove(&ticket) else {
+                        continue;
+                    };
+                    for key in holds(&ticket) {
                         let count = self.plugin_tickets.columns.get_mut(&key).unwrap();
                         affected.entry(key).or_insert(true);
                         *count -= 1;
@@ -577,19 +739,10 @@ impl World {
                 }
             }
         }
-        use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, TicketType};
-        for (key @ (dim, pos), old) in affected {
+        for (key @ (dim, pos, ty, level), old) in affected {
             match (old, self.plugin_tickets.columns.contains_key(&key)) {
-                (false, true) => operations[dim.index()].push(TicketOp::Add {
-                    ty: TicketType::Plugin,
-                    pos,
-                    level: FULL_CHUNK_LEVEL,
-                }),
-                (true, false) => operations[dim.index()].push(TicketOp::Remove {
-                    ty: TicketType::Plugin,
-                    pos,
-                    level: FULL_CHUNK_LEVEL,
-                }),
+                (false, true) => operations[dim.index()].push(TicketOp::Add { ty, pos, level }),
+                (true, false) => operations[dim.index()].push(TicketOp::Remove { ty, pos, level }),
                 _ => {}
             }
         }
@@ -600,11 +753,17 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/chunk_tests.rs"]
+mod chunk_tests;
+#[cfg(test)]
 #[path = "plugin/network_tests.rs"]
 mod network_tests;
 #[cfg(test)]
 #[path = "plugin/phase3_tests.rs"]
 mod phase3_tests;
+#[cfg(test)]
+#[path = "plugin/player_file_tests.rs"]
+mod player_file_tests;
 
 #[cfg(test)]
 #[path = "plugin/entity_action_tests.rs"]
@@ -625,6 +784,18 @@ mod tab_tests;
 #[cfg(test)]
 #[path = "plugin/boss_tests.rs"]
 mod boss_tests;
+
+#[cfg(test)]
+#[path = "plugin/hiding_tests.rs"]
+mod hiding_tests;
+
+#[cfg(test)]
+#[path = "plugin/command_tests.rs"]
+mod command_tests;
+
+#[cfg(test)]
+#[path = "plugin/status_tests.rs"]
+mod status_tests;
 
 #[cfg(test)]
 #[path = "plugin/permission_tests.rs"]
@@ -669,3 +840,67 @@ mod change_tests;
 #[cfg(test)]
 #[path = "plugin/visibility_tests.rs"]
 mod visibility_tests;
+
+#[cfg(test)]
+#[path = "plugin/players_tests.rs"]
+mod players_tests;
+
+#[cfg(test)]
+#[path = "plugin/attack_tests.rs"]
+mod attack_tests;
+
+#[cfg(test)]
+#[path = "plugin/mount_move_tests.rs"]
+mod mount_move_tests;
+
+#[cfg(test)]
+#[path = "plugin/hanging_tests.rs"]
+mod hanging_tests;
+
+#[cfg(test)]
+#[path = "plugin/command_name_tests.rs"]
+mod command_name_tests;
+
+#[cfg(test)]
+#[path = "plugin/display_tests.rs"]
+mod display_tests;
+
+#[cfg(test)]
+#[path = "plugin/lookup_tests.rs"]
+mod lookup_tests;
+
+#[cfg(test)]
+#[path = "plugin/stage.rs"]
+mod stage;
+
+#[cfg(test)]
+#[path = "plugin/window_tests.rs"]
+mod window_tests;
+
+#[cfg(test)]
+#[path = "plugin/stacks_tests.rs"]
+mod stacks_tests;
+
+#[cfg(test)]
+#[path = "plugin/item_fuzz_tests.rs"]
+mod item_fuzz_tests;
+
+#[cfg(test)]
+#[path = "plugin/block_api_tests.rs"]
+mod block_api_tests;
+
+#[cfg(test)]
+#[path = "plugin/placing_tests.rs"]
+mod placing_tests;
+
+#[cfg(test)]
+#[path = "plugin/bulk_tests.rs"]
+mod bulk_tests;
+
+#[cfg(test)]
+#[path = "plugin/block_log_tests.rs"]
+mod block_log_tests;
+
+#[cfg(test)]
+#[path = "plugin/region_tests.rs"]
+mod region_tests;

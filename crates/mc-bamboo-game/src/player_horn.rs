@@ -204,11 +204,13 @@ fn play(region: &mut Region, id: PlayerId, instrument: &Instrument) {
 /// once per player.
 fn broadcast(region: &mut Region, except: PlayerId, origin: Vec3, range: f64, packet: SoundEntity) {
     let dim = region.dim;
+    let quiet = region.players.get(&except).is_some_and(|p| p.quiet());
     let send = move |region: &mut Region, skip: &BTreeSet<PlayerId>| {
         let Region { players, links, .. } = region;
         let mut frames = None;
         for (id, player) in players.iter() {
             if *id == except
+                || (quiet && !player.sees_hidden())
                 || skip.contains(id)
                 || player.dim != dim
                 || player.position().distance_to_sqr(origin) >= range * range

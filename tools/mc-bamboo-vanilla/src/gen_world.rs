@@ -52,7 +52,7 @@ const USAGE: &str = "usage: gen-world <java> [--seeds N] [--chunks N] [--salt S]
      [--through features [--structures [--structure-mobs]] [--feature-types IDS | --types IDS | --all-features] \
       [--steps MASK] [--coverage] [--break-type KIND] [--break-heightmap FIELD:COLUMN] \
       [--structure-types IDS] [--break-structure KIND] [--structure-coverage] \
-      [--break-shape-check]]";
+      [--break-shape-check] [--break-ticks]]";
 const DEFAULT_SHOW: usize = 8;
 /// 全部 11 个 decoration step（和 `chunkgen.rs` / Java 侧的 `ALL_STEPS` 一致）。
 const ALL_STEPS: i32 = (1 << 11) - 1;
@@ -109,6 +109,9 @@ struct Options {
     /// Break confirmation: suppress structure-piece `SHAPE_CHECK_BLOCKS` marks
     /// so the `PostProcessing` comparator must report missing entries.
     break_shape_check: bool,
+    /// 改坏确认：丢掉最后一条生成期计划刻，比较器必须报缺一条。
+    /// Break confirmation: drop the last generation tick so the comparator must report it.
+    break_ticks: bool,
     /// `--dimension`：`Some(Nether | End)` 时 Bamboo 侧走 `dimension_gen`；
     /// 主世界（缺省或显式 `overworld`）仍走游戏流水线。
     /// `--dimension`: `Some(Nether | End)` routes Bamboo through `dimension_gen`;
@@ -142,6 +145,7 @@ impl Options {
             structure_coverage: false,
             break_structure: None,
             break_shape_check: false,
+            break_ticks: false,
             dimension: None,
         };
         let mut args = args.iter();
@@ -313,6 +317,12 @@ impl Options {
                     }
                     options.break_shape_check = true;
                 }
+                "--break-ticks" => {
+                    if !options.features {
+                        return Err("--break-ticks requires --through features".to_owned());
+                    }
+                    options.break_ticks = true;
+                }
                 "--through" => {
                     let value = args.next().ok_or(USAGE)?;
                     if *value != "features" {
@@ -390,6 +400,9 @@ struct Stats {
     /// 比较过的 `PostProcessing` packed short 条数。
     /// Packed-short entries compared in `PostProcessing`.
     post_processing: u64,
+    /// 比较过的生成期计划刻。
+    /// Generation ticks compared.
+    ticks: crate::gen_ticks::TickStats,
     /// 比较过的生成期实体。
     /// Generation-time entities compared.
     entities: u64,
@@ -468,6 +481,7 @@ pub fn run_with_queries(
         structure_coverage: options.structure_coverage,
         break_structure: options.break_structure.clone(),
         break_shape_check: options.break_shape_check,
+        break_ticks: options.break_ticks,
         structure_totals: BTreeMap::new(),
         pending_coverage: HashMap::new(),
         coverage_totals: BTreeMap::new(),
@@ -531,6 +545,7 @@ struct Report {
     /// 关掉结构件的形状检查标记（改坏确认）。
     /// Suppress structure-piece shape-check marks (break confirmation).
     break_shape_check: bool,
+    break_ticks: bool,
     /// 结构类型 ID → (结构件数, 结构件写下的方块数)。
     /// Structure type → (placed pieces, blocks written by those pieces).
     structure_totals: BTreeMap<String, (u64, u64)>,
@@ -801,8 +816,8 @@ impl Report {
             // Self-test: corrupt one block, one heightmap column, and one high block
             // (so the FINAL words recomputed from blocks change too); all three
             // comparators must then report mismatches.
-            generated.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
-            generated.blocks[200][0] = mc_bamboo_data::blocks::STONE;
+            generated.blocks[0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
+            generated.blocks[200][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
             if let Some(first) = generated.heightmaps.values_mut().next() {
                 first[0] = first[0].wrapping_add(1);
             }
@@ -891,6 +906,9 @@ impl Report {
         mc_bamboo_worldgen::perf::set_heightmap_break(self.break_heightmap);
         mc_bamboo_worldgen::structure::place_step::set_skip_shape_check(self.break_shape_check);
         mc_bamboo_worldgen::perf::begin(-64, i32::MIN, mc_bamboo_worldgen::perf::Phase::Features);
+        // 要和官方逐条比，没有动作的刻也留着。
+        // Compared with vanilla entry by entry, so keep the idle ticks.
+        mc_bamboo_worldgen::feature::ticks::set_keep_idle_ticks(true);
         let mut result = mc_bamboo_game::worldgen_features::game_features_with_mask_skipping(
             &config,
             x,
@@ -915,10 +933,14 @@ impl Report {
         }
         mc_bamboo_worldgen::perf::set_heightmap_break(None);
         mc_bamboo_worldgen::structure::place_step::set_skip_shape_check(false);
+        mc_bamboo_worldgen::feature::ticks::set_keep_idle_ticks(false);
+        if self.break_ticks {
+            result.ticks.pop();
+        }
         if self.break_self_test && !self.structure_mobs {
             // 自检：把九宫格第一格的第一个方块改成岩浆，确认下面会报不一致。
             // Self-test: corrupt one block so the comparison must report a mismatch.
-            result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
+            result.blocks[0][0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
         }
         if let Some(kind) = &self.break_type {
             // 改坏确认：单独跑这个类型，和「一个地物都不跑」的 CARVERS 基线比，
@@ -948,7 +970,7 @@ impl Report {
                 self.steps,
             )
             .map_err(|error| format!("bare run failed for seed {seed} ({x},{z}): {error}"))?;
-            let marker = mc_bamboo_data::blocks::LAVA;
+            let marker = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
             'outer: for (chunk, (after, before)) in
                 target.blocks.iter().zip(bare.blocks.iter()).enumerate()
             {
@@ -1021,6 +1043,7 @@ impl Report {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -1047,8 +1070,49 @@ impl Report {
                 chunk.get("postProcessing"),
                 &result.post_processing,
             )?;
+            self.compare_ticks(seed, (x + dx, z + dz), chunk, &result)?;
         }
+        self.check_idle_ticks(seed, (x, z), -64, &result);
         Ok(())
+    }
+
+    /// 逐条比一个区块的生成期计划刻，见 [`crate::gen_ticks`]。
+    ///
+    /// Compare one chunk's generation ticks entry by entry, see [`crate::gen_ticks`].
+    fn compare_ticks(
+        &mut self,
+        seed: i64,
+        pos: (i32, i32),
+        chunk: &Value,
+        result: &mc_bamboo_worldgen::feature::FeatureResult,
+    ) -> Result<(), String> {
+        let found = crate::gen_ticks::compare_chunk(
+            &mut self.stats.ticks,
+            &format!("seed {seed}"),
+            pos,
+            chunk,
+            &result.ticks,
+        )?;
+        self.stats.mismatches.extend(found);
+        Ok(())
+    }
+
+    fn check_idle_ticks(
+        &mut self,
+        seed: i64,
+        center: (i32, i32),
+        min_y: i32,
+        result: &mc_bamboo_worldgen::feature::FeatureResult,
+    ) {
+        let found = crate::gen_ticks::check_idle(
+            &mut self.stats.ticks,
+            &format!("seed {seed}"),
+            center,
+            min_y,
+            &result.blocks,
+            &result.ticks,
+        );
+        self.stats.mismatches.extend(found);
     }
 
     /// `--dimension nether|end` 的 CARVERS：`dimension_gen` 生成，比群系、方块、六张高度图
@@ -1078,7 +1142,7 @@ impl Report {
         let mut generated = mc_bamboo_game::worldgen::generate_chunk(&config, x, z)
             .map_err(|error| format!("{} seed {seed} ({x},{z}): {error}", dimension.name()))?;
         if self.break_self_test {
-            generated.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
+            generated.blocks[0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
             if let Some(surface) = generated.heightmaps.get_mut("WORLD_SURFACE") {
                 surface[0] += 1;
             }
@@ -1140,6 +1204,7 @@ impl Report {
         let level = config.level_height();
         let (min_y, height) = (level.min_y(), level.height());
         let skip = self.break_structure.clone();
+        mc_bamboo_worldgen::feature::ticks::set_keep_idle_ticks(true);
         let (mut result, stats) = mc_bamboo_game::worldgen_features::game_features_with_stats(
             &config,
             x,
@@ -1154,6 +1219,10 @@ impl Report {
                 dimension.name()
             )
         })?;
+        mc_bamboo_worldgen::feature::ticks::set_keep_idle_ticks(false);
+        if self.break_ticks {
+            result.ticks.pop();
+        }
         if self.structures {
             if stats.unsupported_pieces > 0 {
                 return Err(format!(
@@ -1191,7 +1260,7 @@ impl Report {
             )?;
         }
         if break_self_test && !self.structure_mobs {
-            result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
+            result.blocks[0][0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
         }
         // 这一中心 FEATURES 放下的模板实体，经游戏同一份代码跑完 `finalizeSpawn(STRUCTURE)`。
         // The template entities this centre's FEATURES placed, after the game's own
@@ -1249,6 +1318,7 @@ impl Report {
                 entities: Vec::new(),
                 dimension: mc_bamboo_core::DimId::Overworld,
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -1282,7 +1352,9 @@ impl Report {
                 &result,
                 &template_entries,
             )?;
+            self.compare_ticks(seed, (x + dx, z + dz), chunk, &result)?;
         }
+        self.check_idle_ticks(seed, (x, z), min_y, &result);
         Ok(())
     }
 
@@ -1619,6 +1691,7 @@ impl Report {
             blocks,
             block_entities,
             post_processing,
+            ticks,
             entities,
             gen_spawn_chunks,
             gen_spawns,
@@ -1644,6 +1717,7 @@ impl Report {
             mismatches.len(),
             self.official_checks
         );
+        println!("gen-world: {ticks}");
         if self.structure_coverage {
             println!("gen-world structure placements (pieces / block writes):");
             if self.structure_totals.is_empty() {
@@ -2346,7 +2420,7 @@ fn compare_gen_spawn(
     (official, official_random): (&Value, i64),
     (generator, config): (&Generator, &WorldGenConfig),
     dimension: Dimension,
-    blocks: &[Vec<u32>],
+    blocks: &[Vec<u16>],
 ) -> Result<(), String> {
     use mc_bamboo_worldgen::gen_spawn;
     let rows = official.as_array().ok_or("genSpawn is not an array")?;
@@ -2619,7 +2693,7 @@ fn compare_indices(
             ));
             continue;
         };
-        let bamboo = generated.blocks[index / 256][index % 256];
+        let bamboo = u32::from(generated.blocks[index / 256][index % 256]);
         stats.blocks += 1;
         if official != bamboo {
             stats.mismatches.push(format!(
@@ -2737,7 +2811,7 @@ mod tests {
     #[test]
     fn block_comparator_detects_a_single_wrong_block() {
         let generated = GeneratedChunk {
-            blocks: vec![vec![mc_bamboo_data::blocks::STONE; 256]; 1],
+            blocks: vec![vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE); 256]; 1],
             biomes: vec![],
             heightmaps: Default::default(),
             post_processing: Vec::new(),
@@ -2745,6 +2819,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let palette = vec![Value::String("Block{minecraft:stone}".to_owned())];
         let indices: Vec<Value> = (0..256).map(|_| Value::from(0u64)).collect();
@@ -2772,6 +2847,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let sections = vec![vec!["minecraft:desert".to_owned(); 64]];
         let mut stats = Stats::default();
@@ -2796,6 +2872,7 @@ mod tests {
             entities: Vec::new(),
             dimension: mc_bamboo_core::DimId::Overworld,
             entity_tags: Vec::new(),
+            ticks: Vec::new(),
         };
         let mut columns = serde_json::Map::new();
         for key in mc_bamboo_game::worldgen::HEIGHTMAP_KEYS {

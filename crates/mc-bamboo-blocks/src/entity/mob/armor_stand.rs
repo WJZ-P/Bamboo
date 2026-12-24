@@ -544,8 +544,7 @@ pub fn hurt_server(
         return false;
     }
     if damage_in_tag(source.kind, "minecraft:is_explosion") {
-        broken_by_anything(me, mob, ctx);
-        kill(me, mob, ctx, &source);
+        break_and_kill(me, mob, ctx, &source, false);
         return false;
     }
     if damage_in_tag(source.kind, "minecraft:ignites_armor_stands") {
@@ -591,9 +590,7 @@ pub fn hurt_server(
         WOBBLE_TIME
     };
     if now - mob.armor_stand.last_hit <= wobble_time || always_kill {
-        broken_by_player(me, mob, ctx);
-        breaking_particles(me, mob);
-        kill(me, mob, ctx, &source);
+        break_and_kill(me, mob, ctx, &source, true);
     } else {
         // 第一下：摇晃（实体事件 32）、ENTITY_DAMAGE、记下时刻。
         mob.events.push(MobEvent::EntityEvent { event: 32 });
@@ -614,9 +611,10 @@ const WOBBLE_TIME: i64 = 5;
 fn kill(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source: &DamageSource) {
     use crate::entity::hooks;
     if hooks::active(hooks::DEATH) {
-        hooks::detached(
+        hooks::detached_attack(
             hooks::Subject::of(me, mob.mob_type.entity_type()),
             hooks::EntityEvent::Death(source),
+            &|| ctx.attacking_item(source),
         );
     }
     me.discard_with_reason(hooks::RemoveReason::Death);
@@ -750,13 +748,39 @@ fn cause_damage(
     amount: f32,
 ) {
     let health = mob.health - amount;
+    use crate::entity::hooks;
+    if hooks::active(hooks::DAMAGED) {
+        let before = (mob.health, mob.absorption);
+        let after = (health.max(0.0), mob.absorption);
+        living::notify_damaged(me, mob, ctx, source, before, after, health <= 0.5);
+    }
     if health <= 0.5 {
-        broken_by_anything(me, mob, ctx);
-        kill(me, mob, ctx, source);
+        break_and_kill(me, mob, ctx, source, false);
     } else {
         mob.health = health;
         emit_damage_event(me, ctx, source);
     }
+}
+
+/// 破坏掉落和移除放在一起，掉落在有人听时先问。
+/// Breaking drops and removal together, so a listener is asked about the drops first.
+fn break_and_kill(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: &DamageSource,
+    by_player: bool,
+) {
+    crate::entity::death_drops::around(me, mob.mob_type.entity_type(), ctx, source, |me, ctx| {
+        if by_player {
+            broken_by_player(me, mob, ctx);
+            breaking_particles(me, mob);
+        } else {
+            broken_by_anything(me, mob, ctx);
+        }
+        kill(me, mob, ctx, source);
+        true
+    });
 }
 
 /// `showBreakingParticles`：橡木木板方块粒子。

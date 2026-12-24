@@ -197,18 +197,18 @@ impl WorldApi {
         let copy = api.copy_slot(ITEM_TARGET, 0)?;
         assert_eq!(copy.info(api)?.id, items::DIAMOND);
         assert_eq!(copy.info(api)?.count, 3);
-        assert_eq!(copy.custom_data(api)?, item_fields());
+        assert_eq!(copy.custom_data(api)?, plugin_fields());
         copy.set_count(api, 2)?;
         let original = api.copy_slot(ITEM_TARGET, 0)?;
         assert_eq!(original.info(api)?.count, 3);
-        assert_eq!(original.custom_data(api)?, item_fields());
+        assert_eq!(original.custom_data(api)?, plugin_fields());
         api.message(player, "container item copied")
     }
 
     fn write_item(&self, player: u64) -> Result<(), Status> {
         let api = self.0;
         let source = api.copy_slot(DataTarget::player(player), 0)?;
-        assert_eq!(source.custom_data(api)?, item_fields());
+        assert_eq!(source.custom_data(api)?, plugin_fields());
         assert_eq!(
             api.write_slot(DataTarget::block_entity(0, REMOTE), 0, source),
             Err(Status::NOT_OWNED)
@@ -295,8 +295,51 @@ fn test_scene(threads: usize) -> (Harness, Client, Client) {
     (h, guest, remote)
 }
 
+/// 命令把别的岛拼进来时，区块在手边也还是别人的：逐格读和成批读都读不到。
+/// While a command has other islands joined, their chunks are at hand yet still foreign:
+/// neither single nor bulk reads see them.
+#[test]
+fn chunks_joined_for_a_command_stay_foreign_to_both_kinds_of_reads() {
+    let _scene = SCENES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut h, guest, remote) = test_scene(0);
+    let elsewhere = crate::plugin::Ownership::of(h.player_region(&remote));
+    let region = h.player_region(&guest);
+    let max = abi::BlockPos {
+        x: CHEST.x + 1,
+        y: CHEST.y + 1,
+        z: CHEST.z + 1,
+    };
+    let cell = abi::Area {
+        dimension: 0,
+        min: CHEST,
+        max,
+    };
+    let read = |region: &mut crate::region::Region| {
+        crate::plugin::scoped(region, |_, call, _| {
+            let mut out = [std::mem::MaybeUninit::uninit()];
+            mc_bamboo_plugin::Context::read_blocks(call, cell, &mut out).unwrap();
+            let bulk = unsafe { out[0].assume_init() };
+            let single = mc_bamboo_plugin::Context::read_block(call, 0, CHEST);
+            ((bulk != u64::MAX).then_some(bulk), single.ok())
+        })
+        .unwrap()
+    };
+    let air = Some(u64::from(blocks::AIR));
+    assert_eq!(read(region), (air, air));
+    region.plugins.as_mut().unwrap().owner = Some(elsewhere);
+    assert_eq!(read(region), (None, None));
+    region.plugins.as_mut().unwrap().owner = None;
+    h.shut_down();
+}
+
 fn item_fields() -> Vec<(String, Tag)> {
     vec![("from".into(), Tag::String("世界".into()))]
+}
+/// 插件看到的同一份，SDK 有自己的 `Tag`。 / The same as plugins see it; the SDK has its own `Tag`.
+fn plugin_fields() -> Vec<(String, bamboo_plugin::Tag)> {
+    vec![("from".into(), bamboo_plugin::Tag::String("世界".into()))]
 }
 
 fn test_item() -> ItemStack {

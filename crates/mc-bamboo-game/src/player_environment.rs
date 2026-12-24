@@ -800,7 +800,7 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
     }
     let context = EventContext {
         sneaking: player.sync.shift_key_down,
-        spectator: player.game_mode == GameMode::Spectator,
+        spectator: player.absent(),
         source_player: Some(id.0),
         source_entity: Some(id.0),
         ..Default::default()
@@ -822,7 +822,10 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
     if impact.before > 0.0
         && let Some((at, count)) = landing::fall_particles(position, pos, state, power)
     {
+        let before = region.links.act_openly();
+        region.links.act_for(id);
         crate::entity_tracking::send_landing_particles(region, at, state, count);
+        region.links.act_again(before);
     }
     match state.block().default_state {
         blocks::FARMLAND | blocks::TURTLE_EGG => {
@@ -927,7 +930,7 @@ pub(crate) fn cause_fall_damage(
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    if matches!(player.game_mode, GameMode::Creative | GameMode::Spectator) {
+    if player.may_fly() {
         return false;
     }
     if distance >= 2.0 {
@@ -1177,7 +1180,8 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     // `MagmaBlock.stepOn`: `isSteppingCarefully()` (holding sneak) takes no damage.
     let on_magma =
         !player.sync.shift_key_down && stepped_on.is_some_and(|(_, st)| st.is(blocks::MAGMA_BLOCK));
-    let sculk_sensor_step = stepped_on.and_then(|(pos, st)| {
+    let noticed = stepped_on.filter(|_| !player.absent());
+    let sculk_sensor_step = noticed.and_then(|(pos, st)| {
         ((st.is(blocks::SCULK_SENSOR) || st.is(blocks::CALIBRATED_SCULK_SENSOR))
             && st.get(mc_bamboo_blocks::state::SCULK_SENSOR_PHASE)
                 == mc_bamboo_blocks::state::SculkSensorPhase::Inactive)
@@ -1186,8 +1190,7 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     // `SculkShriekerBlock.stepOn`：玩家自己就是 `tryGetPlayer` 的结果，潜行和游戏模式都不看。
     // `SculkShriekerBlock.stepOn`: the player is its own `tryGetPlayer`; sneaking and the game
     // mode do not matter.
-    let shrieker_step =
-        stepped_on.and_then(|(pos, st)| st.is(blocks::SCULK_SHRIEKER).then_some(pos));
+    let shrieker_step = noticed.and_then(|(pos, st)| st.is(blocks::SCULK_SHRIEKER).then_some(pos));
     // `LivingEntity.baseTick`：`isInWall()` 时扣 `inWall`，否则只有玩家才看世界边界。
     // `LivingEntity.baseTick`: `isInWall()` takes `inWall`; otherwise only players check
     // the world border.

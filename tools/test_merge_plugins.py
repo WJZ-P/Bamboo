@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 merge = runpy.run_path(str(ROOT / "tools/merge-plugins.py"))["merge"]
-IDS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome")
+IDS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome", "wasm_host")
 WIN_BUILD = ROOT / "target/win-plugins"
 LINUX_BUILD = ROOT / "target/linux-build/linux-plugins"
 
@@ -104,7 +104,7 @@ class MergeTests(unittest.TestCase):
             {"path": "lib/x86_64-unknown-linux-gnu/bamboo_welcome.so"},
             {"extra": "plugin.toml"}, {"extra": "second/plugin.toml"}, {"extra": "../notes"},
         ):
-            fixture(self.linux, IDS[-1], **bad)
+            fixture(self.linux, "bamboo_welcome", **bad)
             with self.assertRaises(ValueError):
                 merge(self.win, self.linux, self.out)
             self.assertEqual(before, {p.name: p.read_bytes() for p in self.out.iterdir()})

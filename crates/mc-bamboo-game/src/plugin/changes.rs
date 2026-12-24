@@ -165,6 +165,18 @@ pub(crate) fn observe(r: &mut Region) {
         return;
     };
     let mask = r.extended_hooks;
+    // 只在区域里听、这座岛又没碰到区域时，不用白看一遍；以后碰到了从头记起。
+    // Skip the pass when listeners are bounded by regions this island does not touch; samples
+    // start over once it does.
+    let wanted = |kinds: std::ops::RangeInclusive<u16>| kinds.into_iter().any(|k| mask.contains(k));
+    if !wanted(abi::PLAYER_HEALTH_CHANGE..=abi::PLAYER_ATTRIBUTE_CHANGE)
+        && !wanted(abi::ENTITY_HEALTH_CHANGE..=abi::ENTITY_ATTRIBUTE_CHANGE)
+    {
+        state.players.iter_mut().for_each(HashMap::clear);
+        state.mobs.iter_mut().for_each(HashMap::clear);
+        local.changes = Some(state);
+        return;
+    }
     if let Some(players) = state.players.as_mut() {
         for p in r.players.values() {
             let sample = players.entry(p.id.0).or_default();

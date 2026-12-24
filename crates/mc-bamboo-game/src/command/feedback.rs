@@ -34,6 +34,8 @@ pub(crate) fn set_result(value: i32) {
 /// Master execution token. A preview can write scores and storage on the snapshot.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pending {
+    /// 0 是 [`mark_unknown`]，主控不会有这个编号的结果。
+    /// 0 is [`mark_unknown`]; the master never has a result under it.
     pub(crate) token: u64,
     pub(crate) preview: bool,
 }
@@ -49,6 +51,18 @@ pub(crate) fn mark_pending(preview: bool) -> u64 {
     let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     PENDING.with(|cell| cell.set(Some(Pending { token, preview })));
     token
+}
+
+/// 这条命令由别的岛排给主控，这个岛不知道它的结果：`store` 什么都不写。
+/// Another island queues this command for the master and this one never learns its result: a
+/// `store` writes nothing.
+pub(crate) fn mark_unknown() {
+    PENDING.with(|cell| {
+        cell.set(Some(Pending {
+            token: 0,
+            preview: false,
+        }))
+    });
 }
 
 pub(crate) fn take_pending() -> Option<Pending> {

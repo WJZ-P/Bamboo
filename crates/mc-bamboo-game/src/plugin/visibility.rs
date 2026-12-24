@@ -1,16 +1,17 @@
 //! Observer-local rules are temporary and move with the viewer. UUIDs survive changes of wire ID.
 use super::*;
+use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct Hidden {
-    owners: BTreeMap<usize, std::collections::BTreeSet<(u8, [u8; 16])>>,
+    owners: BTreeMap<usize, std::collections::BTreeSet<[u8; 16]>>,
     epoch: u64,
 }
 impl Hidden {
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }
-    pub(crate) fn has(&self, kind: u8, uuid: &[u8; 16]) -> bool {
-        self.owners.values().any(|ids| ids.contains(&(kind, *uuid)))
+    pub(crate) fn has(&self, uuid: &[u8; 16]) -> bool {
+        self.owners.values().any(|ids| ids.contains(uuid))
     }
     pub(crate) fn clear(&mut self, owner: usize) -> u32 {
         let Some(ids) = self.owners.remove(&owner) else {
@@ -45,6 +46,16 @@ impl Call<'_, '_> {
                 let (r, uid) = self.entity_owner(t.owner)?;
                 Ok(r.entities.public_at(uid).ok_or(Status::NOT_OWNED)?.uuid)
             }
+            // 不在线、不在这个岛上的也行，见到时就是藏着的。
+            // Works for the offline and for other islands: hidden once they meet.
+            abi::DATA_UUID => {
+                let uuid = t.as_uuid().ok_or(Status::INVALID)?;
+                let uuid = Uuid::from_u64_pair(uuid.high, uuid.low);
+                if self.hidden_player(viewer)?.uuid == uuid {
+                    return Err(Status::INVALID);
+                }
+                Ok(uuid.into_bytes())
+            }
             _ => Err(Status::INVALID),
         }
     }
@@ -59,15 +70,14 @@ impl Call<'_, '_> {
         self.mark_control();
         let p = self.hidden_player(viewer)?;
         let v = &mut p.hidden;
-        let key = (target.kind, uuid);
         let changed = if hidden {
             let ids = v.owners.entry(owner).or_default();
-            if ids.len() >= 1024 && !ids.contains(&key) {
+            if ids.len() >= 1024 && !ids.contains(&uuid) {
                 return Err(Status::REFUSED);
             }
-            ids.insert(key)
+            ids.insert(uuid)
         } else if let Some(ids) = v.owners.get_mut(&owner) {
-            let removed = ids.remove(&key);
+            let removed = ids.remove(&uuid);
             if ids.is_empty() {
                 v.owners.remove(&owner);
             }
@@ -90,11 +100,8 @@ impl Call<'_, '_> {
         let uuid = self.visibility_target(viewer, target)?;
         let v = &self.hidden_player(viewer)?.hidden;
         Ok(match owner {
-            Some(i) => v
-                .owners
-                .get(&i)
-                .is_some_and(|set| set.contains(&(target.kind, uuid))),
-            None => v.has(target.kind, &uuid),
+            Some(i) => v.owners.get(&i).is_some_and(|set| set.contains(&uuid)),
+            None => v.has(&uuid),
         })
     }
 }

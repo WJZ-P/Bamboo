@@ -316,7 +316,10 @@ impl<'a> Staging<'a> {
     /// 备份里的存档这个版本真的能打开，才值得换。 / Only swap in a save this version can open.
     fn check(&self, server_dir: &Path) -> io::Result<()> {
         let path = server_dir.join(STAGING);
-        if load_level_data(&WorldDir::new(&path)).source == LevelSource::Fresh {
+        if matches!(
+            load_level_data(&WorldDir::new(&path)).source,
+            LevelSource::Fresh | LevelSource::Damaged
+        ) {
             return Err(invalid(
                 "这份备份里的 level.dat 读不出来，没有恢复，当前世界没有动",
                 "The level.dat in this backup cannot be read. Nothing was restored and the current world is untouched",

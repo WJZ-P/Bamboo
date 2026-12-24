@@ -36,7 +36,8 @@ mod second {
         }
         fn on_command(&self, p: u64, _: &str, user: u64) -> Result<(), Status> {
             if user == 1 {
-                return Err(Status::REFUSED);
+                // 主动停用自己。 / Asks to be disabled.
+                return Err(Status::PANICKED);
             }
             let id = self
                 .0

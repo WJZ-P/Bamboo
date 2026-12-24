@@ -905,7 +905,7 @@ pub fn decode_bytes_in(
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<DecodedChunk, ChunkNbtError> {
-    let (name, entries) = read_named(bytes, Accounter::uncompressed_quota())?;
+    let (name, entries) = read_named(bytes, Accounter::saved())?;
     if !name.is_empty() {
         return Err(ChunkNbtError::Malformed(format!(
             "chunk NBT root name is {name:?}, expected an empty string"

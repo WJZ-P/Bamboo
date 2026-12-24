@@ -264,7 +264,9 @@ fn chat_format_keeps_signature_chain_and_connection_indices() {
         let sender = crate::plugin::handle(sender.id);
         assert_eq!(
             *OBSERVED.lock().unwrap(),
-            [false, true, false, false, false, true].map(|cancelled| (sender, cancelled))
+            // 最后一条的监听器出了错：它的替换不算，插件照常收到这一条。
+            // The last listener failed: its replacement is dropped, the plugin still sees the line.
+            [false, true, false, false, false, true, false].map(|cancelled| (sender, cancelled))
         );
     }
 }

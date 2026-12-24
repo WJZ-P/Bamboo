@@ -681,11 +681,14 @@ fn sign_text_checks_both_sides_at_the_actual_position_and_dimension() {
 fn configuration_round_trip_and_invalid_policy_do_not_rewrite_files() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    assert_eq!(Limits::load(dir.path()).unwrap(), Limits::default());
+    assert_eq!(
+        Limits::load(dir.path()).unwrap(),
+        (Limits::default(), Vec::new())
+    );
     assert!(path.is_file());
     fs::write(&path, "max_width = 9").unwrap();
     assert_eq!(
-        Limits::load(dir.path()).unwrap(),
+        Limits::load(dir.path()).unwrap().0,
         Limits {
             max_width: 9,
             ..Default::default()
@@ -697,13 +700,19 @@ fn configuration_round_trip_and_invalid_policy_do_not_rewrite_files() {
         "max_height=1025",
         "max_claims=4097",
         "max_claims_per_player=129",
-        "unknown=3",
         "max_claims = 'bad'",
     ] {
         fs::write(&path, invalid).unwrap();
         assert!(Limits::load(dir.path()).is_err(), "{invalid}");
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
     }
+    // 写错名字的只提醒，别的照样生效。 / A misspelt name is only reported; the rest still counts.
+    fs::write(&path, "max_width = 9\nmax_dept = 3").unwrap();
+    let (limits, notes) = Limits::load(dir.path()).unwrap();
+    assert_eq!((limits.max_width, limits.max_depth), (9, 128));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("config.toml:2 "), "{notes:?}");
+    assert!(notes[0].contains("max_depth"), "{notes:?}");
 }
 
 #[test]
@@ -762,7 +771,7 @@ fn stricter_and_invalid_configuration_preserve_all_historical_claims() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("config.toml");
     fs::write(&path, "max_width=200").unwrap();
-    let store = Store::open(dir.path(), Limits::load(dir.path()).unwrap()).unwrap();
+    let store = Store::open(dir.path(), Limits::load(dir.path()).unwrap().0).unwrap();
     let old = Claim {
         min: [9, -61, 8],
         max: [208, -61, 8],

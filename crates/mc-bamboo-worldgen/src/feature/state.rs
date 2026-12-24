@@ -42,23 +42,7 @@ pub fn with_property(state: u32, name: &str, value: &str) -> Option<u32> {
     apply_property(state, name, value)
 }
 
-/// 按官方 `StateDefinition` 的属性顺序改一个属性的值。
-///
-/// 状态 ID 是属性值笛卡尔积，最后一个属性变化最快（`blocks.rs` 的生成注释）。
-pub(crate) fn apply_property(state: u32, name: &str, value: &str) -> Option<u32> {
-    let block = mc_bamboo_data::block_of_state(state)?;
-    let mut stride = 1_u32;
-    for property in block.properties.iter().rev() {
-        let count = property.values.len() as u32;
-        if property.name == name {
-            let index = property.values.iter().position(|&v| v == value)?;
-            let current = (state - block.first_state) / stride % count;
-            return Some(state - current * stride + index as u32 * stride);
-        }
-        stride *= count;
-    }
-    None
-}
+pub(crate) use mc_bamboo_data::state_with_property as apply_property;
 
 /// 把 `Block{minecraft:x}[a=1,b=true]` 精确还原成状态 ID。
 ///

@@ -798,6 +798,72 @@ impl PalettedContainer {
         counts
     }
 
+    /// 从下标 `start` 起顺着抄出 `out.len()` 个值。只有一种值时整段填上；别的按整字推进，
+    /// 每个字只定位一次。`start` 和长度由调用方保证在容器里。
+    ///
+    /// Copies `out.len()` values from index `start` on. A single value fills the run; otherwise
+    /// it walks whole words, locating each word once. The caller keeps the run in bounds.
+    pub fn copy_run(&self, start: usize, out: &mut [std::mem::MaybeUninit<u64>]) {
+        assert!(start + out.len() <= self.rules.entries);
+        let table = match self.palette() {
+            PaletteView::Single(value) => {
+                out.fill(std::mem::MaybeUninit::new(u64::from(value)));
+                return;
+            }
+            PaletteView::Indirect(table) => table,
+            PaletteView::Global => &[],
+        };
+        let bits = self.bits;
+        let per_word = values_per_word(bits);
+        let mask = (1u64 << bits) - 1;
+        let mut skip = start % per_word;
+        let mut words = self.data[start / per_word..].iter();
+        let mut rest = out;
+        while !rest.is_empty() {
+            let take = (per_word - skip).min(rest.len());
+            let (now, later) = rest.split_at_mut(take);
+            let mut word = words.next().copied().unwrap_or_default() >> (skip * bits as usize);
+            if table.is_empty() {
+                for cell in now {
+                    cell.write(word & mask);
+                    word >>= bits;
+                }
+            } else {
+                for cell in now {
+                    cell.write(u64::from(table[(word & mask) as usize]));
+                    word >>= bits;
+                }
+            }
+            rest = later;
+            skip = 0;
+        }
+    }
+
+    /// 按下标顺序展开成 4096 个状态，方块容器用。 / Expand a block container into its 4096 states.
+    pub fn unpack(&self, out: &mut [u32; BLOCKS_PER_SECTION]) {
+        debug_assert_eq!(self.rules.entries, BLOCKS_PER_SECTION);
+        if self.bits == 0 {
+            out.fill(self.palette[0]);
+            return;
+        }
+        read_packed_range(&self.data, self.bits, 0, out);
+        if !self.palette.is_empty() {
+            for cell in out {
+                *cell = self.palette[*cell as usize];
+            }
+        }
+    }
+
+    /// 从 4096 个状态建一个方块容器。 / Build a block container from 4096 states.
+    pub fn from_cells(cells: &[u32; BLOCKS_PER_SECTION]) -> Self {
+        Self::blocks_from_values(cells).0
+    }
+
+    /// 占的内存，按字节。 / Memory it holds, in bytes.
+    pub fn memory(&self) -> usize {
+        size_of::<Self>() + self.palette.capacity() * 4 + self.data.capacity() * 8
+    }
+
     pub fn bits(&self) -> u8 {
         self.bits
     }

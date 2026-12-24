@@ -1141,7 +1141,9 @@ mod tests {
             center_z: 0,
             min_y: 0,
             height: 96,
-            blocks: std::array::from_fn(|_| vec![vec![mc_bamboo_data::blocks::AIR; 256]; 96]),
+            blocks: std::array::from_fn(|_| {
+                vec![vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256]; 96]
+            }),
             biomes: std::array::from_fn(|_| vec![vec![0; 64]; 6]),
             heights: [heights; 9],
             post_processing: std::array::from_fn(|_| Vec::new()),

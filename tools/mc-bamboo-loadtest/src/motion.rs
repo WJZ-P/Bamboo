@@ -9,6 +9,11 @@ use crate::{
 
 /// `roam` 在营地里游走的半径（格）。
 const ROAM_LINGER_RADIUS: f64 = 24.0;
+/// `live` 走动的半径（格）。
+const LIVE_RADIUS: f64 = 4.0;
+/// `live` 走这么多刻、停这么多刻。
+const LIVE_WALK_TICKS: u32 = 160;
+const LIVE_REST_TICKS: u32 = 80;
 /// `roam` 赶路的速度（格/秒），和 `fly` 的缺省一样。
 const ROAM_FLY_SPEED: f64 = 33.0;
 /// `roam` 赶路时的高度：比地面高 8 格，起落一步就到。
@@ -30,6 +35,12 @@ pub enum Pattern {
     /// or into the wild; after a server teleport carry on from there
     /// (`islands-roam`).
     Roam,
+    /// 平常地玩：在站的地方半径 4 格里走一阵、停一阵，挖了又填，隔一会儿开一次箱子
+    /// （`tools/mc-bamboo-loadtest/typical-day.py`）。
+    ///
+    /// Everyday play: walk and rest within 4 blocks, dig and refill, and open
+    /// a chest now and then (`tools/mc-bamboo-loadtest/typical-day.py`).
+    Live,
 }
 
 impl Pattern {
@@ -40,8 +51,9 @@ impl Pattern {
             "fly" => Ok(Self::Fly),
             "wander" => Ok(Self::Wander),
             "roam" => Ok(Self::Roam),
+            "live" => Ok(Self::Live),
             other => Err(format!(
-                "unknown pattern '{other}', expected stand|walk|fly|wander|roam"
+                "unknown pattern '{other}', expected stand|walk|fly|wander|roam|live"
             )),
         }
     }
@@ -53,6 +65,7 @@ impl Pattern {
             Self::Fly => "fly",
             Self::Wander => "wander",
             Self::Roam => "roam",
+            Self::Live => "live",
         }
     }
 
@@ -60,7 +73,7 @@ impl Pattern {
     pub const fn default_speed(self) -> f64 {
         match self {
             Self::Stand => 0.0,
-            Self::Walk | Self::Wander | Self::Roam => 4.3,
+            Self::Walk | Self::Wander | Self::Roam | Self::Live => 4.3,
             Self::Fly => 33.0,
         }
     }
@@ -137,6 +150,8 @@ pub struct Motion {
     wander_angle: f64,
     rng: u64,
     roam: Roam,
+    /// `live` 走走停停的计数。
+    live_ticks: u32,
 }
 
 impl Motion {
@@ -164,6 +179,7 @@ impl Motion {
                 center: (SPAWN.0, SPAWN.2),
                 ticks: 0,
             },
+            live_ticks: index as u32 * 37,
         };
         // 出发的时刻错开：进服后 5–30 秒才第一次动身。
         // Stagger the first departure: 5–30 s after joining.
@@ -198,6 +214,20 @@ impl Motion {
         }
     }
 
+    /// `live` 这会儿停着：客户端不动的时候只偶尔发位置包。
+    ///
+    /// A `live` bot is resting; an idle client only sends its position now and then.
+    pub const fn resting(&self) -> bool {
+        matches!(self.pattern, Pattern::Live)
+            && self.live_ticks % (LIVE_WALK_TICKS + LIVE_REST_TICKS) >= LIVE_WALK_TICKS
+    }
+
+    /// 走动绕着的地方。
+    /// The place it moves around.
+    pub const fn center(&self) -> (f64, f64) {
+        self.center
+    }
+
     /// 当前位置。
     /// Current position.
     pub const fn position(&self) -> (f64, f64, f64) {
@@ -213,8 +243,13 @@ impl Motion {
 
     /// 收到一次传送之后把轨迹对齐到服务端给的位置，避免被拉回。
     pub fn snap_to(&mut self, position: (f64, f64, f64)) {
+        // `live` 被拉回时仍绕着原来的地方走；`/tp` 到一格正中才换地方。
+        // A `live` bot keeps its place when pulled back; a `/tp` to a block centre moves it.
+        let near = (position.0.rem_euclid(1.0), position.2.rem_euclid(1.0)) != (0.5, 0.5);
         self.position = position;
-        self.center = (position.0, position.2);
+        if self.pattern != Pattern::Live || !near {
+            self.center = (position.0, position.2);
+        }
         // 对齐到服务端给的落地高度上方 8 格，飞行时不再制造竖直方向的大跳变。
         // Align to 8 blocks above the server's ground height so flying no
         // longer produces a large vertical delta.
@@ -273,13 +308,20 @@ impl Motion {
                     self.position.1 = self.fly_y;
                 }
             }
-            Pattern::Wander => {
+            Pattern::Live if self.resting() => self.live_ticks += 1,
+            Pattern::Wander | Pattern::Live => {
+                self.live_ticks = self.live_ticks.wrapping_add(1);
+                let limit = if self.pattern == Pattern::Live {
+                    LIVE_RADIUS
+                } else {
+                    WANDER_RADIUS
+                };
                 // 每步轻微改向；超出半径时把方向拉回圆心。
                 self.wander_angle += (self.next_f64() - 0.5) * 0.5;
                 let dx = self.position.0 - self.center.0;
                 let dz = self.position.2 - self.center.1;
                 let radius = (dx * dx + dz * dz).sqrt();
-                if radius > WANDER_RADIUS {
+                if radius > limit {
                     self.wander_angle = (-dz).atan2(-dx) + (self.next_f64() - 0.5) * 0.5;
                 }
                 let distance = self.speed * dt;

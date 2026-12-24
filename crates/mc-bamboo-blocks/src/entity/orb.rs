@@ -93,18 +93,39 @@ pub fn award_with_direction(
     amount: i32,
 ) {
     let mut left = amount;
+    let mut splits = 0;
     // 这一次刚生成的球当场入表，后面拆出来的球和官方一样能并进去。
     // Orbs spawned by this call enter the table at once, so later ones can merge
     // into them as in vanilla.
     while left > 0 {
         let value = experience_value(left);
         left -= value;
-        if try_merge_to_existing(world, position, value) {
-            continue;
+        let orb = try_merge_to_existing(world, position, value).unwrap_or_else(|| {
+            let orb = construct(world, position, direction, value);
+            world.add_prepared_entity(orb)
+        });
+        splits += 1;
+        // 只有插件给得出这么多。剩下的面额都一样，一次并进最后这颗，不再逐颗查。
+        // Only plugins hand out this much. The rest has one value, so it joins the last orb at
+        // once instead of being searched for one by one.
+        if splits == SPLIT_LIMIT {
+            let same = left / value;
+            left -= same * value;
+            add_count(world, orb, same);
         }
-        let orb = construct(world, position, direction, value);
-        world.add_prepared_entity(orb);
     }
+}
+
+/// 一次最多逐颗拆这么多，约 250 万经验。 / Orbs split one by one per award, about 2.5 million experience.
+const SPLIT_LIMIT: i32 = 1000;
+
+fn add_count(world: &mut crate::world::World, uid: EntityUid, more: i32) {
+    world.with_entity_mut(uid, &mut |entity| {
+        if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+            orb.count = orb.count.saturating_add(more);
+            orb.age = 0;
+        }
+    });
 }
 
 /// `level.addFreshEntity(new ExperienceOrb(level, x, y, z, value))`：繁殖、钓鱼和村民交易
@@ -142,8 +163,12 @@ fn construct(
     orb
 }
 
-/// `ExperienceOrb.tryMergeToExisting`。
-fn try_merge_to_existing(world: &mut crate::world::World, position: Vec3, value: i32) -> bool {
+/// `ExperienceOrb.tryMergeToExisting`，返回并进的那颗。 / Returns the orb merged into.
+fn try_merge_to_existing(
+    world: &mut crate::world::World,
+    position: Vec3,
+    value: i32,
+) -> Option<EntityUid> {
     let area = mc_bamboo_core::Aabb::new(
         position.x - 0.5,
         position.y - 0.5,
@@ -169,15 +194,10 @@ fn try_merge_to_existing(world: &mut crate::world::World, position: Vec3, value:
                 target = Some(other.uid);
             }
         });
-    let Some(uid) = target else {
-        return false;
-    };
-    world.with_entity_mut(uid, &mut |entity| {
-        if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
-            orb.count += 1;
-            orb.age = 0;
-        }
-    })
+    if let Some(uid) = target {
+        add_count(world, uid, 1);
+    }
+    target
 }
 
 /// 构造函数里跟 `motion` 有关的那一段，在 [`finish_spawn`]（`Vec3.ZERO`）之后补上：速度和
@@ -552,5 +572,38 @@ mod tests {
 
         let (before, after) = ticked(false);
         assert_eq!(after.random, before.random);
+    }
+
+    /// 插件能给到 `i32::MAX`：一点不少，也不逐颗拆几十万次。
+    ///
+    /// Plugins may award up to `i32::MAX`: nothing is lost, and it is not split hundreds of
+    /// thousands of times.
+    #[test]
+    fn a_huge_award_keeps_its_total_in_few_steps() {
+        for amount in [1, 2477, 2_500_000, i32::MAX] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let rolls = world.random().clone();
+            super::award(&mut world, Vec3::new(0.5, 64.2, 0.5), amount);
+            let ids = world.entity_ids();
+            assert!(ids.len() <= 50, "{amount}: {} orbs", ids.len());
+            let total: i64 = ids
+                .into_iter()
+                .map(|id| match &world.entity(id).unwrap().kind {
+                    crate::entity::EntityKind::ExperienceOrb(orb) => {
+                        i64::from(orb.value) * i64::from(orb.count)
+                    }
+                    _ => panic!("only orbs"),
+                })
+                .sum();
+            assert_eq!(total, i64::from(amount));
+            let mut steps = 0;
+            while rolls.seed() != world.random().seed() {
+                rolls.next_int(40);
+                steps += 1;
+                assert!(steps < 1100, "{amount}");
+            }
+        }
     }
 }

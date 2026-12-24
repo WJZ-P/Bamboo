@@ -13,12 +13,13 @@ pub(crate) use mining::tick_mining;
 
 use std::{collections::BTreeSet, mem};
 
+use mc_bamboo_blocks::block_hooks::{Blame, Cause, Who};
 use mc_bamboo_blocks::{
     Actor, BlockHit, BlockState, Effect, ExplosionStyle, InteractionResult, LevelSideState,
     Observation, Trigger,
 };
 use mc_bamboo_command::permission;
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{SOUND_EVENTS, items, registries::attribute, sounds};
 use mc_bamboo_protocol::{
     item::ItemStack,
@@ -92,6 +93,15 @@ pub(crate) struct BlockChanges {
     pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
+    /// 群系改过、刻末要重发的区块。 / Chunks whose biomes changed and go out again this tick.
+    pub(crate) biomes: std::collections::BTreeSet<ChunkPos>,
+    /// 插件要的变化记录，没人要就没有。 / The record plugins asked for, absent when nobody did.
+    pub(crate) log: Option<Box<crate::plugin::block_log::Log>>,
+    /// 装东西的方块实体被换掉的格子，开着它们的菜单还没关，见 [`crate::menu::close_replaced`]。
+    ///
+    /// Cells whose content-holding block entity was replaced and whose menus are still to be
+    /// closed, see [`crate::menu::close_replaced`].
+    pub(crate) replaced: Vec<BlockPos>,
 }
 
 /// `use_item_on` 的内容，字段的含义见 [`PlayRequest::UseItemOn`](mc_bamboo_protocol::packet::play::PlayRequest::UseItemOn)。
@@ -852,6 +862,16 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
+    // 从这里到末尾写的方块、排的刻都算自然生长，等自动保存那一刻再存；在此之前排的刻先记成
+    // 平常的改动。官方的计划刻增删本来不标脏。
+    // Blocks written and ticks scheduled from here to the end are growth, saved at the autosave
+    // tick; ticks scheduled earlier are first recorded as ordinary changes.
+    note_tick_changes(region);
+    region.dirty.set_growing(true);
+    let outer = region.block_changes.blame(Blame {
+        cause: Cause::Growth,
+        actor: Who::Nobody,
+    });
     // 整个阶段只建一个方块世界，效果攒到阶段末尾一起发（计划刻阶段同样如此）：
     // 每个区块各建一次 `RegionLevel` / `World` 是这一段的大头固定开销。取数顺序不变。
     // One block world for the whole phase, effects sent once at its end (like
@@ -872,6 +892,16 @@ pub(crate) fn run_random_ticks(region: &mut Region, spawning: Option<Vec<ChunkPo
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::tick_chunks(&mut level, ticks, &chunks, speed);
     send_effects(region, None, &outcome.effects);
+    region.block_changes.blame(outer);
+    note_tick_changes(region);
+    region.dirty.set_growing(false);
+}
+
+/// 把计划刻增删过的区块记进改动标记。 / Record chunks whose scheduled ticks changed.
+fn note_tick_changes(region: &mut Region) {
+    for pos in region.block_ticks.take_dirty() {
+        region.dirty.mark(pos);
+    }
 }
 
 /// 已加载模式跑逐区块 tick 的区块：能跑方块逻辑、且模拟等级 ≤31（`random` 集合）。
@@ -1085,6 +1115,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
     // Totem random teleports queued when a mob or block killed a player inside an entity or
     // block tick land here, once the borrow is back.
     crate::player_totem::land_teleports(region, None);
+    crate::menu::close_replaced(region);
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_)
@@ -2197,6 +2228,16 @@ fn send_level_event(
     pos: BlockPos,
     event: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
+    if let Some(few) = region.links.few(&region.players, except, None) {
+        let frames = encode_frames(event);
+        for id in few {
+            let player = region.players.get(&id);
+            if Some(id) != except && player.is_some_and(|player| hears_level_event(player, pos)) {
+                region.links.send_frames(id, &frames);
+            }
+        }
+        return;
+    }
     let frames = encode_frames(event);
     // 先从网格挑出附近的候选，再做和官方一样的距离判断。
     // Pick nearby candidates from the grid, then apply the same distance check as vanilla.
@@ -2250,6 +2291,8 @@ pub(crate) fn send_sound_in_range(
     send_nearby(
         region,
         except,
+        except,
+        voice(sound),
         origin,
         sound_range(sound, inline_range),
         &sound.at_range(inline_range),
@@ -2283,19 +2326,36 @@ pub(crate) fn send_entity_sound(
     send_nearby(
         region,
         event.except.map(PlayerId),
+        Some(PlayerId(event.entity)),
+        None,
         event.origin,
         range,
         &entity_sound_packet(event, seed),
     );
 }
 
+/// 人发出的声音。 / A sound a person makes.
+fn voice(sound: &Sound) -> crate::plugin::hiding::Voice {
+    (sound.source == sounds::PLAYERS).then(|| Vec3::new(sound.x, sound.y, sound.z))
+}
+
+/// `by` 是弄出动静的人。 / `by` is who caused it.
 fn send_nearby(
     region: &mut Region,
     except: Option<PlayerId>,
+    by: Option<PlayerId>,
+    voice: crate::plugin::hiding::Voice,
     origin: Vec3,
     range: f64,
     packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
+    if let Some(few) = region.links.few(&region.players, by, voice) {
+        let few = few
+            .iter()
+            .filter_map(|id| region.players.get(id).map(Box::as_ref));
+        send_audible(few, &mut region.links, except, origin, range, packet);
+        return;
+    }
     if range <= CLOSE_SOUND_RADIUS && region.player_grid.crowded(origin.x, origin.z, range) {
         let mut listeners = Vec::new();
         region.player_grid.within(origin, range, |id| {
@@ -2350,8 +2410,10 @@ pub(crate) fn send_ranged_sound(
     sound: &Sound,
     inline_range: Option<f32>,
 ) {
+    let few = links.few(players, except, voice(sound));
+    let kept = |player: &&Player| few.as_ref().is_none_or(|few| few.contains(&player.id));
     send_audible(
-        players.values().map(Box::as_ref),
+        players.values().map(Box::as_ref).filter(kept),
         links,
         except,
         Vec3::new(sound.x, sound.y, sound.z),
@@ -2658,6 +2720,9 @@ fn cursor_is_valid((x, y, z): (f32, f32, f32)) -> bool {
 fn send_current_block(region: &mut Region, id: PlayerId, pos: BlockPos) {
     if let Some(state) = region.chunks.block(pos) {
         region.links.send(id, &block_update(pos, state));
+        if let Some(player) = region.players.get_mut(&id) {
+            crate::plugin::ghosts::reveal(player, region.dim, pos);
+        }
     }
 }
 
@@ -3431,6 +3496,9 @@ mod exhaustion_tests;
 mod experience_tests;
 
 #[cfg(test)]
+mod replaced_tests;
+
+#[cfg(test)]
 mod rule_effect_tests;
 
 /// `ServerGamePacketListenerImpl.handleInteract`：官方先校验实体存在、世界边界和够距，
@@ -3467,7 +3535,11 @@ fn record_interacted_with_entity(
 ) {
     let payload = serde_json::json!({
         "item": item,
-        "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+        "entity": if region.players.contains_key(&PlayerId(entity_id)) {
+            crate::advancement_triggers::player_descriptor(region, PlayerId(entity_id))
+        } else {
+            crate::advancement_triggers::entity_descriptor(region, entity_id)
+        },
         "player": crate::advancement_triggers::player_descriptor(region, id),
     });
     crate::advancement_triggers::record(
@@ -3476,6 +3548,62 @@ fn record_interacted_with_entity(
         "minecraft:player_interacted_with_entity",
         payload,
     );
+}
+
+/// 右键点一名玩家：`Entity.interact` 对玩家只剩剪刀剪断他牵着的拴绳
+/// （[`mc_bamboo_blocks::World::interact_player`]）。
+///
+/// A right click on a player: what is left of `Entity.interact` for one is shears cutting the
+/// leads they hold ([`mc_bamboo_blocks::World::interact_player`]).
+fn interact_player(region: &mut Region, id: PlayerId, target_id: PlayerId, hand: Hand) {
+    let (Some(player), Some(target)) = (region.players.get(&id), region.players.get(&target_id))
+    else {
+        return;
+    };
+    let position = player.position();
+    let eye = Vec3::new(position.x, position.y + player.eye_height(), position.z);
+    let range = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) + 3.0;
+    let target_position = target.position();
+    if player.game_mode == GameMode::Spectator
+        || !region
+            .global
+            .world_border
+            .is_within_bounds_pos(BlockPos::containing(target_position))
+        || crate::player_attack::player_bounds(target)
+            .1
+            .distance_to_sqr(eye)
+            >= range * range
+    {
+        return;
+    }
+    if id != target_id
+        && region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0
+        && (crate::plugin::use_entity(region, id, target_id.0, target_position, hand)
+            || !region.players.contains_key(&target_id))
+    {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let held = player.inventory.held(hand).clone();
+    if held.item != items::SHEARS {
+        return;
+    }
+    let sneaking = player.sync.shift_key_down;
+    let (result, effects) = crate::durability::run(region, id, hand, |region| {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let result =
+            world.interact_player(target_id.0, target_position, id.0, &held, hand, sneaking);
+        (result, world.into_effects())
+    });
+    send_effects(region, Some(id), &effects);
+    if result.consumes_action() {
+        let item = crate::advancement_triggers::item_stack_json(&held);
+        record_interacted_with_entity(region, id, target_id.0, item);
+        swing(region, id, hand, result);
+    }
 }
 
 /// `ServerGamePacketListenerImpl.handleInteract`：带 `INTERACT_AT` 的点击位置。
@@ -3504,23 +3632,22 @@ pub(crate) fn on_interact_entity_at(
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
-    let Some(target) = region.entities.public_at(entity_id) else {
-        return;
-    };
-    if target.removed
-        || !region
-            .global
-            .world_border
-            .is_within_bounds_pos(target.block_position())
-    {
+    if region.players.contains_key(&PlayerId(entity_id)) {
+        interact_player(region, id, PlayerId(entity_id), hand);
         return;
     }
     let eye = Vec3::new(position.x, position.y + eye_height, position.z);
     let range = entity_reach + 3.0;
     // 大实体的碰撞箱会伸出所在方块，按眼睛到碰撞箱的最短距离判断。
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
-    let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
-    if !within_reach {
+    let within_reach = |block: BlockPos, bounds: Aabb| {
+        region.global.world_border.is_within_bounds_pos(block)
+            && bounds.distance_to_sqr(eye) < range * range
+    };
+    let Some(target) = region.entities.public_at(entity_id) else {
+        return;
+    };
+    if target.removed || !within_reach(target.block_position(), target.bounding_box()) {
         return;
     }
     // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）
@@ -3735,18 +3862,20 @@ pub(crate) fn on_interact_entity_at(
             Hand::Main => main_held.clone(),
             Hand::Off => off_held.clone(),
         };
-        let result = crate::durability::run(region, id, hand, |region| {
+        let (result, effects) = crate::durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            world.interact_knot(
+            let result = world.interact_knot(
                 entity_id,
                 id.0,
                 player_uuid,
                 &held,
                 hand,
                 using_secondary_action,
-            )
+            );
+            (result, world.into_effects())
         });
+        send_effects(region, Some(id), &effects);
         if result.consumes_action() {
             swing(region, id, hand, result);
         }
@@ -3854,13 +3983,7 @@ pub(crate) fn on_interact_entity_at(
         // `Mob.interact`: a consumed `mobInteract` emits `gameEvent(ENTITY_INTERACT,
         // player)`, for a baby's head shake and for trading alike.
         if result.consumes_action() {
-            crate::riding::interacted_event(
-                region,
-                id,
-                entity_id,
-                using_secondary_action,
-                game_mode == GameMode::Spectator,
-            );
+            crate::riding::interacted_event(region, id, entity_id, using_secondary_action);
             // 村民的 SUCCESS / CONSUME 保留交互前本手的物品，空手就是空堆。
             // Villager SUCCESS / CONSUME keep the stack from the packet's hand before interaction.
             let item = crate::advancement_triggers::item_stack_json(&request.held);
@@ -3950,13 +4073,7 @@ pub(crate) fn on_interact_entity_at(
         // 所以排在 `startRiding` 的 `ENTITY_MOUNT` 后面；上没上成都发。
         // `Mob.interact` emits `gameEvent(ENTITY_INTERACT, player)` once `mobInteract`
         // has returned, hence after `startRiding`'s `ENTITY_MOUNT`, mounted or not.
-        crate::riding::interacted_event(
-            region,
-            id,
-            entity_id,
-            using_secondary_action,
-            game_mode == GameMode::Spectator,
-        );
+        crate::riding::interacted_event(region, id, entity_id, using_secondary_action);
     }
     // 生物事件（爱心、挤奶音效）留在实体表里，同步阶段按官方收件人发出去。
     swing(region, id, hand, outcome.result);

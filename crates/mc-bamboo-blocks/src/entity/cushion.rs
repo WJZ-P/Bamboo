@@ -27,6 +27,7 @@ use super::{
     ctx::{BlockView, Command, EntityCtx},
     decor::EntityBase,
     hanging::{HangingDrop, HangingDropKind, HangingHurt},
+    mob::{DamageKind, DamageSource},
 };
 
 /// `DyeColor` 的存档名，按 ID 排（白色 0 到黑色 15）。
@@ -343,6 +344,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `tickAtCheckInterval`: touching fire runs `hurtServer(inFire, 1)`.
     if matches!(&me.kind, EntityKind::Cushion(c) if !c.base.invulnerable)
         && in_fire(ctx.blocks(), bounds)
+        && !super::hooks::rejects_environmental_damage(me, DamageKind::InFire, 1.0)
     {
         break_from_tick(me, ctx, None, true);
         return;
@@ -387,10 +389,13 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         // 和 `mobGriefing` 都不管。
         // `BlockAttachedEntity.hurtServer`: `Invulnerable` blocks lava; there is no
         // cause entity, so neither player gate nor `mobGriefing` applies.
-        if cushion.base.invulnerable || me.removed {
+        let silent = cushion.base.silent;
+        if cushion.base.invulnerable
+            || me.removed
+            || super::hooks::rejects_environmental_damage(me, DamageKind::Lava, 4.0)
+        {
             return false;
         }
-        let silent = cushion.base.silent;
         let burn_pitch = (!silent).then(|| 2.0 + me.random.next_float() * 0.4);
         break_from_tick(me, ctx, burn_pitch, true);
         return true;
@@ -497,11 +502,12 @@ pub(crate) fn apply_drop(
     }
 }
 
-/// `Cushion.hurtServer`（玩家的两道门由调用方先判）接 `BlockAttachedEntity.hurtServer`：
-/// 无敌挡住；`mobGriefing` 关着时生物打不掉；没移除就 `kill` + `dropItem`。返回是否生效。
+/// `Cushion.hurtServer` 接 `BlockAttachedEntity.hurtServer` 的落地：`kill` + `dropItem`。玩家的
+/// 两道门由调用方先判，无敌、`mobGriefing` 和插件事件由 [`super::hanging::hurt`] 先判。
 ///
-/// `Cushion.hurtServer` (the two player gates are checked by the caller) then
-/// `BlockAttachedEntity.hurtServer`. Returns whether the hit took effect.
+/// The landing of `Cushion.hurtServer` and `BlockAttachedEntity.hurtServer`: `kill` and
+/// `dropItem`. The caller checks the two player gates, and [`super::hanging::hurt`] the
+/// invulnerability, `mobGriefing` and the plugin event.
 pub(crate) fn hurt(
     world: &mut crate::world::World,
     entity: &mut Entity,
@@ -510,15 +516,6 @@ pub(crate) fn hurt(
     let EntityKind::Cushion(cushion) = &entity.kind else {
         return false;
     };
-    // `isInvulnerableToBase`：`Invulnerable` 挡住一切非创造、不绕过无敌的来源。
-    // `isInvulnerableToBase`: `Invulnerable` blocks everything but creative players
-    // and sources that bypass invulnerability.
-    if cushion.base.invulnerable && !source.bypasses_invulnerability && !source.creative_player {
-        return false;
-    }
-    if !world.block_game_rules().mob_griefing && source.attacker_is_mob {
-        return false;
-    }
     let drop = CushionDrop {
         creative_breaker: source.creative_player,
         ..CushionDrop::of(cushion)
@@ -532,18 +529,24 @@ pub(crate) fn hurt(
     true
 }
 
-/// 闪电直接打碎坐垫，非零推动也会打碎，只有前者保护掉落物。
+/// 闪电直接打碎坐垫，非零推动也会打碎，只有前者保护掉落物。两样都不经过 `hurtServer`，挡得住的
+/// 只有插件。
 ///
-/// Lightning and nonzero pushes both break the seat. Lightning also protects its drop.
-pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, lightning: bool) {
+/// Lightning and nonzero pushes both break the seat. Lightning also protects its drop. Neither
+/// goes through `hurtServer`, so only a plugin can stop them.
+pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, source: HangingHurt) {
     let Some(mut entity) = world.take_entity_for_hanging(uid) else {
         return;
     };
     let drop = match &entity.kind {
-        EntityKind::Cushion(cushion) if !entity.removed => Some(CushionDrop {
-            lightning,
-            ..CushionDrop::of(cushion)
-        }),
+        EntityKind::Cushion(cushion)
+            if !entity.removed && !super::hanging::vetoed(world, &entity, &source) =>
+        {
+            Some(CushionDrop {
+                lightning: source.told.kind == DamageKind::LightningBolt,
+                ..CushionDrop::of(cushion)
+            })
+        }
         _ => None,
     };
     let position = entity.position;
@@ -569,7 +572,9 @@ pub(crate) fn destroy_if_in_fire(world: &mut crate::world::World, uid: EntityUid
     if !in_fire(&*world, bounding_box(position)) {
         return;
     }
-    let _ = super::hanging::hurt(world, uid, HangingHurt::environment());
+    // `hurtServer(damageSources().inFire(), 1)`。
+    let fire = DamageSource::environment(DamageKind::InFire);
+    let _ = super::hanging::hurt(world, uid, HangingHurt::new(&fire, 1.0));
 }
 
 /// 坐垫在实体类型表里的 ID。
@@ -581,6 +586,10 @@ mod tests {
 
     use crate::{BlockTicks, Effect, World, testing::TestLevel};
     use mc_bamboo_data::blocks;
+
+    fn lightning() -> HangingHurt {
+        HangingHurt::new(&DamageSource::environment(DamageKind::LightningBolt), 5.0)
+    }
 
     #[test]
     fn cushion_fluid_contact_and_fire_sounds() {
@@ -664,6 +673,41 @@ mod tests {
         }
     }
 
+    /// 岩浆、火、闪电都先问，拒绝了坐垫还在。
+    ///
+    /// Lava, fire and lightning ask first, and a refusal keeps the cushion.
+    #[test]
+    fn a_refused_burn_or_bolt_keeps_the_cushion() {
+        use crate::entity::hooks::{self, testing};
+        for block in [blocks::LAVA, blocks::FIRE, blocks::AIR] {
+            let mut level = TestLevel::new();
+            let sink = testing::listen(&mut level, hooks::HURT, true);
+            level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+            level.set(BlockPos::new(0, 64, 0), BlockState(block).default_state());
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut cushion = Entity::cushion(Vec3::new(0.5, 64.0, 0.5), 4);
+            let EntityKind::Cushion(data) = &mut cushion.kind else {
+                unreachable!()
+            };
+            data.ticks_since_last_check = CHECK_INTERVAL;
+            let uid = world.spawn_entity(cushion);
+            let hooks = world.level().entity_hooks().clone();
+            match block {
+                blocks::AIR => break_and_drop(&mut world, uid, lightning()),
+                blocks::FIRE => {
+                    destroy_if_in_fire(&mut world, uid);
+                    hooks.scope(|| world.tick_entities());
+                }
+                _ => hooks.scope(|| world.tick_entities()),
+            }
+            let left: Vec<_> = world.live_entities().iter().map(|e| e.id).collect();
+            assert_eq!(left, [uid], "{block}");
+            let asked = if block == blocks::FIRE { 2 } else { 1 };
+            assert_eq!(testing::seen(&sink), vec!["hurt"; asked], "{block}");
+        }
+    }
+
     #[test]
     fn drop_veto_keeps_cushion_identity_after_lightning_breaks_it() {
         use crate::entity::hooks::{self, testing};
@@ -674,7 +718,7 @@ mod tests {
         let seat = Entity::cushion(Vec3::new(0.5, 64., 0.5), 14);
         let kind = seat.kind.entity_type();
         let uid = world.spawn_entity(seat);
-        break_and_drop(&mut world, uid, true);
+        break_and_drop(&mut world, uid, lightning());
         assert!(world.live_entities().is_empty());
         assert_eq!(testing::kinds(&sink), [kind]);
     }
@@ -685,7 +729,7 @@ mod tests {
         let mut ticks = BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         let uid = world.spawn_entity(Entity::cushion(Vec3::new(0.5, 64.0, 0.5), 14));
-        break_and_drop(&mut world, uid, true);
+        break_and_drop(&mut world, uid, lightning());
         let item = world
             .live_entities()
             .into_iter()

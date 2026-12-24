@@ -285,7 +285,7 @@ impl Report {
 
         // 游戏 `light` 阶段用的那份纯函数：直接读逐层方块。
         // The pure function the `light` stage uses, reading block layers directly.
-        let columns: Vec<(ChunkPos, &[Vec<u32>])> = built
+        let columns: Vec<(ChunkPos, &[Vec<u16>])> = built
             .iter()
             .map(|(pos, generated)| (*pos, generated.blocks.as_slice()))
             .collect();
@@ -356,11 +356,13 @@ impl Report {
             if indices.len() != cells {
                 return Err(format!("genlight {index} grid {grid}: bad block count"));
             }
-            let mut layers = vec![vec![0_u32; 256]; kind.height as usize];
+            let mut layers = vec![vec![0_u16; 256]; kind.height as usize];
             for (cell, &id) in indices.iter().enumerate() {
-                layers[cell / 256][cell % 256] = *palette
-                    .get(id as usize)
-                    .ok_or_else(|| format!("palette index {id} out of range"))?;
+                layers[cell / 256][cell % 256] = mc_bamboo_data::state_cell(
+                    *palette
+                        .get(id as usize)
+                        .ok_or_else(|| format!("palette index {id} out of range"))?,
+                );
             }
             blocks.push(layers);
         }
@@ -440,7 +442,7 @@ fn generated_chunk(palette: &[u32], indices: &[u32]) -> Result<GeneratedChunk, S
             let state = *palette
                 .get(id)
                 .ok_or_else(|| format!("palette index {id} out of range"))?;
-            layer.push(state);
+            layer.push(mc_bamboo_data::state_cell(state));
         }
         blocks.push(layer);
     }
@@ -456,6 +458,7 @@ fn generated_chunk(palette: &[u32], indices: &[u32]) -> Result<GeneratedChunk, S
         entities: Vec::new(),
         dimension: mc_bamboo_core::DimId::Overworld,
         entity_tags: Vec::new(),
+        ticks: Vec::new(),
     })
 }
 

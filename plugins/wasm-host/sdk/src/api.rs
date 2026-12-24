@@ -62,7 +62,13 @@ pub fn read_block(dimension: u64, pos: BlockPos) -> Result<u64, Status> {
 pub fn write_block(dimension: u64, pos: BlockPos, state: u64) -> Result<(), Status> {
     ok(bindings::write_block(dimension, pos, state))
 }
-/// 按注册名查方块的默认状态。 / Find a block's default state by registry name.
+/// 按注册名查方块的默认状态，`stone` 就是 `minecraft:stone`。这个和 [`block_name`]、
+/// [`parse_state`]、[`format_state`]、[`registry_id`]、[`registry_key`] 查的是编在程序里的表，
+/// `load` 和每种回调里都能用。
+///
+/// Find a block's default state; `stone` means `minecraft:stone`. This, [`block_name`],
+/// [`parse_state`], [`format_state`], [`registry_id`] and [`registry_key`] look into compiled-in
+/// tables, so they work in `load` and in every callback.
 pub fn find_block(name: &str) -> Result<u64, Status> {
     ok(bindings::find_block(name))
 }
@@ -205,27 +211,39 @@ pub fn owns_chunk(dim: u64, x: i32, z: i32) -> Result<bool, Status> {
 pub fn players_in(bounds: crate::Area) -> Result<Vec<u64>, Status> {
     ok(bindings::players_in(bounds))
 }
-/// A copy in y,z,x order (x fastest). Missing cells are None.
+/// A copy in y,z,x order (x fastest) of at most 32768 cells in 16 chunks. Missing cells are None.
 pub fn snapshot_blocks(bounds: crate::Area) -> Result<Vec<Option<u64>>, Status> {
     ok(bindings::snapshot_blocks(bounds))
 }
-/// Resolve a qualified registry key.
+/// 名字在 [`crate::registry`] 表里的编号，`diamond` 就是 `minecraft:diamond`。群系和伤害类型
+/// 随数据包，`load` 里返回 [`Status::UNAVAILABLE`]，留到 `enable` 查。
+///
+/// The id of a key in a [`crate::registry`] table; `diamond` means `minecraft:diamond`. Biomes
+/// and damage types come from data packs: [`Status::UNAVAILABLE`] in `load`, so look those up in
+/// `enable`.
 pub fn registry_id(kind: u8, key: &str) -> Result<i32, Status> {
     ok(bindings::registry_id(kind, key))
 }
-/// Resolve a registry ID to a qualified key.
+/// 反过来由编号查名字，带命名空间。能用的地方同 [`registry_id`]。
+/// The reverse: the key of an id, with its namespace. Works where [`registry_id`] does.
 pub fn registry_key(kind: u8, id: i32) -> Result<String, Status> {
     ok(bindings::registry_key(kind, id))
 }
-/// Test membership in an active world tag.
+/// 编号在不在标签里，标签名不带 `#`，`planks` 就是 `minecraft:planks`。标签随数据包，`load`、后台
+/// 任务这些没有世界的地方返回 [`Status::UNAVAILABLE`]。
+///
+/// Whether an id is in a tag, named without `#`; `planks` means `minecraft:planks`. Tags come from
+/// data packs: [`Status::UNAVAILABLE`] where there is no world, as in `load` or a background task.
 pub fn in_tag(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
     ok(bindings::in_tag(kind, id, tag))
 }
-/// Parse a block state. Missing properties retain their defaults.
+/// 读方块状态，如 `oak_log[axis=x]`，没写的属性是默认值。
+/// Parse a block state such as `oak_log[axis=x]`; properties left out keep their default.
 pub fn parse_state(input: &str) -> Result<u64, Status> {
     ok(bindings::parse_state(input))
 }
-/// Produce the full state with properties in canonical order.
+/// 方块名和全部属性，[`parse_state`] 读得回来。
+/// The block with all of its properties, readable by [`parse_state`].
 pub fn format_state(state: u64) -> Result<String, Status> {
     ok(bindings::format_state(state))
 }
@@ -352,5 +370,17 @@ pub fn add_goal(entity: u64, priority: u8, interval: u32, user: u64) -> Result<(
     ok(bindings::add_goal(entity, priority, interval, user))
 }
 
+mod blocks;
 mod display;
+mod entities;
+mod players;
+mod regions;
+mod server;
+mod stacks;
+pub use blocks::*;
 pub use display::*;
+pub use entities::*;
+pub use players::*;
+pub use regions::*;
+pub use server::*;
+pub use stacks::*;

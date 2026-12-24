@@ -121,7 +121,7 @@ impl Claims {
 }
 
 impl Plugin for Claims {
-    const MANIFEST: Manifest = Manifest::new("claims", "1.0.0").name("Claims");
+    const MANIFEST: Manifest = Manifest::new("claims", "1.0.0").name("Claims").pooled();
 
     fn load(config: &str, registrar: &Registrar) -> Result<Self, Status> {
         let claims = if config.trim().is_empty() {

@@ -4,6 +4,7 @@ use crate::command::{
     attribute::{attributes_of, store, supplier_of},
     select::Target,
 };
+use mc_bamboo_blocks::entity::hooks::Weapon;
 use mc_bamboo_blocks::entity::{
     Entity, EntityRow, KindPublic, KindState,
     mob::{
@@ -11,6 +12,7 @@ use mc_bamboo_blocks::entity::{
         attributes::{self, Attribute},
     },
 };
+use mc_bamboo_core::Vec3;
 use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::packet::play::EquipmentSlot;
 
@@ -26,7 +28,10 @@ pub(super) fn key(prefix: &str, name: &str) -> Result<String, Status> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b))
     {
-        return Err(Status::INVALID);
+        return Err(fail!(
+            INVALID,
+            "{name:?} is not a key: 1-64 lowercase letters, digits, '.', '_', '-' or '/'"
+        ));
     }
     Ok(format!("{prefix}{name}"))
 }
@@ -36,7 +41,7 @@ pub(super) fn operation(code: u8) -> Result<Operation, Status> {
         abi::MODIFIER_ADD => Ok(Operation::AddValue),
         abi::MODIFIER_MULTIPLY_BASE => Ok(Operation::AddMultipliedBase),
         abi::MODIFIER_MULTIPLY_TOTAL => Ok(Operation::AddMultipliedTotal),
-        _ => Err(Status::INVALID),
+        _ => Err(fail!(INVALID, "there is no modifier operation {code}")),
     }
 }
 // Borrow the private state only while holding the island. A read must not clone a mob's AI,
@@ -85,7 +90,8 @@ pub(super) fn require_ai(kind: MobType) -> Result<(), Status> {
     Ok(())
 }
 pub(super) fn equipment_slot(id: i32) -> Result<EquipmentSlot, Status> {
-    crate::command::slots::equipment_slot_of_id(id).ok_or(Status::INVALID)
+    crate::command::slots::equipment_slot_of_id(id)
+        .ok_or_else(|| fail!(INVALID, "there is no equipment slot {id}"))
 }
 pub(super) fn flags(m: &MobPublic) -> u32 {
     (u32::from(m.persistence_required) * abi::MOB_PERSISTENT)
@@ -212,6 +218,44 @@ pub(super) fn check_absorption(attrs: &attributes::Attributes, value: f32) -> Re
     Ok(())
 }
 
+/// 战斗事件里能问、能改的东西。 / What a combat event lets a listener ask and edit.
+pub(super) struct Fight<'a> {
+    pub edit: FightEdit<'a>,
+    /// 事件不带武器是 `None`。 / `None` for an event without a weapon.
+    pub weapon: Option<Weapon<'a>>,
+}
+pub(super) enum FightEdit<'a> {
+    None,
+    Damage(&'a mut DamageEdit),
+    /// 145、179 的新速度和还没采纳的。 / The velocity of 145 and 179, and the pending one.
+    Vector(&'a std::cell::Cell<Vec3>, Option<Vec3>),
+    /// 18 的 `DEATH_*` 和还没采纳的。 / `DEATH_*` of 18, and the pending ones.
+    Death(&'a mut u32, Option<u32>),
+}
+impl<'a> Fight<'a> {
+    pub fn damage(edit: &'a mut DamageEdit, weapon: Weapon<'a>) -> Self {
+        Self {
+            edit: FightEdit::Damage(edit),
+            weapon: Some(weapon),
+        }
+    }
+    pub fn edit(edit: FightEdit<'a>) -> Self {
+        Self { edit, weapon: None }
+    }
+    pub fn weapon(weapon: Weapon<'a>) -> Self {
+        Self {
+            edit: FightEdit::None,
+            weapon: Some(weapon),
+        }
+    }
+    pub fn damage_edit(&mut self) -> Option<&mut DamageEdit> {
+        match &mut self.edit {
+            FightEdit::Damage(edit) => Some(edit),
+            _ => None,
+        }
+    }
+}
+
 // Each listener sees the last committed value. A failed callback cannot leak a staged edit.
 pub(super) struct DamageEdit {
     pub info: abi::DamageInfo,
@@ -220,6 +264,7 @@ pub(super) struct DamageEdit {
 }
 impl DamageEdit {
     pub fn new(
+        session: &Session,
         source: &mc_bamboo_blocks::entity::mob::DamageSource,
         original: f32,
         living: bool,
@@ -228,7 +273,7 @@ impl DamageEdit {
             damage_type: source.kind.registry_id().unwrap_or(0),
             attacker: source.attacker.map_or(0, |id| handle(PlayerId(id))),
             direct: source.direct.map_or(0, |id| handle(PlayerId(id))),
-            attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+            attacker_uuid: session.attacker_uuid(source),
             original,
             attacker_is_player: source.attacker_is_player.into(),
             editable: (living && !source.kind.bypasses_invulnerability()).into(),

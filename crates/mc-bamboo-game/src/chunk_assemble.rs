@@ -62,6 +62,10 @@ pub(crate) struct AssembleInputs {
     /// Raw disk bytes for upper-layer content, re-installed by
     /// `adopt_upper_content` at completion.
     pub(crate) disk_upper_bytes: Option<Vec<u8>>,
+    /// 区块本体坏了、重新生成时，`entities/` 里完好的那一份。
+    ///
+    /// The intact `entities/` part of a chunk regenerated because its blocks were damaged.
+    pub(crate) saved_entities: Option<std::sync::Arc<[u8]>>,
     /// `light` 阶段算好的生成期光照。
     ///
     /// Generation-time light from the `light` stage.
@@ -120,6 +124,7 @@ pub(crate) fn assemble(mut column: Box<RegionColumn>, inputs: AssembleInputs) ->
         disk_saved_after_features,
         runs_spawn,
         disk_upper_bytes,
+        saved_entities,
         generated_light,
         generated_structures,
         world_gen_config,
@@ -169,6 +174,12 @@ pub(crate) fn assemble(mut column: Box<RegionColumn>, inputs: AssembleInputs) ->
         && let Ok(disk) = decode_packed(pos, &bytes, world_gen_config.facts())
     {
         column.adopt_upper_content(*disk.column);
+    }
+    if let Some(bytes) = saved_entities
+        && let Some(saved) =
+            crate::chunk_codec::decode_saved_entities(pos, &bytes, world_gen_config.facts())
+    {
+        column.adopt_saved_entities(*saved);
     }
 
     // `light` 阶段算好的天空光 + 方块光装进交付盒子并标记 `isLightOn=true`；

@@ -51,6 +51,7 @@ pub(crate) fn use_eye(
     let pos = player.position();
     let height = player.height();
     let sneaking = actor.secondary_use;
+    let spectator = player.absent();
     // 1. `getPlayerPOVHitResult(level, player, ClipContext.Fluid.NONE)`：瞄着框架就 `PASS`。
     let aimed_at_frame = {
         let (mut level, ticks) = region.block_level();
@@ -91,6 +92,7 @@ pub(crate) fn use_eye(
             eye_pos,
             EventContext {
                 sneaking,
+                spectator,
                 source_player: Some(id.0),
                 source_entity: Some(id.0),
                 ..EventContext::default()

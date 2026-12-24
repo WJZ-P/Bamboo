@@ -42,10 +42,13 @@ impl World {
     pub(super) fn answer_panel(&mut self, ask: Ask) {
         match ask.0 {
             Kind::Work(everywhere, work) => {
-                // 只碰玩家和全局的不用拼岛，和同类命令一样。
-                // What only touches players and global state joins no islands, like such commands.
+                // 只碰玩家和全局的借玩家就够；要看人脚下的地、要换地方的让全部岛坐着，谁也不先拼，
+                // 都和同类命令一样。
+                // Players suffice for what only touches them and global state. What looks at the
+                // ground under someone or moves them gets every island seated with none joined up
+                // front. Commands of either kind do the same.
                 let borrow = if everywhere {
-                    Borrow::World(BorrowClass::Other)
+                    Borrow::Seats(BorrowClass::Other)
                 } else {
                     Borrow::All
                 };

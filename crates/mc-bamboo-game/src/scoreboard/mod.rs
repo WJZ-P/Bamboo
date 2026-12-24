@@ -15,6 +15,7 @@ pub(crate) mod boss;
 mod death_message;
 mod format;
 mod holders;
+mod name_tags;
 pub(crate) mod plugin_api;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
@@ -40,6 +41,7 @@ use mc_bamboo_protocol::{
 };
 
 use crate::{
+    command::CommandWorld,
     global_port::{GlobalEffect, GlobalPort},
     item_use_stats::{ScoreChange, ScoreKey},
     links::encode_frames,
@@ -48,12 +50,13 @@ use crate::{
 
 #[allow(unused_imports)]
 pub(crate) use boss::{BossBars, BossColor, BossStyle};
-pub(crate) use death_message::broadcast_death_message;
+pub(crate) use death_message::{broadcast_death_message, sees as hears_death};
 #[allow(unused_imports)]
 pub(crate) use format::{
-    boss_name, format_green_names, format_list, format_player_names, objective_name, team_name,
+    boss_name, format_green_names, format_list, format_list_with, format_player_names,
+    objective_name, team_name,
 };
-pub(crate) use holders::{entity_display, entity_holder, holder_names};
+pub(crate) use holders::{entity_display, entity_holder, holder_display, holder_names};
 
 /// 一条玩家死亡消息发给谁（官方 `Team.Visibility` 在 `ServerPlayer.die` 里的四个分支）。
 ///
@@ -132,6 +135,17 @@ impl Score {
             format: None,
         }
     }
+}
+
+/// [`Scoreboard::open_score`] 取到的分数。 / What [`Scoreboard::open_score`] found.
+#[derive(Clone, Copy)]
+struct Opened {
+    value: i32,
+    /// 这次才造出来的：写回原值也要发包（官方 `requiresSync`）。
+    ///
+    /// Created just now, so it is sent even when the write keeps its value (official
+    /// `requiresSync`).
+    fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +294,8 @@ pub(crate) struct Scoreboard {
     display: Arc<[Option<String>; 19]>,
     teams: Arc<Vec<Team>>,
     membership: Arc<BTreeMap<String, String>>,
+    /// 插件加的名牌，见 [`name_tags`]。 / Name tags added by plugins, see [`name_tags`].
+    tags: Option<Arc<name_tags::NameTags>>,
 }
 
 impl Scoreboard {
@@ -379,6 +395,11 @@ impl Scoreboard {
         self.display
             .get(slot as usize)
             .and_then(|slot| slot.as_deref())
+    }
+
+    /// 全部显示位置，一改就换一份。 / Every display slot; a change replaces the shared copy.
+    pub(crate) fn displays(&self) -> &Arc<[Option<String>; 19]> {
+        &self.display
     }
 
     pub(crate) fn score_value(&self, player: &str, objective: &str) -> Option<i32> {
@@ -494,16 +515,18 @@ impl Scoreboard {
     }
 
     pub(crate) fn team_collision_by_index(&self, index: u32) -> i32 {
-        self.teams
-            .get(index as usize)
-            .map_or(0, |team| team.collision)
+        let index = index as usize;
+        match self.teams.get(index) {
+            Some(team) => team.collision,
+            None => self.composed_collision(index - self.teams.len()),
+        }
     }
 
     /// 有没有队伍的碰撞规则不是「始终」。
     ///
     /// Whether any team has a collision rule other than "always".
     pub(crate) fn collisions_restricted(&self) -> bool {
-        self.teams.iter().any(|team| team.collision != 0)
+        self.teams.iter().any(|team| team.collision != 0) || self.tags_restrict_collisions()
     }
 
     /// 官方 `Entity.doTeamsAllowDamage`，队伍用下标：攻击方没有队伍，或者两边不同队，
@@ -539,8 +562,8 @@ impl Scoreboard {
     /// name. Teams and rules are looked up like mob pushing does (`PushTeams` in
     /// `living.rs`) and the rule table is the same `collision_allows`.
     pub(crate) fn holders_can_push(&self, pusher: &str, pushed: &str) -> bool {
-        let own = self.team_index_of(pusher);
-        let their = self.team_index_of(pushed);
+        let own = self.push_team_of(pusher);
+        let their = self.push_team_of(pushed);
         let rule = |team: Option<u32>| team.map_or(0, |index| self.team_collision_by_index(index));
         mc_bamboo_blocks::entity::mob::living::collision_allows(
             rule(own),
@@ -786,10 +809,9 @@ impl Scoreboard {
         amount: i32,
         region: &mut Region,
     ) -> i32 {
-        let fresh = self.ensure_score(&holder.name, objective);
-        let current = self.score_value(&holder.name, objective).unwrap_or(0);
-        let value = current.wrapping_add(amount);
-        let _ = self.write_with_fresh(holder, objective, value, fresh, false, region);
+        let opened = self.open_score(&holder.name, objective);
+        let value = opened.value.wrapping_add(amount);
+        let _ = self.write_opened(holder, objective, opened, value, false, region);
         value
     }
 
@@ -804,7 +826,7 @@ impl Scoreboard {
     }
 
     pub(crate) fn unlock(&mut self, holder: &Holder, objective: &str, region: &mut Region) -> bool {
-        let fresh = self.ensure_score(&holder.name, objective);
+        let fresh = self.open_score(&holder.name, objective).fresh;
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return false;
         };
@@ -861,7 +883,7 @@ impl Scoreboard {
         display: Option<Component>,
         region: &mut Region,
     ) {
-        let fresh = self.ensure_score(&holder.name, objective);
+        let fresh = self.open_score(&holder.name, objective).fresh;
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return;
         };
@@ -879,7 +901,7 @@ impl Scoreboard {
         format: Option<NumberFormat>,
         region: &mut Region,
     ) {
-        self.ensure_score(&holder.name, objective);
+        self.open_score(&holder.name, objective);
         if let Some(score) = self.score_mut(&holder.name, objective) {
             score.format = format;
         }
@@ -922,13 +944,10 @@ impl Scoreboard {
                 .score_value(&target.name, target_objective)
                 .unwrap_or(0));
         }
-        let fresh = self.ensure_score(&target.name, target_objective);
-        let right = self.opening_value(&source.name, source_objective);
-        let left = self
-            .score_value(&target.name, target_objective)
-            .unwrap_or(0);
-        let value = apply_operation(operation, left, right)?;
-        self.write_with_fresh(target, target_objective, value, fresh, false, region)?;
+        let left = self.open_score(&target.name, target_objective);
+        let right = self.open_score(&source.name, source_objective);
+        let value = apply_operation(operation, left.value, right.value)?;
+        self.write_opened(target, target_objective, left, value, false, region)?;
         Ok(value)
     }
 
@@ -944,16 +963,10 @@ impl Scoreboard {
         source_objective: &str,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let left_fresh = self.ensure_score(&target.name, target_objective);
-        let right_fresh = self.ensure_score(&source.name, source_objective);
-        let left = self
-            .score_value(&target.name, target_objective)
-            .unwrap_or(0);
-        let right = self
-            .score_value(&source.name, source_objective)
-            .unwrap_or(0);
-        self.write_with_fresh(target, target_objective, right, left_fresh, false, region)?;
-        self.write_with_fresh(source, source_objective, left, right_fresh, false, region)?;
+        let left = self.open_score(&target.name, target_objective);
+        let right = self.open_score(&source.name, source_objective);
+        self.write_opened(target, target_objective, left, right.value, false, region)?;
+        self.write_opened(source, source_objective, right, left.value, false, region)?;
         Ok(())
     }
 
@@ -1005,6 +1018,7 @@ impl Scoreboard {
             Arc::make_mut(&mut self.membership).remove(member);
         }
         Arc::make_mut(&mut self.teams).retain(|team| team.name != name);
+        self.touch_name_tags();
         region.links.broadcast(&encode_frames(&SetPlayerTeam {
             name,
             action: TeamAction::Remove,
@@ -1039,11 +1053,14 @@ impl Scoreboard {
         }
         team.members.push(player.to_owned());
         Arc::make_mut(&mut self.membership).insert(player.to_owned(), team_name.to_owned());
-        let players = [player.to_owned()];
-        region.links.broadcast(&encode_frames(&SetPlayerTeam {
-            name: team_name,
-            action: TeamAction::Join { players: &players },
-        }));
+        self.touch_name_tags();
+        if !self.wears_tag(player) {
+            let players = [player.to_owned()];
+            region.links.broadcast(&encode_frames(&SetPlayerTeam {
+                name: team_name,
+                action: TeamAction::Join { players: &players },
+            }));
+        }
         crate::waypoints::remake_team_member(region, self, player);
         true
     }
@@ -1058,11 +1075,14 @@ impl Scoreboard {
         {
             team.members.retain(|member| member != player);
         }
-        let players = [player.to_owned()];
-        region.links.broadcast(&encode_frames(&SetPlayerTeam {
-            name: &team_name,
-            action: TeamAction::Leave { players: &players },
-        }));
+        self.touch_name_tags();
+        if !self.wears_tag(player) {
+            let players = [player.to_owned()];
+            region.links.broadcast(&encode_frames(&SetPlayerTeam {
+                name: &team_name,
+                action: TeamAction::Leave { players: &players },
+            }));
+        }
         crate::waypoints::remake_team_member(region, self, player);
         true
     }
@@ -1120,14 +1140,23 @@ impl Scoreboard {
     pub(crate) fn join_frames(&self) -> Vec<u8> {
         let mut frames = Vec::new();
         for team in self.teams.iter() {
+            let bare = |who: &&String| !self.wears_tag(who);
+            let without: Vec<String>;
+            let players = if self.tags.is_some() {
+                without = team.members.iter().filter(bare).cloned().collect();
+                &without
+            } else {
+                &team.members
+            };
             frames.extend(encode_frames(&SetPlayerTeam {
                 name: &team.name,
                 action: TeamAction::Add {
                     parameters: team.parameters(),
-                    players: &team.members,
+                    players,
                 },
             }));
         }
+        self.append_name_tags(&mut frames);
         let mut sent = BTreeSet::new();
         for objective in self.display.iter() {
             let Some(name) = objective else {
@@ -1307,6 +1336,7 @@ impl Scoreboard {
         };
         change(team);
         send_team_change(region, team);
+        self.touch_name_tags();
         if let Some(team) = self.team(name) {
             self.remake_team_waypoints(region, &team.members);
         }
@@ -1335,19 +1365,24 @@ impl Scoreboard {
             .count()
     }
 
-    fn ensure_score(&mut self, player: &str, objective: &str) -> bool {
-        let scores = self.scores.get_or_insert(player);
-        if scores.contains_key(objective) {
-            false
-        } else {
-            scores.insert(objective.to_owned(), Score::new());
-            true
+    /// 官方 `Scoreboard.getOrCreatePlayerScore`：没有就造一个 0 分。已经有的只读不碰。
+    ///
+    /// Official `Scoreboard.getOrCreatePlayerScore`: a missing score is created as 0. One that
+    /// exists is only read, not touched.
+    fn open_score(&mut self, player: &str, objective: &str) -> Opened {
+        if let Some(value) = self.score_value(player, objective) {
+            return Opened {
+                value,
+                fresh: false,
+            };
         }
-    }
-
-    fn opening_value(&mut self, player: &str, objective: &str) -> i32 {
-        self.ensure_score(player, objective);
-        self.score_value(player, objective).unwrap_or(0)
+        self.scores
+            .get_or_insert(player)
+            .insert(objective.to_owned(), Score::new());
+        Opened {
+            value: 0,
+            fresh: true,
+        }
     }
 
     fn score_mut(&mut self, player: &str, objective: &str) -> Option<&mut Score> {
@@ -1364,32 +1399,39 @@ impl Scoreboard {
         force: bool,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let fresh = self.ensure_score(&holder.name, objective);
-        self.write_with_fresh(holder, objective, value, fresh, force, region)
+        let opened = self.open_score(&holder.name, objective);
+        self.write_opened(holder, objective, opened, value, force, region)
     }
 
-    fn write_with_fresh(
+    /// 写一个刚用 [`Self::open_score`] 取过的分数。原样写回去的不碰它：页和行跟快照共用，碰一下
+    /// 就各复制一份，而函数每刻给同一批实体 `set` 同一个数很常见。
+    ///
+    /// Write a score just read with [`Self::open_score`]. Writing back the same number leaves it
+    /// alone: pages and rows are shared with snapshots and each is copied when touched, and a
+    /// function setting the same number on the same entities every tick is common.
+    fn write_opened(
         &mut self,
         holder: &Holder,
         objective: &str,
+        opened: Opened,
         value: i32,
-        fresh: bool,
         force: bool,
         region: &mut Region,
     ) -> Result<(), ScoreFailure> {
-        let read_only = self.is_read_only(objective);
-        if read_only && !force {
+        let goal = self.objective(objective);
+        if !force && goal.is_some_and(|goal| goal.read_only) {
             return Err(ScoreFailure::ReadOnly);
         }
-        let auto = self
-            .objective(objective)
-            .is_some_and(|objective| objective.auto_update);
+        let auto = goal.is_some_and(|goal| goal.auto_update);
+        let display = holder.display.as_ref().filter(|_| auto);
+        if !opened.fresh && opened.value == value && display.is_none() {
+            return Ok(());
+        }
         let Some(score) = self.score_mut(&holder.name, objective) else {
             return Ok(());
         };
-        let mut changed = fresh;
-        if auto
-            && let Some(display) = &holder.display
+        let mut changed = opened.fresh;
+        if let Some(display) = display
             && score.display.as_ref() != Some(display)
         {
             score.display = Some(display.clone());
@@ -1464,29 +1506,42 @@ impl Scoreboard {
 /// 生物死亡归属先于尸体移除，队伍和分数在销毁时一起清掉。
 /// Credit the kill before the corpse is destroyed and its scores and membership removed.
 pub(crate) fn flush_entity_scores(port: &mut GlobalPort<'_>, region: &mut Region) {
-    for (uuid, criterion) in std::mem::take(&mut region.team_kill_victims) {
+    let destroyed = region.entities.take_destroyed_holders();
+    flush_scores_of(port, &mut CommandWorld::single(region), destroyed);
+}
+
+/// 同 [`flush_entity_scores`]，被销毁的持有者由调用方给（一条命令在几块地上杀了实体时按死的
+/// 先后并好）。
+///
+/// [`flush_entity_scores`] with the destroyed holders given by the caller (merged in order of
+/// death when one command killed entities on several grounds).
+pub(crate) fn flush_scores_of(
+    port: &mut GlobalPort<'_>,
+    world: &mut CommandWorld<'_>,
+    destroyed: Vec<[u8; 16]>,
+) {
+    for (uuid, criterion) in std::mem::take(&mut world.team_kill_victims) {
         let name = uuid::Uuid::from_bytes(uuid).to_string();
-        let display = region
+        let display = world
             .global
             .scoreboard
             .auto_updates(&name)
-            .then(|| entity_display(region, &name))
+            .then(|| holder_display(world, &world.global.scoreboard, &name))
             .flatten();
-        port.submit(
-            region,
+        port.submit_in(
+            world,
             GlobalEffect::TeamKillVictim {
                 holder: Holder { name, display },
                 criterion,
             },
         );
     }
-    let groups = region.entities.take_team_conversions();
+    let groups = world.entities.take_team_conversions();
     if !groups.is_empty() {
-        port.submit(region, GlobalEffect::ConvertTeamMembers(groups));
+        port.submit_in(world, GlobalEffect::ConvertTeamMembers(groups));
     }
-    let names = region.entities.take_destroyed_holders();
-    if !names.is_empty() {
-        port.submit(region, GlobalEffect::RemoveEntityScores(names));
+    if !destroyed.is_empty() {
+        port.submit_in(world, GlobalEffect::RemoveEntityScores(destroyed));
     }
 }
 

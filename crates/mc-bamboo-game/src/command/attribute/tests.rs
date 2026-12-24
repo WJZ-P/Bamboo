@@ -196,7 +196,7 @@ fn modifier_ids_are_suggested_from_the_target() {
     let id = scene.id(0);
     let snapshot = crate::datapack::suggestion_snapshot(&scene.global);
     crate::command::on_suggestion(
-        &mut scene.region,
+        &mut crate::command::CommandWorld::single(&mut scene.region),
         id,
         3,
         "/attribute @s minecraft:max_health modifier remove ",

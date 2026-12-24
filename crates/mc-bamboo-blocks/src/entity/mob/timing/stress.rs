@@ -1276,6 +1276,7 @@ impl Scene {
                 for (layer, states) in out.blocks.iter().enumerate() {
                     let y = -64 + layer as i32;
                     for (index, &state) in states.iter().enumerate() {
+                        let state = u32::from(state);
                         if state == blocks::AIR {
                             continue;
                         }

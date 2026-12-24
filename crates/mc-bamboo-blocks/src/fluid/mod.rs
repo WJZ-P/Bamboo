@@ -17,6 +17,8 @@ use crate::{
     world::World,
 };
 
+pub use flowing::can_hold_any_fluid;
+
 /// `LavaFluid.MIN_LEVEL_CUTOFF`：岩浆至少这么高，水流过来才会凝固它。
 const LAVA_MIN_LEVEL_CUTOFF: f32 = 0.444_444_45;
 

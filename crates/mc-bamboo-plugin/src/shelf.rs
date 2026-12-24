@@ -676,58 +676,6 @@ impl Shelf {
             }
         }
     }
-
-    /// `plugins/` 里放错的东西。 / Things in `plugins/` that do not belong there.
-    pub fn strays(&self) -> Vec<Stray> {
-        let mut strays: Vec<_> = fs::read_dir(&self.plugins)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let file = file_name(&path);
-                let meta = entry.metadata().ok()?;
-                let why = if meta.is_file() {
-                    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-                        "jar" => StrayKind::Bukkit,
-                        "so" | "dll" | "dylib" => StrayKind::Library,
-                        _ => return None,
-                    }
-                } else {
-                    // 多包了一层的：自己没有清单，里面那个文件夹有。
-                    // One folder too many: no manifest here, but one inside a folder below.
-                    let nested = |inner: fs::DirEntry| is_file(&inner.path().join("plugin.toml"));
-                    let extra = meta.is_dir()
-                        && !file.starts_with('.')
-                        && !exists(&path.join("plugin.toml"))
-                        && fs::read_dir(&path).ok()?.flatten().take(64).any(nested);
-                    extra.then_some(StrayKind::Folder)?
-                };
-                Some(Stray { file, why })
-            })
-            .collect();
-        strays.sort_by(|a, b| a.file.cmp(&b.file));
-        strays.truncate(100);
-        strays
-    }
-}
-
-/// `plugins/` 里不是插件的一样东西。 / Something in `plugins/` that is no plugin.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Stray {
-    pub file: String,
-    pub why: StrayKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum StrayKind {
-    /// Bukkit / Paper 的 `.jar`。
-    Bukkit,
-    /// 单独一个动态库，没有清单。 / A bare library without a manifest.
-    Library,
-    /// 插件在里面那一层文件夹里。 / The plugin is one folder further in.
-    Folder,
 }
 
 /// 同一个 id 的几份里正在用的那份。 / The one in use of several with an id.

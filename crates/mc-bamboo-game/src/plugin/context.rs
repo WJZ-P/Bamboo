@@ -1,15 +1,17 @@
-use super::*;
+use super::{display::Show, *};
 use mc_bamboo_blocks::entity::mob::plugin_control::Motion;
 
 pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
     if !json {
         return Ok(Component::text(text));
     }
-    let value = serde_json::from_str(text).map_err(|_| Status::INVALID)?;
-    mc_bamboo_protocol::components::text::checked_component(&mc_bamboo_nbt::json::json_to_tag(
+    let value =
+        serde_json::from_str(text).map_err(|e| fail!(INVALID, "bad text component JSON: {e}"))?;
+    mc_bamboo_protocol::components::text::command_component(&mc_bamboo_nbt::json::json_to_tag(
         &value,
     ))
-    .ok_or(Status::INVALID)
+    .map(mc_bamboo_protocol::components::text::component_from_checked_tag)
+    .map_err(|e| fail!(INVALID, "not a text component: {e}"))
 }
 
 impl Context for Call<'_, '_> {
@@ -390,7 +392,7 @@ impl Context for Call<'_, '_> {
     fn set_attribute_base(&mut self, t: abi::DataTarget, id: i32, base: f64) -> Result<(), Status> {
         let (min, max) = combat::range(id);
         if !(min..=max).contains(&base) || !base.is_finite() {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "base {base} is not within {min} to {max}"));
         }
         self.edit_attribute(t, id, |a, _| {
             a.base = base;
@@ -438,7 +440,11 @@ impl Context for Call<'_, '_> {
         use mc_bamboo_blocks::entity::mob::attributes::Modifier;
         let operation = combat::operation(value.operation)?;
         if !(-1_000_000.0..=1_000_000.0).contains(&value.amount) {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "amount {} is not within a million of 0",
+                value.amount
+            ));
         }
         let prefix = self.namespace(owner)?;
         let key = combat::key(&prefix, name)?;
@@ -518,7 +524,10 @@ impl Context for Call<'_, '_> {
     ) -> Result<(), Status> {
         let slot = combat::equipment_slot(slot)?;
         if !(0.0..=1.0).contains(&chance) && chance != 2.0 {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "chance {chance} is not 0 to 1, or 2 for always"
+            ));
         }
         self.mutate_entity(h, |e| {
             let m = combat::live_mob(e)?;
@@ -551,7 +560,7 @@ impl Context for Call<'_, '_> {
                 abi::MOB_NO_GRAVITY => m.no_gravity = value,
                 abi::MOB_INVULNERABLE => m.invulnerable = value,
                 abi::MOB_GLOWING => m.glowing = value,
-                _ => return Err(Status::INVALID),
+                _ => return Err(fail!(INVALID, "there is no mob flag {flag}")),
             }
             Ok(())
         })
@@ -561,7 +570,7 @@ impl Context for Call<'_, '_> {
     }
     fn set_air_supply(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
         if !(-20..=32767).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not -20 to 32767"));
         }
         self.write_living(
             t,
@@ -581,7 +590,7 @@ impl Context for Call<'_, '_> {
     }
     fn set_freeze_ticks(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
         if !(0..=140).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to 140"));
         }
         self.write_living(
             t,
@@ -605,7 +614,7 @@ impl Context for Call<'_, '_> {
     }
     fn set_fire_ticks(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
         if !(0..=32767).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to 32767"));
         }
         self.write_living(
             t,
@@ -624,7 +633,7 @@ impl Context for Call<'_, '_> {
     }
     fn set_damage_cooldown(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
         if !(0..=1200).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to 1200"));
         }
         self.write_living(
             t,
@@ -663,7 +672,7 @@ impl Context for Call<'_, '_> {
     }
     fn set_fall_distance(&mut self, t: abi::DataTarget, value: f64) -> Result<(), Status> {
         if !(0.0..=20_000_000.0).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to 20000000"));
         }
         self.write_living(
             t,
@@ -722,60 +731,32 @@ impl Context for Call<'_, '_> {
     }
     fn set_player_exhaustion(&mut self, h: Handle, value: f32) -> Result<(), Status> {
         if !(0.0..=40.0).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to 40"));
         }
         let (r, id) = self.owned_region(h)?;
         combat::live_player(r, id)?.health.food.exhaustion = value;
         Ok(())
     }
     fn has_permission(&self, player: Handle, key: &str) -> Result<bool, Status> {
-        use super::permissions::{View, allows};
+        use super::permissions::{Subject, View};
         let id = player_id(player).ok_or(Status::INVALID)?;
         let query = |view: Option<&View>| -> Result<bool, Status> {
             let Some(view) = view else { return Ok(false) };
             view.allows(id, key).ok_or(Status::NOT_FOUND)
         };
+        let here = |region: &Region| {
+            if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id)) {
+                return Ok(Subject::of(player, region.dim).allows(&local.session.hooks, key));
+            }
+            query(region.global.plugin_permissions.as_ref())
+        };
         match &self.access {
             Access::Global(snapshot) => query(snapshot.permissions.as_ref()),
-            Access::Island(region) => {
-                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
-                {
-                    return Ok(allows(
-                        &local.session.hooks,
-                        id,
-                        player.uuid,
-                        &player.name,
-                        player.permission_level,
-                        key,
-                    ));
-                }
-                query(region.global.plugin_permissions.as_ref())
-            }
-            Access::World(world) => {
-                let region = world.holder(crate::command::select::Target::Player(id));
-                if let Some((local, player)) = region.plugins.as_ref().zip(region.players.get(&id))
-                {
-                    return Ok(allows(
-                        &local.session.hooks,
-                        id,
-                        player.uuid,
-                        &player.name,
-                        player.permission_level,
-                        key,
-                    ));
-                }
-                query(region.global.plugin_permissions.as_ref())
-            }
+            Access::Island(region) => here(region),
+            Access::World(world) => here(world.holder(crate::command::select::Target::Player(id))),
             Access::Subject(player, _) if player.id == id => {
                 let local = self.local.ok_or(Status::UNAVAILABLE)?;
-                Ok(allows(
-                    &local.session().hooks,
-                    id,
-                    player.uuid,
-                    &player.name,
-                    player.permission_level,
-                    key,
-                ))
+                Ok(Subject::of(player, player.dim).allows(&local.session().hooks, key))
             }
             _ => self
                 .local
@@ -980,19 +961,16 @@ impl Context for Call<'_, '_> {
     }
 
     fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
-        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.info)
+        Ok(self.damage_edit()?.info)
     }
     fn event_damage(&mut self) -> Result<f32, Status> {
-        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.value())
+        Ok(self.damage_edit()?.value())
     }
     fn set_event_damage(&mut self, value: f32) -> Result<(), Status> {
-        self.damage
-            .as_mut()
-            .ok_or(Status::UNAVAILABLE)?
-            .stage(value)
+        self.damage_edit()?.stage(value)
     }
     fn finish_damage_listener(&mut self, accept: bool) {
-        if let Some(d) = self.damage.as_mut() {
+        if let Ok(d) = self.damage_edit() {
             d.finish(accept)
         }
     }
@@ -1007,7 +985,7 @@ impl Context for Call<'_, '_> {
     fn send_payload(&mut self, player: Handle, channel: &str, data: &[u8]) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;
         let packet = mc_bamboo_protocol::packet::play::CustomPayload::new(channel, data)
-            .map_err(|_| Status::INVALID)?;
+            .map_err(|e| fail!(INVALID, "{e}"))?;
         r.links.send(id, &packet);
         Ok(())
     }
@@ -1023,6 +1001,7 @@ impl Context for Call<'_, '_> {
         {
             return Status::NOT_OWNED;
         }
+        self.note_ticket(&change);
         self.effects.push(GlobalEffect::PluginTicket(change));
         Status::OK
     }
@@ -1104,8 +1083,13 @@ impl Context for Call<'_, '_> {
         self.subject_by_handle(entity)
     }
     fn entity_velocity(&mut self, entity: Handle) -> Result<abi::Velocity, Status> {
-        let (r, id) = self.entity_owner(entity)?;
-        let v = r.entities.public_at(id).ok_or(Status::NOT_OWNED)?.delta;
+        let v = if self.owned_region(entity).is_ok() {
+            let (r, id) = self.owned_region(entity)?;
+            r.players[&id].motion.delta
+        } else {
+            let (r, id) = self.entity_owner(entity)?;
+            r.entities.public_at(id).ok_or(Status::NOT_OWNED)?.delta
+        };
         Ok(abi::Velocity {
             x: v.x,
             y: v.y,
@@ -1117,10 +1101,32 @@ impl Context for Call<'_, '_> {
             .iter()
             .all(|v| v.is_finite() && v.abs() <= 10.0)
         {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "a velocity is finite and at most 10 along each axis"
+            ));
+        }
+        let value = mc_bamboo_core::Vec3::new(value.x, value.y, value.z);
+        if self.owned_region(entity).is_ok() {
+            // 和官方推人走同一条路，速度事件能拒绝。玩家自己的移动由客户端算，要像官方受击那样
+            // （`hurtMarked`）标上，追踪器才把速度也发给他自己。
+            // The official push path, which the velocity event may veto. A player's own movement
+            // is computed by the client, so mark it as an official hit does (`hurtMarked`) for the
+            // tracker to send the motion to that player too.
+            let (r, id) = self.owned_region(entity)?;
+            let now = combat::live_player(r, id)?.motion.delta;
+            let push = value.add(mc_bamboo_core::Vec3::new(-now.x, -now.y, -now.z));
+            crate::player_hurt::push_player(&mut r.hurt_parts(), id, push)
+                .ok_or(Status::REFUSED)?;
+            r.players
+                .get_mut(&id)
+                .ok_or(Status::NOT_OWNED)?
+                .sync
+                .sync_velocity = true;
+            return Ok(());
         }
         self.mutate_entity(entity, |e| {
-            e.set_velocity(mc_bamboo_core::Vec3::new(value.x, value.y, value.z));
+            e.set_velocity(value);
             Ok(())
         })
     }
@@ -1156,7 +1162,8 @@ impl Context for Call<'_, '_> {
         {
             return Err(Status::REFUSED);
         }
-        let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
+        let name = mc_bamboo_data::registries::entity_type::name_of(kind)
+            .ok_or_else(|| fail!(INVALID, "there is no entity type {kind}"))?;
         let tag = Tag::Compound(vec![("id".into(), Tag::String(name.to_owned()))]);
         let replacement = mc_bamboo_blocks::archive::read_entity(&tag, id)
             .map_err(|_| Status::REFUSED)?
@@ -1165,7 +1172,11 @@ impl Context for Call<'_, '_> {
         self.mutate_entity(entity, |e| {
             let tags = e.tags().to_vec();
             let name = e.custom_name().cloned();
-            e.kind = replacement.kind;
+            let mut kind = replacement.kind;
+            if let (Some(old), Some(new)) = (e.kind.mob(), kind.mob_mut()) {
+                new.follow_tables_of(old);
+            }
+            e.kind = kind;
             e.dimensions = replacement.dimensions;
             e.box_override = replacement.box_override;
             *e.tags_mut() = tags;
@@ -1229,7 +1240,7 @@ impl Context for Call<'_, '_> {
             .attributes
             .value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
         if !(0.0..=max).contains(&value) {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "{value} is not 0 to the maximum of {max}"));
         }
         if value == 0.0 {
             return entity_api::block_world(r, |w| {
@@ -1258,14 +1269,7 @@ impl Context for Call<'_, '_> {
         let name = if value.is_empty() {
             None
         } else {
-            let v = serde_json::from_str(value).map_err(|_| Status::INVALID)?;
-            let tag = mc_bamboo_nbt::json::json_to_tag(&v);
-            Some(
-                mc_bamboo_protocol::components::text::checked_component(&tag)
-                    .ok_or(Status::INVALID)?
-                    .tag()
-                    .clone(),
-            )
+            Some(text_component(value, true)?.tag().clone())
         };
         self.mutate_entity(entity, |e| {
             e.set_custom_name(name);
@@ -1298,7 +1302,8 @@ impl Context for Call<'_, '_> {
         let whole = matches!(self.access, Access::World(_));
         let r = self.dimension_region(location.dimension)?;
         let pos = entity_api::valid_position(r, location, whole)?;
-        let name = mc_bamboo_data::registries::entity_type::name_of(kind).ok_or(Status::INVALID)?;
+        let name = mc_bamboo_data::registries::entity_type::name_of(kind)
+            .ok_or_else(|| fail!(INVALID, "there is no entity type {kind}"))?;
         entity_api::block_world(r, |w| {
             let tree = mc_bamboo_blocks::entity::mob::spawn::prepare_summon(w, name, pos, None)
                 .map_err(|_| Status::REFUSED)?;
@@ -1374,7 +1379,7 @@ impl Context for Call<'_, '_> {
             .ok()
             .and_then(DimId::from_index)
         else {
-            return Status::INVALID;
+            return fail!(INVALID, "there is no dimension {}", location.dimension);
         };
         let pos = mc_bamboo_core::Vec3::new(location.x, location.y, location.z);
         if !yaw.is_finite()
@@ -1383,7 +1388,10 @@ impl Context for Call<'_, '_> {
             || !(-30_000_000.0..30_000_000.0).contains(&pos.z)
             || !(-20_000_000.0..20_000_000.0).contains(&pos.y)
         {
-            return Status::INVALID;
+            return fail!(
+                INVALID,
+                "the target or its angles are not finite, or outside the world"
+            );
         }
         let p = &r.players[&id];
         if p.dead {
@@ -1393,7 +1401,8 @@ impl Context for Call<'_, '_> {
             pos,
             mc_bamboo_command::wrap_degrees(yaw),
             pitch.clamp(-90.0, 90.0),
-        );
+        )
+        .caused_by(abi::TELEPORT_BY_PLUGIN);
         crate::dimension_change::request_with_completion(
             r,
             id,
@@ -1411,7 +1420,11 @@ impl Context for Call<'_, '_> {
         let (r, id) = self.owned_region(player)?;
         let p = &r.players[&id];
         if !value.is_finite() || value < 0.0 || value > crate::player_effects::max_health(p) {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "{value} is not 0 to the maximum of {}",
+                crate::player_effects::max_health(p)
+            ));
         }
         if p.dead {
             return Err(Status::REFUSED);
@@ -1435,7 +1448,10 @@ impl Context for Call<'_, '_> {
         if !(0..=20).contains(&value.level)
             || !(0.0..=value.level as f32).contains(&value.saturation)
         {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "food is 0 to 20, and saturation 0 to the food level"
+            ));
         }
         let p = r.players.get_mut(&id).unwrap();
         if !super::player_events::set_food(
@@ -1462,7 +1478,10 @@ impl Context for Call<'_, '_> {
     fn set_experience(&mut self, player: Handle, value: abi::Experience) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;
         if value.level < 0 || value.total < 0 || !(0.0..1.0).contains(&value.progress) {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "levels are not negative, and progress is 0 up to but not including 1"
+            ));
         }
         let p = r.players.get_mut(&id).unwrap();
         let next = crate::experience::Experience {
@@ -1487,7 +1506,7 @@ impl Context for Call<'_, '_> {
             1 => GameMode::Creative,
             2 => GameMode::Adventure,
             3 => GameMode::Spectator,
-            _ => return Err(Status::INVALID),
+            _ => return Err(fail!(INVALID, "there is no game mode {mode}")),
         };
         if r.players[&id].game_mode == mode {
             return Ok(());
@@ -1499,25 +1518,34 @@ impl Context for Call<'_, '_> {
             .push(GlobalEffect::GameMode { player: id, mode });
         Ok(())
     }
-    fn effect(&mut self, player: Handle, effect: i32) -> Result<abi::MobEffect, Status> {
-        let (r, id) = self.owned_region(player)?;
-        mc_bamboo_data::registries::mob_effect::name_of(effect).ok_or(Status::INVALID)?;
-        let e = r.players[&id]
-            .effects
-            .get(effect)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(super::entity_events::mob_effect(e))
+    fn effect(&mut self, target: Handle, effect: i32) -> Result<abi::MobEffect, Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
+        mc_bamboo_data::registries::mob_effect::name_of(effect)
+            .ok_or_else(|| fail!(INVALID, "there is no effect {effect}"))?;
+        let found = match target {
+            Target::Player(id) => r.players[&id].effects.get(effect),
+            Target::World(id) => combat::public_mob(r, id)?.status_effects.get(effect),
+        };
+        Ok(super::entity_events::mob_effect(
+            found.ok_or(Status::NOT_FOUND)?,
+        ))
     }
-    fn add_effect(&mut self, player: Handle, value: abi::MobEffect) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
-        mc_bamboo_data::registries::mob_effect::name_of(value.id).ok_or(Status::INVALID)?;
+    fn add_effect(&mut self, target: Handle, value: abi::MobEffect) -> Result<(), Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
+        mc_bamboo_data::registries::mob_effect::name_of(value.id)
+            .ok_or_else(|| fail!(INVALID, "there is no effect {}", value.id))?;
         if value.duration < -1
             || value.duration == 0
             || value.ambient > 1
             || value.particles > 1
             || value.icon > 1
         {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "a duration is -1 or at least 1 tick, and each flag 0 or 1"
+            ));
         }
         let mut e = mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_flags(
             value.id,
@@ -1527,18 +1555,49 @@ impl Context for Call<'_, '_> {
             value.particles != 0,
         );
         e.show_icon = value.icon != 0;
-        crate::player_effects::give(r, id, e);
-        Ok(())
+        match target {
+            Target::Player(id) => {
+                crate::player_effects::give(r, id, e);
+                Ok(())
+            }
+            // 免疫、已经有更强的同种效果、被监听器拒绝。
+            // Immune, already under a stronger one, or vetoed by a listener.
+            Target::World(id) => {
+                let chunk = r.entities.public_at(id).map(|row| row.chunk_position());
+                let added = entity_api::block_world(r, |world| world.add_mob_effect(id, e));
+                if let Some(chunk) = chunk {
+                    r.dirty.mark_entities(chunk);
+                }
+                added.then_some(()).ok_or(Status::REFUSED)
+            }
+        }
     }
-    fn remove_effect(&mut self, player: Handle, effect: i32) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
-        mc_bamboo_data::registries::mob_effect::name_of(effect).ok_or(Status::INVALID)?;
-        crate::player_effects::clear(r, id, Some(effect))
-            .then_some(())
-            .ok_or(Status::NOT_FOUND)
+    fn remove_effect(&mut self, target: Handle, effect: i32) -> Result<(), Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
+        // -1 是全部。 / -1 means every effect.
+        let effect = match effect {
+            -1 => None,
+            id => Some(
+                mc_bamboo_data::registries::mob_effect::name_of(id)
+                    .map(|_| id)
+                    .ok_or_else(|| fail!(INVALID, "there is no effect {id}"))?,
+            ),
+        };
+        let removed = match target {
+            Target::Player(id) => crate::player_effects::clear(r, id, effect),
+            Target::World(id) => {
+                let chunk = r.entities.public_at(id).map(|row| row.chunk_position());
+                if let Some(chunk) = chunk {
+                    r.dirty.mark_entities(chunk);
+                }
+                entity_api::block_world(r, |world| world.clear_mob_effects(id, effect))
+            }
+        };
+        removed.then_some(()).ok_or(Status::NOT_FOUND)
     }
     fn kick(&mut self, player: Handle, reason: &str) -> Result<(), Status> {
-        let target = player_id(player).ok_or(Status::INVALID)?;
+        let target = self.online(player)?;
         self.effects.push(GlobalEffect::PluginKick {
             target,
             reason: Component::text(reason),
@@ -1573,156 +1632,153 @@ impl Context for Call<'_, '_> {
     fn show_dialog(&mut self, player: Handle, json: &str) -> Result<(), Status> {
         use mc_bamboo_protocol::packet::dialog::{ShowDialog, inline_definition};
         if player == 0 || json.len() > 65_535 {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "a dialog goes to one player and is at most 65535 bytes"
+            ));
         }
         let (r, id) = self.owned_region(player)?;
-        let value = serde_json::from_str(json).map_err(|_| Status::INVALID)?;
+        let value =
+            serde_json::from_str(json).map_err(|e| fail!(INVALID, "bad dialog JSON: {e}"))?;
         let dialog = inline_definition(&mc_bamboo_nbt::json::json_to_tag(&value))
-            .map_err(|_| Status::INVALID)?;
+            .map_err(|e| fail!(INVALID, "not a dialog: {e}"))?;
         r.links.send(id, &ShowDialog::Inline(&dialog));
         Ok(())
     }
     fn title(&mut self, player: Handle, title: &str, subtitle: &str) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{SetSubtitleText, SetTitleText};
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &SetSubtitleText {
-                text: &Component::text(subtitle),
+        self.show(
+            player,
+            Show::Title {
+                title: Component::text(title),
+                subtitle: Component::text(subtitle),
             },
-        );
-        r.links.send(
-            id,
-            &SetTitleText {
-                text: &Component::text(title),
-            },
-        );
-        Ok(())
+        )
     }
     fn action_bar(&mut self, player: Handle, text: &str) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::SetActionBarText {
-                text: &Component::text(text),
-            },
-        );
-        Ok(())
+        self.show(player, Show::ActionBar(Component::text(text)))
     }
     fn sound(&mut self, player: Handle, sound: i32, volume: f32, pitch: f32) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
         if !(0..mc_bamboo_data::sounds::SOUND_EVENTS.len() as i32).contains(&sound)
             || !volume.is_finite()
             || volume < 0.0
             || !pitch.is_finite()
             || pitch < 0.0
         {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "there is no sound {sound}, or the volume or pitch is negative"
+            ));
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::Sound {
-                sound,
-                inline: None,
-                source: mc_bamboo_data::sounds::MASTER,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
+        self.show(
+            player,
+            Show::Sound {
+                id: sound,
                 volume,
                 pitch,
-                seed: 0,
             },
-        );
-        Ok(())
+        )
     }
     fn particles(&mut self, player: Handle, options: &str, count: i32) -> Result<(), Status> {
-        use mc_bamboo_protocol::packet::play::{LevelParticles, Randomization};
-        let (r, id) = self.owned_region(player)?;
         let mut reader = mc_bamboo_command::StringReader::new(options);
         let parsed = mc_bamboo_command::argument::particle::parse_particle(&mut reader)
-            .map_err(|_| Status::INVALID)?;
+            .map_err(|e| fail!(INVALID, "particle {options:?}: {e:?}"))?;
         let particle = parsed.as_particle().ok_or(Status::INVALID)?;
         if count < 0 || reader.can_read() {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "a negative count, or text left over after the particle"
+            ));
         }
-        let pos = r.players[&id].position();
-        r.links.send(
-            id,
-            &LevelParticles {
-                options: &particle.bytes,
-                override_limiter: false,
-                always_show: false,
-                x: pos.x,
-                y: pos.y,
-                z: pos.z,
-                x_dist: 0.0,
-                y_dist: 0.0,
-                z_dist: 0.0,
-                max_speed: [0.0; 3],
+        self.show(
+            player,
+            Show::Particles {
+                options: particle.bytes.clone(),
                 count,
-                randomization: Randomization::Default,
             },
-        );
-        Ok(())
+        )
     }
-    fn persistent_data(
+    fn look_persistent(
         &mut self,
         target: abi::DataTarget,
-    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
-        self.read_owner_data(target)
-    }
-    fn write_persistent_data(
-        &mut self,
-        target: abi::DataTarget,
-        values: Vec<(String, mc_bamboo_nbt::Tag)>,
+        look: &mut mc_bamboo_plugin::fields::Look<'_>,
     ) -> Result<(), Status> {
-        self.write_owner_data(target, values)
+        self.look_owner_data(target, look)
+    }
+    fn edit_persistent(
+        &mut self,
+        target: abi::DataTarget,
+        edit: &mut mc_bamboo_plugin::fields::Edit<'_>,
+    ) -> Result<(), Status> {
+        self.edit_owner_data(target, edit)
     }
     fn copy_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
     ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session
+                .files
+                .read(target.owner, |data| player_files::slot(data, slot));
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.copy_container_slot(target.owner, target.pos, slot);
         }
+        use crate::command::{select::Target, slots};
         if target.kind == abi::DATA_ENTITY {
-            let slot = crate::command::slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
-            let entity = self.entity_snapshot(target.owner)?;
-            let mob = entity.kind.mob().ok_or(Status::REFUSED)?;
-            return Ok(mob.equipment.get(slot).clone());
+            // 装备直接读快照；掉落物、展示框、物品展示、箱船和生物的背包走官方的槽位表。
+            // Equipment comes from the snapshot; ground items, frames, item displays, chest
+            // boats and mob inventories go through the official slot table.
+            if let Some(slot) = slots::equipment_slot_of_id(slot)
+                && let Some(mob) = self.entity_snapshot(target.owner)?.kind.mob()
+            {
+                return Ok(mob.equipment.get(slot).clone());
+            }
+            let (r, uid) = self.entity_owner(target.owner)?;
+            slots::unpack_vehicle(r, Target::World(uid), &[slot]);
+            return slots::entity_items(r, Target::World(uid))
+                .remove(&slot)
+                .ok_or(Status::INVALID);
         }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);
         }
         let (r, id) = self.owned_region(target.owner)?;
-        r.players[&id]
-            .inventory
-            .slots
-            .get(inventory_index(slot)?)
-            .cloned()
-            .ok_or(Status::INVALID)
+        let player = &r.players[&id];
+        match player_slot(player, slot) {
+            Ok(index) => player.inventory.slots.get(index).cloned(),
+            // 末影箱、光标和随身合成格。 / The ender chest, the cursor and the crafting grid.
+            Err(_) => slots::entity_items(r, Target::Player(id)).remove(&slot),
+        }
+        .ok_or(Status::INVALID)
     }
     fn write_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
         item: &mc_bamboo_protocol::item::ItemStack,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session.files.edit(target.owner, |data| {
+                player_files::set_slot(data, slot, item)
+            });
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.write_container_slot(target.owner, target.pos, slot, item);
         }
+        use crate::command::{select::Target, slots};
         if target.kind == abi::DATA_ENTITY {
-            use crate::command::{select::Target, slots};
-            // Only equipment, not arbitrary entity containers or loot tables.
-            slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
             let (r, uid) = self.entity_owner(target.owner)?;
             let chunk = r
                 .entities
                 .public_at(uid)
                 .ok_or(Status::NOT_OWNED)?
                 .chunk_position();
+            if slots::equipment_slot_of_id(slot).is_none()
+                && !slots::entity_items(r, Target::World(uid)).contains_key(&slot)
+            {
+                return Err(Status::INVALID);
+            }
             if !slots::set_entity_slot(r, Target::World(uid), slot, item.clone()) {
                 return Err(Status::REFUSED);
             }
@@ -1733,18 +1789,21 @@ impl Context for Call<'_, '_> {
             return Err(Status::INVALID);
         }
         let (r, id) = self.owned_region(target.owner)?;
-        let slot = inventory_index(slot)?;
         let p = r.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
-        *p.inventory.slots.get_mut(slot).ok_or(Status::INVALID)? = item.clone();
-        crate::inventory::send_slot(p, &mut r.links, slot);
+        let Ok(index) = player_slot(p, slot) else {
+            return slots::set_entity_slot(r, Target::Player(id), slot, item.clone())
+                .then_some(())
+                .ok_or(Status::REFUSED);
+        };
+        *p.inventory.slots.get_mut(index).ok_or(Status::INVALID)? = item.clone();
+        crate::inventory::send_slot(p, &mut r.links, index);
         Ok(())
     }
     fn inventory_slot(&mut self, player: Handle, slot: i32) -> Result<abi::Item, Status> {
         let (region, id) = self.owned_region(player)?;
-        let item = region.players[&id]
-            .inventory
-            .slots
-            .get(inventory_index(slot)?)
+        let player = &region.players[&id];
+        let item = (player.inventory.slots)
+            .get(player_slot(player, slot)?)
             .ok_or(Status::INVALID)?;
         if item.is_empty() {
             return Ok(abi::Item::default());
@@ -1763,18 +1822,23 @@ impl Context for Call<'_, '_> {
     ) -> Result<(), Status> {
         use mc_bamboo_protocol::item::ItemStack;
         let (region, id) = self.owned_region(player)?;
-        let slot = inventory_index(slot)?;
         let p = region.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
+        let slot = player_slot(p, slot)?;
         let current = p.inventory.slots.get_mut(slot).ok_or(Status::INVALID)?;
         if value.count < 0
             || !(0..mc_bamboo_data::items::ITEMS.len() as i32).contains(&value.id)
             || (value.id == mc_bamboo_data::items::AIR) != (value.count == 0)
         {
-            return Err(Status::INVALID);
+            return Err(fail!(
+                INVALID,
+                "there is no item with id {} and count {}",
+                value.id,
+                value.count
+            ));
         }
         if current.item == value.id {
             if value.count > current.max_stack_size() {
-                return Err(Status::INVALID);
+                return Err(fail!(INVALID, "{} is over a full stack", value.count));
             }
             if current.count == value.count {
                 return Ok(());
@@ -1783,7 +1847,7 @@ impl Context for Call<'_, '_> {
         } else {
             let new = ItemStack::new(value.id, value.count);
             if value.count > new.max_stack_size() {
-                return Err(Status::INVALID);
+                return Err(fail!(INVALID, "{} is over a full stack", value.count));
             }
             *current = new;
         }
@@ -1815,7 +1879,7 @@ impl Context for Call<'_, '_> {
                 })
                 .and_then(|id| r.players.get(&id))
                 .map(|p| (player_info(p, p.dim), p.name.as_str())),
-            Access::Placing(world, dim, names) => player_id(id).and_then(|id| {
+            Access::Placing(world, dim, roster, _) => player_id(id).and_then(|id| {
                 let p = world.level().player_view(id.0)?;
                 let (high, low) = uuid::Uuid::from_bytes(p.uuid?).as_u64_pair();
                 let info = abi::PlayerInfo {
@@ -1826,10 +1890,10 @@ impl Context for Call<'_, '_> {
                     z: p.position.z,
                     game_mode: p.game_mode as u8,
                 };
-                Some((info, names.get(&id)?.as_str()))
+                Some((info, roster.name(id)?))
             }),
         }
-        .ok_or(Status::NOT_OWNED)
+        .ok_or_else(|| absent(id))
     }
     fn message(&mut self, id: Handle, text: &str, json: bool) -> Status {
         let content = match text_component(text, json) {
@@ -1838,13 +1902,14 @@ impl Context for Call<'_, '_> {
         };
         let target = if id == 0 {
             None
-        } else if let Some(p) = player_id(id) {
-            Some(p)
         } else {
-            return Status::INVALID;
+            match self.online(id) {
+                Ok(player) => Some(player),
+                Err(status) => return status,
+            }
         };
-        if let (Access::Island(r), Some(p)) = (&mut self.access, target)
-            && r.players.contains_key(&p)
+        if let Some(p) = target
+            && let Some(r) = self.at_hand(p)
         {
             chat::send_system_message(r, p, &content, false);
         } else {
@@ -1866,7 +1931,7 @@ impl Context for Call<'_, '_> {
     }
     fn owns_chunk(&mut self, dim: Handle, x: i32, z: i32) -> Result<bool, Status> {
         if x.unsigned_abs() > 1_875_000 || z.unsigned_abs() > 1_875_000 {
-            return Err(Status::INVALID);
+            return Err(fail!(INVALID, "chunk {x}, {z} is outside the world"));
         }
         let whole = matches!(self.access, Access::World(_));
         if !whole && !matches!(self.access, Access::Island(_)) {
@@ -1900,12 +1965,6 @@ impl Context for Call<'_, '_> {
     ) -> Result<abi::EntityHit, Status> {
         self.trace_entity(from, to, exclude)
     }
-    fn parse_state(&self, input: &str) -> Result<Handle, Status> {
-        queries::parse(input)
-    }
-    fn format_state(&self, state: Handle) -> Result<String, Status> {
-        queries::format(state)
-    }
     fn commit_slots(
         &mut self,
         target: abi::DataTarget,
@@ -1935,7 +1994,7 @@ impl Context for Call<'_, '_> {
                         .flatten()
                 })
             }
-            Access::Placing(w, d, _)
+            Access::Placing(w, d, ..)
                 if d.index() as u64 == dim
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
@@ -1948,15 +2007,22 @@ impl Context for Call<'_, '_> {
         }
         .ok_or(Status::NOT_OWNED)
     }
+    fn read_blocks(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        self.copy_area(area, out)
+    }
     fn write_block(&mut self, dim: Handle, pos: abi::BlockPos, state: Handle) -> Status {
         let Ok(pos) = checked_pos(pos) else {
             return Status::NOT_OWNED;
         };
         let Ok(id) = u32::try_from(state) else {
-            return Status::INVALID;
+            return fail!(INVALID, "there is no block state {state}");
         };
         if mc_bamboo_data::block_id_of_state(id).is_none() {
-            return Status::INVALID;
+            return fail!(INVALID, "there is no block state {state}");
         }
         match &mut self.access {
             Access::World(world) => {
@@ -1982,12 +2048,14 @@ impl Context for Call<'_, '_> {
             {
                 write_region_block(r, pos, id);
             }
-            Access::Placing(w, d, _)
+            Access::Placing(w, d, ..)
                 if d.index() as u64 == dim
                     && w.level().chunk_is_loaded(pos.chunk())
                     && w.is_inside_build_height(pos.y) =>
             {
-                w.set_block(pos, BlockState(id), UPDATE_ALL);
+                w.blamed(super::block_log::PLUGIN, |w| {
+                    w.set_block(pos, BlockState(id), UPDATE_ALL)
+                });
             }
             Access::Entity(_) | Access::Subject(..) | Access::Blocks(_) => {
                 return Status::UNAVAILABLE;
@@ -1995,18 +2063,6 @@ impl Context for Call<'_, '_> {
             _ => return Status::NOT_OWNED,
         }
         Status::OK
-    }
-    fn find_block(&self, name: &str) -> Result<Handle, Status> {
-        mc_bamboo_data::block_by_name(name)
-            .map(|b| u64::from(b.default_state))
-            .ok_or(Status::NOT_FOUND)
-    }
-    fn block_name(&self, state: Handle) -> Result<&str, Status> {
-        let id = u32::try_from(state)
-            .ok()
-            .and_then(mc_bamboo_data::block_id_of_state)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(mc_bamboo_data::blocks::BLOCKS[id].name)
     }
     fn tick(&self) -> i64 {
         self.now
@@ -2023,7 +2079,9 @@ impl Context for Call<'_, '_> {
 fn write_region_block(region: &mut Region, pos: BlockPos, state: u32) {
     let (mut level, ticks) = region.block_level();
     let mut world = BlockWorld::new(&mut level, ticks);
-    world.set_block(pos, BlockState(state), UPDATE_ALL);
+    world.blamed(super::block_log::PLUGIN, |world| {
+        world.set_block(pos, BlockState(state), UPDATE_ALL)
+    });
     let effects = world.into_effects();
-    crate::interaction::send_effects(region, None, &effects);
+    crate::plugin::hiding::send_openly(region, &effects);
 }

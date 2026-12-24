@@ -215,6 +215,13 @@ impl Plugin for Extension {
         assert_ne!((request.uuid.high, request.uuid.low), (0, 0));
         let prefix = request.arguments.text("prefix")?;
         SUGGESTIONS.lock().unwrap().push(prefix.to_owned());
+        if prefix == "wrong" {
+            // 排任务也不行；最后没做成的那次写进日志。
+            // Scheduling is out too; the last failed call goes to the log.
+            assert_eq!(self.0.run_global(1, 0), Err(Status::NO_CONTEXT));
+            assert_eq!(self.0.run_async(0), Err(Status::NO_CONTEXT));
+            self.0.player_name(1)?;
+        }
         if prefix == "stall" {
             STALLED.store(true, Ordering::Release);
             while !RELEASE.load(Ordering::Acquire) {
@@ -388,6 +395,17 @@ fn phase_three_world_commands_and_events() {
         let frames = guest.take_frames();
         assert!(super::tests::has_message(&frames, "owned arguments"));
         assert!(super::tests::has_message(&frames, "whole arguments"));
+        // 链尾是插件的命令也照样执行，要整个世界的照样借到。
+        // A plugin command at the end of a chain runs too, with the whole world when it needs it.
+        for head in ["execute as @s run", "execute run execute run", "return run"] {
+            let line = format!("{head} whole typed 7 2.5 \"three words here\" 408 -60 8 @s @a");
+            command(&mut h, &guest, &line);
+            let frames = guest.take_frames();
+            assert!(
+                super::tests::has_message(&frames, "whole arguments"),
+                "{line}"
+            );
+        }
         command(&mut h, &guest, "ticket add");
         if threads != 0 {
             let owner = h.world.islands.island_of_player(remote.id).unwrap();
@@ -589,6 +607,20 @@ fn suggestions_coalesce_and_timeout_without_waiting_on_the_master() {
     assert_eq!(
         std::mem::take(&mut *SUGGESTIONS.lock().unwrap()),
         ["stall", "new", "else"]
+    );
+    suggest(&mut h, &player, 13, "/choices wrong ");
+    let error = || {
+        let session = h.world.plugins.as_ref().unwrap();
+        session.hooks.plugins()[0].last_error()
+    };
+    let begun = std::time::Instant::now();
+    while error().is_empty() && begun.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        error(),
+        "suggestion choices: NO_CONTEXT; player_name returned NO_CONTEXT: on_suggestion only \
+         sees its request; keep what it needs in the plugin beforehand"
     );
     h.shut_down();
 }

@@ -222,6 +222,11 @@ impl BlockEntity for ConduitBlockEntity {
         self.server_tick(world);
     }
 
+    /// 官方的潮涌核心 tick 从不 `setChanged`。 / Vanilla never calls `setChanged` from its tick.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

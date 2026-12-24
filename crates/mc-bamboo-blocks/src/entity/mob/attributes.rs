@@ -512,6 +512,14 @@ impl Attributes {
         *self = other;
     }
 
+    /// 顶替 `old` 时代数要接着它往上走，见 [`super::Mob::follow_tables_of`]。
+    /// Continue past the generation of `old` when taking its place; see
+    /// [`super::Mob::follow_tables_of`].
+    pub(super) fn follow(&mut self, old: &Self) {
+        self.generation = old.generation;
+        self.generation.bump();
+    }
+
     /// 就地复制属性表，复用外层 `entries`、内层 `modifiers` 和修饰符 ID 缓冲。
     ///
     /// Copy attributes in place, reusing the outer `entries`, inner `modifiers`

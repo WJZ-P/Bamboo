@@ -499,6 +499,12 @@ impl BlockEntity for BeehiveEntity {
         self.server_tick(world);
     }
 
+    /// 官方 `tickOccupants` 只在放走了蜂时 `setChanged`，在巢里的刻数不算。
+    /// Vanilla `tickOccupants` calls `setChanged` only when a bee left.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(self.bees.len() as u64)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

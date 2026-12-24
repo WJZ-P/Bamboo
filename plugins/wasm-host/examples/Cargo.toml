@@ -15,6 +15,9 @@ crate-type = ["cdylib"]
 bamboo-wasm = { path = "../sdk" }
 toml.workspace = true
 
+[dev-dependencies]
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+
 [[example]]
 name = "spawn_guard"
 path = "guests/spawn_guard.rs"
@@ -89,4 +92,39 @@ crate-type = ["cdylib"]
 [[example]]
 name = "gateway"
 path = "fixtures/gateway.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "lookup"
+path = "fixtures/lookup.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "modern"
+path = "fixtures/modern.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "solo"
+path = "fixtures/solo.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "tiny"
+path = "fixtures/tiny.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "flood"
+path = "fixtures/flood.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "warden"
+path = "fixtures/warden.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "archive"
+path = "fixtures/archive.rs"
 crate-type = ["cdylib"]

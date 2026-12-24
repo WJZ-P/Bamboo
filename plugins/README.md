@@ -10,7 +10,11 @@
 
 [Bamboo Welcome](bamboo-welcome/README.md) 可以在插件首次记录玩家时私发新人说明，输入 `/welcome first` 重看，`/rules 2` 查看第二页服规。
 
-登录 GitHub 后，打开 [Native plugin ZIPs 构建记录](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，选择对应提交的成功构建，
+[Wasm Host](../docs/plugin-guide.md#装上宿主) 是用来装 `.wasm` 组件插件的，自己不加玩法。只装原生插件时不需要它。
+
+从[发布页](https://github.com/WJZ-P/Bamboo/releases)下载的 Windows 和 Linux 包里，`optional-plugins/` 已经带着这五个插件（Wasm Host 从 0.1.0-beta.2 的下一版起），停服后把要用的 ZIP 原样放进插件目录就行。
+
+想要还没发布的版本，登录 GitHub 后打开 [Native plugin ZIPs 构建记录](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，选择对应提交的成功构建，
 在 Artifacts 中下载 `bamboo-native-plugins-windows-linux-x86_64`。只解压下载的**外层**压缩包。
 里面的每个插件 ZIP 都包含 Windows 和 Linux 的 x86_64 动态库，服务端按平台选择。用 `SHA256SUMS` 核对文件，
 停服后把要用的 ZIP 原样放到[插件目录](../docs/plugin-guide.md#安装到服务端)，不要改名或将其拆开。其他架构请按源码自行编译。
@@ -22,7 +26,7 @@ python3 tools/package-plugins.py
 python3 tools/merge-plugins.py --windows path/to/windows-build --linux path/to/linux-build --output-dir target/native-plugins
 ```
 
-合并只接收本仓库维护的四款插件，不接受额外文件。合并器会比对两边的清单、目标平台、动态库头和文件名。
+合并只接收本仓库维护的五款插件，不接受额外文件。合并器会比对两边的清单、目标平台、动态库头和文件名。
 社区插件请到对应作者的发布页下载。
 
 ## 提交或更新

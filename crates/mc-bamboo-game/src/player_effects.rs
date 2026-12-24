@@ -668,7 +668,7 @@ fn refresh_player_limits(player: &mut Player) {
 ///
 /// `LivingEntity.getMaxAbsorption()`: the absorption effect's modifier adds 4 per level; without
 /// the effect it is 0.
-fn max_absorption(player: &Player) -> f32 {
+pub(crate) fn max_absorption(player: &Player) -> f32 {
     player
         .attributes
         .value(mc_bamboo_data::registries::attribute::MAX_ABSORPTION) as f32

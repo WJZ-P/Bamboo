@@ -267,6 +267,11 @@ impl BlockEntity for ShulkerBoxEntity {
         self.update_animation(state, world);
     }
 
+    /// 盖子动画不存盘。 / The lid animation is not saved.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

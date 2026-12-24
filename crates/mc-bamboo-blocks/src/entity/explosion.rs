@@ -77,7 +77,14 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, false, false);
+        self.explode_tnt_inner(
+            center,
+            radius,
+            source,
+            owner.map(|uid| (uid, None)),
+            false,
+            false,
+        );
     }
 
     /// `MinecartTNT.explode`：已点燃的 TNT 矿车不破坏铁轨和上方是铁轨的方块
@@ -92,7 +99,14 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, true, false);
+        self.explode_tnt_inner(
+            center,
+            radius,
+            source,
+            owner.map(|uid| (uid, None)),
+            true,
+            false,
+        );
     }
 
     pub(super) fn explode_tnt_inner(
@@ -100,7 +114,7 @@ impl World<'_> {
         center: Vec3,
         radius: f32,
         source: Box<EntityPublic>,
-        owner: Option<EntityUid>,
+        owner: Option<(EntityUid, Option<[u8; 16]>)>,
         preserve_rails: bool,
         used_portal: bool,
     ) {
@@ -132,7 +146,11 @@ impl World<'_> {
             .block_state(BlockPos::containing(source.position))
             .fluid()
             .is_water();
+        let (owner, owner_uuid) = owner.unzip();
         let mut damage = tnt_blast_source(&source, owner);
+        if damage.attacker_is_player {
+            damage.owner_credit = owner_uuid.flatten();
+        }
         damage.position = Some(center);
         // `Explosion.getIndirectSourceEntity`：`PrimedTnt` 返回 `getOwner()`，`MinecartTNT` 恒空。
         // `Explosion.getIndirectSourceEntity` returns `getOwner()` for `PrimedTnt` and `null`
@@ -1007,7 +1025,9 @@ impl World<'_> {
             ) {
                 continue;
             }
-            self.set_block_and_update(*pos, fire);
+            self.causing(crate::block_hooks::Cause::Fire, |world| {
+                world.set_block_and_update(*pos, fire);
+            });
         }
     }
 
@@ -1054,6 +1074,13 @@ impl World<'_> {
         // 循环外查一次间接来源玩家，没有特殊方块的爆炸零额外开销。
         // Resolve the indirect player once outside the loop so plain blasts pay nothing extra.
         let indirect = resolve_blast_indirect(self, indirect_owner);
+        // 点燃者已经下线时，连锁点着的仍记在他名下，插件才说得出是谁炸的。
+        // Chained TNT stays in the name of an igniter who has left, so that plugins can tell
+        // whose blast it is.
+        let igniter = indirect.player.or_else(|| {
+            let uid = damage.attacker.filter(|_| damage.attacker_is_player)?;
+            Some((uid, Some(damage.owner_credit?)))
+        });
         // `interactWithBlocks`：先收齐掉落，整圈方块处理完才 `popResource`。
         // `interactWithBlocks` collects drops, then `popResource`s them after every block.
         let mut drops = Vec::new();
@@ -1146,7 +1173,9 @@ impl World<'_> {
             }
             // `setBlockAndUpdate` 在 `wasExploded` 之前。容器的 `dropContents` 就在这一步取数。
             // `setBlockAndUpdate` runs before `wasExploded`. Container `dropContents` draws here.
-            self.set_block_and_update(pos, BlockState::AIR);
+            self.causing(crate::block_hooks::Cause::Explosion, |world| {
+                world.set_block_and_update(pos, BlockState::AIR);
+            });
             // 点燃被拒绝时这格 TNT 已经炸没了，不生成点燃的 TNT。
             // A refused prime leaves the blasted TNT gone without a primed entity.
             if was_tnt
@@ -1157,7 +1186,7 @@ impl World<'_> {
                         crate::block_hooks::PrimeCause::Explosion,
                     ))
             {
-                self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
+                self.spawn_short_fuse_tnt_with_owner(pos, igniter);
             }
             // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂。刚放出的蜂
             // 当场入表，和官方 `addFreshEntity` 一样一起被查到。
@@ -1279,7 +1308,9 @@ fn tnt_blast_source(source: &EntityPublic, owner: Option<EntityUid>) -> DamageSo
     damage.direct = Some(source.uid);
     if let Some(owner) = owner {
         damage.attacker = Some(owner);
-        damage.attacker_is_player = true;
+        // 主人也可能是生物：骷髅的火箭、苦力怕连着引爆的。
+        // The owner may be a mob too: a skeleton's burning arrow or a creeper's chain.
+        damage.attacker_is_player = owner < super::FIRST_ENTITY_ID;
     }
     damage
 }
@@ -1907,9 +1938,12 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, sight: &mut Sight, target
                 super::hanging::hurt(
                     world,
                     uid,
-                    super::hanging::HangingHurt::explosion(facts.attacker_is_mob)
-                        .with_source(facts.damage.attacker)
-                        .with_creative(facts.creative),
+                    super::hanging::HangingHurt {
+                        creative_player: facts.creative,
+                        attacker_is_mob: facts.attacker_is_mob,
+                        is_explosion: true,
+                        ..super::hanging::HangingHurt::new(&facts.damage, amount)
+                    },
                 );
             }
             BlastTargetKind::Vehicle => {
@@ -1974,7 +2008,7 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, sight: &mut Sight, target
             // `BlockAttachedEntity.push`: a live entity with a nonzero push is killed and
             // drops with no source.
             if pushable && finite && knock.length_sqr() > 0.0 {
-                super::hanging::push(world, uid);
+                super::hanging::push(world, uid, &facts.damage);
             }
         }
         BlastTargetKind::Decor => {
@@ -2340,6 +2374,9 @@ mod tnt_tests {
         assert_eq!(owned.direct, Some(7));
         assert_eq!(owned.attacker, Some(3));
         assert!(owned.attacker_is_player);
+        let creeper = tnt_blast_source(&tnt, Some(crate::entity::FIRST_ENTITY_ID + 3));
+        assert_eq!(creeper.kind, DamageKind::PlayerExplosion);
+        assert!(!creeper.attacker_is_player);
     }
 
     #[test]

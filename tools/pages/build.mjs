@@ -189,12 +189,16 @@ ${content}
 const docs = new Map([...pages.keys()].map(source => [source, renderDoc(source)]));
 const pluginPage = plugins(aiNotice("."));
 // The homepage cards share the same verified catalog as the two references.
-const totals = { calls: docs.get("docs/plugin-reference.md").methods.length, events: pluginPage.events.length };
+const { methods } = docs.get("docs/plugin-reference.md");
+const totals = {
+  calls: methods.length, events: pluginPage.events.length,
+  "wasm-calls": methods.filter(m => m.wit).length, "wasm-events": pluginPage.events.filter(e => e.callback).length,
+};
 const facts = JSON.parse(read("docs/bench/project-stats.json"));
 const shown = Object.fromEntries(["tests", "oracle_subcommands", "crates"].map(key => [key, facts[key].toLocaleString("en")]));
 shown.rust_lines = `<span lang="zh-CN">${Math.round(facts.rust_lines / 1e4)} 万</span><span lang="en">${(facts.rust_lines / 1e6).toFixed(2)}M</span>`;
 const landing = readFileSync(out + "/index.html", "utf8")
-  .replace(/(<span data-plugin-count="(calls|events)">)\d+(<\/span>)/g, (_, open, field, close) => open + totals[field] + close)
+  .replace(/(<span data-plugin-count="((?:wasm-)?(?:calls|events))">)\d+(<\/span>)/g, (_, open, field, close) => open + totals[field] + close)
   .replace(/(<b data-stat="(\w+)">).*?(<\/b>)/g, (_, open, field, close) => open + shown[field] + close);
 writeFileSync(out + "/index.html", landing);
 const guest = md.parse(read("docs/plugin-guide.md"), {}).find(token =>

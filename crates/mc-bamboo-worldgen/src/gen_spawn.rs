@@ -57,7 +57,7 @@ pub struct SpawnChunk<'a> {
     pub chunk_x: i32,
     pub chunk_z: i32,
     pub min_y: i32,
-    pub blocks: &'a [Vec<u32>],
+    pub blocks: &'a [Vec<u16>],
 }
 
 impl SpawnChunk<'_> {
@@ -77,7 +77,7 @@ impl SpawnChunk<'_> {
         else {
             return mc_bamboo_data::blocks::AIR;
         };
-        layer[((x & 15) * 16 + (z & 15)) as usize]
+        u32::from(layer[((x & 15) * 16 + (z & 15)) as usize])
     }
 
     /// `Heightmap.getFirstAvailable` 的 `MOTION_BLOCKING_NO_LEAVES`：挡移动（不算树叶）或
@@ -390,7 +390,7 @@ mod tests {
     fn the_end_never_spawns() {
         let worldgen = crate::Worldgen::load().expect("worldgen data");
         let generator = Generator::for_dimension(&worldgen, Dimension::End, 1).unwrap();
-        let blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; 256];
+        let blocks = vec![vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256]; 256];
         let chunk = SpawnChunk {
             chunk_x: 100,
             chunk_z: 0,
@@ -408,14 +408,15 @@ mod tests {
     /// On a nether lava sea striders land on the lava surface.
     #[test]
     fn striders_land_on_a_lava_sea() {
-        let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; 256];
+        let mut blocks =
+            vec![vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256]; 256];
         for (y, layer) in blocks.iter_mut().enumerate() {
             let state = match y {
                 0..=20 | 120..=127 => mc_bamboo_data::blocks::BEDROCK,
                 21..=31 => mc_bamboo_data::blocks::LAVA,
                 _ => mc_bamboo_data::blocks::AIR,
             };
-            layer.fill(state);
+            layer.fill(mc_bamboo_data::state_cell(state));
         }
         let mobs = [MobSpawnerDef {
             entity_type: entity_type::STRIDER,

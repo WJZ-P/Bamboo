@@ -248,12 +248,8 @@ pub fn saved(root: &std::path::Path) -> Result<Option<Saved>, Unreadable> {
     let level = load_level_data(&dir);
     match level.source {
         LevelSource::Primary | LevelSource::Fallback => {}
-        // 读坏的 `level.dat` 也算 `Fresh`，不能说成还没有世界。
-        // A damaged `level.dat` is `Fresh` too, which must not pass for "no world yet".
-        LevelSource::Fresh if !dir.level_dat().exists() && !dir.level_dat_old().exists() => {
-            return Ok(None);
-        }
-        LevelSource::Fresh | LevelSource::Legacy => return Err(Unreadable),
+        LevelSource::Fresh => return Ok(None),
+        LevelSource::Damaged | LevelSource::Legacy => return Err(Unreadable),
     }
     let mut global = Global::default();
     apply_level_data(global.state_mut(), &level.data);
@@ -529,7 +525,9 @@ pub fn player_action(
     action: PlayerAction,
     reply: impl FnOnce(Outcome) + Send + 'static,
 ) -> Inbound {
-    let everywhere = matches!(action, PlayerAction::Teleport(_));
+    // 改模式要看人脚下有没有地（创造换过来时还飞不飞）。
+    // A new mode depends on the ground below: whether someone leaving creative goes on flying.
+    let everywhere = matches!(action, PlayerAction::Teleport(_) | PlayerAction::Mode(_));
     work(everywhere, move |global, world| {
         let mut outcome = Outcome::default();
         let mut addresses = Vec::new();
@@ -613,6 +611,7 @@ fn act(
             }
         }
         PlayerAction::Mode(mode) => {
+            let region = world.region_around(target);
             players::switch_mode(global, region, SOURCE, id, *mode);
         }
         PlayerAction::Teleport(to) => {

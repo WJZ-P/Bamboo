@@ -25,6 +25,7 @@ use crate::{
     gamerules::GameRuleSet,
     inbound::PlayerId,
     links::encode_frames,
+    plugin::hiding::ListFrames,
     region::Region,
     scoreboard::Scoreboard,
     world_state::{Difficulty, RespawnData, Weather, WorldState},
@@ -96,9 +97,16 @@ pub(crate) struct Global {
     pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
+    pub(crate) hiding: Option<Arc<crate::plugin::hiding::Hiding>>,
+    pub(crate) plugin_desk: crate::plugin::Desk,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
     pub(crate) plugin_ticket_changes: Vec<mc_bamboo_plugin::TicketChange>,
-    plugin_names: Option<crate::plugin::Names>,
+    /// 插件交给主控、还没处理的区域和等待。 / Regions and waits plugins handed over, not handled yet.
+    pub(crate) plugin_requests: Vec<crate::plugin::regions::Request>,
+    /// 发给各岛的区域表。 / The region table islands get.
+    pub(crate) plugin_regions: Option<Arc<crate::plugin::regions::Index>>,
+    /// 这一刻该在什么时候跑完，没装插件时不记。 / When this tick should end, unset without plugins.
+    pub(crate) tick_deadline: Option<std::time::Instant>,
     time: GameTime,
     /// 主世界时钟。官方初值；老存档从 `world_clocks.dat` 恢复。
     ///
@@ -115,6 +123,9 @@ pub(crate) struct Global {
     /// Goes up when someone comes or goes or their mode or permission changes, not for latency.
     roster_version: u64,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
+    /// 插件排的列表次序，每个插件一层，后装的算数。
+    /// List orders set by plugins, one layer each; the plugin loaded last decides.
+    tab_orders: BTreeMap<PlayerId, BTreeMap<usize, i32>>,
     permission_players: Option<Arc<crate::plugin::permissions::Players>>,
     /// 官方 `MinecraftServer.tickCount`：每次开服从 0 数起，不存档。
     /// `tickServer` 在 `tickChildren` 之前 `++tickCount`，Bamboo 在 `World::tick`
@@ -416,9 +427,13 @@ impl Default for Global {
         Self {
             plugin_timers:Default::default(),
             plugin_session: None,
+            hiding: None,
+            plugin_desk: Default::default(),
             plugin_world_effects: Vec::new(),
             plugin_ticket_changes: Vec::new(),
-            plugin_names: None,
+            plugin_requests: Vec::new(),
+            plugin_regions: None,
+            tick_deadline: None,
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
@@ -426,6 +441,7 @@ impl Default for Global {
             roster: BTreeMap::new(),
             roster_version: 0,
             tab_names: None,
+            tab_orders: BTreeMap::new(),
             permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
@@ -607,7 +623,7 @@ impl Global {
     }
 
     /// 管理界面看的在线名单，按进服先后。 / The list of who is online for the admin UI, in join order.
-    pub(crate) fn online(&self) -> Vec<crate::live::Online> {
+    pub(crate) fn online_players(&self) -> Vec<crate::live::Online> {
         let online = self.roster.iter().map(|(&id, entry)| crate::live::Online {
             id,
             uuid: entry.uuid,
@@ -793,6 +809,9 @@ impl Global {
             scoreboard: Arc::clone(&self.scoreboard),
             plugin_boss_bars: self.boss_bars.plugin_snapshot(),
             plugin_permissions: self.permission_view(),
+            hiding: self.hiding.clone(),
+            plugin_regions: self.plugin_regions.clone(),
+            tick_deadline: self.tick_deadline,
             maps: Arc::clone(&self.maps),
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
@@ -970,6 +989,15 @@ impl Global {
             .entities
             .track_score_removals(view.scoreboard.tracks_removals());
         region.global = view;
+    }
+
+    /// 主控自己的插件上下文读的那一份。 / What the master's own plugin context reads.
+    pub(crate) fn plugin_facts(&self) -> crate::plugin::regions::Facts {
+        crate::plugin::regions::Facts {
+            rules: Arc::clone(&self.rules),
+            spawn: self.state.spawn,
+            deadline: self.tick_deadline,
+        }
     }
 
     pub(crate) fn clock(&self) -> Clock {
@@ -1152,20 +1180,172 @@ impl Global {
         due.then_some(self.time)
     }
 
+    /// 名单上一名玩家的那一行。 / One player's row in the list.
+    fn list_entry(&self, id: PlayerId) -> Option<PlayerInfoEntry<'_>> {
+        let entry = self.roster.get(&id)?;
+        let orders = self.tab_orders.get(&id);
+        Some(PlayerInfoEntry {
+            display_name: self.tab_names.as_ref().and_then(|names| names.get(&id)),
+            list_order: orders
+                .and_then(|layers| layers.last_key_value())
+                .map_or(0, |(_, &order)| order),
+            ..entry.tab_entry()
+        })
+    }
+
+    /// 名单更新：这几个人的这几项。有人从名单里隐掉时，给看不见他们的人另编一份。
+    /// A list update with these actions for these players. When some are hidden from lists, those
+    /// who do not see them get a copy of their own.
+    fn list_frames(&self, actions: u8, ids: &[PlayerId]) -> Option<ListFrames> {
+        use crate::plugin::hiding::{Listing, Veil};
+        let rows: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| Some((id, self.list_entry(id)?)))
+            .collect();
+        let entries: Vec<_> = rows.iter().map(|(_, row)| *row).collect();
+        let all = update_frames(actions, &entries)?;
+        let hiding = self.hiding.as_ref().filter(|hiding| {
+            let mut rows = rows.iter();
+            rows.any(|(_, row)| hiding.public_listing(&row.uuid) != Listing::Shown)
+        });
+        let Some(hiding) = hiding else {
+            return Some(ListFrames { all, veil: None });
+        };
+        let (mut public, mut own) = (Vec::new(), Vec::new());
+        for (id, row) in &rows {
+            match hiding.public_listing(&row.uuid) {
+                Listing::Shown => public.push(*row),
+                Listing::Unlisted => {
+                    public.push(PlayerInfoEntry {
+                        listed: false,
+                        ..*row
+                    });
+                    own.push((*id, *row));
+                }
+                Listing::Unknown => own.push((*id, *row)),
+            }
+        }
+        // 隐身的人收到大家那一份，加上完整的自己。 / A hidden player gets the public copy with himself in full.
+        let own = own.into_iter().map(|(id, row)| {
+            let others = public.iter().filter(|other| other.uuid != row.uuid);
+            let rows: Vec<_> = others.copied().chain([row]).collect();
+            (id, update_frames(actions, &rows).unwrap_or_default())
+        });
+        let own = own.collect();
+        Some(ListFrames {
+            all,
+            veil: Some(Arc::new(Veil {
+                hiding: hiding.clone(),
+                public: update_frames(actions, &public).unwrap_or_default(),
+                own,
+            })),
+        })
+    }
+
+    /// 改隐身：换上新的一份，编好要给各个岛的名单包。没有变化时是 `None`。
+    /// Change who is hidden: install the new copy and encode the list packets every island needs.
+    /// `None` when nothing changed.
+    pub(crate) fn change_hiding(
+        &mut self,
+        edit: impl FnOnce(&mut crate::plugin::hiding::Hiding) -> bool,
+    ) -> Option<crate::plugin::hiding::HidingChange> {
+        use crate::plugin::hiding::{Entry, HidingChange};
+        let old = self.hiding.clone();
+        let mut new = old.as_deref().cloned().unwrap_or_default();
+        if !edit(&mut new) {
+            return None;
+        }
+        let new = Arc::new(new);
+        self.hiding = Some(new.clone());
+        let touched: std::collections::BTreeSet<Uuid> = old
+            .iter()
+            .chain([&new])
+            .flat_map(|hiding| hiding.unlisted().copied())
+            .collect();
+        let entries = touched
+            .into_iter()
+            .filter_map(|who| {
+                let row = self.list_entry(self.player_with_uuid(who)?)?;
+                let hidden = PlayerInfoEntry {
+                    listed: false,
+                    ..row
+                };
+                let update = |actions, row| {
+                    encode_frames(&PlayerInfoUpdate {
+                        actions,
+                        entries: &[row],
+                    })
+                };
+                Some(Entry {
+                    who,
+                    show: update(PlayerInfoUpdate::ALL_ACTIONS, row),
+                    introduce: update(PlayerInfoUpdate::ALL_ACTIONS, hidden),
+                    list: update(PlayerInfoUpdate::UPDATE_LISTED, row),
+                    unlist: update(PlayerInfoUpdate::UPDATE_LISTED, hidden),
+                    forget: encode_frames(&PlayerInfoRemove {
+                        profile_ids: &[who],
+                    }),
+                })
+            })
+            .collect();
+        Some(HidingChange { old, new, entries })
+    }
+
     /// 名单上的所有人，发给刚进入的玩家。名单是空的时候返回 `None`。
-    pub(crate) fn tab_list(&self) -> Option<Vec<u8>> {
-        let entries: Vec<PlayerInfoEntry<'_>> = match &self.tab_names {
-            Some(names) => self
-                .roster
-                .iter()
-                .map(|(id, entry)| PlayerInfoEntry {
-                    display_name: names.get(id),
-                    ..entry.tab_entry()
+    pub(crate) fn tab_list(&self, viewer: Uuid) -> Option<Vec<u8>> {
+        use crate::plugin::hiding::Listing;
+        let rows = self.roster.keys().filter_map(|&id| self.list_entry(id));
+        let entries: Vec<PlayerInfoEntry<'_>> = match &self.hiding {
+            None => rows.collect(),
+            Some(hiding) => rows
+                .filter_map(|row| match hiding.listing(&row.uuid, &viewer) {
+                    Listing::Shown => Some(row),
+                    Listing::Unlisted => Some(PlayerInfoEntry {
+                        listed: false,
+                        ..row
+                    }),
+                    Listing::Unknown => None,
                 })
                 .collect(),
-            None => self.roster.values().map(RosterEntry::tab_entry).collect(),
         };
         update_frames(PlayerInfoUpdate::ALL_ACTIONS, &entries)
+    }
+
+    /// 改一个插件排的列表次序，`None` 撤掉。 / Change a plugin's list order, `None` to withdraw it.
+    pub(crate) fn set_tab_order(
+        &mut self,
+        plugin: usize,
+        id: PlayerId,
+        order: Option<i32>,
+    ) -> Option<ListFrames> {
+        let before = self.list_entry(id)?.list_order;
+        if let Some(order) = order {
+            let layers = self.tab_orders.entry(id).or_default();
+            layers.insert(plugin, order);
+        } else if let Some(layers) = self.tab_orders.get_mut(&id) {
+            layers.remove(&plugin);
+            if layers.is_empty() {
+                self.tab_orders.remove(&id);
+            }
+        }
+        (self.list_entry(id)?.list_order != before)
+            .then(|| self.list_frames(PlayerInfoUpdate::UPDATE_LIST_ORDER, &[id]))
+            .flatten()
+    }
+
+    pub(crate) fn has_tab_orders(&self) -> bool {
+        !self.tab_orders.is_empty()
+    }
+
+    pub(crate) fn release_tab_orders(&mut self, gone: impl Fn(usize) -> bool) -> Vec<ListFrames> {
+        let orders = self.tab_orders.iter();
+        let old: Vec<_> = orders
+            .flat_map(|(&id, layers)| layers.keys().map(move |&plugin| (plugin, id)))
+            .filter(|&(plugin, _)| gone(plugin))
+            .collect();
+        old.into_iter()
+            .filter_map(|(plugin, id)| self.set_tab_order(plugin, id, None))
+            .collect()
     }
 
     /// 修改在线玩家列表显示名。 / Change an online player's tab display name.
@@ -1173,8 +1353,8 @@ impl Global {
         &mut self,
         id: PlayerId,
         name: Option<mc_bamboo_protocol::text::Component>,
-    ) -> Option<Vec<u8>> {
-        let entry = self.roster.get(&id)?;
+    ) -> Option<ListFrames> {
+        self.roster.get(&id)?;
         if self.tab_names.as_ref().and_then(|names| names.get(&id)) == name.as_ref() {
             return None;
         }
@@ -1188,14 +1368,7 @@ impl Global {
                 self.tab_names = None;
             }
         }
-        let view = PlayerInfoEntry {
-            display_name: self.tab_names.as_ref().and_then(|names| names.get(&id)),
-            ..entry.tab_entry()
-        };
-        Some(encode_frames(&PlayerInfoUpdate {
-            actions: PlayerInfoUpdate::UPDATE_DISPLAY_NAME,
-            entries: &[view],
-        }))
+        self.list_frames(PlayerInfoUpdate::UPDATE_DISPLAY_NAME, &[id])
     }
 
     /// 全服在线名单是否为空。
@@ -1205,14 +1378,7 @@ impl Global {
     }
 
     /// 把玩家加入名单，返回发给所有人的 Tab 列表更新。
-    pub(crate) fn add_player(&mut self, id: PlayerId, entry: RosterEntry) -> Vec<u8> {
-        let frames = encode_frames(&PlayerInfoUpdate {
-            actions: PlayerInfoUpdate::ALL_ACTIONS,
-            entries: &[entry.tab_entry()],
-        });
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).insert(id, entry.name.clone());
-        }
+    pub(crate) fn add_player(&mut self, id: PlayerId, entry: RosterEntry) -> ListFrames {
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).insert(id, crate::plugin::permissions::Profile::from(&entry));
         }
@@ -1224,7 +1390,8 @@ impl Global {
         }
         self.roster.insert(id, entry);
         self.roster_version += 1;
-        frames
+        self.list_frames(PlayerInfoUpdate::ALL_ACTIONS, &[id])
+            .expect("刚加进去")
     }
 
     /// 只带 `INITIALIZE_CHAT` 的名单更新。官方 `resetPlayerChatState` 广播的就是这一个动作。
@@ -1234,18 +1401,14 @@ impl Global {
         &mut self,
         id: PlayerId,
         session: &crate::secure_chat::SessionUpdate,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<ListFrames> {
         let entry = self.roster.get_mut(&id)?;
         entry.chat_session = Some(session.clone());
-        let view = entry.tab_entry();
-        Some(encode_frames(&PlayerInfoUpdate {
-            actions: PlayerInfoUpdate::INITIALIZE_CHAT,
-            entries: &[view],
-        }))
+        self.list_frames(PlayerInfoUpdate::INITIALIZE_CHAT, &[id])
     }
 
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
-    pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
+    pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<ListFrames> {
         self.tick_requests.remove(&id);
         let entry = self.roster.remove(&id)?;
         self.roster_version += 1;
@@ -1264,12 +1427,34 @@ impl Global {
                 self.tab_names = None;
             }
         }
-        if let Some(names) = &self.plugin_names {
-            Arc::make_mut(&mut names.write().unwrap()).remove(&id);
+        if let Some(session) = &self.plugin_session {
+            session.roster.leave(id);
         }
-        Some(encode_frames(&PlayerInfoRemove {
+        self.tab_orders.remove(&id);
+        if self.scoreboard.has_name_tags() {
+            self.scoreboard_mut()
+                .drop_name_tags(|who, _| who == entry.name);
+        }
+        let all = encode_frames(&PlayerInfoRemove {
             profile_ids: &[entry.uuid],
-        }))
+        });
+        // 不认得他的客户端不提他。 / Clients that do not know him are not told.
+        let unknown = |hiding: &&Arc<crate::plugin::hiding::Hiding>| {
+            hiding.public_listing(&entry.uuid) == crate::plugin::hiding::Listing::Unknown
+        };
+        let veil = self.hiding.as_ref().filter(unknown).map(|hiding| {
+            Arc::new(crate::plugin::hiding::Veil {
+                hiding: hiding.clone(),
+                public: Vec::new(),
+                own: Vec::new(),
+            })
+        });
+        Some(ListFrames { all, veil })
+    }
+
+    /// 在线人数，看片尾和换维度途中的也算。 / Players online, including those between islands.
+    pub(crate) fn online(&self) -> usize {
+        self.roster.len()
     }
 
     /// 用实体引用中的 UUID 找在线玩家，供跨岛拾取使用。
@@ -1278,21 +1463,6 @@ impl Global {
         self.roster
             .iter()
             .find_map(|(&id, entry)| (entry.uuid == uuid).then_some(id))
-    }
-
-    /// 放置上下文通过方块世界借本岛玩家；名字按名单变更发布。
-    /// Placement borrows local players through the block world; publish names on roster changes.
-    pub(crate) fn share_plugin_names(&mut self) -> crate::plugin::Names {
-        self.plugin_names
-            .get_or_insert_with(|| {
-                let names = self
-                    .roster
-                    .iter()
-                    .map(|(&id, entry)| (id, entry.name.clone()))
-                    .collect();
-                Arc::new(std::sync::RwLock::new(Arc::new(names)))
-            })
-            .clone()
     }
 
     pub(crate) fn install_permission_view(&mut self) {
@@ -1315,9 +1485,10 @@ impl Global {
         if let Some((&id, entry)) = self.roster.iter_mut().find(|(_, entry)| entry.uuid == uuid) {
             entry.permission_level = level;
             self.roster_version += 1;
-            if let Some(players) = &mut self.permission_players {
-                Arc::make_mut(players)
-                    .insert(id, crate::plugin::permissions::Profile::from(&*entry));
+            if let Some(players) = &mut self.permission_players
+                && let Some(profile) = Arc::make_mut(players).get_mut(&id)
+            {
+                profile.set_level(level);
             }
         }
     }
@@ -1372,8 +1543,42 @@ impl Global {
 
     fn player_message(&self, id: PlayerId, key: &str) -> Option<Vec<u8>> {
         let entry = self.roster.get(&id)?;
-        let content = Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow);
-        Some(crate::chat::system_frames(&content))
+        Some(crate::chat::system_frames(&Self::player_text(entry, key)))
+    }
+
+    fn player_text(entry: &RosterEntry, key: &str) -> Component {
+        Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow)
+    }
+
+    /// 有插件要看这条进出消息，或者他不想让人知道时，交给主控先问过再发，返回真。
+    /// Whether this join or quit message was handed on to ask plugins and pick who hears it,
+    /// because a plugin listens or the player is not to be announced.
+    pub(crate) fn screen_notice(&mut self, id: PlayerId, kind: u32) -> bool {
+        use mc_bamboo_plugin::abi;
+        let (Some(session), Some(entry)) = (&self.plugin_session, self.roster.get(&id)) else {
+            return false;
+        };
+        let hiding = self.hiding.as_ref();
+        if !session.hooks.listens(abi::ANNOUNCEMENT)
+            && hiding.is_none_or(|hiding| hiding.what(&entry.uuid) & abi::HIDE_ANNOUNCED == 0)
+        {
+            return false;
+        }
+        let key = if kind == abi::ANNOUNCE_JOIN {
+            "multiplayer.player.joined"
+        } else {
+            "multiplayer.player.left"
+        };
+        let notice = crate::plugin::Notice {
+            kind,
+            player: id,
+            uuid: entry.uuid,
+            name: entry.name.clone(),
+            killer: 0,
+            text: Self::player_text(entry, key),
+        };
+        self.plugin_world_effects.push(notice.into_effect());
+        true
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1381,42 +1586,48 @@ impl Global {
         if let Some(entry) = self.roster.get_mut(&id) {
             entry.latency = millis;
         }
+        if let Some(session) = &self.plugin_session {
+            session.roster.set_latency(id, millis);
+        }
     }
 
     /// 更新帽子的显示。真的变了时返回发给所有人的 Tab 列表更新。
-    pub(crate) fn set_hat(&mut self, id: PlayerId, show_hat: bool) -> Option<Vec<u8>> {
+    pub(crate) fn set_hat(&mut self, id: PlayerId, show_hat: bool) -> Option<ListFrames> {
         let entry = self.roster.get_mut(&id)?;
         if entry.show_hat == show_hat {
             return None;
         }
         entry.show_hat = show_hat;
-        update_frames(PlayerInfoUpdate::UPDATE_HAT, &[entry.tab_entry()])
+        self.list_frames(PlayerInfoUpdate::UPDATE_HAT, &[id])
     }
 
     /// 更新名单上的游戏模式，返回发给所有人的 Tab 列表更新。`/gamemode` 靠它让别的玩家看到新模式。
     ///
     /// Updates the roster game mode and returns the tab-list update for everyone.
     /// `/gamemode` uses this so other players see the new mode.
-    pub(crate) fn set_game_mode(&mut self, id: PlayerId, game_mode: GameMode) -> Option<Vec<u8>> {
+    pub(crate) fn set_game_mode(
+        &mut self,
+        id: PlayerId,
+        game_mode: GameMode,
+    ) -> Option<ListFrames> {
         let entry = self.roster.get_mut(&id)?;
         if entry.game_mode == game_mode {
             return None;
         }
         entry.game_mode = game_mode;
         self.roster_version += 1;
-        update_frames(PlayerInfoUpdate::UPDATE_GAME_MODE, &[entry.tab_entry()])
+        self.list_frames(PlayerInfoUpdate::UPDATE_GAME_MODE, &[id])
     }
 
     /// 每 tick 调用一次，到周期时返回所有人的延迟。
-    pub(crate) fn tick_latency_broadcast(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn tick_latency_broadcast(&mut self) -> Option<ListFrames> {
         self.ticks_since_latency_broadcast += 1;
         if self.ticks_since_latency_broadcast <= LATENCY_BROADCAST_THRESHOLD {
             return None;
         }
         self.ticks_since_latency_broadcast = 0;
-        let entries: Vec<PlayerInfoEntry<'_>> =
-            self.roster.values().map(RosterEntry::tab_entry).collect();
-        update_frames(PlayerInfoUpdate::UPDATE_LATENCY, &entries)
+        let everyone: Vec<PlayerId> = self.roster.keys().copied().collect();
+        self.list_frames(PlayerInfoUpdate::UPDATE_LATENCY, &everyone)
     }
 }
 
@@ -1525,6 +1736,9 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     pub(crate) plugin_boss_bars: Option<Arc<crate::scoreboard::boss::PluginBars>>,
     pub(crate) plugin_permissions: Option<crate::plugin::permissions::View>,
+    pub(crate) hiding: Option<Arc<crate::plugin::hiding::Hiding>>,
+    pub(crate) plugin_regions: Option<Arc<crate::plugin::regions::Index>>,
+    pub(crate) tick_deadline: Option<std::time::Instant>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
     pub(crate) lodestones: Arc<crate::lodestone::Facts>,
@@ -1692,7 +1906,7 @@ mod tests {
         expected.extend_from_slice(&[5, b'S', b't', b'e', b'v', b'e']);
         // 没有属性、没有聊天会话、创造、显示、延迟 42、没有显示名、顺序 0、显示帽子。
         expected.extend_from_slice(&[0x00, 0x00, 0x01, 0x01, 0x2a, 0x00, 0x00, 0x01]);
-        assert_eq!(body(&frames), expected);
+        assert_eq!(body(&frames.all), expected);
     }
 
     /// 皮肤跟着新玩家的 Tab 列表条目一起广播出去，别人才看得到。
@@ -1715,13 +1929,13 @@ mod tests {
         expected.extend_from_slice(&[4, b'e', b'w', b'o', b'=']);
         expected.push(0x00);
         expected.extend_from_slice(&[0x00, 0x01, 0x01, 0x2a, 0x00, 0x00, 0x01]);
-        assert_eq!(body(&frames), expected);
+        assert_eq!(body(&frames.all), expected);
     }
 
     #[test]
     fn empty_roster_has_no_tab_list() {
-        assert_eq!(Global::default().tab_list(), None);
-        assert!(roster_with_steve().tab_list().is_some());
+        assert_eq!(Global::default().tab_list(STEVE_UUID), None);
+        assert!(roster_with_steve().tab_list(STEVE_UUID).is_some());
     }
 
     #[test]
@@ -1731,7 +1945,7 @@ mod tests {
         let frames = global.remove_player(STEVE).expect("Steve 在名单上");
         let mut expected = vec![0x01];
         expected.extend_from_slice(STEVE_UUID.as_bytes());
-        assert_eq!(body(&frames), expected);
+        assert_eq!(body(&frames.all), expected);
         assert_eq!(global.remove_player(STEVE), None);
     }
 
@@ -1762,7 +1976,7 @@ mod tests {
         let mut expected = vec![0x80, 0x01];
         expected.extend_from_slice(STEVE_UUID.as_bytes());
         expected.push(0x00);
-        assert_eq!(body(&frames), expected);
+        assert_eq!(body(&frames.all), expected);
         assert_eq!(global.set_hat(PlayerId(8), false), None);
     }
 
@@ -1780,7 +1994,7 @@ mod tests {
             let mut expected = vec![0x10, 0x01];
             expected.extend_from_slice(STEVE_UUID.as_bytes());
             expected.extend_from_slice(&[0x64]);
-            assert_eq!(body(&frames), expected);
+            assert_eq!(body(&frames.all), expected);
         }
     }
 
