@@ -632,6 +632,12 @@ fn act(
         PlayerAction::Mode(mode) => {
             let region = world.region_around(target);
             players::switch_mode(global, region, SOURCE, id, *mode);
+            // 本来就是这个模式也算成了；没变成的是插件不让。
+            // Being in it already counts as done; if it is another one, a plugin refused.
+            let now = region.players.get(&id).map(|player| player.game_mode);
+            if now != Some(*mode) {
+                return Err(Why::Protected);
+            }
         }
         PlayerAction::Teleport(to) => {
             let (dim, position) = match *to {
