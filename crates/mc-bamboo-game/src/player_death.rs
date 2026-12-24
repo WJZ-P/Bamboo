@@ -670,7 +670,6 @@ pub(crate) fn die_in(
         };
         crate::plugin::submit(parts.plugins.as_deref(), notice.into_effect());
     } else if show_messages {
-        let frames = crate::chat::system_frames(&death_message);
         // 死者所在队伍的 `deathMessageVisibility` 决定发给谁。
         //
         // The `deathMessageVisibility` of the victim's team decides who receives it.
@@ -678,7 +677,7 @@ pub(crate) fn die_in(
             parts.players,
             parts.links,
             parts.scoreboard,
-            &frames,
+            &death_message,
             id,
             &name,
         );

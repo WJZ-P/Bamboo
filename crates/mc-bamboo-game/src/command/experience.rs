@@ -9,7 +9,7 @@
 
 use crate::experience::Change;
 use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_protocol::text::{Component, TranslateArg};
+use mc_bamboo_protocol::text::Component;
 
 use crate::command::CommandWorld;
 use crate::{
@@ -210,11 +210,7 @@ fn respond(region: &mut Region, id: PlayerId, base: &str, amount: i32, targets: 
         _ => return,
     };
     let second = if targets.len() == 1 {
-        region
-            .players
-            .get(&targets[0])
-            .map(|player| TranslateArg::from(player.name.as_str()))
-            .unwrap_or_else(|| TranslateArg::from(String::new()))
+        super::effects::display_name(region, targets[0]).into()
     } else {
         (targets.len() as i32).into()
     };
@@ -236,11 +232,7 @@ fn respond(region: &mut Region, id: PlayerId, base: &str, amount: i32, targets: 
 /// Official `queryExperience`: `sendSuccess` without a broadcast, with the
 /// display name and the value as arguments.
 fn query(region: &mut Region, id: PlayerId, target: PlayerId, key: &'static str, value: i32) {
-    let name = region
-        .players
-        .get(&target)
-        .map(|player| TranslateArg::from(player.name.as_str()))
-        .unwrap_or_else(|| TranslateArg::from(String::new()));
+    let name = super::effects::display_name(region, target).into();
     feedback::success(
         region,
         id,

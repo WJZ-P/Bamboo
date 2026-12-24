@@ -8,7 +8,6 @@ use std::sync::{
 use mc_bamboo_auth::Profile;
 use mc_bamboo_protocol::packet::profile::ProfileProperty;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
-use tracing::info;
 use uuid::Uuid;
 
 use crate::{
@@ -83,11 +82,6 @@ pub(crate) struct PlayerSession {
     pub(crate) origin: mc_bamboo_game::ClientOrigin,
     /// 登录时玩家表里的人数，世界线程按权威名单复查满员用。
     pub(crate) online_at_login: usize,
-    /// 交给世界线程了。没走到这一步的不算进过游戏，离开时不记。
-    ///
-    /// Handed to the world thread. Anyone who never got here was not in the game, and their
-    /// leaving is not logged.
-    pub(crate) entered: bool,
 }
 
 impl PlayerSession {
@@ -147,7 +141,6 @@ impl PlayerSession {
             origin: Default::default(),
             entity_id: NEXT_ENTITY_ID.fetch_add(1, Ordering::Relaxed),
             online_at_login: shared.online_count().saturating_sub(1),
-            entered: false,
         })
     }
 
@@ -161,9 +154,6 @@ impl Drop for PlayerSession {
     fn drop(&mut self) {
         if let Some(player) = self.shared.remove_player(self.uuid) {
             self.shared.publish(ServerEvent::PlayerLeft(player.info));
-            if self.entered {
-                info!("{} left the game", self.name);
-            }
         }
         self.signals.gone.cancel();
     }

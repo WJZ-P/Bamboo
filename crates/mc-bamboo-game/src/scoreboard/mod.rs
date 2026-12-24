@@ -56,7 +56,9 @@ pub(crate) use format::{
     boss_name, format_green_names, format_list, format_list_with, format_player_names,
     objective_name, team_name,
 };
-pub(crate) use holders::{entity_display, entity_holder, holder_display, holder_names};
+pub(crate) use holders::{
+    entity_holder, feedback_name, holder_display, holder_names, typed_holder,
+};
 
 /// 一条玩家死亡消息发给谁（官方 `Team.Visibility` 在 `ServerPlayer.die` 里的四个分支）。
 ///
@@ -296,6 +298,11 @@ pub(crate) struct Scoreboard {
     membership: Arc<BTreeMap<String, String>>,
     /// 插件加的名牌，见 [`name_tags`]。 / Name tags added by plugins, see [`name_tags`].
     tags: Option<Arc<name_tags::NameTags>>,
+    /// 在线的人，手写的名字按它认人。放在这里是因为用到它的命令在岛的快照上重做时只带计分板。
+    ///
+    /// Who is online, to resolve typed names. It lives here because the commands using it are
+    /// replayed on an island's snapshot with nothing but the scoreboard.
+    online: Arc<Vec<holders::Online>>,
 }
 
 impl Scoreboard {
@@ -873,6 +880,24 @@ impl Scoreboard {
             .filter(|objective| objective.criteria == "trigger")
             .filter(|objective| self.is_primed(player, &objective.name))
             .map(|objective| objective.name.as_str())
+            .collect()
+    }
+
+    /// 官方 `ScoreboardCommand.suggestTriggers`：`holders` 里至少一个还没有分数或者还锁着的
+    /// `trigger` 目标，按目标创建顺序。
+    ///
+    /// Official `ScoreboardCommand.suggestTriggers`: the `trigger` objectives that at least one
+    /// of `holders` has no score in or still has locked, in creation order.
+    pub(crate) fn locked_triggers(&self, holders: &[String]) -> Vec<String> {
+        self.objectives
+            .iter()
+            .filter(|objective| objective.criteria == "trigger")
+            .filter(|objective| {
+                holders
+                    .iter()
+                    .any(|holder| !self.is_primed(holder, &objective.name))
+            })
+            .map(|objective| objective.name.clone())
             .collect()
     }
 

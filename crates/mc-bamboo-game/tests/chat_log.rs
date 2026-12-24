@@ -122,6 +122,12 @@ fn chat_is_logged_with_the_not_secure_tag() {
     let lines = console.0.lock().unwrap();
     assert_eq!(
         *lines,
-        [(Level::INFO, "[Not Secure] <Kitten> 竹子 hi".to_owned())]
+        [
+            (
+                Level::INFO,
+                "System chat: Kitten joined the game".to_owned()
+            ),
+            (Level::INFO, "[Not Secure] <Kitten> 竹子 hi".to_owned())
+        ]
     );
 }

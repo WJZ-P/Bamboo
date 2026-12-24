@@ -812,19 +812,18 @@ fn join_and_left_messages_match_the_spec_and_skip_the_player_itself() {
     let mut server = Harness::new(2);
     let alice = server.join_and_settle("Alice");
     alice.take_frames();
+    let kitten = server.join("Kitten");
+    server.tick();
+    let name = crate::player_death::victim_component("Kitten", *kitten.uuid.as_bytes());
     let message = |key: &str| {
         system_chat_body(&compound([
             ("translate", text(key)),
-            ("with", Tag::List(vec![text("Kitten")])),
+            ("with", Tag::List(vec![name.tag().clone()])),
             ("color", text("yellow")),
         ]))
     };
 
-    let kitten = server.join("Kitten");
-    server.tick();
-
     let joined = message("multiplayer.player.joined");
-    assert_eq!(joined.len(), 78);
     assert_eq!(take_bodies(&alice, clientbound::SYSTEM_CHAT), [joined]);
     assert!(take_bodies(&kitten, clientbound::SYSTEM_CHAT).is_empty());
 

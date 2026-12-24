@@ -202,6 +202,13 @@ pub(crate) fn is_traced() -> bool {
     OUTPUT.with(std::cell::Cell::get) & TRACED != 0
 }
 
+/// 反馈没有人看：静默，也没有追踪器在记失败的原因。
+///
+/// Nobody reads feedback: silent, and no tracer records why commands fail.
+pub(crate) fn is_unread() -> bool {
+    OUTPUT.with(std::cell::Cell::get) == SILENT
+}
+
 /// 在一次回调期间把来源设成静默或者不静默，结束时恢复。追踪位不变。
 ///
 /// Make the source silent or not for one callback and restore it afterwards. The trace
@@ -355,7 +362,12 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
         #[cfg(feature = "oracle-samples")]
         super::tick_replay::record_server_message(content);
-        info!("System chat: {}", plain_text(content));
+        // 插件的回话可以有几行，各记一条：名字里的换行也就冒充不了别的日志。
+        // A plugin's reply may span lines. Each is a record of its own, so a line break in a name
+        // cannot pass for another log line.
+        for line in plain_text(content).split('\n') {
+            info!("System chat: {}", crate::chat::one_line(line.to_owned()));
+        }
     } else {
         // 官方 `CommandSourceStack.sendSuccess` / `sendFailure` 最后都走
         // `ServerPlayer.sendSystemMessage`，隐藏聊天时不发非 overlay 系统消息。
@@ -388,10 +400,66 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
 ///
 /// Official `sendSuccess`. When `broadcast` is set, other ops receive a grey italic
 /// `chat.type.admin` line.
-pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component, broadcast: bool) {
+///
+/// 管理员那条写的是来源的显示名，`execute as` 换过就是换上的那个实体，它可能在别的岛或者维度上。
+///
+/// The operators' line shows the source's display name: the entity `execute as` put in charge,
+/// possibly on another island or in another dimension.
+pub(crate) fn success(
+    world: &mut impl super::command_world::Dims,
+    source: PlayerId,
+    message: Component,
+    broadcast: bool,
+) {
     if is_silent() {
         return;
     }
+    let told = broadcast && informs_admins(world.here(), source);
+    let teller = told.then(|| teller(world, source)).flatten();
+    tell_success(world.here_mut(), source, message, teller);
+}
+
+/// 官方 `CommandSource.shouldInformAdmins()`。岛的快照只预演命令方块，管理员广播和日志等主控执行
+/// 时再发。
+///
+/// Official `CommandSource.shouldInformAdmins()`. A shadow run only previews a command block; the
+/// master broadcasts and logs it.
+fn informs_admins(region: &Region, source: PlayerId) -> bool {
+    if source == console::RCON {
+        region.global.properties.broadcast_rcon_to_ops
+    } else if console::is_console(source) {
+        region.broadcast_console_to_ops
+    } else if let Some(track_output) = crate::base_command_block::tracks_output(source) {
+        track_output
+            && !region.links.muted()
+            && region
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::COMMAND_BLOCK_OUTPUT)
+    } else {
+        true
+    }
+}
+
+/// 官方 `CommandSourceStack.getDisplayName()`；实体已经不在了就写发起人。
+/// Official `CommandSourceStack.getDisplayName()`; the sender once the entity is gone.
+fn teller(world: &impl super::command_world::Dims, id: PlayerId) -> Option<Component> {
+    use super::source::{self, Entity};
+    match source::of(world, id).entity {
+        Some(entity) => source::display_name(world, entity)
+            .or_else(|| source::display_name(world, Entity::Player(id))),
+        None => Some(source::speaker(world, id)),
+    }
+}
+
+/// `teller` 是告诉管理员时写的名字，不用告诉时是 `None`。
+/// `teller` is the name operators are shown, `None` when they are not told.
+fn tell_success(
+    region: &mut Region,
+    source: PlayerId,
+    message: Component,
+    teller: Option<Component>,
+) {
     // 追踪器的 `acceptsSuccess` 恒真、`shouldInformAdmins` 恒假：只记进追踪，不通知 OP。
     // The tracer's `acceptsSuccess` is always true and `shouldInformAdmins` always false:
     // the message only goes into the trace and operators are not told.
@@ -418,38 +486,8 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if send_own {
         send_system(region, source, &message);
     }
-    // 岛的快照只预演，管理员广播和日志等主控执行时再发。
-    // A shadow run previews the result. Only the master broadcasts and logs it.
-    let command_cart = crate::base_command_block::tracks_output(source);
-    if command_cart.is_some() && region.links.muted() {
+    let Some(name) = teller else {
         return;
-    }
-    let should_broadcast = broadcast
-        && if source == console::RCON {
-            region.global.properties.broadcast_rcon_to_ops
-        } else if console {
-            region.broadcast_console_to_ops
-        } else if let Some(track_output) = command_cart {
-            track_output
-                && region
-                    .global
-                    .rules
-                    .bool(mc_bamboo_data::gamerules::COMMAND_BLOCK_OUTPUT)
-        } else {
-            true
-        };
-    if !should_broadcast {
-        return;
-    }
-    let name = if console {
-        Component::text(console::name(source))
-    } else if command_cart.is_some() {
-        crate::base_command_block::display_name(region, source)
-    } else {
-        match region.players.get(&source) {
-            Some(player) => Component::text(player.name.clone()),
-            None => return,
-        }
     };
     // 官方 `broadcastToAdmins`：来源不是服务器本身时，`log_admin_commands` 再追加一条日志。
     // 控制台来源的 source == server，不记这一条。
@@ -460,7 +498,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
         .color(Color::Gray)
         .italic();
     if source != console::SOURCE && region.global.log_admin_commands {
-        info!("System chat: {}", plain_text(&admin));
+        info!("System chat: {}", crate::chat::log_text(&admin));
     }
     // `broadcastToAdmins`：其他 OP 的 `chat.type.admin` 也看 `send_command_feedback`。
     // `broadcastToAdmins`: other ops' `chat.type.admin` also checks `send_command_feedback`.

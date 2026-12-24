@@ -144,12 +144,8 @@ pub(crate) fn run(
 
 fn report(region: &mut Region, source: PlayerId, targets: &[PlayerId], keys: MessageKeys) {
     let message = if let [only] = targets {
-        let name = region
-            .players
-            .get(only)
-            .map(|player| player.name.clone())
-            .unwrap_or_default();
-        Component::translate(keys.single, [Component::text(name).into()])
+        let name = super::effects::display_name(region, *only);
+        Component::translate(keys.single, [name.into()])
     } else {
         Component::translate(keys.multiple, [(targets.len() as i32).into()])
     };

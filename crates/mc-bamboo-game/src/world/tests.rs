@@ -1184,8 +1184,9 @@ fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
     );
     assert_eq!(others[0].body[2..18], *second.uuid.as_bytes());
 
+    let name = crate::player_death::victim_component("Bob", *second.uuid.as_bytes());
     let joined =
-        Component::translate("multiplayer.player.joined", ["Bob".into()]).color(Color::Yellow);
+        Component::translate("multiplayer.player.joined", [name.into()]).color(Color::Yellow);
     let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
         content: &joined,
         overlay: false,
@@ -2284,7 +2285,8 @@ fn leave_tells_the_others_in_order() {
             clientbound::PLAYER_INFO_REMOVE,
         ]
     );
-    let left = Component::translate("multiplayer.player.left", ["Bob".into()]).color(Color::Yellow);
+    let name = crate::player_death::victim_component("Bob", *leaving.uuid.as_bytes());
+    let left = Component::translate("multiplayer.player.left", [name.into()]).color(Color::Yellow);
     let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
         content: &left,
         overlay: false,

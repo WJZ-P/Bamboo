@@ -367,16 +367,11 @@ pub(crate) async fn handle(
 
     // 名额只限制进入游戏之前的连接，玩家数量由玩家表限制。
     drop(slot);
-    let Some(Joined {
-        mut session,
-        client,
-    }) = joined
-    else {
+    let Some(Joined { session, client }) = joined else {
         connection.log_loss(DISCONNECTED);
         return;
     };
 
-    session.entered = true;
     let _ = play::serve(connection, &session, client, &shared, cancel).await;
 }
 

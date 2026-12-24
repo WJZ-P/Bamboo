@@ -55,7 +55,7 @@ pub(crate) fn enchant(
     }
 
     let mut changed = 0usize;
-    let mut single_name = String::new();
+    let mut enchanted = None;
     let single = targets.len() == 1;
     for target in targets {
         let select::Target::Player(target) = target else {
@@ -68,8 +68,8 @@ pub(crate) fn enchant(
             if single {
                 return Err(fail_with(
                     "commands.enchant.failed.entity",
-                    [crate::command::source::entity_name(region, target)
-                        .unwrap_or_default()
+                    [crate::command::source::display_name(region, target)
+                        .unwrap_or_else(|| Component::text(""))
                         .into()],
                 ));
             }
@@ -86,7 +86,7 @@ pub(crate) fn enchant(
             if single {
                 return Err(fail_with(
                     "commands.enchant.failed.itemless",
-                    [player.name.clone().into()],
+                    [super::effects::display_name(region, target).into()],
                 ));
             }
             continue;
@@ -142,7 +142,7 @@ pub(crate) fn enchant(
                 stack: &stack,
             },
         );
-        single_name = player.name.clone();
+        enchanted = Some(target);
         changed += 1;
     }
     if changed == 0 {
@@ -152,10 +152,12 @@ pub(crate) fn enchant(
         format!("enchantment.{}.{}", namespace(name), path(name)),
         [],
     );
-    let message = if single {
+    let message = if let Some(target) = enchanted.filter(|_| single) {
+        let name = crate::command::source::display_name(region, select::Target::Player(target))
+            .unwrap_or_else(|| Component::text(""));
         Component::translate(
             "commands.enchant.success.single",
-            [full_name.into(), Component::text(single_name).into()],
+            [full_name.into(), name.into()],
         )
     } else {
         Component::translate(

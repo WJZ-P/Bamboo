@@ -1,6 +1,7 @@
 //! 主控上办插件交来的命令、隐身和名牌。
 //! The master's side of plugin commands, hiding and name tags.
 use super::*;
+use crate::scoreboard::DeathAudience;
 use crate::{
     command::{console, source},
     plugin::{
@@ -162,6 +163,15 @@ impl World {
         let Some(text) = text else {
             return;
         };
+        // 控制台照样看得到隐身的人；队伍规则只让一部分人看的死亡消息，官方不写日志。
+        // The console still sees hidden players. A death message that a team rule keeps to some
+        // players is not logged, as in vanilla.
+        let board = self.master.global.scoreboard();
+        if notice.kind != ANNOUNCE_DEATH
+            || board.death_audience(&notice.name) == DeathAudience::Everyone
+        {
+            crate::chat::log_told(&text);
+        }
         let frames = crate::chat::system_frames(&text);
         self.route_plugin_delivery(Arc::new(move |region| {
             let board = &region.global.scoreboard;

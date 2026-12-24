@@ -252,7 +252,11 @@ pub(crate) fn list(
                     ],
                 )
             } else {
-                Component::text(player.name.clone())
+                crate::player_death::player_display_name(
+                    &region.global.scoreboard,
+                    &player.name,
+                    *player.uuid.as_bytes(),
+                )
             }
         })
         .collect();
@@ -294,7 +298,7 @@ pub(crate) fn kick(
     // no singleplayer owner to skip).
     feedback::set_count(targets.len());
     for target in targets {
-        let name = Component::text(player_name(region, target));
+        let name = super::effects::display_name(region, target);
         region.links.kick(target, &reason);
         feedback::success(
             region,
@@ -412,7 +416,7 @@ pub(crate) fn apply_mode(
             Component::translate(
                 "commands.gamemode.success.other",
                 [
-                    Component::text(region.players[&target].name.clone()).into(),
+                    super::effects::display_name(region, target).into(),
                     mode_name.into(),
                 ],
             ),
@@ -722,17 +726,6 @@ fn required_players<'a>(
 
 pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     super::source::level(region, id)
-}
-
-fn player_name(region: &Region, id: PlayerId) -> String {
-    if super::console::is_console(id) {
-        return super::console::name(id).to_owned();
-    }
-    region
-        .players
-        .get(&id)
-        .map(|player| player.name.clone())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

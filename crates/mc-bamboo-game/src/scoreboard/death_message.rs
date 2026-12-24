@@ -13,6 +13,8 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use mc_bamboo_protocol::text::Component;
+
 use super::{DeathAudience, Scoreboard};
 use crate::{inbound::PlayerId, links::Links, region::Region};
 
@@ -23,17 +25,23 @@ pub(crate) fn broadcast_death_message(
     players: &crate::player::PlayerMap,
     links: &mut Links,
     board: &Scoreboard,
-    frames: &[u8],
+    content: &Component,
     victim: PlayerId,
     victim_name: &str,
 ) {
     let audience = board.death_audience(victim_name);
     if audience == DeathAudience::Everyone {
-        crate::chat::broadcast_system_frames(players, links, frames, None);
+        crate::chat::tell_everyone_in(players, links, content, None);
         return;
     }
+    // 只给一部分人看的不进日志：`broadcastSystemToTeam` / `broadcastSystemToAllExceptTeam`
+    // 逐个玩家发，不经过 `MinecraftServer.sendSystemMessage`。
+    // What only some players see is not logged: `broadcastSystemToTeam` and
+    // `broadcastSystemToAllExceptTeam` send to players without
+    // `MinecraftServer.sendSystemMessage`.
+    let frames = crate::chat::system_frames(content);
     let nobody = BTreeSet::new();
-    send_to_audience(players, links, board, frames, victim, &audience, &nobody);
+    send_to_audience(players, links, board, &frames, victim, &audience, &nobody);
     // 别的岛上的接收者：照同样的条件在他们自己的岛上发。
     // Receivers on other islands are sent to there under the same rule.
     let frames: Arc<[u8]> = frames.into();

@@ -156,7 +156,7 @@ fn offers(client: &Client, names: &[&str]) -> Vec<bool> {
 }
 
 /// 跑一段代码，收下它写的日志。 / Runs some code and collects its log lines.
-fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+pub(super) fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
     #[derive(Clone, Default)]
     struct Lines(std::sync::Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Lines {

@@ -3,9 +3,14 @@
 //! 语法和反馈按官方 `ScoreboardCommand`：等级 2，`CommandResponseTracker` 按目标数量
 //! 选 single/multiple 的翻译键，目标只有被显示出来才开始广播包。
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock},
+};
 
-use mc_bamboo_command::{ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value};
+use mc_bamboo_command::{
+    ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value, argument::matches_sub_str,
+};
 use mc_bamboo_protocol::{
     packet::play::NumberFormat,
     text::{Component, TranslateArg},
@@ -28,13 +33,10 @@ use crate::{
 /// The score holders parsed from one command.
 struct Holders {
     names: Vec<String>,
-    /// 是不是选择器选出来的实体。写名字或者 `*` 得到的是官方的
-    /// `ScoreHolder.forNameOnly`：没有显示名，反馈里只写纯名字。
-    ///
-    /// Whether these are entities picked by a selector. A typed name or `*` gives
-    /// official `ScoreHolder.forNameOnly`: no display name, and feedback shows the bare
-    /// name.
+    /// 是不是选择器选出来的实体。 / Whether these are entities picked by a selector.
     selected: bool,
+    /// 是不是 `*`。 / Whether this was `*`.
+    wildcard: bool,
 }
 
 impl Holders {
@@ -172,22 +174,89 @@ fn holders(
         .get(name)
         .and_then(Value::as_score_holder)
         .ok_or_else(|| fail("command.failed"))?;
+    Ok(Holders {
+        names: names_of(global.scoreboard(), region, id, spec)?,
+        selected: matches!(spec, ScoreHolderSpec::Selector(_)),
+        wildcard: matches!(spec, ScoreHolderSpec::Wildcard),
+    })
+}
+
+/// 官方 `ScoreHolderArgument.getNamesWithDefaultWildcard`：一个都没有时报错。
+///
+/// Official `ScoreHolderArgument.getNamesWithDefaultWildcard`, which fails when there is none.
+fn names_of(
+    board: &Scoreboard,
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    spec: &ScoreHolderSpec,
+) -> Result<Vec<String>, CommandFail> {
     let level = super::source::level(region, id);
     let names = match spec {
-        ScoreHolderSpec::Wildcard => global.scoreboard().tracked_players(),
-        ScoreHolderSpec::Text(text) => vec![text.clone()],
+        ScoreHolderSpec::Wildcard => board.tracked_players(),
+        ScoreHolderSpec::Text(text) => {
+            vec![crate::scoreboard::typed_holder(region, board, id, text).into_owned()]
+        }
         ScoreHolderSpec::Selector(selector) => {
-            let found = select::score_holders(region, global.scoreboard(), id, level, selector)?;
+            let found = select::score_holders(region, board, id, level, selector)?;
             crate::command::command_world::holder_names(region, &found)
         }
     };
     if names.is_empty() {
         return Err(fail("argument.scoreHolder.empty"));
     }
-    Ok(Holders {
-        names,
-        selected: matches!(spec, ScoreHolderSpec::Selector(_)),
-    })
+    Ok(names)
+}
+
+thread_local! {
+    /// 一次补全计算期间 `players enable <targets>` 的候选。补全函数拿不到世界，所以在请求进来时
+    /// 按这一行先算好。
+    ///
+    /// Candidates of `players enable <targets>` during one suggestion computation. The
+    /// suggestion function cannot reach the world, so they are computed from the line when the
+    /// request arrives.
+    static SUGGESTING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 在一次补全计算期间准备 [`suggest_triggers`] 的候选：`line` 是要补全的那条命令。
+///
+/// Prepare the candidates of [`suggest_triggers`] for one suggestion computation; `line` is the
+/// command being completed.
+pub(crate) fn while_suggesting<T>(
+    world: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+    line: &str,
+    compute: impl FnOnce() -> T,
+) -> T {
+    let candidates = line
+        .strip_prefix("scoreboard players enable ")
+        .and_then(|rest| {
+            let mut reader = mc_bamboo_command::StringReader::new(rest);
+            let holders = mc_bamboo_command::ArgumentType::ScoreHolder { multiple: true }
+                .parse(&mut reader)
+                .ok()?;
+            if !reader.can_read() {
+                return None;
+            }
+            let board = &world.here().global.scoreboard;
+            let names = names_of(board, world, id, holders.as_score_holder()?).ok()?;
+            Some(board.locked_triggers(&names))
+        })
+        .unwrap_or_default();
+    SUGGESTING.with(|cell| *cell.borrow_mut() = candidates);
+    let result = compute();
+    SUGGESTING.with(|cell| cell.borrow_mut().clear());
+    result
+}
+
+/// 官方 `ScoreboardCommand.suggestTriggers`。 / Official `ScoreboardCommand.suggestTriggers`.
+pub(crate) fn suggest_triggers(_: &[(String, Value)], lower: &str, out: &mut Vec<String>) {
+    SUGGESTING.with(|cell| {
+        for name in cell.borrow().iter() {
+            if matches_sub_str(lower, &name.to_lowercase()) {
+                out.push(name.clone());
+            }
+        }
+    });
 }
 
 fn holder_of(
@@ -210,25 +279,22 @@ fn holder_of(
     }
 }
 
-/// 反馈里的名字（官方 `ScoreHolder.getFeedbackDisplayName`）。选择器选出来的实体用它的
-/// 显示名套队伍格式；写名字或者 `*` 得到的只显示纯名字。
+/// 反馈里的名字，见 [`crate::scoreboard::feedback_name`]。`*` 得到的是官方的
+/// `ScoreHolder.forNameOnly`，只显示纯名字。
 ///
-/// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`). An entity
-/// picked by a selector uses its display name in team format; a typed name or `*` shows
-/// the bare name.
+/// The name shown in feedback, see [`crate::scoreboard::feedback_name`]. `*` gives official
+/// `ScoreHolder.forNameOnly`, shown as the bare name.
 fn display_for(
     global: &Global,
     region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
     holders: &Holders,
     name: &str,
 ) -> Component {
-    if !holders.selected {
+    if holders.wildcard {
         return Component::text(name);
     }
-    match crate::scoreboard::entity_display(region, name) {
-        Some(display) => global.scoreboard().format_holder_name(name, display),
-        None => global.scoreboard().format_player_name(name),
-    }
+    crate::scoreboard::feedback_name(region, global.scoreboard(), id, name)
 }
 
 fn objective_name(global: &Global, name: &str) -> Result<Component, CommandFail> {
@@ -595,7 +661,7 @@ pub(crate) fn players_list_scores(
 ) -> Result<(), CommandFail> {
     let holder = holders(global, region, id, parsed, "target")?;
     let name = holder.first_name().to_owned();
-    let display = display_for(global, region, &holder, &name);
+    let display = display_for(global, region, id, &holder, &name);
     let lines = global.scoreboard().player_score_lines(&name);
     // 官方 `listTrackedPlayerScores` 返回这个持有者的分数条数。
     // Official `listTrackedPlayerScores` returns the number of the holder's scores.
@@ -645,11 +711,11 @@ pub(crate) fn players_get(
             "commands.scoreboard.players.get.null",
             args([
                 objective.into(),
-                display_for(global, region, &holder, &name).into(),
+                display_for(global, region, id, &holder, &name).into(),
             ]),
         ));
     };
-    let shown = display_for(global, region, &holder, &name);
+    let shown = display_for(global, region, id, &holder, &name);
     ok(
         region,
         id,
@@ -757,6 +823,7 @@ fn write_score(
         && let Some(ScoreHolderSpec::Text(name)) =
             parsed.get("targets").and_then(Value::as_score_holder)
     {
+        let name = crate::scoreboard::typed_holder(region, global.scoreboard(), id, name);
         // 仅当前岛和权威表持有它时，暂时放下岛的引用。此处只写已校验的
         // 字面名字并通知连接，不执行选择器或回调，也不改目标和队伍。
         // Release this island's reference when it is the only other owner.
@@ -769,7 +836,7 @@ fn write_score(
             region.global.scoreboard = Arc::clone(&EMPTY);
         }
         let value = global.scoreboard_mut().write_named_score(
-            name,
+            &name,
             objective,
             action.delta,
             action.add,
@@ -820,7 +887,7 @@ fn write_score(
     let one = elements == 1;
     let values = action.feedback(
         formatted,
-        display_for(global, region, &holders, holders.first_name()),
+        display_for(global, region, id, &holders, holders.first_name()),
         response.total,
         elements as i32,
         one,
@@ -876,7 +943,7 @@ pub(crate) fn players_reset(
 ) -> Result<(), CommandFail> {
     let holders = holders(global, region, id, parsed, "targets")?;
     let one = holders.len() == 1;
-    let first = display_for(global, region, &holders, holders.first_name());
+    let first = display_for(global, region, id, &holders, holders.first_name());
     if parsed.get("objective").is_some() {
         let objective = goal(global, parsed, "objective")?;
         let formatted = objective_name(global, &objective)?;
@@ -956,7 +1023,7 @@ pub(crate) fn players_enable(
         return Err(fail("commands.scoreboard.players.enable.failed"));
     }
     if unlocked.len() == 1 {
-        let shown = display_for(global, region, &holders, &unlocked[0]);
+        let shown = display_for(global, region, id, &holders, &unlocked[0]);
         ok(
             region,
             id,
@@ -1025,7 +1092,7 @@ pub(crate) fn players_operation(
         response.track(value);
     }
     if response.count == 1 {
-        let shown = display_for(global, region, &targets, targets.first_name());
+        let shown = display_for(global, region, id, &targets, targets.first_name());
         ok(
             region,
             id,
@@ -1070,7 +1137,7 @@ pub(crate) fn players_display_name(
             .set_score_display(&holder, &objective, display.clone(), region);
     }
     let one = holders.len() == 1;
-    let first = display_for(global, region, &holders, holders.first_name());
+    let first = display_for(global, region, id, &holders, holders.first_name());
     if let Some(display) = display {
         if one {
             ok(
@@ -1151,7 +1218,7 @@ pub(crate) fn players_display_numberformat(
     };
     let values = if one {
         vec![
-            display_for(global, region, &holders, holders.first_name()).into(),
+            display_for(global, region, id, &holders, holders.first_name()).into(),
             formatted.into(),
         ]
     } else {

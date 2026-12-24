@@ -3564,6 +3564,10 @@ fn loot_names_and_lore_resolve_scores_and_self_in_player_context() {
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
     world.run("scoreboard players set @s x 42");
+    world.run("team add red");
+    world.run("team modify red color red");
+    world.run(r#"team modify red prefix "[R] ""#);
+    world.run("team join red @s");
     world.global.publish(&mut world.region);
     let _bound = world.global.bind_data();
     world.run("clear @s");
@@ -3577,7 +3581,28 @@ fn loot_names_and_lore_resolve_scores_and_self_in_player_context() {
         .unwrap();
     let loot = mc_bamboo_loot::LootStack::from_item_stack(stack).unwrap();
     let name = loot.component("minecraft:custom_name").unwrap().to_string();
-    assert!(name.contains(&player.name), "{name}");
+    // `SelectorContents.resolve` 用的是 `getDisplayName()`：队伍样式和悬停都在。
+    // `SelectorContents.resolve` takes `getDisplayName()`, team style and hover included.
+    for part in [
+        player.name.as_str(),
+        "[R] ",
+        r#""color":"red""#,
+        "show_entity",
+    ] {
+        assert!(name.contains(part), "{part}: {name}");
+    }
+    // 自己的子项接在后面，不顶掉队伍的前缀。 / Own siblings follow and keep the team prefix.
+    let level = crate::block_drops::ChunkLevel::new(
+        &world.region.chunks,
+        &world.region.global,
+        world.region.facts,
+    );
+    let entity = crate::command::predicate_view::player_entity_view(player);
+    let line = serde_json::json!({"selector":"@s","extra":["!"]});
+    let shown = level.resolve_text(Some(&entity), &[line]).unwrap();
+    let mut read = String::new();
+    crate::command::rcon_text::append(&mc_bamboo_loot::json_to_tag(&shown[0]), &mut read);
+    assert_eq!(read, format!("[R] {}!", player.name));
     assert_eq!(
         loot.component("minecraft:lore"),
         Some(&serde_json::json!(["42"]))

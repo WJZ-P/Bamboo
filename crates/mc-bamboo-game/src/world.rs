@@ -558,6 +558,10 @@ pub struct World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // 世界线程崩溃时没走 `shut_down`，官方照样停服、逐个说离开。正常关服这里已经没有人了。
+        // A crashed world thread never ran `shut_down`; vanilla still stops the server and says
+        // every leave. After a normal shutdown nobody is left here.
+        self.say_farewells(None);
         // 测试 / 工具直接 drop 一个没跑过 `run` / `shut_down` 的世界时，也要
         // 收回并停掉自己起的 Director 线程；别的线程一个都不动。
         // When a World is dropped without `run` / `shut_down` (tests, tools),
@@ -4472,6 +4476,7 @@ impl World {
             show_hat: shows_hat(&request.client),
             chat_session: None,
         };
+        let farewell = request.inbox.farewell.clone();
         // 混合驱动下留一个第二出口：这名玩家所在的岛要是卡死被判死，主控靠它把他断开
         // （计划 5.6.2）。
         // Under the hybrid drive keep a second exit: if this player's island
@@ -4566,6 +4571,7 @@ impl World {
                 region.links.send_frames(id, &frames);
             }
             let frames = global.add_player(id, entry);
+            global.farewells.insert(id, farewell);
             let hidden = global
                 .hiding
                 .as_ref()
@@ -4580,17 +4586,14 @@ impl World {
 
             region.send_own_entity_data(id);
 
-            if let Some(name) = global.roster_name(id) {
-                info!("{name} joined the game");
-            }
             if !global.screen_notice(id, mc_bamboo_plugin::abi::ANNOUNCE_JOIN)
-                && let Some(frames) = global.joined_message(id)
+                && let Some(content) = global.joined_message(id)
             {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;
                 // the join message skips the joining player.
-                crate::chat::broadcast_system_message(region, &frames, Some(id));
+                crate::chat::tell_everyone(region, &content, Some(id));
             }
 
             // 官方 `ServerScoreboard.getStartTrackingPackets` 和 `CustomBossEvents.onPlayerConnect`
@@ -5267,6 +5270,27 @@ impl World {
             }
         }
         self.report_credits_leaving();
+    }
+
+    /// 关服：官方踢掉每个人时照样广播他离开，这时已经没人听得到，只剩日志里那一行。插件也照样
+    /// 能改写或取消。连接断开后才写，见 [`crate::inbound::Farewell`]。
+    ///
+    /// Shutting down: vanilla still broadcasts every kicked player's leave, which by then nobody
+    /// hears, so only the log line remains. Plugins may rewrite or cancel it as usual. It is
+    /// written once the connection ends; see [`crate::inbound::Farewell`].
+    fn say_farewells(&mut self, session: Option<&crate::plugin::Session>) {
+        for (id, farewell) in std::mem::take(&mut self.master.global.farewells) {
+            let global = &self.master.global;
+            let kind = mc_bamboo_plugin::abi::ANNOUNCE_QUIT;
+            let notice = session.and_then(|_| global.screened_notice(id, kind));
+            let mut words = global.left_message(id);
+            if let (Some(session), Some(notice)) = (session, notice) {
+                self.with_global_plugin(|ctx| words = notice.settle(session, ctx));
+            }
+            if let Some(words) = words {
+                farewell.leave_words(words);
+            }
+        }
     }
 
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
@@ -6222,6 +6246,7 @@ impl World {
                 true,
             );
             self.drain_plugin_world_events();
+            self.say_farewells(Some(&session));
             self.stop_placings();
             self.retire_promised_tasks();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
@@ -6237,6 +6262,7 @@ impl World {
             for island in self.islands.parked_mut() {
                 settle_everyone(&mut island.region);
             }
+            self.say_farewells(None);
         }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
@@ -6394,6 +6420,7 @@ impl World {
             // The saves of offline players are here, so what plugins edited is still written.
             self.write_all_player_files();
         }
+        self.say_farewells(None);
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
             island_chunks = self
