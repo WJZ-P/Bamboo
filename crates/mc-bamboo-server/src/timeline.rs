@@ -386,13 +386,23 @@ impl Timeline {
     }
 
     /// 记一件事，返回它的编号。 / Record an event and return its id.
+    ///
+    /// 只动内存，文件由另一条线程写，世界线程上也能叫。
+    /// It only touches memory, with the file written by another thread, so the world thread may
+    /// call it too.
     pub fn record(&self, event: &Event) -> u64 {
-        self.record_at(now_ms(), event)
+        // 拿到锁再看钟：几条线程同时记时，编号大的时刻才不会反而早。
+        // The clock is read under the lock, so that among threads recording at once a later id
+        // never has an earlier time.
+        self.add(self.lock(), now_ms(), event)
     }
 
     /// 记一件早些时候发生的事。 / Record something that happened earlier.
     pub(crate) fn record_at(&self, at_ms: u64, event: &Event) -> u64 {
-        let mut entries = self.lock();
+        self.add(self.lock(), at_ms, event)
+    }
+
+    fn add(&self, mut entries: MutexGuard<'_, Entries>, at_ms: u64, event: &Event) -> u64 {
         let id = entries.next;
         entries.next += 1;
         if entries.list.len() == KEPT {

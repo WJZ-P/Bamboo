@@ -71,6 +71,13 @@ impl World {
         Ok(())
     }
 
+    /// 命令改了东西、改了名单时当场交给 `take`，赶在被踢的人离开之前。它在世界线程上调用，不能等磁盘。
+    /// Hand `take` whatever commands change, the admin lists included, at once and before anyone it
+    /// kicks has left. It is called on the world thread and must not wait for a disk.
+    pub fn note_changes(&mut self, take: impl Fn(crate::admin::Note) + Send + 'static) {
+        self.master.global.notes = Some(Box::new(take));
+    }
+
     /// 要改的和存盘。全部岛这时一定停放着。
     /// Changes and saving. Every island is parked here.
     pub(super) fn answer_panel(&mut self, ask: Ask) {

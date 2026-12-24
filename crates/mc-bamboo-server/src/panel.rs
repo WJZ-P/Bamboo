@@ -110,14 +110,22 @@ impl ServerHandle {
         self.ask(|reply| panel::say(text, place, to, reply)).await
     }
 
-    /// 对几个在线的人做一件事。 / One action on players online.
+    /// 对几个在线的人做一件事。`done` 在世界线程上、被踢被封的人断开之前叫，给大事记用，不能等。
+    /// One action on players online. `done` is for the timeline: it runs on the world thread before
+    /// anyone kicked or banned is disconnected, and must not wait.
     pub async fn player_action(
         &self,
         to: Vec<Uuid>,
         action: PlayerAction,
+        done: impl FnOnce(&Outcome) + Send + 'static,
     ) -> Result<Outcome, Stopped> {
-        self.ask(|reply| panel::player_action(to, action, reply))
-            .await
+        self.ask(|reply| {
+            panel::player_action(to, action, move |outcome| {
+                done(&outcome);
+                reply(outcome);
+            })
+        })
+        .await
     }
 
     /// 抄一份一个人身上和末影箱里的东西。只等他自己的岛，别的岛照跑；不在线时 `player` 是空的。
@@ -151,21 +159,25 @@ impl ServerHandle {
         self.shared.in_use.subscribe()
     }
 
-    /// 四份管理名单（管理员、封禁、白名单、IP 封禁）现在的内容；给了 `change` 就先改这一条，并
-    /// 说出真的改了什么。由世界线程执行，和 `/op`、`/ban` 改的是同一份，存盘也走同一条路；没见过
+    /// 四份管理名单（管理员、封禁、白名单、IP 封禁）现在的内容；给了 `change` 就先改这一条。
+    /// 由世界线程执行，和 `/op`、`/ban` 改的是同一份，存盘也走同一条路；没见过
     /// 的正版名字先在这里查好，世界线程不等网络。
     ///
-    /// The four admin lists as they are now, after applying `change` if there is one, and what
-    /// that really changed. The world thread does it on the lists `/op` and `/ban` use, and they
+    /// The four admin lists as they are now, after applying `change` if there is one. The world thread does it on the lists `/op` and `/ban` use, and they
     /// are saved the same way. An unknown name is looked up out here first, so the world thread
     /// does not wait for the network.
+    ///
+    /// `done` 在真的改了的时候叫一次，时机和 [`Self::player_action`] 的一样。
+    /// `done` is called once if something really changed, at the same moment as that of
+    /// [`Self::player_action`].
     pub async fn rosters(
         &self,
         change: Option<RosterChange>,
-    ) -> Result<(Rosters, Option<Changed>), RosterError> {
+        done: impl Fn(&Changed) + Clone + Send + 'static,
+    ) -> Result<Rosters, RosterError> {
         let proxied = self.shared.config.forwarding != ForwardingMode::Off;
         let change = change.map(|change| change.check(proxied)).transpose()?;
-        let answer = self.roster(change.clone()).await?;
+        let answer = self.roster(change.clone(), done.clone()).await?;
         let refusal = match answer {
             Ok(answer) => return Ok(answer),
             Err(refusal) => refusal,
@@ -194,7 +206,7 @@ impl ServerHandle {
                 reason,
                 until_ms,
             };
-            let answer = self.roster(Some(change)).await?;
+            let answer = self.roster(Some(change), done).await?;
             return answer.map_err(|refusal| RosterError::of(refusal, String::new()));
         }
         Err(RosterError::of(refusal, name))
@@ -203,9 +215,19 @@ impl ServerHandle {
     async fn roster(
         &self,
         change: Option<Change>,
-    ) -> Result<Result<(Rosters, Option<Changed>), Refusal>, RosterError> {
-        self.ask(|reply| panel::rosters(change, reply))
-            .await
-            .map_err(|Stopped| RosterError::Stopped)
+        done: impl Fn(&Changed) + Send + 'static,
+    ) -> Result<Result<Rosters, Refusal>, RosterError> {
+        self.ask(|reply| {
+            panel::rosters(change, move |answer| {
+                reply(answer.map(|(rosters, changed)| {
+                    if let Some(changed) = &changed {
+                        done(changed);
+                    }
+                    rosters
+                }));
+            })
+        })
+        .await
+        .map_err(|Stopped| RosterError::Stopped)
     }
 }

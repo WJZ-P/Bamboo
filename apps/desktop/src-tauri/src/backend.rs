@@ -66,6 +66,17 @@ impl Backend {
             Err(error) => tracing::warn!("读不了大事记，这件事没有记：{error}"),
         }
     }
+
+    /// 同 [`Self::note`]，带到世界线程上去记：封人要记在他离开之前。
+    /// Like [`Self::note`] to take along to the world thread, where a ban is recorded before the
+    /// player leaves.
+    pub fn notes(&self, host: &AppHandle) -> impl Fn(&Event) + Clone + Send + 'static {
+        let timeline = self.timeline(host).cloned();
+        move |event| match &timeline {
+            Ok(timeline) => drop(timeline.record(event)),
+            Err(error) => tracing::warn!("读不了大事记，这件事没有记：{error}"),
+        }
+    }
 }
 
 /// 接着做完一件要世界线程回答的事，最多等 `wait`。等不到就先告诉用户，事情照样在后台做完：做成
