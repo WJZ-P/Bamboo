@@ -1,29 +1,27 @@
-import type { ServerSettings } from "../api";
-import type { SettingField } from "./fields";
+import type { Text } from "../api/text";
+import type { SettingField } from "./fields.ts";
+import { SETTING_NAMES } from "./names.ts";
+
+const both = ({ zh, en }: Text) => [zh, en];
 
 /**
- * Compare with the last saved snapshot, not factory defaults. Search field metadata only:
- * values (including the forwarding secret) must not be discoverable through search.
+ * 按字找设置，几个词要都有，两种语言都认。名字里有的排在只有说明里有的前面。只看声明，不看填了什么：
+ * 值（尤其是转发密钥）不能被搜出来。
+ *
+ * Finds settings by words of either language, all of which must match; matches in the name come first.
+ * Values are never searched, so the forwarding secret cannot be found.
  */
-export function settingsSearch(
-  fields: readonly SettingField[],
-  saved: ServerSettings,
-  draft: ServerSettings,
-  query: string,
-  changesOnly: boolean,
-  editingKey: keyof ServerSettings | null,
-) {
-  const dirtyKeys = new Set<keyof ServerSettings>();
+export function settingsSearch(fields: readonly SettingField[], query: string): SettingField[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const results = fields.filter(field => {
-    const dirty = draft[field.key] !== saved[field.key];
-    if (dirty) dirtyKeys.add(field.key);
-    // Typing "200" passes through "20". Keep the row until the editor loses focus.
-    if (changesOnly && !dirty && field.key !== editingKey) return false;
-    if (!words.length) return true;
-    const choices = "options" in field ? field.options.map(option => option.label) : [];
-    const text = [field.label, field.hint, field.fileKey, field.key, ...choices].join("\n").toLowerCase();
-    return words.every(word => text.includes(word));
-  });
-  return { dirtyKeys, results };
+  if (!words.length) return [];
+  const has = (texts: string[]) => {
+    const text = texts.join("\n").toLowerCase();
+    return words.every((word) => text.includes(word));
+  };
+  const names = (field: SettingField) => [...both(SETTING_NAMES[field.key]), field.key, field.fileKey];
+  const rest = (field: SettingField) => [
+    ...both(field.hint), ...("options" in field ? field.options.flatMap((option) => both(option.label)) : []),
+  ];
+  const named = fields.filter((field) => has(names(field)));
+  return [...named, ...fields.filter((field) => !named.includes(field) && has([...names(field), ...rest(field)]))];
 }

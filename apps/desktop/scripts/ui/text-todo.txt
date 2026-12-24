@@ -39,7 +39,6 @@ pages/OverviewPage.tsx
 pages/PlayersPage.tsx
 pages/PluginsPage.tsx
 pages/SettingsPage.tsx
-settings/fields.ts
 state/ServerContext.tsx
 state/SettingsDraft.tsx
 state/metricsStore.ts
