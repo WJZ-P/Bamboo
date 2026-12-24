@@ -1520,7 +1520,12 @@ impl BlockEntities {
     /// island's run order. Without a collision nothing is renumbered.
     pub fn absorb_island(&mut self, mut other: Self) {
         debug_assert!(self.ready_to_move_chunks() && other.ready_to_move_chunks());
-        debug_assert_eq!(self.now, other.now, "合并前两边的时钟要先对齐");
+        // 空了 300 刻的下界和末地不跑方块实体，那边的 `now` 停在最后跑的一刻；有人这时传送过去，
+        // 两边就差几刻。两个岛的时钟由调用的人对齐，这里取新的，和下一次 `begin_tick` 直接跳过去一样。
+        // The nether and the end skip block entities once empty for 300 ticks, so `now` stays at
+        // the last tick that ran and differs from that of whoever teleports in. The islands' own
+        // clocks already agree; take the later one, as the next `begin_tick` would.
+        self.now = self.now.max(other.now);
         let collides = other
             .ordinals
             .keys()

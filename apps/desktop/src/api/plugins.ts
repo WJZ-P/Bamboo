@@ -1,6 +1,6 @@
 import { upload } from "./panel";
 import { ApiError, type Text } from "./text";
-import { invoke, native } from "./transport";
+import { invoke, listen, native } from "./transport";
 
 /** 插件状态：已启用、因回调出错被禁用、被跳过，或者没运行时扫描到的「启动时会装」。 */
 export type PluginStateName = "enabled" | "disabled" | "skipped" | "ready";
@@ -154,6 +154,11 @@ export const MAX_PLUGIN_BYTES = 64 * 1024 * 1024;
 
 /** 桌面端：弹系统的选文件窗口；没选是 null。 */
 export const pickPlugin = () => native<PluginDraft | null>("pick_plugin");
+/** 桌面端：文件拖到窗口上、松手了。路径留在后端，这里是第几个和名字。 / Files dragged onto the window. */
+export const onDragged = (handler: (event: { over: boolean; files: [number: number, name: string][] }) => void) =>
+  listen("bamboo://dragged", handler);
+/** 桌面端：查一遍拖进来的第几个文件。 */
+export const droppedPlugin = (number: number) => native<PluginDraft>("dropped_plugin", { number });
 /** 网页面板：从浏览器上传一个包，最多 64 MB，同时最多两个。 */
 export const uploadPlugin = async (file: File, progress: (sent: number) => void) => {
   // 太大的不用传：服务端中途断开时，浏览器只会说连接断了。

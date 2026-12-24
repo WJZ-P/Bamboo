@@ -8,6 +8,7 @@
 use std::{
     fs::File,
     io::{self, Read},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -60,8 +61,27 @@ pub async fn pick_plugin(app: AppHandle, backend: Shared<'_>) -> Answer<Option<D
     let Some(chosen) = dialog.pick_file().await else {
         return Ok(None);
     };
-    let from = chosen.path().to_owned();
-    let package = Package::expect(backend.server.plugins_directory(&app).await?).await?;
+    look(&app, &backend, chosen.path().to_owned())
+        .await
+        .map(Some)
+}
+
+/// 拖进窗口的第几个文件，和选的一样查一遍。 / A file dropped on the window, checked the same way.
+#[tauri::command]
+pub async fn dropped_plugin(
+    app: AppHandle,
+    backend: Shared<'_>,
+    number: usize,
+) -> Answer<DraftView> {
+    let path = app.state::<Desk>().dropped(number).ok_or(text!(
+        "没有拖进来这个文件。",
+        "No such file was dropped here."
+    ))?;
+    look(&app, &backend, path).await
+}
+
+async fn look(app: &AppHandle, backend: &Backend, from: PathBuf) -> Answer<DraftView> {
+    let package = Package::expect(backend.server.plugins_directory(app).await?).await?;
     let to = package.path.clone();
     // 边抄边数，不信文件自己说的大小。 / Count while copying instead of trusting the stated size.
     let copied = task::spawn_blocking(move || {
@@ -84,7 +104,7 @@ pub async fn pick_plugin(app: AppHandle, backend: Shared<'_>) -> Answer<Option<D
         ));
     }
     let (token, draft) = backend.plugins.look(package).await?;
-    Ok(Some(DraftView::new(token, draft)))
+    Ok(DraftView::new(token, draft))
 }
 
 /// 取消选择保留原目录；恢复默认只移除路径设置。

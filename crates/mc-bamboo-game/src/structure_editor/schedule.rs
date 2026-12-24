@@ -254,6 +254,8 @@ pub(crate) enum Task {
 
 pub(crate) struct DeferredCommand {
     pub(crate) receiver: Option<(crate::base_command_block::Owner, bool)>,
+    /// 界面在等这条控制台命令的结果。 / The admin UI waits for this console command.
+    pub(crate) waiting: Option<std::sync::Arc<crate::command::console::Waiting>>,
     pub(crate) bound: crate::datapack::exec::Bound,
     pub(crate) dim: DimId,
     pub(crate) origin: BlockPos,
@@ -441,6 +443,7 @@ fn defer(world: &crate::command::CommandWorld<'_>, id: PlayerId, dim: DimId, tas
         .editors
         .push(Entry::Command(Box::new(DeferredCommand {
             receiver: crate::base_command_block::output_receiver(id),
+            waiting: crate::command::console::waiting(),
             bound,
             dim,
             origin,

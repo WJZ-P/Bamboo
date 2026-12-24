@@ -21,8 +21,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewWindow,
-    WebviewWindowBuilder, utils::config::WindowConfig, webview::PageLoadEvent, window::Color,
+    AppHandle, DragDropEvent, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition,
+    WebviewWindow, WebviewWindowBuilder, utils::config::WindowConfig, webview::PageLoadEvent,
+    window::Color,
 };
 
 use crate::{host, private_file};
@@ -88,6 +89,9 @@ pub struct Desk {
     /// 一次只建一个窗口。 / One window is built at a time.
     building: Mutex<()>,
     moved: AtomicU64,
+    /// 拖进来过的文件。网页只知道名字，装的时候说要第几个，不能自己报一个路径。
+    /// Files dropped so far. The page knows their names and asks by number; it cannot name a path.
+    dropped: Mutex<Vec<PathBuf>>,
     pub leaving: AtomicBool,
 }
 
@@ -110,6 +114,7 @@ impl Desk {
             page: Mutex::default(),
             building: Mutex::default(),
             moved: AtomicU64::new(0),
+            dropped: Mutex::default(),
             leaving: AtomicBool::new(false),
         }
     }
@@ -168,6 +173,34 @@ impl Desk {
                 desk.note_place(&app);
             }
         });
+    }
+
+    /// 有文件拖到窗口上、松手或者拖走了。 / Files are over the window, dropped or gone again.
+    pub fn dragged(app: &AppHandle, event: &DragDropEvent) {
+        #[derive(Clone, Serialize)]
+        struct Dragged {
+            over: bool,
+            files: Vec<(usize, String)>,
+        }
+        let (over, paths) = match event {
+            DragDropEvent::Enter { paths, .. } => (!paths.is_empty(), &[][..]),
+            DragDropEvent::Drop { paths, .. } => (false, &paths[..]),
+            DragDropEvent::Leave => (false, &[][..]),
+            _ => return,
+        };
+        let desk = app.state::<Self>();
+        let mut dropped = lock(&desk.dropped);
+        let name = |path: &PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
+        let files = (dropped.len()..)
+            .zip(paths.iter().map(|path| name(path).unwrap_or_default()))
+            .collect();
+        dropped.extend_from_slice(paths);
+        drop(dropped);
+        let _ = app.emit("bamboo://dragged", Dragged { over, files });
+    }
+
+    pub fn dropped(&self, number: usize) -> Option<PathBuf> {
+        lock(&self.dropped).get(number).cloned()
     }
 
     /// 最大化、最小化、全屏时，原来的大小留着不动。

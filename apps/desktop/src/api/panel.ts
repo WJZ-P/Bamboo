@@ -34,6 +34,26 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) wake();
 });
 
+/**
+ * 离开的页面浏览器会整个留着，好让「后退」马上回来，推送那条连接也跟着留着：对一个地址最多开六条，来回几次
+ * 就占满，新打开的一直卡在加载。所以走的时候断开，回来再接。
+ *
+ * A page kept for the back button also keeps its stream, and browsers allow six connections per
+ * address: a few round trips and the next page never loads. So let go when leaving.
+ */
+let streaming: AbortController | null = null;
+let away: Promise<void> | null = null;
+window.addEventListener("pagehide", ({ persisted }) => {
+  if (!persisted) return;
+  away = new Promise((resolve) => {
+    window.addEventListener("pageshow", () => {
+      away = null;
+      resolve();
+    }, { once: true });
+  });
+  streaming?.abort();
+});
+
 /** 和面板的连接。断了会自己重连，界面、草稿和日志都留着。 / The page survives a lost stream. */
 export const link = {
   subscribe(watcher: () => void) {
@@ -155,6 +175,7 @@ async function open(): Promise<Stream> {
 
 /** 一直读到流断开为止。 */
 async function read({ body, abort }: Stream) {
+  streaming = abort;
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let sampledAt = 0;
   const watchdog = window.setInterval(() => {
@@ -209,6 +230,7 @@ const pause = (ms: number) =>
 async function follow(stream: Stream, expired: (reason: SignedOut) => void) {
   for (;;) {
     await read(stream).catch(() => {});
+    await away;
     // 先马上试一次，隧道抖一下不会惊动界面。 / A blip reconnects before anyone notices.
     for (let delay = 0; ; delay = Math.min(MAX_RETRY_MS, delay * 2 || FIRST_RETRY_MS)) {
       if (delay) {

@@ -13,6 +13,8 @@
 //! commands to the world thread via [`Inbound::ConsoleCommand`]; the world thread
 //! never reads stdin.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use mc_bamboo_command::permission;
 
 #[cfg(test)]
@@ -63,37 +65,62 @@ pub struct Answer {
 /// 收结果的人。在世界线程上调用，不能等。 / Takes the answer on the world thread; must not wait.
 pub type Reply = Box<dyn FnOnce(Answer) + Send>;
 
+/// 等着一条控制台命令结果的人，和到现在为止的输出。命令里要等区块的那部分（`/spreadplayers`）
+/// 也拿着一份，全部做完、最后一份放下时才交出去。
+///
+/// Whoever waits for a console command, with the output so far. A part of the command that waits for
+/// chunks (`/spreadplayers`) holds it too; the answer goes out when the last holder lets go.
+pub(crate) struct Waiting(Mutex<(Answer, Option<Reply>)>);
+
+impl Waiting {
+    pub(crate) fn new(reply: Reply) -> Arc<Self> {
+        Arc::new(Self(Mutex::new((Answer::default(), Some(reply)))))
+    }
+
+    fn note(&self, note: impl FnOnce(&mut Answer)) {
+        note(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).0);
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let (answer, reply) = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(reply) = reply.take() {
+            reply(std::mem::take(answer));
+        }
+    }
+}
+
 thread_local! {
     /// 有人等着看输出时，发给服务器控制台的每一行也记在这里。
     /// While someone waits for the output, each line for the server console is noted here too.
-    static ANSWER: std::cell::RefCell<Option<Answer>> = const { std::cell::RefCell::new(None) };
+    static WAITING: std::cell::RefCell<Option<Arc<Waiting>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 从现在起接着 `so_far` 记下发给控制台的。
-/// Note what goes to the console from now on, after `so_far`.
-pub(crate) fn listen(so_far: Answer) {
-    ANSWER.set(Some(so_far));
+/// 跑 `work` 时发给控制台的都记给 `waiting`。
+/// Note whatever goes to the console during `work` for `waiting`.
+pub(crate) fn heard_by<R>(waiting: Option<Arc<Waiting>>, work: impl FnOnce() -> R) -> R {
+    let before = WAITING.replace(waiting);
+    let result = work();
+    WAITING.set(before);
+    result
 }
 
-/// 不记了，返回记下的。 / Stop, and return what was noted.
-pub(crate) fn heard() -> Answer {
-    ANSWER.take().unwrap_or_default()
+/// 现在有谁在等。 / Whoever is waiting right now.
+pub(crate) fn waiting() -> Option<Arc<Waiting>> {
+    WAITING.with_borrow(Clone::clone)
 }
 
 pub(crate) fn note(line: &str) {
-    ANSWER.with_borrow_mut(|answer| {
-        if let Some(answer) = answer {
-            answer.output.extend(line.split('\n').map(str::to_owned));
-        }
-    });
+    if let Some(waiting) = waiting() {
+        waiting.note(|answer| answer.output.extend(line.split('\n').map(str::to_owned)));
+    }
 }
 
 pub(crate) fn note_failure() {
-    ANSWER.with_borrow_mut(|answer| {
-        if let Some(answer) = answer {
-            answer.failed = true;
-        }
-    });
+    if let Some(waiting) = waiting() {
+        waiting.note(|answer| answer.failed = true);
+    }
 }
 
 pub(crate) fn name(id: PlayerId) -> &'static str {

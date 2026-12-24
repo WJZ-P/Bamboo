@@ -16,8 +16,12 @@ use mc_bamboo_blocks::entity::{Entity, mob::MobType};
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::{blocks, packets::play::clientbound};
 use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest};
+use mc_bamboo_world::{director::TicketOp, ticket::TicketType};
 
-use super::tests::{Client, Frame, Harness, frames_with_id};
+use super::{
+    dimensions::EMPTY_TIME_LIMIT,
+    tests::{Client, Frame, Harness, frames_with_id},
+};
 use crate::{
     command::command_world::{DIM_BREAK, DimBreak},
     inbound::PlayerId,
@@ -222,6 +226,40 @@ fn selectors_reach_every_dimension_unless_world_limited() {
         (true, false),
         "选择器只看当前维度没有被抓到"
     );
+}
+
+/// 下界空了很久、只有不让维度保持活动的票时不跑方块实体，这时传送过去也要进得去。
+/// 改坏确认：合岛要求两边方块实体表的时钟相同时，调试构建在这里停掉整个服务器。
+///
+/// A nether empty for long, held only by a ticket that does not keep it active, runs no block
+/// entities; a teleport must still land. Break-it: requiring both block entity clocks to agree
+/// on a merge stops the whole server here in debug builds.
+#[test]
+fn tp_lands_in_a_nether_that_stood_empty() {
+    let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
+    let client = server.join_and_settle("Kitten");
+    player_mut(&mut server, client.id).permission_level = 4;
+    server.world.apply_ticket_ops_in(
+        DimId::Nether,
+        [TicketOp::Add {
+            ty: TicketType::Dragon,
+            pos: ChunkPos::new(0, 0),
+            level: 31,
+        }],
+    );
+    for _ in 0..64 {
+        server.tick();
+    }
+    server.world.master.global.empty_time[DimId::Nether] = EMPTY_TIME_LIMIT;
+    for _ in 0..3 {
+        server.tick();
+    }
+    let _ = run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp Kitten 8.5 100 8.5",
+    );
+    wait_for_dim(&mut server, client.id, DimId::Nether);
 }
 
 /// `/tp @s <下界的实体>`（官方 `teleportToEntity` 送到目的实体所在的维度）：玩家到了下界，

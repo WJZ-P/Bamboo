@@ -48,7 +48,7 @@ export default function PluginsPage() {
   const { rest: [asked, part] } = useRoute();
   const phase = usePhase();
   const [search, setSearch] = useState("");
-  const { choose, picking, drops, parts } = useInstall(() => go("plugins"));
+  const { choose, picking, parts } = useInstall(() => go("plugins"));
   // 开服、停服以后每个插件的样子都变了。 / A start or stop changes how every plugin stands.
   useEffect(() => {
     if (phase === "running" || phase === "stopped") void plugins.refresh();
@@ -77,7 +77,7 @@ export default function PluginsPage() {
           {asked !== undefined && <Notice action={<Button size="small" onClick={() => go("plugins")}>{t("知道了", "All right")}</Button>}>{t(`没有「${asked}」这个插件了。`, `There is no plugin "${asked}" any more.`)}</Notice>}
           <Line>
             {many && <SearchInput label={t("找插件、命令、作者", "Find a plugin, command or author")} value={search} onChange={setSearch} style={{ maxWidth: 320 }} />}
-            <Grow><Dim>{drops && t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
+            <Grow><Dim>{t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
           </Line>
         </Stack>
       )}
@@ -108,12 +108,12 @@ function Foot({ view, picking, detail, onChoose }: { view: PluginsView; picking:
           menuLabel={t("更多", "More")}
           items={[
             view.devRestart && {
-              label: t("不断线重装全部插件…", "Reload all plugins without a kick…"),
+              label: t("重装全部插件…", "Reload all plugins…"),
               icon: "restart",
-              note: t("写插件时用", "For plugin authors"),
+              note: t("写插件时用，在玩的人会断开", "For plugin authors; disconnects players"),
               onClick: () => void ask({
                 title: t("不断线重装全部插件？", "Reload all plugins?"),
-                note: t("世界先存好，插件全部重新装一遍，改动也会用上。玩家不掉线，会卡几秒。平常换插件还是重启稳当。", "The world is saved and every plugin loads again with your changes. Players stay on through a few seconds of lag. For everyday changes a restart is safer."),
+                note: t("就是重启一次，多做一件事：把插件记在内存里的东西带过去，前提是插件支持。在玩的人会断开。平常用重启就行。", "A restart that also carries over what plugins hold in memory, if they support it. Players are disconnected. An ordinary restart is enough for everyday changes."),
                 confirm: t("重装", "Reload"),
                 run: async () => { await devRestart(); await plugins.refresh(); },
               }),
