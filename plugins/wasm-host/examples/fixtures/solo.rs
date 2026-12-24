@@ -99,6 +99,8 @@ impl Plugin for Solo {
         Ok(format!("solo {request}"))
     }
 
+    // 测试要在出错的那行日志里看到它的名字。 / A test looks for its name in the log of a failure.
+    #[inline(never)]
     fn on_command(&mut self, player: u64, args: &str, _: u64) -> Result<(), Status> {
         match args {
             "visit" => {

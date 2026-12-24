@@ -1637,7 +1637,7 @@ plugins/wasm_host/
 | 运行命令 | `api::run_command(None, 4, "say hi", Some(user))?`，结果值进 `on_task(result, user)` | 第一项写 `None` 是以控制台的身份，写玩家是以他的身份。没做成时结果是 0。最后一项写 `None` 就不要结果，也不占任务名额 |
 | 接管原版命令 | 先 `registrar.command("list", 0, 1)?`，再 `registrar.override_command("list")?` | 原版的改叫 `minecraft:list`。要先登记同名命令，不然返回 `INVALID` |
 | 离线存档 | `api::open_player(uuid, user)?`，在 `on_task(data, user)` 里用 `DataTarget::player_file(data)` 读写，再 `api::close_player(data, true)?` | 规矩和[原生](#离线玩家的存档14)一样 |
-| 读一块区块 | `api::read_chunk(dim, x, z, abi::READ_FROM_DISK, user)?`，副本进 `on_chunk(chunk, user)` | 后台线程上，碰不到世界，要说话、改方块就排任务。副本整份抄进组件，方块实体的数据加起来超过 4 MiB 时，放不下的那几个读出来是 `REFUSED`，日志会写。先用 `chunk.states()` 看有没有要找的方块，再逐格扫 |
+| 读一块区块 | `api::read_chunk(dim, x, z, abi::READ_FROM_DISK, user)?`，副本进 `on_chunk(chunk, user)` | 抄的是哪一刻的、一刻抄多少和[原生](#读一块重新生成一块14)一样，一次要很多块会分几刻到。`on_chunk` 在后台线程上，碰不到世界，要说话、改方块就排任务。副本整份抄进组件，方块实体的数据加起来超过 4 MiB 时，放不下的那几个读出来是 `REFUSED`，日志会写。先用 `chunk.states()` 看有没有要找的方块，再逐格扫 |
 | 方块变化 | `registrar.watch_blocks(1 << abi::CAUSE_PLAYER)?`，再 `registrar.monitor(kind::BLOCK_CHANGES, false, 0)?` | `event.changes` 一批最多 4,096 条，见[方块变化](#方块变化14) |
 | 失败原因 | 调用返回错误后马上 `api::last_error()?` | 只记本次回调里最近的一次失败。组件宿主自己拒绝的以 `the component host refused:` 开头 |
 | 查名字 | `api::find_block("stone")?`、`api::registry_id(registry::ITEM, "apple")?` | `load` 里就能用，随数据包的留到 `enable`，见[查名字和编号](#查名字和编号) |
