@@ -531,6 +531,15 @@ fn leaving_during_the_credits_saves_at_the_world_spawn() {
                 server.tick();
             }
             assert_eq!(dim_of_player(&server, client.id), None, "在片尾里");
+            // 人不在任何岛上，界面照样看得到他身上现在的东西。
+            // On no island, and the panel still sees what they carry right now.
+            let (send, answer) = std::sync::mpsc::channel();
+            let ask = crate::management::panel::carried(client.uuid, move |carried| {
+                send.send(carried.player.is_some()).unwrap();
+            });
+            server.world.accept_message(ask);
+            server.tick();
+            assert_eq!(answer.try_recv(), Ok(true));
             let spawn = server.world.master.global.state().spawn;
             server.leave(&client);
             server.tick();
