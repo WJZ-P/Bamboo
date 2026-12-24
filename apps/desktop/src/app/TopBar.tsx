@@ -116,7 +116,9 @@ const Finder = styled.button`
 
   & > span {
     flex: 1;
+    min-width: 0;
     text-align: start;
+    ${cut}
   }
 
   ${media.mouse} {

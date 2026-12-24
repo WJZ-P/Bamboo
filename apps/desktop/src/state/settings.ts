@@ -48,11 +48,44 @@ const keysOf = (draft: Draft) => Object.keys(draft) as SettingKey[];
 const without = (draft: Draft, gone: (key: SettingKey) => boolean): Draft =>
   Object.fromEntries(Object.entries(draft).filter(([key]) => !gone(key as SettingKey)));
 
-/** 文件里的换了：和改动一样的不用再存，别的改动留着。 */
+/**
+ * 文件里的换了：和改动一样的不用再存，别的改动留着。改着的那几项也被别处改了，马上就说，不等到保存。
+ * Edits stay. One that was meanwhile changed elsewhere is a clash right away, not only on saving.
+ */
 function adopt(saved: ServerSettings) {
-  const { draft } = store.get();
-  change({ saved, draft: without(draft, (key) => draft[key] === saved[key]), error: null, damaged: [] });
+  const { saved: before, draft: old, clashes } = store.get();
+  const { draft, bases } = before ? { draft: old, bases: before } : recall(saved, old);
+  const left = without(draft, (key) => draft[key] === saved[key]);
+  const moved = keysOf(left).filter((key) => clashes.includes(key) || (key in bases && bases[key] !== saved[key]));
+  change({ saved, draft: left, clashes: moved, error: null, damaged: [] });
 }
+
+const KEPT = "bamboo.draft";
+/**
+ * 没保存的改动在这个标签页里也留一份，刷新、手机切走再回来都还在。密钥不留。
+ * Edits are also kept with this tab, so a reload does not lose them. The secret is not.
+ */
+function remember({ saved, draft }: SettingsView) {
+  if (!saved) return;
+  const kept = without(draft, (key) => key === "forwardingSecret");
+  const bases = Object.fromEntries(keysOf(kept).map((key) => [key, saved[key]]));
+  try {
+    if (keysOf(kept).length) sessionStorage.setItem(KEPT, JSON.stringify({ draft: kept, bases }));
+    else sessionStorage.removeItem(KEPT);
+  } catch {
+    // 存不了就只在这一次里留着。 / Without storage they last until the page goes.
+  }
+}
+/** 上次没保存的，和那时文件里的值。 / The edits of last time, and what the files said then. */
+function recall(saved: ServerSettings, now: Draft): { draft: Draft; bases: Draft } {
+  try {
+    const { draft, bases } = JSON.parse(sessionStorage.getItem(KEPT) ?? "") as { draft: Draft; bases: Draft };
+    return { draft: { ...without(draft, (key) => typeof draft[key] !== typeof saved[key]), ...now }, bases };
+  } catch {
+    return { draft: now, bases: {} };
+  }
+}
+store.subscribe(() => remember(store.get()));
 
 async function read(from: () => Promise<ServerSettings>) {
   try {

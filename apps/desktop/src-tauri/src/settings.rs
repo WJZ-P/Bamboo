@@ -923,6 +923,28 @@ pub fn damaged(app: &AppHandle) -> Answer<Vec<&'static str>> {
     mc_bamboo_server::config_files::damaged(&server_directory(app)?).map_err(unreadable)
 }
 
+/// `server.properties` 里手写的注释。开头那句和日期是程序写的，不算。
+/// The handwritten comments of `server.properties`, without the title and date programs put on top.
+pub fn notes(directory: &Path) -> Answer<Vec<String>> {
+    let bytes = match fs::read(directory.join(PROPERTIES_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(error)),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let written = |line: &str| {
+        // `#Thu Dec 24 10:46:00 CST 2026`
+        let words: Vec<_> = line.trim_start_matches('#').split_whitespace().collect();
+        line == "#Minecraft server properties"
+            || (words.len() == 6 && words[3].len() == 8 && words[3].matches(':').count() == 2)
+    };
+    let comments = text.lines().map(str::trim);
+    Ok(comments
+        .filter(|line| line.starts_with(['#', '!']) && !written(line))
+        .map(str::to_owned)
+        .collect())
+}
+
 fn unreadable(error: std::io::Error) -> Text {
     text!("读取配置失败：{error}", "Cannot read the settings: {error}")
 }
@@ -2050,5 +2072,22 @@ mod tests {
         assert_eq!(parsed.level_type, WorldType::Normal);
         assert!(parsed.generate_structures);
         assert_eq!(parsed.generator_settings, "{}");
+    }
+    /// 只数手写的注释，程序自己写在开头的那两行不算。
+    /// Only handwritten comments count, not the two lines that programs put on top.
+    #[test]
+    fn handwritten_comments_are_told_from_the_heading() {
+        let temp = Temp(temp_dir());
+        fs::create_dir_all(&temp.0).unwrap();
+        assert_eq!(notes(&temp.0), Ok(Vec::new()));
+        fs::write(
+            temp.0.join(PROPERTIES_FILE),
+            "#Minecraft server properties\n#Thu Dec 24 10:46:00 CST 2026\n# 周末开 40 人\nmax-players=20\n!old\nmotd=a # b\n",
+        )
+        .unwrap();
+        assert_eq!(
+            notes(&temp.0),
+            Ok(vec!["# 周末开 40 人".to_owned(), "!old".to_owned()])
+        );
     }
 }

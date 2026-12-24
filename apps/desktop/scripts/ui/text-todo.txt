@@ -3,4 +3,3 @@
 lib/address.ts
 lib/lag.ts
 lib/tickHealth.ts
-settings/fields.ts
