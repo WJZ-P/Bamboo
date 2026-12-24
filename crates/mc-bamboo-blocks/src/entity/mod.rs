@@ -15,6 +15,7 @@ pub mod boat;
 pub mod bubble_column;
 pub mod ctx;
 pub mod cushion;
+mod death_drops;
 pub mod decor;
 pub mod dragon_fireball;
 pub mod end_crystal;
@@ -90,6 +91,40 @@ pub use store::{
 
 /// 世界实体 ID 从这个数开始，玩家 ID 从 1 开始，两边不会撞上。
 pub const FIRST_ENTITY_ID: i32 = 1 << 24;
+
+/// 官方 `Entity.getWeaponItem`：生物是主手，箭是射出它的武器，三叉戟是它自己；没有就是 `None`。
+/// Official `Entity.getWeaponItem`: a mob's main hand, the weapon that fired an arrow, a trident
+/// itself; `None` without one.
+pub(crate) fn weapon_of(entity: &Entity) -> Option<mc_bamboo_protocol::item::ItemStack> {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob_weapon(mob),
+        EntityKind::Arrow(arrow) => arrow_weapon(arrow),
+        _ => None,
+    }
+}
+
+fn mob_weapon(mob: &mob::Mob) -> Option<mc_bamboo_protocol::item::ItemStack> {
+    let held = mob
+        .equipment
+        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+    (!held.is_empty()).then(|| held.clone())
+}
+
+fn arrow_weapon(arrow: &arrow::Arrow) -> Option<mc_bamboo_protocol::item::ItemStack> {
+    if arrow.variant.is_trident() {
+        return Some(arrow.pickup_item.clone());
+    }
+    arrow.weapon.clone()
+}
+
+/// 同 [`weapon_of`]，读表里的一行。 / As [`weapon_of`], from a table row.
+pub fn row_weapon(row: &EntityRow) -> Option<mc_bamboo_protocol::item::ItemStack> {
+    match &row.state.kind {
+        KindState::Mob(mob) => mob_weapon(mob),
+        KindState::Arrow(arrow) => arrow_weapon(arrow),
+        _ => None,
+    }
+}
 
 /// 岛的实体种子源的初始种子（[`EntityStore`] 的缺省值）。每个实体生成或读盘放进岛时
 /// 从种子源取一个 `nextLong` 当自己随机源的种子。官方实体的随机源是不带种子的
@@ -306,7 +341,6 @@ pub struct ExperienceOrb {
 
 impl ExperienceOrb {
     pub const DEFAULT_HEALTH: i32 = 5;
-    pub const DEFAULT_VALUE: i32 = 0;
     pub const DEFAULT_COUNT: i32 = 1;
 
     pub const fn new(value: i32) -> Self {

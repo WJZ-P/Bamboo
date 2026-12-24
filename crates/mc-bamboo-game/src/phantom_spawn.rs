@@ -17,7 +17,6 @@ use mc_bamboo_blocks::{
     World,
     entity::mob::phantom_spawner::{self, SpawnerPlayer, SpawnerRules},
 };
-use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
 
@@ -49,7 +48,7 @@ pub(crate) fn tick(region: &mut Region) {
         .values()
         .map(|player| SpawnerPlayer {
             position: player.position(),
-            spectator: player.game_mode == GameMode::Spectator,
+            spectator: player.absent(),
             time_since_rest: player.time_since_rest(),
         })
         .collect();

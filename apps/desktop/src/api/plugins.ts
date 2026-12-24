@@ -84,6 +84,10 @@ export interface PluginView {
   asyncNanos: number;
   /** run_async 任务的次数，精确值。 */
   asyncCalls: number;
+  /** 回调返回错误的次数。只是那几次没做成，插件还在跑；`wasm_host` 的含各组件的。 */
+  errors: number;
+  /** 最近一次出的错（英文原文），没有时为空。 */
+  lastError: string;
   /** 最近一分钟里每刻占多少毫秒。没在跑时是 0。 */
   msPerTick: number;
   /** 登记了 `reload` 命令：改完配置可以用 {@link reloadPlugin} 马上生效。没在跑时是 false。 */
@@ -106,8 +110,11 @@ export interface PluginsView {
   restartNeeded: boolean;
   /** 没装上的（自己关掉的不算）加上出错停用的，导航上的数字用它。 */
   trouble: number;
-  /** `plugins/` 里放错的东西：Bukkit 的 jar、单独一个动态库、多包了一层的文件夹。 */
-  strays: { file: string; why: "bukkit" | "library" | "folder" }[];
+  /**
+   * `plugins/` 里放错的东西：Bukkit 的 jar、单独一个动态库、多包了一层的文件夹、该放进
+   * `plugins/wasm_host/plugins/` 的组件（.wasm）。
+   */
+  strays: { file: string; why: "bukkit" | "library" | "folder" | "component" }[];
 }
 
 /** 运行时是装载结果，没运行时只读扫描 `plugins/`。 */

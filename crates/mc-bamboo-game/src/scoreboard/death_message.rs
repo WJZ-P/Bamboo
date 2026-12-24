@@ -11,7 +11,7 @@
 //! `hideForOtherTeams`; `broadcastSystemToAllExceptTeam` (everyone outside the team) for
 //! `hideForOwnTeam`; nobody for `never`.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use super::{DeathAudience, Scoreboard};
 use crate::{inbound::PlayerId, links::Links, region::Region};
@@ -32,14 +32,14 @@ pub(crate) fn broadcast_death_message(
         crate::chat::broadcast_system_frames(players, links, frames, None);
         return;
     }
-    send_to_audience(players, links, board, frames, victim, &audience);
-    // 不在主控手里的岛上的接收者：那个岛落地时照同样的条件自己发。
-    //
-    // Receivers on islands that are away: each island sends under the same rule when
-    // it lands.
-    links.fan_out(|| {
-        let frames: Arc<[u8]> = frames.into();
-        Arc::new(move |region: &mut Region| {
+    let nobody = BTreeSet::new();
+    send_to_audience(players, links, board, frames, victim, &audience, &nobody);
+    // 别的岛上的接收者：照同样的条件在他们自己的岛上发。
+    // Receivers on other islands are sent to there under the same rule.
+    let frames: Arc<[u8]> = frames.into();
+    links.tell_others(
+        players.keys().copied().collect(),
+        move |region: &mut Region, heard| {
             let board = Arc::clone(&region.global.scoreboard);
             send_to_audience(
                 &region.players,
@@ -48,9 +48,10 @@ pub(crate) fn broadcast_death_message(
                 &frames,
                 victim,
                 &audience,
+                heard,
             );
-        })
-    });
+        },
+    );
 }
 
 /// 官方 `ServerPlayer.sendSystemMessage`：聊天可见性是 `HIDDEN` 的玩家不收。
@@ -63,11 +64,13 @@ fn send_to_audience(
     frames: &[u8],
     victim: PlayerId,
     audience: &DeathAudience,
+    heard: &BTreeSet<PlayerId>,
 ) {
     let ids: Vec<PlayerId> = players
         .iter()
         .filter(|(id, player)| {
-            sees(board, audience, **id == victim, &player.name)
+            !heard.contains(id)
+                && sees(board, audience, **id == victim, &player.name)
                 && crate::chat::accepts_system_messages(player.client.chat_visibility, false)
         })
         .map(|(id, _)| *id)
@@ -77,7 +80,12 @@ fn send_to_audience(
     }
 }
 
-fn sees(board: &Scoreboard, audience: &DeathAudience, is_victim: bool, name: &str) -> bool {
+pub(crate) fn sees(
+    board: &Scoreboard,
+    audience: &DeathAudience,
+    is_victim: bool,
+    name: &str,
+) -> bool {
     match audience {
         DeathAudience::Everyone => true,
         DeathAudience::Team(team) => !is_victim && board.team_of(name) == Some(team),

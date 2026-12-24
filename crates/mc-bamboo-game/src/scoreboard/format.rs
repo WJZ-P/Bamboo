@@ -105,6 +105,13 @@ pub(crate) fn format_name(
 /// Official `ComponentUtils.formatList`. One entry has no separator. Several entries
 /// are separated by a gray `", "`.
 pub(crate) fn format_list(entries: &[Component]) -> Component {
+    format_list_with(entries, &Component::text(", ").color(Color::Gray))
+}
+
+/// 官方 `ComponentUtils.formatList(Collection, Component)`：自己给分隔符。
+///
+/// Official `ComponentUtils.formatList(Collection, Component)`: with the caller's separator.
+pub(crate) fn format_list_with(entries: &[Component], separator: &Component) -> Component {
     match entries {
         [] => Component::text(""),
         [only] => only.clone(),
@@ -112,7 +119,7 @@ pub(crate) fn format_list(entries: &[Component]) -> Component {
             let mut result = Component::text("");
             for (index, entry) in many.iter().enumerate() {
                 if index > 0 {
-                    result = result.extra(Component::text(", ").color(Color::Gray));
+                    result = result.extra(separator.clone());
                 }
                 result = result.extra(entry.clone());
             }

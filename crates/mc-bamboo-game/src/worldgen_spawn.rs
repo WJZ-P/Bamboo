@@ -115,9 +115,9 @@ fn is_face_full_up(state: u32) -> bool {
 /// 整列没有时返回 `MIN_Y - 1`。
 /// Topmost y satisfying `opaque` in a column (equals `getHeight`/`getHighestTaken`);
 /// `MIN_Y - 1` when the whole column is empty.
-fn topmost(blocks: &[Vec<u32>], index: usize, opaque: fn(u32) -> bool) -> i32 {
+fn topmost(blocks: &[Vec<u16>], index: usize, opaque: fn(u32) -> bool) -> i32 {
     for y in (MIN_Y..MIN_Y + WORLD_HEIGHT).rev() {
-        if opaque(blocks[(y - MIN_Y) as usize][index]) {
+        if opaque(u32::from(blocks[(y - MIN_Y) as usize][index])) {
             return y;
         }
     }
@@ -127,14 +127,14 @@ fn topmost(blocks: &[Vec<u32>], index: usize, opaque: fn(u32) -> bool) -> i32 {
 /// `PlayerSpawnFinder.getLevelRespawnPos` 对某一列的判定。
 /// `PlayerSpawnFinder.getLevelRespawnPos` for one column.
 fn get_level_respawn_pos(
-    blocks: &[Vec<u32>],
+    blocks: &[Vec<u16>],
     world_x: i32,
     world_z: i32,
     index: usize,
 ) -> Option<BlockPos> {
     let state_at = |y: i32| -> u32 {
         if (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
-            blocks[(y - MIN_Y) as usize][index]
+            u32::from(blocks[(y - MIN_Y) as usize][index])
         } else {
             blocks::AIR
         }
@@ -203,7 +203,7 @@ fn fixup_spawn_height(config: &WorldGenConfig, start: BlockPos) -> BlockPos {
     let index = (start.x & 15) as usize * 16 + (start.z & 15) as usize;
     let state_at = |y: i32| -> u32 {
         if (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
-            chunk.blocks[(y - MIN_Y) as usize][index]
+            u32::from(chunk.blocks[(y - MIN_Y) as usize][index])
         } else {
             blocks::AIR
         }

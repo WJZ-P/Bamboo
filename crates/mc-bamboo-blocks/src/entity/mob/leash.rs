@@ -443,7 +443,7 @@ fn resolve_holder(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<HolderInfo> {
             delta: view.combat.known_movement,
             width: view.width,
             height: view.height,
-            interactable: view.alive && !view.spectator,
+            interactable: view.alive && view.game_mode != 3,
             no_ai_mob: false,
             quad_holder: false,
             yaw: 0.0,

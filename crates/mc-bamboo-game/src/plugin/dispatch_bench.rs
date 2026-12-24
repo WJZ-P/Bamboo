@@ -15,10 +15,12 @@ fn dispatch_bench() {
     let state = BlockState(123);
     macro_rules! measure {
         ($ty:ident $(, $field:ident: $value:expr)*) => {{
+            #[allow(clippy::needless_update)]
             let make = || abi::$ty {
                 header: header::<abi::$ty>(),
                 player: handle(black_box(player)),
                 $($field: $value,)*
+                ..Default::default()
             };
             let start = Instant::now();
             for _ in 0..rounds {

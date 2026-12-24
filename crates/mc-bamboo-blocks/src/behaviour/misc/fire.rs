@@ -378,39 +378,9 @@ impl Behaviour for Fire {
     /// `FireBlock.tick`. The never-extinguishing base follows the dimension's
     /// `infiniburn` tag; see [`World::increased_fire_burnout`] for the burnout bonus.
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
-        world.schedule_tick(pos, state.block(), fire_tick_delay(world));
-        if !world.can_spread_fire_around(pos) {
-            return;
-        }
-        if !state.can_survive(world, pos) {
-            go_out(world, pos);
-        }
-        let infiniburn = world
-            .block_state(pos.below())
-            .is_tagged(infiniburn(world.dimension()));
-        // `FireBlock.tick` 的雨熄分支在变老之前：`nextFloat() < 0.2 + age * 0.03`。
-        let age = state.get(AGE_15);
-        if !infiniburn
-            && world.is_raining()
-            && world.is_near_rain(pos)
-            && world.random().next_float() < 0.2 + age as f32 * 0.03
-        {
-            go_out(world, pos);
-            return;
-        }
-        if !Self::burn(state, world, pos, infiniburn) {
-            return;
-        }
-        let age = state.get(AGE_15);
-        let bonus = if world.increased_fire_burnout(pos) {
-            INCREASED_BURNOUT_BONUS
-        } else {
-            0
-        };
-        for (side, chance) in BURN_OUT_CHANCES {
-            check_burn_out(world, pos, pos.relative(side), chance + bonus, age);
-        }
-        spread(world, pos, age);
+        world.causing(crate::block_hooks::Cause::Fire, |world| {
+            burn_on(state, world, pos);
+        });
     }
 
     fn update_shape(
@@ -453,6 +423,42 @@ impl Behaviour for Fire {
         _by_player: bool,
     ) {
     }
+}
+
+fn burn_on(state: BlockState, world: &mut World, pos: BlockPos) {
+    world.schedule_tick(pos, state.block(), fire_tick_delay(world));
+    if !world.can_spread_fire_around(pos) {
+        return;
+    }
+    if !state.can_survive(world, pos) {
+        go_out(world, pos);
+    }
+    let infiniburn = world
+        .block_state(pos.below())
+        .is_tagged(infiniburn(world.dimension()));
+    // `FireBlock.tick` 的雨熄分支在变老之前：`nextFloat() < 0.2 + age * 0.03`。
+    let age = state.get(AGE_15);
+    if !infiniburn
+        && world.is_raining()
+        && world.is_near_rain(pos)
+        && world.random().next_float() < 0.2 + age as f32 * 0.03
+    {
+        go_out(world, pos);
+        return;
+    }
+    if !Fire::burn(state, world, pos, infiniburn) {
+        return;
+    }
+    let age = state.get(AGE_15);
+    let bonus = if world.increased_fire_burnout(pos) {
+        INCREASED_BURNOUT_BONUS
+    } else {
+        0
+    };
+    for (side, chance) in BURN_OUT_CHANCES {
+        check_burn_out(world, pos, pos.relative(side), chance + bonus, age);
+    }
+    spread(world, pos, age);
 }
 
 impl Behaviour for SoulFire {

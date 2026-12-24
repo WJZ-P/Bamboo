@@ -118,7 +118,11 @@ mod tests {
     /// Build a 3x3 all-air input whose heightmaps are all `minY - 1`.
     pub(super) fn empty_chunks(min_y: i32, height: i32) -> crate::feature::FeatureChunks {
         use crate::feature::{CENTER, ChunkBlocks, FeatureChunks, Heightmaps};
-        let blocks: ChunkBlocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height as usize];
+        let blocks: ChunkBlocks =
+            vec![
+                vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256];
+                height as usize
+            ];
         let heights = Heightmaps::new(min_y);
         let biomes = std::array::from_fn(|_| vec![vec![0u32; 64]; 4]);
         let mut blocks_all: [ChunkBlocks; 9] = std::array::from_fn(|_| blocks.clone());

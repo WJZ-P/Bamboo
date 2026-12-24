@@ -58,6 +58,11 @@ pub struct CommandGraph {
     nodes: Arc<Vec<Node>>,
     root_literals: Arc<HashMap<String, usize>>,
     permissions: Option<Arc<BTreeMap<usize, bool>>>,
+    /// 选择器能不能用，没有决定时看等级。 / Whether selectors are allowed; the level decides without one.
+    selectors: Option<bool>,
+    /// 短名让给别人、自己改叫 `minecraft:<名字>` 的顶层命令。
+    /// Roots that gave their short name away and are now called `minecraft:<name>`.
+    renamed: Arc<BTreeMap<String, usize>>,
 }
 
 impl Default for CommandGraph {
@@ -71,6 +76,8 @@ impl CommandGraph {
         Self {
             root_literals: Arc::default(),
             permissions: None,
+            selectors: None,
+            renamed: Arc::default(),
             nodes: Arc::new(vec![Node {
                 kind: NodeKind::Root,
                 requires: 0,
@@ -90,6 +97,48 @@ impl CommandGraph {
     /// 查顶层字面量。 / Look up a top-level literal.
     pub fn root_literal(&self, name: &str) -> Option<usize> {
         self.root_literals.get(name).copied()
+    }
+
+    /// 把顶层命令改叫 `minecraft:<name>`，节点编号不变，短名空出来。
+    /// Call a root `minecraft:<name>` from now on, keeping its node and freeing the short name.
+    pub fn rename_root(&mut self, name: &str) -> bool {
+        let Some(node) = self.root_literal(name) else {
+            return false;
+        };
+        let long = format!("minecraft:{name}");
+        Arc::make_mut(&mut self.nodes)[node].kind = NodeKind::Literal(long.clone());
+        let roots = Arc::make_mut(&mut self.root_literals);
+        roots.remove(name);
+        roots.insert(long, node);
+        Arc::make_mut(&mut self.renamed).insert(name.to_owned(), node);
+        true
+    }
+
+    /// 原版的这条顶层命令，改过名的也找得到。 / This vanilla root, found even when renamed.
+    pub fn vanilla_root(&self, name: &str) -> Option<usize> {
+        self.renamed
+            .get(name)
+            .copied()
+            .or_else(|| self.root_literal(name))
+    }
+
+    /// 改过名的原版命令写成它本来的样子，别的原样。按文字认命令的地方看这个。
+    /// Write a renamed vanilla command under its own name and leave the rest alone, for code that
+    /// recognizes commands by their text.
+    pub fn canonical<'a>(&self, input: &'a str) -> &'a str {
+        if self.renamed.is_empty() {
+            return input;
+        }
+        match input.strip_prefix("minecraft:") {
+            Some(rest)
+                if self
+                    .renamed
+                    .contains_key(rest.split(' ').next().unwrap_or("")) =>
+            {
+                rest
+            }
+            _ => input,
+        }
     }
 
     pub fn nodes(&self) -> &[Node] {
@@ -204,6 +253,20 @@ impl CommandGraph {
         }
     }
 
+    /// 同上，另外定下选择器能不能用。 / As above, also settling whether selectors may be used.
+    pub fn with_rights(&self, permissions: BTreeMap<usize, bool>, selectors: Option<bool>) -> Self {
+        Self {
+            selectors,
+            ..self.with_permissions(permissions)
+        }
+    }
+
+    /// 官方 `EntitySelectorParser.allowSelectors`。
+    pub fn allows_selectors(&self, permission_level: u8) -> bool {
+        self.selectors
+            .unwrap_or(permission_level >= crate::permission::GAMEMASTERS)
+    }
+
     /// 客户端命令树中的权限限制位。 / Whether a client command node is restricted.
     pub fn restricted(&self, node: usize) -> bool {
         self.nodes[node].requires != 0
@@ -247,6 +310,25 @@ mod tests {
         let other = graph.argument(command, "value", ArgumentType::Time { minimum: 0 }, 0);
         assert_eq!(first, same);
         assert_ne!(first, other);
+    }
+
+    #[test]
+    fn a_renamed_root_keeps_its_node_and_frees_the_short_name() {
+        let mut graph = CommandGraph::new();
+        let vanilla = graph.literal(graph.root(), "give", 2);
+        graph.executable(vanilla);
+        assert_eq!(graph.canonical("minecraft:give a"), "minecraft:give a");
+        assert!(graph.rename_root("give"));
+        assert!(!graph.rename_root("give"));
+        let plugin = graph.literal(graph.root(), "give", 0);
+        graph.executable(plugin);
+        assert_eq!(graph.vanilla_root("give"), Some(vanilla));
+        assert_eq!(graph.parse("give", 0).unwrap().action, plugin);
+        let parsed = graph.parse("minecraft:give", 2).unwrap();
+        assert_eq!((parsed.action, parsed.input.as_str()), (vanilla, "give"));
+        assert!(graph.parse("minecraft:give", 0).is_err());
+        assert_eq!(graph.canonical("minecraft:given a"), "minecraft:given a");
+        assert_eq!(graph.canonical("give a"), "give a");
     }
 
     #[test]

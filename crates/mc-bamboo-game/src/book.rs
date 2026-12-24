@@ -225,20 +225,8 @@ fn resolve_page(region: &Region, id: PlayerId, page: &Component) -> Option<Compo
     if crate::command::text::resolve_throws(region, id, page.tag()) {
         return Some(page.clone());
     }
-    let uuid = region
-        .players
-        .get(&id)
-        .map(|player| player.uuid)
-        .unwrap_or_default();
-    let resolved = crate::command::text::resolve(
-        &region.global.scoreboard,
-        region,
-        id,
-        id,
-        uuid,
-        page.tag(),
-        0,
-    );
+    let resolved =
+        crate::command::text::resolve(&region.global.scoreboard, region, id, id, page.tag(), 0);
     let json = mc_bamboo_nbt::json::tag_to_json(resolved.tag()).to_string();
     (json.encode_utf16().count() <= MAX_PAGE_JSON).then_some(resolved)
 }

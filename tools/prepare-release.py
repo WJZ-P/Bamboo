@@ -57,7 +57,7 @@ def assemble(src, out, revision, tag):
 
     native = src / plugins
     expected = {p["id"] + ".zip": p for p in json.loads((ROOT / "plugins/catalog.json").read_text("utf8"))
-                if p["source"].startswith("plugins/bamboo-")}
+                if p["source"].startswith("plugins/")}
     lines = (native / "SHA256SUMS").read_text().splitlines()
     require(sorted(line.split()[1] for line in lines) == sorted(expected), "incorrect plugin list")
     with ZipFile(out / (plugins + ".zip"), "w", ZIP_STORED) as bundle:

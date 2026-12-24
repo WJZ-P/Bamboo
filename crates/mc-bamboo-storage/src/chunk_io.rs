@@ -23,9 +23,11 @@
 
 mod codec;
 mod file_bytes;
+mod plugin;
 
 use codec::{Codecs, Job, Pending};
 pub use file_bytes::FileBytes;
+pub use plugin::StoredChunk;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs, io,
@@ -33,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread::{self, JoinHandle, Thread},
@@ -42,14 +44,19 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 use mc_bamboo_data::version::DATA_VERSION;
+use mc_bamboo_nbt::MAX_DECOMPRESSED_BYTES;
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region, sync_batch},
-    world_dir::{PlayerTextFile, WorldDir, player_paths, safe_replace, write_player_text},
+    world_dir::{
+        PlayerTextFile, WorldDir, corrupted_copy_path, player_paths, safe_replace,
+        write_player_text,
+    },
 };
 
-/// 一次区域文件读的配额上限，和 NBT 解压上限一致。
-pub(crate) const READ_LIMIT: usize = 1 << 24;
+/// 一次区域文件读最多解出的字节数，和 [`MAX_DECOMPRESSED_BYTES`] 一致。
+/// Bytes one region file read may inflate to, the same as [`MAX_DECOMPRESSED_BYTES`].
+pub(crate) const READ_LIMIT: usize = MAX_DECOMPRESSED_BYTES as usize;
 /// 打开的区域文件缓存上限，满了就关掉最久没用的一批。
 /// Open region files kept; when full, the least recently used batch is closed.
 const CACHE_LIMIT: usize = 256;
@@ -152,6 +159,17 @@ enum Request {
         height: mc_bamboo_world::LevelHeight,
         done: Sender<Result<bool, String>>,
     },
+    /// 见 [`ChunkIo::copy_chunk`]。 / See [`ChunkIo::copy_chunk`].
+    CopyChunk {
+        pos: ChunkPos,
+        done: plugin::OnCopy,
+    },
+    /// 见 [`ChunkIo::discard_chunk`]。 / See [`ChunkIo::discard_chunk`].
+    Discard {
+        pos: ChunkPos,
+        known: Arc<Mutex<HashSet<ChunkPos>>>,
+        done: Sender<Result<(), String>>,
+    },
     /// 三份文件按 `region/`、`entities/`、`poi/` 的顺序各自处理。
     /// The three files in `region/`, `entities/`, `poi/` order.
     Write {
@@ -195,6 +213,13 @@ enum Request {
         text: FileBytes,
     },
     CheckDiskSpace,
+    /// 这个区块的一份数据解压得开、内容读不懂，马上要被盖掉：先把它所在的区域文件留一份副本。
+    /// One part of this chunk inflates but its contents make no sense, and it is about to be
+    /// replaced: keep a copy of its region file first.
+    KeepAside {
+        pos: ChunkPos,
+        part: ChunkPart,
+    },
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
     /// 回执带上刷盘结果，写失败不当成功。
     /// Barrier: wait for all earlier requests and `sync_all` open region files;
@@ -385,6 +410,9 @@ pub struct ChunkIo {
     /// Queued-but-unprocessed requests, used by the world thread's backpressure.
     in_flight: Arc<AtomicUsize>,
     clock: Arc<DiskClock>,
+    /// 测试用：区块写里失败的几份，见 [`ChunkIo::fail_writes_for_test`]。
+    /// Test only: the failing parts of chunk writes, see [`ChunkIo::fail_writes_for_test`].
+    failing: Arc<AtomicU8>,
 }
 
 /// 读写区域文件花的时间，IO 线程记、别的线程读。
@@ -545,12 +573,14 @@ impl ChunkIo {
         let clock = Arc::new(DiskClock::new());
         let wake = Arc::new(OnceLock::new());
         let protected = Arc::default();
+        let failing = Arc::<AtomicU8>::default();
         let state = Worker {
             protected: Arc::clone(&protected),
             dir: layout,
             tx,
             in_flight: Arc::clone(&in_flight),
             clock: Arc::clone(&clock),
+            failing: Arc::clone(&failing),
             wake: Arc::clone(&wake),
             cache: Cache {
                 dim,
@@ -598,6 +628,7 @@ impl ChunkIo {
             dead,
             in_flight,
             clock,
+            failing,
         })
     }
 
@@ -717,6 +748,34 @@ impl ChunkIo {
             task_id,
             generation,
         });
+    }
+
+    /// 测试用：以后的区块写里 `parts` 的那几份失败，别的照写。第 0、1、2 位是 `region/`、
+    /// `entities/`、`poi/`，0 是恢复。
+    /// Test only: from now on the chosen `parts` of chunk writes fail while the others land. Bits
+    /// 0, 1 and 2 are `region/`, `entities/` and `poi/`; 0 stops failing.
+    #[doc(hidden)]
+    pub fn fail_writes_for_test(&self, parts: u8) {
+        self.failing.store(parts, Ordering::Relaxed);
+    }
+
+    /// 当场读出盘上这个区块的三份（`region/`、`entities/`、`poi/`），只给核对用：另开只读的文件，
+    /// 不经过 IO 线程。调用方保证这个区块没有还没落下的写。
+    ///
+    /// Read the chunk's three parts from the disk on the spot, for checks only: the files are
+    /// opened again read-only, past the IO thread. The caller makes sure no write is under way.
+    #[doc(hidden)]
+    pub fn read_for_check(&self, pos: ChunkPos) -> [Option<Vec<u8>>; 3] {
+        [0, 1, 2].map(|kind| {
+            let dir = kind_dir(&self.dir, self.dim, kind);
+            let region = RegionPos::of(pos);
+            if !dir.join(region.file_name()).exists() {
+                return None;
+            }
+            crate::anvil::RegionReader::open(&dir, region)
+                .and_then(|mut file| file.read(pos, 256 << 20))
+                .unwrap_or_else(|error| panic!("cannot read back {pos:?} (part {kind}): {error}"))
+        })
     }
 
     /// 取得后台结构查询的句柄。
@@ -1025,6 +1084,16 @@ impl ChunkIo {
         self.send_request(Request::CheckDiskSpace);
     }
 
+    /// 区块 `pos` 的 `part` 那一份内容读不懂、会被盖掉时，在它以后的写入之前把那个区域文件留一份副本。
+    /// 解压就失败的不用叫，IO 线程自己会留。
+    ///
+    /// Keep a copy of the region file before any later write to `pos`, whose `part` makes no
+    /// sense and will be replaced. Parts that fail to inflate need no call: the IO thread keeps
+    /// those itself.
+    pub fn keep_aside(&self, pos: ChunkPos, part: ChunkPart) {
+        self.send_request(Request::KeepAside { pos, part });
+    }
+
     /// 排一道不阻塞的栅栏并返回它的序号。IO 线程按 FIFO 处理到它时，此前提交的所有
     /// 写都已落盘且区域文件已 `sync_all`，随后往 `results` 信箱回一条 `Flushed { seq }`。
     /// 世界线程不等待，在 tick 开头收信箱时据此发 `save-all flush` 的成功消息。
@@ -1133,6 +1202,9 @@ struct Cache {
     evict_failures: Vec<(String, String)>,
     /// 这条 IO 线程管的维度。
     dim: DimId,
+    /// 已经留过副本的区域文件和外置区块文件，每个一次运行只留一份。
+    /// Region files and external chunk files a copy was kept of, once each per run.
+    kept_aside: HashSet<PathBuf>,
 }
 
 struct CachedRegion {
@@ -1184,11 +1256,51 @@ impl Cache {
                     .map_err(|e| e.to_string());
             }
             let region = opened.map_err(io::Error::other)?;
+            if region.damaged() {
+                // 坏表项在内存里已经清掉，下一次写就盖掉盘上的头，趁现在留一份。
+                // The bad entries are gone in memory and the next write replaces the header on
+                // disk, so keep a copy now.
+                let path = region.path().to_owned();
+                if !self.kept_aside.contains(&path) {
+                    tracing::error!(region = %path.display(), lost = region.repaired, short_header = region.short_header, "the region file is damaged: these chunks lie outside it and count as missing");
+                    self.keep_file(path);
+                }
+            }
             self.files.insert(key, CachedRegion { region, used: 0 });
         }
         let cached = self.files.get_mut(&key).expect("刚插入");
         cached.used = self.clock;
         Ok(&mut cached.region)
+    }
+
+    /// 读不出来的数据会当成没有，下次存盘就盖掉原来的字节。趁还没盖，把整个区域文件原样抄一份在
+    /// 旁边（`r.0.0_corrupted_<日期>.mca`，和坏掉的玩家档一个命名），服主还能拿工具抢救。
+    ///
+    /// Data that cannot be read counts as missing, and the next save replaces the original bytes.
+    /// Before that, copy the whole region file next to it (`r.0.0_corrupted_<date>.mca`, named
+    /// like a damaged player save), so an owner can still try to recover it.
+    #[cold]
+    fn keep_aside(&mut self, dir: &WorldDir, kind: u8, pos: ChunkPos) {
+        let folder = kind_dir(dir, self.dim, kind);
+        self.keep_file(folder.join(RegionPos::of(pos).file_name()));
+        self.keep_file(folder.join(format!("c.{}.{}.mcc", pos.x, pos.z)));
+    }
+
+    /// 抄成功了才记下，失败的下次碰到再试。 / Only a finished copy is remembered; a failed one is tried again.
+    fn keep_file(&mut self, file: PathBuf) {
+        if self.kept_aside.contains(&file) {
+            return;
+        }
+        match copy_aside(&file) {
+            Ok(Some(copy)) => {
+                tracing::error!(file = %file.display(), copy = %copy.display(), "kept a copy of the damaged region data before it is replaced");
+                self.kept_aside.insert(file);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(file = %file.display(), %error, "could not keep a copy of the damaged region data");
+            }
+        }
     }
 
     /// 关掉最久没用的 `count` 个文件，改过的先一起落盘；落盘失败的留给下一道栅栏报。
@@ -1360,6 +1472,15 @@ const ZIP_THREADS: usize = 4;
 /// and neither side waits idle.
 const WRITES_PER_THREAD: usize = 4;
 
+/// 区块在盘上的一份数据。 / One of a chunk's parts on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkPart {
+    /// `region/`：方块、方块实体、计划刻。 / Blocks, block entities and scheduled ticks.
+    Region = 0,
+    /// `entities/`。
+    Entities = 1,
+}
+
 /// 一份文件压好之后要做的事。
 /// What to do with one file once compressed.
 enum Prepared {
@@ -1368,6 +1489,46 @@ enum Prepared {
     Delete,
     Data(Vec<u8>),
     Failed(String),
+}
+
+/// 抄一份 `file` 在旁边，名字和坏掉的玩家档一个样式。文件不在时是 `None`。旁边已经有大小和修改
+/// 时间都相同的副本（上次运行留的）就不再抄。抄到一半失败时删掉半截的，免得看着像完整的副本。
+///
+/// Copy `file` next to itself, named like a damaged player save; `None` when there is no such
+/// file. A copy with the same size and modification time, kept by an earlier run, is enough. A
+/// copy that fails half way is removed, so it cannot pass for a whole one.
+fn copy_aside(file: &Path) -> io::Result<Option<PathBuf>> {
+    let metadata = match fs::metadata(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        metadata => metadata?,
+    };
+    let modified = metadata.modified()?;
+    let copy = corrupted_copy_path(file);
+    let start = format!(
+        "{}_corrupted_",
+        file.file_stem().unwrap_or_default().to_string_lossy()
+    );
+    for entry in fs::read_dir(file.parent().unwrap_or(Path::new(".")))?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&start)
+            && entry.path().extension() == file.extension()
+            && let Ok(old) = entry.metadata()
+            && old.len() == metadata.len()
+            && old.modified().is_ok_and(|at| at == modified)
+        {
+            return Ok(Some(entry.path()));
+        }
+    }
+    fs::copy(file, &copy)
+        .and_then(|_| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&copy)?
+                .set_modified(modified)
+        })
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&copy);
+        })?;
+    Ok(Some(copy))
 }
 
 /// 正在压缩、还没落盘的一条写。
@@ -1395,6 +1556,7 @@ struct Worker {
     tx: Sender<Reply>,
     in_flight: Arc<AtomicUsize>,
     clock: Arc<DiskClock>,
+    failing: Arc<AtomicU8>,
     wake: Arc<OnceLock<Thread>>,
     cache: Cache,
     /// 每个区块每份文件最新快照的 seq，用于丢掉还没落盘的旧快照（只写实体的较新快照
@@ -1555,8 +1717,17 @@ impl Worker {
         let mut earlier = Vec::new();
         let mut index = 0;
         while index < self.ops.len() {
-            if matches!(&self.ops[index], Request::Write { pos: at, .. } | Request::ClaimStructure { pos: at, .. } if *at == pos)
-            {
+            // 留副本排在写之前，跟着一起提前，不然抄到的是写过的文件。
+            // A copy queued before a write moves along, or it would hold what the write left.
+            let same_chunk = match &self.ops[index] {
+                Request::Write { pos: at, .. }
+                | Request::ClaimStructure { pos: at, .. }
+                | Request::CopyChunk { pos: at, .. }
+                | Request::Discard { pos: at, .. }
+                | Request::KeepAside { pos: at, .. } => *at == pos,
+                _ => false,
+            };
+            if same_chunk {
                 earlier.push(self.ops.remove(index).expect("刚看过"));
             } else {
                 index += 1;
@@ -1617,7 +1788,12 @@ impl Worker {
 
     fn finish_read(&mut self) {
         if let Some(read) = self.decoding.pop_front() {
-            self.finish(vec![read.finish()]);
+            let pos = read.pos;
+            let (reply, unreadable) = read.finish();
+            for kind in unreadable {
+                self.cache.keep_aside(&self.dir, kind, pos);
+            }
+            self.finish(vec![reply]);
         }
     }
 
@@ -1697,12 +1873,16 @@ impl Worker {
         else {
             return;
         };
+        let failing = self.failing.load(Ordering::Relaxed);
         let mut kind = 0;
         let cells = cells.map(|cell| {
             let newest = self.latest.get(&(pos, kind)) == Some(&seq);
             kind += 1;
             match cell {
                 _ if !newest => Prepared::Skip,
+                ZippingCell::Data(_) | ZippingCell::Delete if failing & 1 << (kind - 1) != 0 => {
+                    Prepared::Failed("injected failure".to_owned())
+                }
                 ZippingCell::Skip => Prepared::Skip,
                 ZippingCell::Delete => Prepared::Delete,
                 ZippingCell::Data(result) => match result.and_then(Pending::finish) {
@@ -1809,6 +1989,25 @@ impl Worker {
                 drop(pending);
                 let _ = done.send(result);
             }
+            Request::CopyChunk { pos, done } => {
+                done(plugin::read_stored(&mut self.cache, &self.dir, pos));
+            }
+            Request::Discard { pos, known, done } => {
+                let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
+                let result = if protected.contains(&pos) {
+                    Err("the chunk is protected".to_owned())
+                } else {
+                    plugin::discard(&mut self.cache, &self.dir, pos)
+                };
+                drop(protected);
+                if result.is_ok() {
+                    known
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(&pos);
+                }
+                let _ = done.send(result);
+            }
             Request::CheckPoi {
                 pos,
                 kind,
@@ -1819,11 +2018,9 @@ impl Worker {
                     let Some(bytes) = read_cell(&mut self.cache, &self.dir, 2, pos.chunk())? else {
                         return Ok(false);
                     };
-                    let (_, entries) = mc_bamboo_nbt::read_named(
-                        &bytes,
-                        mc_bamboo_nbt::Accounter::uncompressed_quota(),
-                    )
-                    .map_err(|error| error.to_string())?;
+                    let (_, entries) =
+                        mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::saved())
+                            .map_err(|error| error.to_string())?;
                     let chunk =
                         crate::poi_nbt::decode_in(&mc_bamboo_nbt::Tag::Compound(entries), height)
                             .map_err(|error| error.to_string())?;
@@ -1890,6 +2087,9 @@ impl Worker {
                     seq,
                     failure,
                 });
+            }
+            Request::KeepAside { pos, part } => {
+                self.cache.keep_aside(&self.dir, part as u8, pos);
             }
             Request::CheckDiskSpace => {
                 if let Some(available) = available_space(self.dir.root()) {
@@ -2004,24 +2204,36 @@ struct PendingRead {
 }
 
 impl PendingRead {
-    fn finish(self) -> Reply {
+    /// 回执，和读坏了的那几份文件。 / The reply, and which of the files could not be read.
+    fn finish(self) -> (Reply, Vec<u8>) {
         let pos = self.pos;
+        let mut unreadable = Vec::new();
         let [chunk, entities, poi] = self.cells;
         let (chunk, error) = match finish_cell(chunk) {
             Ok(bytes) => (bytes, None),
-            Err(message) => (None, Some(format!("region chunk {pos:?}: {message}"))),
+            Err(message) => {
+                unreadable.push(0);
+                (None, Some(format!("region chunk {pos:?}: {message}")))
+            }
+        };
+        let mut side = |cell, kind, what| {
+            finish_side_cell(cell, what, pos).unwrap_or_else(|()| {
+                unreadable.push(kind);
+                None
+            })
         };
         // 只有主体读坏才重生成这一柱。实体或 POI 读坏各自当作空数据。
         // Only a failed main read triggers regeneration. A failed side cell is empty.
-        Reply::Read {
+        let reply = Reply::Read {
             pos,
             task_id: self.task_id,
             generation: self.generation,
             chunk,
-            entities: finish_side_cell(entities, "entities", pos),
-            poi: finish_side_cell(poi, "poi", pos),
+            entities: side(entities, 1, "entities"),
+            poi: side(poi, 2, "poi"),
             error,
-        }
+        };
+        (reply, unreadable)
     }
 }
 
@@ -2074,7 +2286,7 @@ fn read_structure_chunk(
 ) -> Result<Option<NamedChunk>, String> {
     read_cell(cache, dir, 0, pos)?
         .map(|bytes| {
-            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::saved())
                 .map_err(|error| error.to_string())
         })
         .transpose()
@@ -2121,7 +2333,7 @@ fn claim_saved_structure(
         return Err("the chunk was saved by another Minecraft version".to_owned());
     }
     let decode_initial = |bytes| {
-        mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+        mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::saved())
             .map_err(|error| error.to_string())
     };
     let (root_name, mut fields) = match (current, initial) {
@@ -2168,19 +2380,15 @@ fn claim_saved_structure(
 
 /// 读实体或 POI 那一格；读坏了记一条 warn，当成这一格不存在。
 /// Read the entity or POI cell; a bad read is logged and treated as absent.
-fn finish_side_cell(cell: PendingCell, what: &str, pos: ChunkPos) -> Option<Vec<u8>> {
-    match finish_cell(cell) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::warn!(
-                x = pos.x,
-                z = pos.z,
-                %error,
-                "could not read chunk {what} data; loading the chunk without it"
-            );
-            None
-        }
-    }
+fn finish_side_cell(cell: PendingCell, what: &str, pos: ChunkPos) -> Result<Option<Vec<u8>>, ()> {
+    finish_cell(cell).map_err(|error| {
+        tracing::warn!(
+            x = pos.x,
+            z = pos.z,
+            %error,
+            "could not read chunk {what} data; loading the chunk without it"
+        );
+    })
 }
 
 /// 写 `region/`、`entities/` 和 `poi/` 里压好的几份（[`Prepared::Skip`] 的不碰），
@@ -2223,13 +2431,13 @@ fn write_one(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct TempDir(std::path::PathBuf);
+    pub(in crate::chunk_io) struct TempDir(pub(in crate::chunk_io) std::path::PathBuf);
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub(in crate::chunk_io) fn new(tag: &str) -> Self {
             let path =
                 std::env::temp_dir().join(format!("bamboo-chunk-io-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
@@ -2625,6 +2833,226 @@ mod tests {
                     error: None,
                 },
             ]
+        );
+        io.close();
+    }
+
+    /// 读不出来的数据马上会被新内容盖掉，盖之前整个区域文件要原样留一份；同一个文件只留一次，
+    /// 读得出来的不留。解压得开、内容读不懂的由世界那边叫一声。
+    ///
+    /// Data that cannot be read is about to be replaced, so its whole region file is kept as it was
+    /// first: once per file, and never for one that reads fine. What inflates but makes no sense is
+    /// kept when the world asks.
+    #[test]
+    fn a_region_file_is_kept_before_its_unreadable_data_is_replaced() {
+        let tmp = TempDir::new("kept-aside");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let home = DimId::Overworld;
+        let (broken, also_broken) = (ChunkPos::new(1, 2), ChunkPos::new(5, 6));
+        let (fine, nonsense) = (ChunkPos::new(40, 2), ChunkPos::new(-1, -1));
+        let mut io = ChunkIo::open(&dir).unwrap();
+        for pos in [broken, also_broken, fine, nonsense] {
+            io.submit_write(pos, 1, Some(b"chunk".to_vec()), Some(b"mobs".to_vec()));
+        }
+        io.close();
+        let region = dir.region_dir(home).join("r.0.0.mca");
+        break_cell(&region, broken);
+        break_cell(&region, also_broken);
+        break_cell(&dir.entities_dir(home).join("r.0.0.mca"), broken);
+        let same = |kept: Vec<(String, Vec<u8>)>, expected: &[(&str, &[u8])]| {
+            let names = |all: &mut dyn Iterator<Item = String>| all.collect::<Vec<_>>();
+            assert_eq!(
+                names(&mut kept.iter().map(|(name, _)| name.clone())),
+                names(&mut expected.iter().map(|(name, _)| (*name).to_owned()))
+            );
+            for ((name, bytes), (_, original)) in kept.iter().zip(expected) {
+                assert_eq!(bytes.len(), original.len(), "{name}");
+                let differs = bytes.iter().zip(*original).position(|(a, b)| a != b);
+                assert_eq!(differs, None, "{name}");
+            }
+        };
+        let kept = |folder: PathBuf| -> Vec<(String, Vec<u8>)> {
+            let mut files: Vec<_> = fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains("_corrupted_"))
+                .map(|path| {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    assert_eq!(RegionPos::from_file_name(&name), None, "{name}");
+                    let (start, _) = name.split_once("_corrupted_").unwrap();
+                    (start.to_owned(), fs::read(&path).unwrap())
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let before = fs::read(&region).unwrap();
+        let mobs = fs::read(dir.entities_dir(home).join("r.0.0.mca")).unwrap();
+        let odd = fs::read(dir.region_dir(home).join("r.-1.-1.mca")).unwrap();
+
+        let mut io = ChunkIo::open(&dir).unwrap();
+        for pos in [broken, also_broken, fine, nonsense] {
+            io.submit_read(pos, 1, 0);
+        }
+        // 世界要等读完才会写同一个区块。 / The world only writes a chunk once its read is back.
+        io.flush().unwrap();
+        io.keep_aside(nonsense, ChunkPart::Region);
+        for pos in [broken, also_broken, nonsense] {
+            io.submit_write(pos, 2, Some(b"anew".to_vec()), None);
+        }
+        io.close();
+        assert_ne!(fs::read(&region).unwrap(), before);
+        same(
+            kept(dir.region_dir(home)),
+            &[("r.-1.-1", &odd), ("r.0.0", &before)],
+        );
+        same(kept(dir.entities_dir(home)), &[("r.0.0", &mobs)]);
+        same(kept(dir.poi_dir(home)), &[]);
+    }
+
+    fn copies(folder: PathBuf) -> Vec<PathBuf> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("_corrupted_"))
+            .collect()
+    }
+
+    /// 留副本排在写之前；后面来的读把同一区块的写提前时，留副本要跟着提前，不然抄到的是新内容。
+    ///
+    /// The copy is queued ahead of a write. When a later read pulls that chunk's write forward the
+    /// copy must come along, or it would hold the new contents.
+    #[test]
+    fn a_read_does_not_carry_the_write_past_the_copy() {
+        let tmp = TempDir::new("kept-order");
+        let dir = WorldDir::new(&tmp.0);
+        let pos = ChunkPos::new(1, 2);
+        let folder = dir.entities_dir(DimId::Overworld);
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.submit_write(pos, 1, None, Some(b"the old mobs".to_vec()));
+        io.flush().unwrap();
+        let before = fs::read(folder.join("r.0.0.mca")).unwrap();
+        let (ready, resume) = io.pause_for_test();
+        ready.recv().unwrap();
+        io.keep_aside(pos, ChunkPart::Entities);
+        io.submit_write(pos, 2, None, Some(b"none left".to_vec()));
+        io.submit_read(pos, 1, 0);
+        resume.send(()).unwrap();
+        io.close();
+        let kept = copies(folder);
+        assert_eq!(kept.len(), 1);
+        assert!(fs::read(&kept[0]).unwrap() == before);
+        assert!(copies(dir.region_dir(DimId::Overworld)).is_empty());
+    }
+
+    /// 断电后变短的文件：指到外面的表项和只剩 0 的扇区都要留副本，抄下来的还是原来的头。
+    ///
+    /// A file cut short by a power failure: both entries outside it and sectors left blank are
+    /// kept, with the original header in the copy.
+    #[test]
+    fn a_region_file_cut_short_is_kept_with_its_header() {
+        let tmp = TempDir::new("cut-short");
+        let dir = WorldDir::new(&tmp.0);
+        let folder = dir.region_dir(DimId::Overworld);
+        let path = folder.join("r.0.0.mca");
+        let [blank, outside] = [ChunkPos::new(0, 0), ChunkPos::new(1, 0)];
+        for lost in [outside, blank] {
+            let _ = fs::remove_dir_all(&tmp.0);
+            let mut io = ChunkIo::open(&dir).unwrap();
+            for pos in [blank, outside] {
+                io.submit_write(pos, 1, Some(vec![7; 64]), None);
+                io.flush().unwrap();
+            }
+            io.close();
+            let mut bytes = fs::read(&path).unwrap();
+            if lost == outside {
+                bytes.truncate(8192 + 4096 - 100);
+            } else {
+                bytes[8192..8192 + 4096].fill(0);
+            }
+            fs::write(&path, &bytes).unwrap();
+            let mut io = ChunkIo::open(&dir).unwrap();
+            io.submit_read(lost, 1, 0);
+            io.flush().unwrap();
+            let replies = collect(&io);
+            assert!(
+                matches!(&replies[..], [Reply::Read { chunk: None, error, .. }] if error.is_some() == (lost == blank)),
+                "{replies:?}"
+            );
+            io.submit_write(lost, 2, Some(b"anew".to_vec()), None);
+            io.close();
+            let kept = copies(folder.clone());
+            assert_eq!(kept.len(), 1, "{lost:?}");
+            assert!(fs::read(&kept[0]).unwrap() == bytes, "{lost:?}");
+        }
+    }
+
+    /// 坏格子没人重写时，每次开服不再抄一遍；抄失败的（目录写不了）恢复以后还会再试。
+    ///
+    /// A bad cell nobody rewrites is not copied again on every start, and a copy that failed
+    /// (the folder was not writable) is tried again once possible.
+    #[test]
+    fn a_copy_is_kept_once_and_a_failed_one_is_tried_again() {
+        let tmp = TempDir::new("kept-once");
+        let dir = WorldDir::new(&tmp.0);
+        let folder = dir.entities_dir(DimId::Overworld);
+        let all = [ChunkPos::new(1, 2), ChunkPos::new(5, 6)];
+        let mut io = ChunkIo::open(&dir).unwrap();
+        for pos in all {
+            io.submit_write(pos, 1, Some(b"chunk".to_vec()), Some(b"mobs".to_vec()));
+        }
+        io.close();
+        for pos in all {
+            break_cell(&folder.join("r.0.0.mca"), pos);
+        }
+        let read = |io: &ChunkIo, pos| {
+            io.submit_read(pos, 1, 0);
+            io.flush().unwrap();
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let allow = |mode| {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let mut io = ChunkIo::open(&dir).unwrap();
+            allow(0o555);
+            read(&io, all[0]);
+            allow(0o755);
+            assert!(copies(folder.clone()).is_empty());
+            read(&io, all[1]);
+            assert_eq!(copies(folder.clone()).len(), 1);
+            io.close();
+        }
+        for _ in 0..2 {
+            let mut io = ChunkIo::open(&dir).unwrap();
+            read(&io, all[0]);
+            io.close();
+        }
+        assert_eq!(copies(folder).len(), 1);
+    }
+
+    /// 官方读区块不设大小上限。塞满成书的仓库区块超过 16 MiB 也要读得回来，不能当成没有。
+    ///
+    /// Vanilla reads chunks of any size. A storage chunk full of written books past 16 MiB must
+    /// come back too instead of counting as missing.
+    #[test]
+    fn a_chunk_larger_than_sixteen_mebibytes_comes_back() {
+        let tmp = TempDir::new("huge");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let pos = ChunkPos::new(3, 3);
+        let huge = vec![7; (16 << 20) + 4096];
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.submit_write(pos, 1, Some(huge.clone()), None);
+        io.close();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.submit_read(pos, 1, 0);
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert!(
+            matches!(&replies[..], [Reply::Read { chunk: Some(bytes), error: None, .. }] if *bytes == huge)
         );
         io.close();
     }

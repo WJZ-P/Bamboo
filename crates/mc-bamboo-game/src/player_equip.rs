@@ -107,6 +107,7 @@ pub(crate) fn try_swap(region: &mut Region, id: PlayerId, hand: Hand) -> Option<
             source_entity: Some(id.0),
             source_player: Some(id.0),
             sneaking: player.sync.shift_key_down,
+            spectator: player.absent(),
             ..Default::default()
         };
         let sound = if player.game_mode != GameMode::Spectator {

@@ -972,6 +972,10 @@ fn a_column_owing_an_entity_save_is_not_pristine() {
     };
     server.region().entities.remove(uid);
     assert!(server.region().dirty.entity_marks().contains(&CHUNK));
+    // 存过一次有牛的：盘上那份要换成空的。上次存下的也是空的，来过又走了就不欠。
+    // Saved once with the cow in it, so the file must be emptied. Had the last save been empty
+    // too, an entity passing through would owe nothing.
+    server.region().dirty.note_entity_file(CHUNK, true);
     let column = server
         .region()
         .take_columns(&[CHUNK].into_iter().collect())
@@ -1832,46 +1836,102 @@ fn sleeping_machines_survive_a_disk_restart() {
     }
 }
 
-/// 睡着的机器安静刻里数值会变（进度、倒计时、冷却），这些字节要能被存下来；
-/// 真跑 / 外部叫醒改了东西时也不能漏标脏。官方营火和酿造台安静刻每刻
-/// `setChanged`，熔炉 / 漏斗的冷却只有真事件才通知，Bamboo 上层在方块实体
-/// 阶段开头统一标记所在区块，两种口径都归入「宁多勿少」。
+/// 睡着的机器安静刻里只有计时器在走：平时存盘不管（官方的熔炉也不为它标脏），不然附近有
+/// 炉子的区块每十秒就整柱重写一次。真跑的那一刻、外面改了内容要标脏；`save-all`、备份和
+/// 关服之前把计时器也算上，重启以后进度接得上。
 #[test]
-fn sleeping_machines_still_mark_their_chunk_dirty() {
-    use mc_bamboo_blocks::behaviour::machines::{CampfireEntity, FurnaceEntity};
+fn sleeping_machines_mark_their_chunk_when_they_run_or_on_a_full_save() {
+    use mc_bamboo_blocks::behaviour::machines::FurnaceEntity;
 
-    fn scene(sleep: bool) -> Vec<bool> {
-        let mut server = harness();
-        {
-            let region = server.region();
-            region.chunks.set_block(FURNACE, blocks::FURNACE);
-            region.chunks.set_block(HOPPER, blocks::HOPPER);
-            region.block_entities.set_sleep_enabled(sleep);
-            region.block_entities.remove(FURNACE);
-            region.block_entities.remove(HOPPER);
-            let mut furnace = FurnaceEntity::new(FURNACE, CookingKind::Smelting);
-            furnace.set_item(0, ItemStack::new(items::RAW_IRON, 32));
-            furnace.set_item(1, ItemStack::new(items::COAL, 8));
-            region.block_entities.insert(Box::new(furnace));
-            let mut fire = CampfireEntity::new(HOPPER);
-            fire.set_item(0, ItemStack::new(items::POTATO, 1));
-            fire.set_data(4, 600);
-            region.block_entities.insert(Box::new(fire));
-        }
-        let mut marked = Vec::new();
-        for _ in 0..40 {
-            // 每刻先把上一刻攒下的标记清空，再看这一刻有没有重新标上。
-            let _ = server.region().dirty.take();
-            server.tick();
-            marked.push(server.region().dirty.pending_contains(CHUNK));
-        }
-        marked
+    let mut server = harness();
+    {
+        let region = server.region();
+        region.chunks.set_block(FURNACE, blocks::FURNACE);
+        region.block_entities.remove(FURNACE);
+        let mut furnace = FurnaceEntity::new(FURNACE, CookingKind::Smelting);
+        furnace.set_item(0, ItemStack::new(items::RAW_IRON, 32));
+        furnace.set_item(1, ItemStack::new(items::COAL, 8));
+        region.block_entities.insert(Box::new(furnace));
     }
+    let unsaved = |server: &mut Harness| server.region().block_entities.take_unsaved();
+    assert!(unsaved(&mut server).contains(&CHUNK), "刚放进来");
+    let mut marked = Vec::new();
+    for _ in 0..450 {
+        server.tick();
+        marked.push(unsaved(&mut server).contains(&CHUNK));
+    }
+    assert!(marked[0], "点火");
+    let runs = marked.iter().filter(|&&marked| marked).count();
+    // 200 刻熟一个：450 刻里只有点火和两次出炉前后要存。
+    assert!((3..=8).contains(&runs), "真跑了 {runs} 刻");
+    server.region().block_entities.mark_timers_unsaved();
+    assert!(unsaved(&mut server).contains(&CHUNK), "全量存盘");
+    server
+        .region()
+        .block_entities
+        .get_mut::<FurnaceEntity>(FURNACE)
+        .expect("熔炉")
+        .set_item(0, ItemStack::new(items::RAW_IRON, 5));
+    assert!(unsaved(&mut server).contains(&CHUNK), "外面改了内容");
+}
 
-    let sleeping = scene(true);
-    let always = scene(false);
-    assert!(sleeping.iter().all(|&marked| marked), "安静刻不能漏标脏");
-    assert_eq!(sleeping, always, "开 / 关休眠的改动标记一致");
+/// 没人在附近的试炼密室每刻都在跑，但什么都没改，不该每 10 秒重写一次；来了人才要存。
+#[test]
+fn an_idle_trial_chamber_is_saved_only_when_someone_comes() {
+    use mc_bamboo_blocks::{
+        BlockState,
+        behaviour::{
+            trial_spawner::{TrialSpawner, TrialSpawnerBlockEntity},
+            vault::{Vault, VaultBlockEntity},
+        },
+        state::{TRIAL_SPAWNER_STATE, TrialSpawnerState, VAULT_STATE, VaultState},
+    };
+    use mc_bamboo_protocol::packet::play::GameMode;
+    let tag = |snbt: &str| mc_bamboo_nbt::parse_snbt(snbt).expect("好的 SNBT");
+
+    let mut server = harness();
+    // 测试世界缺省不刷怪，那样试炼刷怪笼不看人。
+    // Test worlds spawn no mobs by default, and then a trial spawner looks for nobody.
+    let rules = server.world.master.global.rules_mut();
+    let _ = rules.assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "true");
+    server.world.publish_global();
+    {
+        let region = server.region();
+        let idle = VaultState::Inactive;
+        let vault = BlockState(blocks::VAULT).with(VAULT_STATE, idle);
+        region.chunks.set_block(CHEST, vault.0);
+        region.block_entities.insert(Box::new(VaultBlockEntity::new(
+            CHEST,
+            Vault::read(&tag("{}"), idle),
+        )));
+        let idle = TrialSpawnerState::WaitingForPlayers;
+        let spawner = BlockState(blocks::TRIAL_SPAWNER).with(TRIAL_SPAWNER_STATE, idle);
+        region.chunks.set_block(AWAY_CHEST, spawner.0);
+        let config = tag("{normal_config:'minecraft:trial_chamber/melee/zombie/normal'}");
+        region
+            .block_entities
+            .insert(Box::new(TrialSpawnerBlockEntity::new(
+                AWAY_CHEST,
+                TrialSpawner::read(&config, idle, false),
+            )));
+    }
+    let run = |server: &mut Harness, ticks: usize| {
+        let mut unsaved = BTreeSet::new();
+        for _ in 0..ticks {
+            server.tick();
+            unsaved.append(&mut server.region().block_entities.take_unsaved());
+        }
+        unsaved
+    };
+    // 第一刻选好要刷的怪。 / The first tick picks the mob to spawn.
+    assert!(run(&mut server, 1).contains(&OTHER_CHUNK));
+    assert_eq!(run(&mut server, 100), BTreeSet::new(), "没人在附近");
+
+    let visitor = server.join_and_settle("Visitor");
+    let player = server.region().players.get_mut(&visitor.id);
+    player.expect("进来了").game_mode = GameMode::Survival;
+    server.move_to(&visitor, 4.5, 3.5);
+    assert_eq!(run(&mut server, 45), [CHUNK, OTHER_CHUNK].into(), "来了人");
 }
 
 /// 装盒之后、睡着的熔炉只依赖已经「现算」的数值；在另一个线程上编码
@@ -1942,55 +2002,45 @@ fn an_idle_sleeping_hopper_only_marks_its_chunk_when_content_changes() {
     use mc_bamboo_blocks::{BlockState, state::FACING_HOPPER};
     use mc_bamboo_core::Direction;
 
-    fn scene(sleep: bool) -> Vec<bool> {
-        let mut server = harness();
-        {
-            let region = server.region();
-            region.chunks.set_block(
-                HOPPER,
-                BlockState(blocks::HOPPER)
-                    .with(FACING_HOPPER, Direction::Down)
-                    .0,
-            );
-            region.block_entities.set_sleep_enabled(sleep);
-            region.block_entities.remove(HOPPER);
-            region.containers.insert(
-                HOPPER,
-                crate::container::ContainerEntry::new(ContainerKind::Hopper),
-            );
-            region
-                .block_entities
-                .insert(Box::new(HopperEntity::new(HOPPER)));
-        }
-        let mut marked = Vec::new();
-        for tick in 0..40 {
-            let _ = server.region().dirty.take();
-            if tick == 20 {
-                let region = server.region();
-                let entry = crate::container::entry_in(
-                    &mut region.containers,
-                    HOPPER,
-                    ContainerKind::Hopper,
-                );
-                entry.slots[0] = ItemStack::new(items::DIRT, 3);
-                region.touch(HOPPER);
-            }
-            server.tick();
-            marked.push(server.region().dirty.pending_contains(CHUNK));
-        }
-        marked
+    let mut server = harness();
+    {
+        let region = server.region();
+        region.chunks.set_block(
+            HOPPER,
+            BlockState(blocks::HOPPER)
+                .with(FACING_HOPPER, Direction::Down)
+                .0,
+        );
+        region.block_entities.set_sleep_enabled(true);
+        region.block_entities.remove(HOPPER);
+        region.containers.insert(
+            HOPPER,
+            crate::container::ContainerEntry::new(ContainerKind::Hopper),
+        );
+        region
+            .block_entities
+            .insert(Box::new(HopperEntity::new(HOPPER)));
     }
-
-    let sleeping = scene(true);
-    let always = scene(false);
-    assert!(sleeping[20], "真改了物品的那刻一定标脏");
-    assert_eq!(
-        sleeping[20..],
-        always[20..],
-        "有内容之后开 / 关休眠的改动标记一致"
-    );
-    // 睡着的前 20 刻不必每刻标脏：这一段的差异是省掉无效果的每刻真跑。
-    assert!(sleeping[20], "改物品之前漏斗确实在跑这套场景");
+    let mut marked = Vec::new();
+    for tick in 0..40 {
+        let _ = server.region().dirty.take();
+        let _ = server.region().block_entities.take_unsaved();
+        if tick == 20 {
+            let region = server.region();
+            let entry =
+                crate::container::entry_in(&mut region.containers, HOPPER, ContainerKind::Hopper);
+            entry.slots[0] = ItemStack::new(items::DIRT, 3);
+            region.touch(HOPPER);
+        }
+        server.tick();
+        let region = server.region();
+        marked.push(
+            region.block_entities.take_unsaved().contains(&CHUNK)
+                || region.dirty.pending_contains(CHUNK),
+        );
+    }
+    assert!(!marked[2..20].contains(&true), "没东西可搬的时候不标脏");
+    assert!(marked[20], "真改了物品的那刻一定标脏");
 }
 
 /// 按一组单元区块拆开再合回来，和从没拆过的 region 逐项相同。

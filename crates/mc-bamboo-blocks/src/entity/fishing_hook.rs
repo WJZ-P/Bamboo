@@ -595,7 +595,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 
 /// `FishingHook.shouldStopFishing(Player)`。
 pub fn should_stop_fishing(hook_pos: Vec3, owner: &PlayerView) -> bool {
-    if !owner.alive || owner.spectator {
+    if !owner.alive || owner.game_mode == 3 {
         return true;
     }
     let holds_rod = owner.main_hand == items::FISHING_ROD || owner.off_hand == items::FISHING_ROD;

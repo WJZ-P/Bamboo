@@ -156,7 +156,7 @@ function about({ name, lastSeenMs }: Known): KnownPlayer {
     banned: lists.bans.some((each) => each.id === uuid),
   };
 }
-const everyone = () => {
+export const everyone = () => {
   const names = new Set(people.map((person) => person.name));
   return [
     ...people.map(({ name, joinedAtMs }) => about({ name, lastSeenMs: joinedAtMs })),

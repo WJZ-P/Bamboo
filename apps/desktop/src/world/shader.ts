@@ -53,7 +53,7 @@ const float TAU = 6.2831853;
 
 float gDither;
 
-// ---------------------------------------------------------------- 哈希
+// ---------------------------------------------------------------- Hashes
 
 uint pcg(uint v) {
   uint s = v * 747796405u + 2891336453u;
@@ -76,7 +76,7 @@ vec3 pick4(float r, vec3 a, vec3 b, vec3 c, vec3 d) {
   return r < 0.25 ? a : (r < 0.5 ? b : (r < 0.75 ? c : d));
 }
 
-// ---------------------------------------------------------------- 天空
+// ---------------------------------------------------------------- Sky
 
 float disc(vec3 rd, vec3 dir, out vec2 s) {
   float d = dot(rd, dir);
@@ -98,7 +98,7 @@ vec3 skyGradient(vec3 rd) {
   vec3 night = mix(RGB(34.0, 44.0, 92.0), RGB(7.0, 9.0, 26.0), fq);
   vec3 col = mix(night, day, uDay);
 
-  // 晨昏：朝太阳那一侧的地平线染成橙红，往上褪成粉紫。
+  // Dawn and dusk: orange at the horizon near the sun, fading up to pink.
   float dawn = 1.0 - abs(uDay * 2.0 - 1.0);
   vec2 flat_ = normalize(rd.xz + vec2(1.0e-5));
   float toward = max(dot(flat_, normalize(uSunDir.xz)), 0.0);
@@ -112,7 +112,7 @@ vec3 sky(vec3 rd, vec3 ro) {
   vec3 col = skyGradient(rd);
   float night = (1.0 - uDay) * (1.0 - uDay);
 
-  // 星星：按方向分格，每格用哈希决定有没有、多亮，再让它慢慢闪。
+  // Stars: one cell per direction, a hash decides whether, how bright and how it twinkles.
   if (night > 0.02 && rd.y > 0.0) {
     vec2 g = floor(vec2(atan(rd.x, rd.z) * 220.0, rd.y * 300.0));
     float star = rnd(ivec2(g), 7);
@@ -124,7 +124,7 @@ vec3 sky(vec3 rd, vec3 ro) {
     }
   }
 
-  // 方形的月亮，上面几块暗斑。
+  // A square moon with a few dark patches.
   vec2 s;
   float md = disc(rd, uMoonDir, s);
   const float MOON = 0.052;
@@ -140,7 +140,7 @@ vec3 sky(vec3 rd, vec3 ro) {
     col += RGB(40.0, 52.0, 90.0) * 0.6 * (1.0 - uDay);
   }
 
-  // 方形的太阳：亮芯、金边，外面两圈台阶状的光晕。
+  // A square sun: bright core, golden rim and two stepped halos.
   float sd = disc(rd, uSunDir, s);
   const float SUN = 0.064;
   if (sd < SUN * 0.7) {
@@ -150,11 +150,11 @@ vec3 sky(vec3 rd, vec3 ro) {
   } else if (sd < SUN * 1.42) {
     col += RGB(255.0, 214.0, 130.0) * 0.24;
   } else if (sd < SUN * 1.84 && gDither < 0.5) {
-    // 最外一圈用棋盘抖动淡出去。
+    // The outer ring fades out in a checker dither.
     col += RGB(255.0, 200.0, 120.0) * 0.16;
   }
 
-  // 方块云：高空的一层平面，8 格一块，周期 256 格。
+  // Blocky clouds: one plane high up, 8 blocks a piece, repeating every 256.
   if (rd.y > 0.012) {
     float tc = (78.0 - ro.y) / rd.y;
     vec2 pc = ro.xz + rd.xz * tc + uCloud;
@@ -174,14 +174,14 @@ vec3 sky(vec3 rd, vec3 ro) {
   return col;
 }
 
-// ---------------------------------------------------------------- 光线步进
+// ---------------------------------------------------------------- Ray marching
 
 struct Hit {
   float t;
   vec3 n;
-  int kind; // 1 地面 2 水 3 树干 4 树叶
-  int sub;  // 树种：0 橡树 1 白桦 2 竹子
-  vec4 c;   // 这一列的数据
+  int kind; // 1 ground, 2 water, 3 trunk, 4 leaves
+  int sub;  // tree: 0 oak, 1 birch, 2 bamboo
+  vec4 c;   // this column's data
   vec2 cell;
 };
 
@@ -304,9 +304,9 @@ bool trace(vec3 ro, vec3 rd, int steps, float tMax, out Hit hit) {
   return false;
 }
 
-// ---------------------------------------------------------------- 方块贴图
+// ---------------------------------------------------------------- Block textures
 
-// 16×16 的贴图坐标：tx 是纹素，每种材质一张固定图案，所有同种方块长得一样。
+// Texels of a 16x16 face. One fixed pattern per material, the same on every block.
 vec3 grassTop(ivec2 tx) {
   float r = rnd(tx, 101);
   float blot = rnd(tx >> 1, 102);
@@ -341,7 +341,7 @@ vec3 groundTop(int mat, ivec2 tx) {
   return mat == 0 ? grassTop(tx) : (mat == 1 ? sand(tx) : (mat == 2 ? stone(tx) : snow(tx)));
 }
 
-/** 地面侧面：最上面一格带草边（或雪边），往下是泥土，再往下是石头。 */
+/** Ground from the side: a grass or snow lip on top, dirt below, then stone. */
 vec3 groundSide(int mat, ivec2 tx, float depth) {
   if (mat == 2) {
     return stone(tx);
@@ -363,7 +363,7 @@ vec3 groundSide(int mat, ivec2 tx, float depth) {
 
 vec3 trunkSide(int kind, ivec2 tx) {
   if (kind == 2) {
-    // 竹竿：每 8 个纹素一道节，节上面一条亮线。
+    // Bamboo: a joint every 8 texels with a light line above it.
     int seg = tx.y & 7;
     vec3 col = RGB(104.0, 168.0, 50.0);
     if (seg == 0) {
@@ -374,13 +374,13 @@ vec3 trunkSide(int kind, ivec2 tx) {
     return col;
   }
   if (kind == 1) {
-    // 白桦：白底，横着的黑色短疤。
+    // Birch: white with short black scars.
     float r = rnd(tx, 161);
     vec3 col = pick4(r, RGB(222.0, 222.0, 214.0), RGB(234.0, 234.0, 226.0), RGB(208.0, 208.0, 200.0), RGB(228.0, 228.0, 220.0));
     float scar = rnd(ivec2(tx.x / 3, tx.y), 162);
     return scar > 0.86 ? RGB(52.0, 50.0, 46.0) : col;
   }
-  // 橡木：竖条纹。
+  // Oak: vertical stripes.
   float stripe = rnd(ivec2(tx.x, 0), 171);
   vec3 col = pick4(stripe, RGB(98.0, 74.0, 44.0), RGB(112.0, 86.0, 52.0), RGB(84.0, 62.0, 36.0), RGB(104.0, 79.0, 47.0));
   return rnd(tx, 172) > 0.88 ? col * 0.8 : col;
@@ -411,7 +411,7 @@ vec3 leaves(int kind, ivec2 tx) {
 
 struct Surface {
   vec3 albedo;
-  vec3 q; // 吸附到纹素中心、沿法线抬起一点的位置，光照和阴影都从这里算
+  vec3 q; // snapped to the texel centre and lifted off the face; light and shadow start here
 };
 
 Surface surfaceOf(Hit hit, vec3 ro, vec3 rd) {
@@ -441,7 +441,7 @@ Surface surfaceOf(Hit hit, vec3 ro, vec3 rd) {
   return s;
 }
 
-/** 朝向决定的基础明暗，和方块游戏里一样：顶面最亮，东西面最暗。 */
+/** Base shade by facing, as in block games: top brightest, east and west darkest. */
 float faceShade(vec3 n) {
   return n.y > 0.5 ? 1.0 : (n.y < -0.5 ? 0.5 : (abs(n.x) > 0.5 ? 0.64 : 0.82));
 }
@@ -469,7 +469,7 @@ float occluder(vec2 cell, float h) {
   return (nh > h || log_) ? 1.0 : 0.0;
 }
 
-/** 方块相接处的暗角。顶面看四周八格有没有更高的，侧面看脚下那一格。 */
+/** Dark corners where blocks meet: tops look at eight neighbours, sides at the block below. */
 float ambientOcclusion(Hit hit, vec3 q) {
   vec3 n = hit.n;
   float occ = 0.0;
@@ -510,18 +510,18 @@ vec3 shade(Hit hit, vec3 ro, vec3 rd, bool detail) {
     }
   }
   vec3 light = ambientColor() * faceShade(hit.n) * ao + lightColor() * lambert * shadow;
-  // 光照分成十几档，每个纹素一个平涂色，不出现平滑渐变。
+  // Light comes in a dozen steps, one flat colour per texel, never a smooth ramp.
   light = floor(light * 14.0 + 0.5) / 14.0;
   return s.albedo * light;
 }
 
-// ---------------------------------------------------------------- 水
+// ---------------------------------------------------------------- Water
 
 vec3 water(Hit hit, vec3 ro, vec3 rd) {
   vec3 p = ro + rd * hit.t;
   float depth = WATER - mod(hit.c.r, 64.0);
   ivec2 tx = ivec2(floor(p.xz * 16.0)) & 15;
-  // 水波一秒走八格，像手画的逐帧动画。
+  // Waves move eight steps a second, like hand-drawn frames.
   float clock = floor(uTime * 8.0) / 8.0;
   float wave =
     sin(TAU / 16.0 * float(tx.x + tx.y * 2) + clock * 1.6) +
@@ -530,7 +530,7 @@ vec3 water(Hit hit, vec3 ro, vec3 rd) {
   vec3 shallow = mix(RGB(24.0, 52.0, 110.0), RGB(62.0, 150.0, 204.0), uDay);
   vec3 deep = mix(RGB(10.0, 22.0, 64.0), RGB(34.0, 86.0, 168.0), uDay);
   vec3 base = mix(shallow, deep, smoothstep(0.6, 4.2, depth));
-  // 远处的水波小于一个像素，会闪，所以只在近处画。
+  // Far waves are smaller than a pixel and flicker, so only near ones are drawn.
   if (hit.t < 30.0) {
     if (wave > 1.25) {
       base *= 1.14;
@@ -552,7 +552,7 @@ vec3 water(Hit hit, vec3 ro, vec3 rd) {
   light = floor(light * 14.0 + 0.5) / 14.0;
   base *= light;
 
-  // 倒影：把视线对水面镜像，再跟着水波左右晃一点。
+  // Reflection: mirror the ray, then sway it with the waves.
   vec3 rr = normalize(vec3(rd.x + wave * 0.012, -rd.y, rd.z + wave * 0.008));
   rr.y = max(rr.y, 0.02);
   Hit mirror;
@@ -566,13 +566,13 @@ vec3 water(Hit hit, vec3 ro, vec3 rd) {
   return mix(base, reflection, fresnel * mix(0.82, 1.0, shadow));
 }
 
-// ---------------------------------------------------------------- 主函数
+// ---------------------------------------------------------------- Main
 
 void main() {
   gDither = bayer(gl_FragCoord.xy);
   vec2 uv = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec3 rd = normalize(uFwd + uv.x * uRight + uv.y * uUp);
-  // 分量正好是 0 时 DDA 会除零，垫一点点。
+  // The DDA divides by each component, so none may be exactly 0.
   rd = mix(rd, vec3(1.0e-4), step(abs(rd), vec3(1.0e-4)));
 
   Hit hit;

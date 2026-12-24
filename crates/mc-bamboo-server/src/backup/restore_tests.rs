@@ -77,6 +77,19 @@ fn refused(root: &Path, name: &str, expected: Option<&str>) -> String {
 fn a_restore_puts_the_backup_in_place_and_keeps_the_old_world() {
     let (dir, path) = server("我的世界");
     let root = dir.path();
+    // 插件跟着世界走的数据，什么名字都一字不差地回来。
+    // Plugins' data in the world comes back exactly, whatever the names.
+    for name in [
+        "lands/claims.db",
+        "lands/changes.log",
+        "lands/a.key",
+        "logs/plugins/.env",
+    ] {
+        let file = path.join("data/bamboo_plugins").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, name.repeat(5000)).unwrap();
+    }
+    fs::create_dir(path.join("data/bamboo_plugins/lands/empty")).unwrap();
     let backup = create(root).unwrap();
     let mut saved = tree(&path);
     fs::write(path.join("data/deep/marker.dat"), "played on").unwrap();
@@ -96,6 +109,7 @@ fn a_restore_puts_the_backup_in_place_and_keeps_the_old_world() {
     // 锁文件不进备份，开服时会重新建。 / The lock is not in backups and is made on start.
     saved.remove(Path::new("session.lock"));
     assert!(tree(&path) == saved);
+    assert!(path.join("data/bamboo_plugins/lands/empty").is_dir());
     assert_eq!(done.files, saved.len());
     assert!(tree(&root.join(&kept)) == played);
     assert_eq!(list(root).unwrap(), std::slice::from_ref(&backup));

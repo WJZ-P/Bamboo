@@ -50,6 +50,10 @@ pub(crate) fn damage(
         None => DamageKind::Generic,
     };
     let mut source = DamageSource::environment(kind);
+    // 受伤时要读攻击者（死亡消息、仇恨、击杀归属），他们和目标得在一块地上。
+    // Being hurt reads the attackers (death messages, anger, kill credit), so they need to
+    // share a ground with the target.
+    let mut involved = Vec::new();
     if let Some(at) = parsed.get("location").and_then(Value::as_vec3) {
         source = source.with_position(source::position(at, command_source));
     }
@@ -72,14 +76,17 @@ pub(crate) fn damage(
                 }
             }
             set_causing_entity(&mut source, holder, target);
+            involved.push(target);
         }
     }
     if let Some(cause) = parsed.get("cause").and_then(Value::as_entity) {
         let targets = select::targets(region, id, level, cause)?;
         if let Some(&target) = targets.first() {
             set_causing_entity(&mut source, region.holder(target), target);
+            involved.push(target);
         }
     }
+    involved.retain(|attacker| matches!(attacker, Target::World(_)));
     let targets = select::targets(region, id, level, selector)?;
     let mut success = 0;
     let mut last_name = None;
@@ -93,40 +100,18 @@ pub(crate) fn damage(
             source::entity_name(region, target),
         )
         .or(last_name);
+        if super::kill::fight_is_elsewhere(region, target) {
+            region.join_everything();
+        }
         // 在目标自己所在的维度里受伤。
         // The target is hurt in its own dimension.
+        let dim = region.dim_of(target).unwrap_or(region.current());
+        involved.push(target);
+        region.stand_among(dim, &involved, &[]);
+        involved.pop();
         let region = region.region_of(target);
-        match target {
-            Target::Player(player) => {
-                let mut random = Some(
-                    region
-                        .players
-                        .get(&player)
-                        .map(|value| value.random)
-                        .unwrap_or_default(),
-                );
-                let hurt =
-                    crate::player_hurt::hurt_player(region, player, source, amount, &mut random);
-                if let (Some(state), Some(player)) = (random, region.players.get_mut(&player)) {
-                    player.random = state;
-                }
-                if hurt {
-                    success += 1;
-                }
-            }
-            Target::World(uid) => {
-                let ok = {
-                    let (mut level, ticks) = region.block_level();
-                    let mut world = World::new(&mut level, ticks);
-                    let ok = world.hurt_mob(uid, source, amount);
-                    let effects = world.into_effects();
-                    interaction::send_effects(region, Some(id), &effects);
-                    ok
-                };
-                if ok {
-                    success += 1;
-                }
-            }
+        if strike(region, target, source, amount, Some(id)) {
+            success += 1;
         }
     }
     if success == 0 {
@@ -145,7 +130,42 @@ pub(crate) fn damage(
     Ok(())
 }
 
-fn set_causing_entity(source: &mut DamageSource, region: &Region, target: Target) {
+/// 在目标所在的那一份里打一下，返回有没有打中。命令和插件共用。
+/// Land one hit in the target's share and return whether it took. Shared with plugins.
+pub(crate) fn strike(
+    region: &mut Region,
+    target: Target,
+    source: DamageSource,
+    amount: f32,
+    sender: Option<PlayerId>,
+) -> bool {
+    match target {
+        Target::Player(player) => {
+            let mut random = Some(
+                region
+                    .players
+                    .get(&player)
+                    .map(|value| value.random)
+                    .unwrap_or_default(),
+            );
+            let hurt = crate::player_hurt::hurt_player(region, player, source, amount, &mut random);
+            if let (Some(state), Some(player)) = (random, region.players.get_mut(&player)) {
+                player.random = state;
+            }
+            hurt
+        }
+        Target::World(uid) => {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            let hurt = world.hurt_mob(uid, source, amount);
+            let effects = world.into_effects();
+            interaction::send_effects(region, sender, &effects);
+            hurt
+        }
+    }
+}
+
+pub(crate) fn set_causing_entity(source: &mut DamageSource, region: &Region, target: Target) {
     // `by` 是直接实体，`from` 只替换致因实体及其属性。
     // `by` is the direct entity; `from` replaces only the causing entity and its properties.
     source.attacker_is_player = false;

@@ -80,6 +80,9 @@ pub enum Request {
     PlayerDetail {
         uuid: String,
     },
+    PlayerInventory {
+        uuid: String,
+    },
     PlayerAction {
         uuids: Vec<String>,
         action: moderation::PlayerAction,
@@ -262,6 +265,7 @@ impl Request {
             | Self::Players
             | Self::KnownPlayers { .. }
             | Self::PlayerDetail { .. }
+            | Self::PlayerInventory { .. }
             | Self::PlayerAction { .. }
             | Self::Rosters { .. }
             | Self::SurveyIsland { .. }
@@ -356,6 +360,7 @@ pub async fn run(cx: Context<'_>, request: Request) -> Answer<Value> {
             limit,
         } => json!(known_players::list(cx, query, cursor, limit).await?),
         PlayerDetail { uuid } => json!(known_players::detail(cx, uuid).await?),
+        PlayerInventory { uuid } => json!(players::inventory(cx, uuid).await?),
         PlayerAction { uuids, action } => json!(moderation::act(cx, uuids, action).await?),
         Rosters { change } => json!(moderation::rosters(cx, change).await?),
 

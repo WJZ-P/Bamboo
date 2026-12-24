@@ -592,7 +592,10 @@ mod tests {
     /// `#bypasses_invulnerability` (`/kill`) still do.
     #[test]
     fn an_invulnerable_knot_only_breaks_for_creative_players_and_bypassing_damage() {
-        use crate::entity::{hanging::HangingHurt, mob::DamageKind};
+        use crate::entity::{
+            hanging::HangingHurt,
+            mob::{DamageKind, DamageSource},
+        };
 
         let alive = |world: &World, uid: EntityUid| {
             world
@@ -615,8 +618,11 @@ mod tests {
                     data.invulnerable = true;
                 }
             });
-            let hurt =
-                world.hurt_hanging(knot, HangingHurt::from_damage_kind(kind, creative, false));
+            let source = DamageSource {
+                creative_player: creative,
+                ..DamageSource::environment(kind)
+            };
+            let hurt = world.hurt_hanging(knot, HangingHurt::new(&source, 1.0));
             assert_eq!(
                 (hurt, alive(&world, knot)),
                 (breaks, !breaks),

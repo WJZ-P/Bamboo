@@ -573,10 +573,10 @@ fn fill(region: &mut Region, case: &Case) {
                 .expect("campfire entity")
                 .set_item(slot, stack),
             Store::Lectern => {
-                region.lecterns.books.insert(
-                    AT,
-                    crate::lectern::Book::from_archive(stack, 0, Direction::North),
-                );
+                region
+                    .lecterns
+                    .books
+                    .insert(AT, crate::lectern::Book::from_archive(stack, 0));
             }
         }
     }

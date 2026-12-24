@@ -121,6 +121,11 @@ impl BlockEntity for DaylightDetectorEntity {
         })
     }
 
+    /// 没有要存的内容。 / Nothing of its own is saved.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

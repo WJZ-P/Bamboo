@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod borrowed;
+mod bulk;
 
 pub use borrowed::{ChunkStoreMut, ChunkStoreRef};
 
@@ -377,20 +378,29 @@ impl ChunkStore {
         self.edited.get(&pos).unwrap_or(&self.template)
     }
 
-    /// 修改已加载区块的未知根字段并登记存盘。 / Edit preserved fields on a loaded chunk and mark it for saving.
-    pub fn preserved_fields_mut(
+    /// 就地改已加载区块的未知根字段，`edit` 说改了才登记存盘。没加载时是 `None`。
+    ///
+    /// Edit a loaded chunk's preserved fields in place, marking it for saving only when `edit`
+    /// says it changed something. `None` when it is not loaded.
+    pub fn edit_preserved_fields<E>(
         &mut self,
         pos: ChunkPos,
-    ) -> Option<&mut Vec<(String, mc_bamboo_nbt::Tag)>> {
+        edit: impl FnOnce(&mut Vec<(String, mc_bamboo_nbt::Tag)>) -> Result<bool, E>,
+    ) -> Option<Result<bool, E>> {
         if !self.is_loaded(pos) {
             return None;
         }
-        self.mark_changed(pos);
-        Some(
-            self.edited
-                .chunk_mut(pos, &self.template)
-                .preserved_fields_mut(),
-        )
+        let chunk = self
+            .edited
+            .chunks
+            .entry(pos)
+            .or_insert_with(|| self.template.clone());
+        let changed = edit(chunk.preserved_fields_mut());
+        if matches!(changed, Ok(true)) {
+            self.edited.bump_revision(pos);
+            self.mark_changed(pos);
+        }
+        Some(changed)
     }
 
     /// 消费完工表后把已加载区块标脏，即使处理没有改变方块也要保存空表。
@@ -770,6 +780,20 @@ impl ChunkStore {
         chunk
             .put_preserved_block_entity(x, pos.y, z, kind, tag)
             .is_ok()
+    }
+
+    /// 取走这一格原样保留的方块实体条目。[`Self::set_block`] 只在方块实体的类型变了时丢它；
+    /// 换成同一类型的另一种方块（白旗帜换成红旗帜）官方也是新的方块实体，由写方块的一方来丢。
+    ///
+    /// Take this cell's preserved block entity entry. [`Self::set_block`] drops it only when the
+    /// block entity type changes; another block of the same type (a white banner to a red one)
+    /// is a new block entity in vanilla too, and whoever writes the block drops it here.
+    pub fn take_preserved_block_entity(&mut self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        if !self.is_inside_world(pos.y) {
+            return None;
+        }
+        let chunk = self.edited.chunks.get_mut(&pos.chunk())?;
+        chunk.take_preserved_block_entity(local(pos.x), pos.y, local(pos.z))
     }
 
     /// 正在被某名玩家编辑的告示牌和它们的编辑器。
@@ -1215,7 +1239,17 @@ impl ChunkStore {
             inhabited,
         } = other;
         self.edited.chunks.extend(edited.chunks);
-        self.edited.revisions.extend(edited.revisions);
+        // 卸载过的区块在表里留着旧版本号；它后来加载在另一边，就只认那一边的。盖掉以后可能正好
+        // 等于上次存盘记下的那个，改过的区块被当成没改过。
+        // An unloaded chunk leaves its old revision behind. If the other side has since loaded the
+        // chunk, only that side's counts: overwritten, it might equal the one noted at the last
+        // save and an edited chunk would pass for unchanged.
+        for (pos, revision) in edited.revisions {
+            let elsewhere = self.loaded.as_ref().is_some_and(|set| set.contains(&pos));
+            if !elsewhere {
+                self.edited.revisions.insert(pos, revision);
+            }
+        }
         self.edited.last_revision = self.edited.last_revision.max(edited.last_revision);
         self.light.absorb(light);
         self.loaded

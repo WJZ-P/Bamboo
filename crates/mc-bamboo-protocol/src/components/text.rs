@@ -335,6 +335,16 @@ mod tests {
             ("id", text("minecraft:pig")),
             ("uuid", Tag::IntArray(vec![1, 2, 3])),
         ])));
+        for (count, valid) in [(4, true), (3, false)] {
+            assert_eq!(
+                accepts(&event(&[
+                    ("action", text("show_entity")),
+                    ("id", text("minecraft:pig")),
+                    ("uuid", Tag::List(vec![Tag::Int(1); count])),
+                ])),
+                valid
+            );
+        }
         assert!(!accepts(&event(&[("action", text("show_text"))])));
     }
 

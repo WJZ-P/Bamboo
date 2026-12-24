@@ -26,6 +26,7 @@ use crate::{
     player::Player,
     region::Region,
 };
+use mc_bamboo_plugin::abi;
 
 const SPAWN_HORIZONTAL: i32 = 30_000_000;
 const SPAWN_VERTICAL: i32 = 20_000_000;
@@ -107,6 +108,7 @@ fn teleport_to_entity(
         }
         Target::World(uid) => {
             let public = region
+                .holder(destination)
                 .entities
                 .public_at(uid)
                 .ok_or_else(|| fail("argument.entity.notfound.entity"))?;
@@ -124,6 +126,7 @@ fn teleport_to_entity(
             *target,
             position,
             RotationPlan::Absolute { yaw, pitch },
+            abi::TELEPORT_BY_COMMAND,
         );
     }
     let message = if targets.len() == 1 {
@@ -192,7 +195,7 @@ fn teleport_to_location(
                 position_bits: relative_bits(location),
             }
         };
-        move_to(region, *target, absolute, plan);
+        move_to(region, *target, absolute, plan, abi::TELEPORT_BY_COMMAND);
     }
     let position = format_position(absolute);
     let message = if targets.len() == 1 {
@@ -310,6 +313,7 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
     if !spectator {
         return;
     }
+    let sight = super::select::Sight::of(world, player);
     let dims: Vec<mc_bamboo_core::DimId> = world.dims().collect();
     for dim in dims {
         let Some(region) = world.region_mut(dim) else {
@@ -318,7 +322,7 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
         let found = region
             .players
             .values()
-            .find(|candidate| candidate.uuid == uuid)
+            .find(|candidate| candidate.uuid == uuid && sight.sees(candidate))
             .map(|candidate| (candidate.position(), candidate.yaw, candidate.pitch))
             .or_else(|| {
                 let target = super::select::entity_by_uuid_in(region, uuid)?;
@@ -338,6 +342,7 @@ pub(crate) fn spectator_teleport(world: &mut CommandWorld<'_>, player: PlayerId,
                 Target::Player(player),
                 position,
                 RotationPlan::Absolute { yaw, pitch },
+                abi::TELEPORT_BY_SPECTATOR,
             );
         });
         return;
@@ -357,14 +362,28 @@ fn move_to(
     target: Target,
     absolute: Vec3,
     plan: RotationPlan,
+    cause: u32,
 ) -> bool {
     let to = world.current();
     let from = world.dim_of(target).unwrap_or(to);
-    let region = world.region_of(target);
     if from == to {
-        move_target(region, target, absolute, plan)
+        let region = standing(world, target, absolute);
+        move_target(region, target, absolute, plan, cause)
     } else {
-        move_across(region, target, to, absolute, plan)
+        let region = world.region_around(target);
+        move_across(region, target, to, absolute, plan, cause)
+    }
+}
+
+/// 目标在当前维度里挪到 `to` 之前站好：玩家要起床、下车，站在他脚下的地上；实体见
+/// [`CommandWorld::stand_to_move`]。
+///
+/// Stand before the target moves to `to` within the current dimension: on the ground under a
+/// player, who may wake up or dismount; for an entity see [`CommandWorld::stand_to_move`].
+fn standing<'w>(world: &'w mut CommandWorld<'_>, target: Target, to: Vec3) -> &'w mut Region {
+    match target {
+        Target::Player(_) => world.region_around(target),
+        Target::World(_) => world.stand_to_move(target, to),
     }
 }
 
@@ -373,7 +392,8 @@ fn move_to(
 /// when a plugin refuses.
 pub(crate) fn send(world: &mut CommandWorld<'_>, id: PlayerId, position: Vec3) -> bool {
     let plan = RotationPlan::Keep { position_bits: 0 };
-    move_to(world, Target::Player(id), position, plan)
+    let cause = abi::TELEPORT_BY_COMMAND;
+    move_to(world, Target::Player(id), position, plan, cause)
 }
 
 /// 一名在线玩家现在在哪；正在看片尾的不在任何地方。
@@ -396,13 +416,43 @@ pub(crate) fn place_of(
 /// first (`Player.removeVehicle` for players, `stopRiding` for entities),
 /// then, as `teleportSameDimension` does, carry each passenger over before
 /// placing the entity itself.
-fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) -> bool {
+fn move_target(
+    region: &mut Region,
+    target: Target,
+    absolute: Vec3,
+    plan: RotationPlan,
+    cause: u32,
+) -> bool {
     match target {
         Target::Player(id) => {
-            if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
+            if crate::plugin::refuses_teleport(region, id, region.dim, absolute, cause) {
                 return false;
             }
+        }
+        Target::World(uid) => {
+            if crate::plugin::hears_teleports(region)
+                && let Some(from) = region.entities.public_at(uid).map(|e| e.position)
+                && crate::plugin::refuses_passenger_teleport(
+                    region,
+                    uid,
+                    absolute.subtract(from),
+                    cause,
+                    0,
+                )
+            {
+                return false;
+            }
+        }
+    }
+    move_accepted(region, target, absolute, plan);
+    true
+}
 
+/// [`move_target`] 问过插件之后的那一半，自己不问。
+/// The half of [`move_target`] after plugins were asked; it asks nobody.
+fn move_accepted(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
+    match target {
+        Target::Player(id) => {
             // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
             // `ServerPlayer.teleportTo(..., setCamera = true)`: a teleported spectator first
             // gets its own camera back.
@@ -416,17 +466,6 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             }
         }
         Target::World(uid) => {
-            if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
-                && let Some(from) = region.entities.public_at(uid).map(|e| e.position)
-                && crate::plugin::refuses_passenger_teleport(
-                    region,
-                    uid,
-                    absolute.subtract(from),
-                    0,
-                )
-            {
-                return false;
-            }
             crate::riding::entity_remove_vehicle(
                 region,
                 uid,
@@ -446,7 +485,28 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             }
         }
     }
-    true
+}
+
+/// 插件已经同意的一次同维度传送：玩家先下来，实体带着乘客一起；`turn` 是在原来朝向上加的
+/// 偏航和俯仰。
+/// A same-dimension teleport plugins have agreed to: a player gets off first, an entity brings
+/// its passengers; `turn` is the yaw and pitch added to the current facing.
+pub(crate) fn place_accepted(region: &mut Region, target: Target, to: Vec3, turn: (f32, f32)) {
+    let Some((yaw, pitch)) = rotation_of(region, target) else {
+        return;
+    };
+    let plan = RotationPlan::Absolute {
+        yaw: wrap_degrees(yaw + turn.0),
+        pitch: (pitch + turn.1).clamp(-90.0, 90.0),
+    };
+    move_accepted(region, target, to, plan);
+}
+
+pub(crate) fn rotation_of(region: &Region, target: Target) -> Option<(f32, f32)> {
+    match target {
+        Target::Player(id) => region.players.get(&id).map(|p| (p.yaw, p.pitch)),
+        Target::World(uid) => region.entities.public_at(uid).map(entity_rotation),
+    }
 }
 
 /// 官方 `Entity.sendTeleportTransitionToPlayers`：根实体放好以后，每个（含间接）玩家乘客收到
@@ -616,10 +676,11 @@ fn move_across(
     dim: mc_bamboo_core::DimId,
     absolute: Vec3,
     plan: RotationPlan,
+    cause: u32,
 ) -> bool {
     match target {
         Target::Player(id) => {
-            if crate::plugin::refuses_teleport(region, id, dim, absolute) {
+            if crate::plugin::refuses_teleport(region, id, dim, absolute, cause) {
                 return false;
             }
             crate::camera::set_camera(region, id, None);
@@ -665,7 +726,8 @@ fn move_across(
                 uid,
                 dim,
                 crate::dimension_change::TransitTarget::Exact(
-                    crate::dimension_change::DimensionTransition::absolute(absolute, yaw, pitch),
+                    crate::dimension_change::DimensionTransition::absolute(absolute, yaw, pitch)
+                        .caused_by(cause),
                 ),
             );
         }
@@ -861,7 +923,8 @@ pub(crate) fn place_player_at_respawn(
             position,
         );
         player.motion.sync_goods(position);
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_RESPAWN) != 0 {
+        player.presence.expect(abi::CROSS_RESPAWN);
+        if region.hook_mask & (1 << abi::PLAYER_RESPAWN) != 0 {
             crate::plugin::respawn(region, id);
         }
     }
@@ -937,6 +1000,7 @@ pub(crate) fn teleport_keeping_rotation(
     region: &mut Region,
     target: Target,
     absolute: Vec3,
+    cause: u32,
 ) -> bool {
     let plan = match target {
         Target::Player(id) => match region.players.get(&id) {
@@ -960,7 +1024,7 @@ pub(crate) fn teleport_keeping_rotation(
             None => return false,
         },
     };
-    move_target(region, target, absolute, plan)
+    move_target(region, target, absolute, plan, cause)
 }
 
 /// 同 [`teleport_keeping_rotation`]，送到当前维度：目标在别的维度时走跨维度那一支（官方
@@ -973,12 +1037,14 @@ pub(crate) fn teleport_keeping_rotation_into(
     target: Target,
     absolute: Vec3,
 ) {
+    let cause = abi::TELEPORT_BY_COMMAND;
     let to = world.current();
     if world.dim_of(target).unwrap_or(to) == to {
-        teleport_keeping_rotation(world.region_of(target), target, absolute);
+        let region = standing(world, target, absolute);
+        teleport_keeping_rotation(region, target, absolute, cause);
         return;
     }
-    let region = world.region_of(target);
+    let region = world.region_around(target);
     let plan = match target {
         Target::Player(id) => match region.players.get(&id) {
             Some(player) => RotationPlan::Absolute {
@@ -995,7 +1061,25 @@ pub(crate) fn teleport_keeping_rotation_into(
             None => return,
         },
     };
-    move_across(region, target, to, absolute, plan);
+    move_across(region, target, to, absolute, plan, cause);
+}
+
+/// 和 `/tp` 一样把玩家放到同一维度的 `absolute`：先问插件，被拒就什么都不动；通过了才回到
+/// 自己的镜头、下车、搬人、清浮空计时。
+///
+/// Put a player at `absolute` in the same dimension the way `/tp` does: plugins are asked
+/// first and a refusal changes nothing; only then the player's own camera returns, they get
+/// off, are moved, and the flying counters reset.
+pub(crate) fn teleport_player(
+    region: &mut Region,
+    id: PlayerId,
+    absolute: Vec3,
+    yaw: f32,
+    pitch: f32,
+    cause: u32,
+) -> bool {
+    let plan = RotationPlan::Absolute { yaw, pitch };
+    move_target(region, Target::Player(id), absolute, plan, cause)
 }
 
 /// 官方 `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`：绝对坐标、
@@ -1010,8 +1094,9 @@ pub(crate) fn snap_player(
     absolute: Vec3,
     yaw: f32,
     pitch: f32,
+    cause: u32,
 ) -> bool {
-    if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
+    if crate::plugin::refuses_teleport(region, id, region.dim, absolute, cause) {
         return false;
     }
     move_player(

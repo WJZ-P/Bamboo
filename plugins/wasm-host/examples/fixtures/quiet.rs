@@ -4,7 +4,7 @@ use bamboo_wasm::{Event, Manifest, Plugin, Registrar, Status, kind, priority};
 struct Quiet;
 
 impl Plugin for Quiet {
-    const MANIFEST: Manifest = Manifest::new("quiet", "1.0.0");
+    const MANIFEST: Manifest = Manifest::new("quiet", "1.0.0").pooled();
 
     fn load(_: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::PLAYER_CHAT, priority::NORMAL, false, 0)?;

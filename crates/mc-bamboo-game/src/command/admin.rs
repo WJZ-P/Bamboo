@@ -8,14 +8,14 @@
 //! `Global`. Changes are recorded on `Region.admin_changes` and published for disk writes
 //! at the end of the tick; the world thread never does IO.
 
-use mc_bamboo_command::{EntitySelector, GameProfileInput, Message, ParsedCommand, Value};
+use mc_bamboo_command::{EntitySelector, GameProfileInput, ParsedCommand, Value};
 use mc_bamboo_protocol::{
     packet::play::PlayRequest,
     text::{Component, TranslateArg},
 };
 use uuid::{Builder, Uuid};
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, text as command_text};
 use crate::{
     admin::{AdminChanges, BanEntry, BanListEntry, LoginRefusal, NameAndId, NotedArea},
     command::{
@@ -278,42 +278,6 @@ fn reason_message(entry: &BanEntry) -> Component {
     }
 }
 
-fn render(
-    region: &impl crate::command::command_world::Dims,
-    source: PlayerId,
-    message: &Message,
-) -> Result<String, CommandFail> {
-    if message.parts.is_empty() {
-        return Ok(message.text.clone());
-    }
-    let chars: Vec<char> = message.text.chars().collect();
-    let mut text = String::new();
-    let mut cursor = 0;
-    let level = level_of(region, source);
-    for part in &message.parts {
-        let start = part.start.min(chars.len());
-        if start > cursor {
-            text.extend(chars[cursor..start].iter().copied());
-        }
-        let ids = select::mention(region, source, level, &part.selector)?;
-        let names: Vec<String> = ids
-            .iter()
-            .map(|id| {
-                player_name(
-                    region.holder(crate::command::select::Target::Player(*id)),
-                    *id,
-                )
-            })
-            .collect();
-        text.push_str(&names.join(", "));
-        cursor = part.end.min(chars.len());
-    }
-    if cursor < chars.len() {
-        text.extend(chars[cursor..].iter().copied());
-    }
-    Ok(text)
-}
-
 fn required_text<'a>(parsed: &'a ParsedCommand, name: &str) -> Result<&'a str, CommandFail> {
     parsed
         .get(name)
@@ -519,12 +483,14 @@ pub(crate) fn ban(
 }
 
 fn optional_reason(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Option<String>, CommandFail> {
     match parsed.get("reason").and_then(Value::as_message) {
-        Some(message) => Ok(Some(render(region, id, message)?)),
+        Some(message) => Ok(Some(command_text::plain(&command_text::message(
+            region, id, message,
+        )?))),
         None => Ok(None),
     }
 }

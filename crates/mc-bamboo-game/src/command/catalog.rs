@@ -202,6 +202,7 @@ pub(crate) fn build() -> Commands {
         rules: builder.rules,
         plugin_roots: Default::default(),
         node_permissions: Default::default(),
+        vanilla: Vec::new(),
         trees: Default::default(),
     }
 }

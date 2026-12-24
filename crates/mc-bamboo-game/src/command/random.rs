@@ -15,19 +15,18 @@ use mc_bamboo_blocks::random::RandomSource;
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::Component;
 
-use crate::command::{CommandWorld, console, source};
+use crate::command::{CommandWorld, source};
 use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 官方 `randomSample`：不带序列名时从 `Level.random` 取数，带序列名时从
 /// 服务器的 `RandomSequences` 取。范围按 `MinMaxBounds.Ints` 解析。
 pub(crate) fn sample(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     roll: bool,
@@ -53,21 +52,7 @@ pub(crate) fn sample(
         None => RandomSource::next_int_between_inclusive(region.random.source(), min, max),
     };
     if roll {
-        let name = match source::of(region, id).entity {
-            Some(source::Entity::Player(uid)) => region.players.get(&uid).map(|player| {
-                crate::player_death::player_display_name(
-                    &region.global.scoreboard,
-                    &player.name,
-                    *player.uuid.as_bytes(),
-                )
-            }),
-            Some(entity) => source::display_name(region, entity),
-            None if crate::base_command_block::tracks_output(id).is_some() => {
-                Some(crate::base_command_block::display_name(region, id))
-            }
-            None => Some(Component::text(console::name(id))),
-        }
-        .unwrap_or_else(|| Component::text(""));
+        let name = source::speaker(region, id);
         let content = Component::translate(
             "commands.random.roll",
             [name.into(), value.into(), min.into(), max.into()],

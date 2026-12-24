@@ -3,8 +3,8 @@ use super::{Executor, WorkerPool};
 use crate::block_hooks::FishState;
 use crate::entity::{
     hooks::{
-        BlockHooks, CombustCause, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject,
-        UnleashReason,
+        BlockHooks, CombustCause, Damaged, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange,
+        Subject, UnleashReason, Weapon,
     },
     mob::{DamageSource, effects::EffectInstance},
 };
@@ -12,21 +12,23 @@ use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use mc_bamboo_protocol::{item::ItemStack, merchant::MerchantOffer};
 use parking_lot::{Condvar, Mutex};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{Arc, OnceLock},
 };
 
 struct Request {
     subject: Subject,
     decision: Decision,
+    weapon: Option<ItemStack>,
 }
 
 enum Decision {
     Hurt(DamageSource, f32),
-    LivingHurt(DamageSource, std::cell::Cell<f32>),
+    LivingHurt(DamageSource, Cell<f32>),
     Death(DamageSource),
     Resurrect(Option<(Hand, i32)>),
-    Knockback(f64, Vec3),
+    Damaged(DamageSource, Damaged),
+    Knockback(f64, Cell<Vec3>),
     Hit(Option<EntityUid>, BlockPos, Option<Direction>),
     Split(i32, i32),
     Tame(Option<EntityUid>, [u8; 16]),
@@ -62,7 +64,8 @@ impl Decision {
             EntityEvent::Hurt(source, n) => Self::Hurt(*source, n),
             EntityEvent::Death(source) => Self::Death(*source),
             EntityEvent::Resurrect(item) => Self::Resurrect(item),
-            EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
+            EntityEvent::Knockback(n, v) => Self::Knockback(n, v.clone()),
+            EntityEvent::Damaged(source, hit) => Self::Damaged(*source, hit),
             EntityEvent::ProjectileHit(target, pos, face) => Self::Hit(target, pos, face),
             EntityEvent::Split(size, count) => Self::Split(size, count),
             EntityEvent::Tame(player, owner) => Self::Tame(player, owner),
@@ -94,7 +97,8 @@ impl Decision {
             Self::Hurt(source, n) => EntityEvent::Hurt(source, *n),
             Self::Death(source) => EntityEvent::Death(source),
             Self::Resurrect(item) => EntityEvent::Resurrect(*item),
-            Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
+            Self::Knockback(n, v) => EntityEvent::Knockback(*n, v),
+            Self::Damaged(source, hit) => EntityEvent::Damaged(source, *hit),
             Self::Hit(target, pos, face) => EntityEvent::ProjectileHit(*target, *pos, *face),
             Self::Split(size, count) => EntityEvent::Split(*size, *count),
             Self::Tame(player, owner) => EntityEvent::Tame(*player, *owner),
@@ -118,11 +122,19 @@ impl Decision {
     }
 }
 
+/// 只有标量跨线程，借用的格子留在助手上。 / Only scalars cross; the borrowed cell stays on the worker.
+#[derive(Clone, Copy)]
+enum Reply {
+    None,
+    Damage(f32),
+    Velocity(Vec3),
+}
+
 #[derive(Default)]
 enum Phase {
     #[default]
     Running,
-    Answer(bool, Option<f32>),
+    Answer(bool, Reply),
     Done,
     Stopped,
 }
@@ -141,24 +153,41 @@ struct Slot {
 
 impl BlockHooks for Slot {
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
-        // Only the scalar reply crosses threads. The borrowed cell stays on the worker.
-        let reply = match &event {
-            EntityEvent::LivingHurt(_, value) => Some(*value),
-            _ => None,
+        self.ask(subject, event, None)
+    }
+
+    // 助手的借用过不了线程，有人听时先取一份。 / Worker borrows cannot cross threads, so fetch first.
+    fn attack_event(&self, subject: Subject, event: EntityEvent<'_>, weapon: Weapon<'_>) -> bool {
+        self.ask(subject, event, weapon())
+    }
+}
+
+impl Slot {
+    fn ask(&self, subject: Subject, event: EntityEvent<'_>, weapon: Option<ItemStack>) -> bool {
+        let (damage, velocity) = match &event {
+            EntityEvent::LivingHurt(_, value) => (Some(*value), None),
+            EntityEvent::Knockback(_, value) => (None, Some(*value)),
+            _ => (None, None),
         };
         let decision = Decision::capture(event);
         let mut state = self.state.lock();
         if matches!(state.phase, Phase::Stopped) {
             return false;
         }
-        state.request = Some(Request { subject, decision });
+        state.request = Some(Request {
+            subject,
+            decision,
+            weapon,
+        });
         self.changed.notify_one();
         loop {
             self.changed.wait(&mut state);
             match state.phase {
-                Phase::Answer(veto, damage) => {
-                    if let Some((dst, value)) = reply.zip(damage) {
-                        dst.set(value)
+                Phase::Answer(veto, reply) => {
+                    match (reply, damage, velocity) {
+                        (Reply::Damage(value), Some(cell), _) => cell.set(value),
+                        (Reply::Velocity(value), _, Some(cell)) => cell.set(value),
+                        _ => {}
                     }
                     state.phase = Phase::Running;
                     return veto;
@@ -168,9 +197,7 @@ impl BlockHooks for Slot {
             }
         }
     }
-}
 
-impl Slot {
     fn serve(&self, hooks: &EntityHooks) {
         let mut state = self.state.lock();
         loop {
@@ -182,13 +209,15 @@ impl Slot {
                 continue;
             };
             drop(state);
-            let veto = hooks.notify(request.subject, request.decision.event());
+            let weapon = || request.weapon.clone();
+            let veto = hooks.notify_attack(request.subject, request.decision.event(), &weapon);
             state = self.state.lock();
-            let damage = match &request.decision {
-                Decision::LivingHurt(_, n) => Some(n.get()),
-                _ => None,
+            let reply = match &request.decision {
+                Decision::LivingHurt(_, n) => Reply::Damage(n.get()),
+                Decision::Knockback(_, v) => Reply::Velocity(v.get()),
+                _ => Reply::None,
             };
-            state.phase = Phase::Answer(veto, damage);
+            state.phase = Phase::Answer(veto, reply);
             self.changed.notify_one();
         }
     }

@@ -1,9 +1,6 @@
+use bamboo_plugin::settings;
 use serde::Deserialize;
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -37,20 +34,11 @@ impl Limits {
         max_depth: 4096,
     };
 
-    pub fn load(directory: &Path) -> io::Result<Self> {
+    /// 读配置，连同要写进日志给服主看的几句。 / Reads the settings, with what the owner's log should say.
+    pub fn load(directory: &Path) -> io::Result<(Self, Vec<String>)> {
         let path = directory.join("config.toml");
-        if !path.try_exists()? {
-            let mut file = tempfile::NamedTempFile::new_in(directory)?;
-            file.write_all(include_bytes!("../default.toml"))?;
-            file.as_file().sync_all()?;
-            if let Err(e) = file.persist_noclobber(&path)
-                && e.error.kind() != io::ErrorKind::AlreadyExists
-            {
-                return Err(e.error);
-            }
-        }
-        let cfg: Self = toml::from_str(&fs::read_to_string(path)?)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let loaded = settings::load::<Self>(&path, include_str!("../default.toml"))?;
+        let (cfg, notes) = (loaded.value, loaded.notes());
         let max = Self::MAX;
         for (name, value, ceiling) in [
             ("max_claims", cfg.max_claims, max.max_claims),
@@ -74,7 +62,7 @@ impl Limits {
                 ));
             }
         }
-        Ok(cfg)
+        Ok((cfg, notes))
     }
 
     pub fn summary(self) -> String {

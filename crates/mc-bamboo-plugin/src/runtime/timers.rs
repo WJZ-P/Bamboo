@@ -1,5 +1,5 @@
 //! Plugin-local timer ownership. No lock is held across a game or plugin callback.
-use super::{Handle, Scheduled, Status, Target, abi, active, context};
+use super::{Handle, Scheduled, Status, Target, abi, active, context, early};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -48,15 +48,9 @@ impl Timers {
     }
 }
 
-pub(crate) unsafe extern "C" fn schedule(
-    plan: abi::TaskPlan,
-    task: abi::Task,
-    out: *mut Handle,
-) -> Status {
-    if task.call.is_none() || out.is_null() {
-        return Status::INVALID;
-    }
-    let target = match plan.kind {
+/// 计划说的目标，种类或坐标不对是 `None`。 / Where a plan runs, `None` for a bad kind or chunk.
+pub(super) fn target(plan: &abi::TaskPlan) -> Option<Target> {
+    Some(match plan.kind {
         abi::TASK_GLOBAL => Target::Global,
         abi::TASK_CHUNK
             if plan.chunk_x.unsigned_abs() <= 1_875_000
@@ -66,29 +60,53 @@ pub(crate) unsafe extern "C" fn schedule(
         }
         abi::TASK_PLAYER => Target::Player(plan.uuid),
         abi::TASK_ENTITY => Target::Entity(plan.uuid),
-        _ => return Status::INVALID,
+        _ => return None,
+    })
+}
+
+pub(crate) unsafe extern "C" fn schedule(
+    plan: abi::TaskPlan,
+    task: abi::Task,
+    out: *mut Handle,
+) -> Status {
+    if task.call.is_none() || out.is_null() {
+        return early!(
+            INVALID,
+            "the task has no function, or the output pointer is null"
+        );
+    }
+    let Some(target) = target(&plan) else {
+        return early!(
+            INVALID,
+            "target kind {} does not exist, or its chunk is outside the world",
+            plan.kind
+        );
     };
     context(|ctx, plugin| {
         active(|frame| {
             let Some(frame) = frame else {
                 return Status::NO_CONTEXT;
             };
+            if frame.hooks.frozen.executor.closed() {
+                return super::stopping();
+            }
             let delay = plan.delay.max(1);
             if ctx.tick().checked_add(i64::from(delay)).is_none() {
                 return Status::REFUSED;
             }
             let timers = &frame.plugin.timers;
-            let timer = match timers.reserve(plan.period) {
-                Ok(id) => id,
-                Err(s) => return s,
+            let Ok(timer) = timers.reserve(plan.period) else {
+                return crate::fail!(REFUSED, "this plugin already has 4096 timers");
             };
             let status = ctx.schedule(Scheduled {
                 goal: false,
+                counted: false,
                 plugin,
                 target,
                 delay,
                 task,
                 timer,
+                promised: false,
             });
             if status == Status::OK {
                 unsafe { out.write(timer) }
@@ -100,9 +118,9 @@ pub(crate) unsafe extern "C" fn schedule(
     })
 }
 
-pub(crate) unsafe extern "C" fn cancel(id: Handle, cancelled: *mut u8) -> Status {
+pub(crate) unsafe extern "C" fn cancel_task(id: Handle, cancelled: *mut u8) -> Status {
     if id == 0 || cancelled.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the timer is 0, or the output pointer is null");
     }
     context(|_, _| {
         active(|frame| {

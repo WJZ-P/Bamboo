@@ -310,7 +310,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                 assert!(hooks::detached(subject, EntityEvent::Potion(change)));
                 assert!(hooks::detached(
                     subject,
-                    EntityEvent::Knockback(0.4, Vec3::default())
+                    EntityEvent::Knockback(0.4, &std::cell::Cell::default())
                 ));
                 assert!(hooks::detached(subject, EntityEvent::Resurrect(None)));
                 assert!(hooks::detached(
@@ -370,4 +370,116 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
     assert_eq!(count.0.load(Relaxed), 514 * 17);
+}
+
+/// 箭和三叉戟在计算阶段打中生物：武器、改过的击退和「伤害结算了」都要送到持岛线程，顺序和结果与
+/// 线程数无关。
+/// Arrows and tridents strike mobs during the compute phase: weapon, replaced knockback and the
+/// damage report all reach the island thread, with order and outcome independent of threads.
+#[test]
+fn weapons_vectors_and_damage_reports_follow_batch_order() {
+    use crate::entity::EntityKind;
+    type Heard = (i32, &'static str, Option<i32>, u32);
+    struct Record(ThreadId, Mutex<Vec<Heard>>);
+    impl BlockHooks for Record {
+        fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+            assert_eq!(thread::current().id(), self.0);
+            let EntityEvent::Knockback(strength, by) = event else {
+                unreachable!("every damage event carries a weapon")
+            };
+            by.set(Vec3::new(0., 0.25, -1.));
+            let heard = (subject.uid, "knockback", None, (strength as f32).to_bits());
+            self.1.lock().unwrap().push(heard);
+            false
+        }
+        fn attack_event(
+            &self,
+            subject: Subject,
+            event: EntityEvent<'_>,
+            weapon: hooks::Weapon<'_>,
+        ) -> bool {
+            assert_eq!(thread::current().id(), self.0);
+            let (name, value) = match event {
+                EntityEvent::Hurt(_, amount) => ("hurt", amount),
+                EntityEvent::LivingHurt(_, amount) => ("hurt", amount.get()),
+                EntityEvent::Damaged(_, hit) => ("damaged", hit.dealt),
+                _ => unreachable!(),
+            };
+            let item = weapon().map(|stack| stack.item);
+            self.1
+                .lock()
+                .unwrap()
+                .push((subject.uid, name, item, value.to_bits()));
+            false
+        }
+    }
+    let run = |threads: usize| {
+        let mut level = TestLevel::new();
+        level.entities_mut_for_test().set_entity_seeds(77);
+        let mut ticks = BlockTicks::new();
+        let record = Arc::new(Record(thread::current().id(), Mutex::default()));
+        let hooks = EntityHooks::new(
+            HURT | hooks::DAMAGED | hooks::KNOCKBACK | hooks::WEAPON,
+            record.clone(),
+        );
+        level.entities_mut_for_test().hooks = hooks.clone();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cows = Vec::new();
+        for i in 0..24 {
+            let z = 0.5 + 4. * f64::from(i);
+            let mut cow = Entity::cow(Vec3::new(3.5, 65., z));
+            cow.with_mob(|_, m| m.no_ai = true);
+            cows.push(world.spawn_entity(cow));
+            let from = Vec3::new(0.5, 66., z);
+            let mut shot = if i % 2 == 0 {
+                Entity::arrow(from)
+            } else {
+                Entity::trident(from)
+            };
+            let EntityKind::Arrow(arrow) = &mut shot.kind else {
+                unreachable!()
+            };
+            if i % 2 == 0 {
+                arrow.weapon = Some(ItemStack::new(items::BOW, 1));
+            } else {
+                arrow.pickup_item = ItemStack::new(items::TRIDENT, 1);
+            }
+            shot.delta.x = 4.;
+            world.spawn_entity(shot);
+        }
+        world.begin_entity_tick();
+        let pool = WorkerPool::new("weapons", threads).unwrap();
+        hooks.scope(|| {
+            let computed =
+                compute_with_decisions(&flat_blocks(), level.entities_mut_for_test(), &pool).0;
+            commit(computed, &mut World::new(&mut level, &mut ticks));
+        });
+        let world = World::new(&mut level, &mut ticks);
+        let heard = record.1.lock().unwrap().clone();
+        (cows, heard, world.live_entities())
+    };
+    let (cows, heard, entities) = run(1);
+    for (i, &cow) in cows.iter().enumerate() {
+        let mine: Vec<_> = heard.iter().filter(|h| h.0 == cow).collect();
+        let item = Some(if i % 2 == 0 {
+            items::BOW
+        } else {
+            items::TRIDENT
+        });
+        let names: Vec<_> = mine.iter().map(|h| h.1).collect();
+        assert_eq!(names, ["hurt", "knockback", "damaged"], "{i}");
+        for h in &mine {
+            let expected = if h.1 == "knockback" { None } else { item };
+            assert_eq!(h.2, expected, "{i} {h:?}");
+        }
+    }
+    // 改过的击退真落在了牛身上。 / The replaced knockback really reached the cows.
+    let pushed = |uid| entities.iter().any(|e| e.id == uid && e.delta.z < -0.5);
+    assert!(cows.iter().all(|&cow| pushed(cow)));
+    for workers in [2, 4, 7] {
+        assert_eq!(
+            run(workers),
+            (cows.clone(), heard.clone(), entities.clone())
+        );
+    }
 }

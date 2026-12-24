@@ -71,6 +71,7 @@ try {
 | `bamboo_essentials.zip` | `/sethome` 设置家，`/home` 回家，`/tpa 玩家名` 申请拜访 |
 | `bamboo_welcome.zip` | 进服欢迎语，`/welcome first` 回看新人说明，`/rules` 查看服规 |
 | `bamboo_menus.zip` | `/menu` 打开菜单，编辑 `bamboo_menus/config.toml` 设置按钮 |
+| `wasm_host.zip` | 要用 `.wasm` 组件插件时才装；再建一个文件夹 `wasm_host\plugins\`，把 `.wasm` 放进去 |
 
 便携包的三个入口默认都从 `plugins\` 加载。可在桌面端停服后改选解压目录下的其他子目录，选择会按相对路径保存在 `desktop-plugins.json` 中。更换目录不会搬动已有文件。跨系统迁移时更换目标平台的插件库，并保留插件配置和数据。
 
@@ -99,4 +100,4 @@ python -B tools/windows/test_package.py
 python -B tools/windows/package.py
 ```
 
-生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、四个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。
+生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、五个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。

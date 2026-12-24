@@ -1,57 +1,9 @@
 //! 只在插件请求时构建查询结果。 / Materialize views only on demand.
 use super::*;
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_worldgen::feature::state::with_property;
-
-pub(super) fn parse(input: &str) -> Result<Handle, Status> {
-    let (name, properties) = match input.split_once('[') {
-        Some((name, tail)) => (name, Some(tail.strip_suffix(']').ok_or(Status::INVALID)?)),
-        None => (input, None),
-    };
-    if name.is_empty() || name.contains(['{', '}', ']']) {
-        return Err(Status::INVALID);
-    }
-    let block = mc_bamboo_data::block_by_name(name).ok_or(Status::NOT_FOUND)?;
-    let mut state = block.default_state;
-    if let Some(properties) = properties {
-        let mut seen = std::collections::BTreeSet::new();
-        for pair in properties.split(',') {
-            let (key, value) = pair.split_once('=').ok_or(Status::INVALID)?;
-            if !seen.insert(key) {
-                return Err(Status::INVALID);
-            }
-            state = with_property(state, key, value).ok_or(Status::INVALID)?;
-        }
-    }
-    Ok(state.into())
-}
-
-pub(super) fn format(state: Handle) -> Result<String, Status> {
-    use std::fmt::Write;
-    let state = u32::try_from(state).map_err(|_| Status::NOT_FOUND)?;
-    let block = mc_bamboo_data::block_of_state(state).ok_or(Status::NOT_FOUND)?;
-    let mut out = block.name.to_owned();
-    if !block.properties.is_empty() {
-        let mut index = (state - block.first_state) as usize;
-        let mut values = Vec::with_capacity(block.properties.len());
-        for property in block.properties.iter().rev() {
-            values.push(property.values[index % property.values.len()]);
-            index /= property.values.len();
-        }
-        out.push('[');
-        for (p, value) in block.properties.iter().zip(values.into_iter().rev()) {
-            if !out.ends_with('[') {
-                out.push(',');
-            }
-            let _ = write!(out, "{}={}", p.name, value);
-        }
-        out.push(']');
-    }
-    Ok(out)
-}
 
 // The ABI checks the bounds and the 16-column limit before dispatch.
-fn columns(area: abi::Area) -> impl Iterator<Item = ChunkPos> {
+pub(super) fn columns(area: abi::Area) -> impl Iterator<Item = ChunkPos> {
     let (lo, hi) = (area.min, area.max);
     ((lo.x >> 4)..=((hi.x - 1) >> 4))
         .flat_map(move |x| ((lo.z >> 4)..=((hi.z - 1) >> 4)).map(move |z| ChunkPos::new(x, z)))
@@ -64,6 +16,58 @@ fn inside(area: abi::Area, at: mc_bamboo_core::Vec3) -> bool {
 }
 
 impl Call<'_, '_> {
+    /// 按列、按段抄，每列只查一次归属和加载。 / Copies by column and section, checking ownership
+    /// and loading once per column.
+    pub(super) fn copy_area(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let (region, whole) = match &self.access {
+            Access::Island(r) => (
+                (r.dim.index() as u64 == area.dimension).then_some(&**r),
+                false,
+            ),
+            Access::World(world) => {
+                let dim = dimension(area.dimension).ok();
+                (world.shares().find(|r| Some(r.dim) == dim), true)
+            }
+            _ => return Err(Status::UNAVAILABLE),
+        };
+        let row = (hi.x - lo.x) as usize;
+        let layer = row * (hi.z - lo.z) as usize;
+        for column in columns(area) {
+            let corner = [column.x * 16, column.z * 16];
+            let span = |lo: i32, hi: i32, corner: i32| {
+                (lo - corner).max(0) as usize..(hi - corner).min(16) as usize
+            };
+            let sides = [span(lo.x, hi.x, corner[0]), span(lo.z, hi.z, corner[1])];
+            let at = (corner[1] + sides[1].start as i32 - lo.z) as usize * row
+                + (corner[0] + sides[0].start as i32 - lo.x) as usize;
+            let out = &mut out[at..];
+            match region.filter(|r| world_api::owns_chunk(r, column, whole)) {
+                Some(r) => r.chunks.chunk(column).copy_blocks(
+                    sides,
+                    lo.y..hi.y,
+                    out,
+                    [row, layer],
+                    Handle::MAX,
+                ),
+                None => {
+                    for y in 0..(hi.y - lo.y) as usize {
+                        for z in 0..sides[1].len() {
+                            let at = y * layer + z * row;
+                            out[at..at + sides[0].len()]
+                                .fill(std::mem::MaybeUninit::new(Handle::MAX));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn query_region(&mut self, area: abi::Area, whole: bool) -> Result<&Region, Status> {
         let region = self.dimension_region(area.dimension)?;
         // A negative answer is meaningful only if the entire area is owned.
@@ -139,31 +143,5 @@ impl Call<'_, '_> {
         }
         found.sort_unstable();
         Ok(found)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn all_states_have_canonical_round_trips() {
-        for (i, block) in mc_bamboo_data::blocks::BLOCKS.iter().enumerate() {
-            assert_eq!(parse(block.name), Ok(block.default_state.into()));
-            for state in block.first_state..block.first_state + mc_bamboo_data::state_count(i) {
-                let name = format(state.into()).unwrap();
-                assert_eq!(parse(&name), Ok(state.into()), "{name}");
-            }
-        }
-        assert_eq!(format(u64::MAX), Err(Status::NOT_FOUND));
-        for input in [
-            "minecraft:oak_log[axis=x,axis=z]",
-            "minecraft:oak_log[axis=north]",
-            "minecraft:stone[]",
-            "minecraft:stone{}",
-            "minecraft:stone[foo=1]",
-            "minecraft:oak_log[axis=y] trailing",
-        ] {
-            assert!(parse(input).is_err(), "{input}");
-        }
     }
 }

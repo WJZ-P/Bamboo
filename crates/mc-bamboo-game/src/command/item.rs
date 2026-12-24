@@ -166,20 +166,20 @@ fn modify_flat(
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let existing = block_slots(region, pos, slots)?;
+            let existing = block_slots(region.ground_mut(pos), pos, slots)?;
             let mut updated = 0;
             for (index, slot) in existing {
                 // `SlotSelector.NON_EMPTY_SLOTS` 套在计数器里：空格不选，也不算选中；
                 // `filtered` / `limit_slots` 照目标一侧的选法。
                 // `SlotSelector.NON_EMPTY_SLOTS` inside the counter: empty slots are neither
                 // selected nor counted; `filtered` / `limit_slots` select as on the target side.
-                let now = current(region, pos, slot);
+                let now = current(region.ground_mut(pos), pos, slot);
                 if now.is_empty() || !slots.selects(index, &now, *selected) {
                     continue;
                 }
                 *selected += 1;
                 let modified = apply_modifier(region, id, modifier, &now)?;
-                slots::set_block_slot(region, pos, slot, modified, false);
+                slots::set_block_slot(region.ground_mut(pos), pos, slot, modified, false);
                 updated += 1;
             }
             tracker.track(Owner::Block(pos), updated);
@@ -230,7 +230,8 @@ fn modify_tree(
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let items = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
+            let ground = region.ground_mut(pos);
+            let items = slots::block_items(ground, pos, &slots.ids, true, BlockRole::Target)?;
             let mut snapshot = Snapshot::new(items, executor_snapshot(region, executor, None));
             let result = slots.modify_slots(
                 &mut snapshot,
@@ -239,7 +240,7 @@ fn modify_tree(
             );
             let (own, executor_changes) = snapshot.changed();
             for (slot, stack) in own {
-                slots::set_block_slot(region, pos, slot, stack, false);
+                slots::set_block_slot(region.ground_mut(pos), pos, slot, stack, false);
             }
             write_executor(region, executor, executor_changes);
             tracker.track(Owner::Block(pos), result?);
@@ -438,7 +439,7 @@ impl SlotBackend for BlockSlots<'_, '_> {
             SlotHolder::Container => self
                 .present
                 .contains_key(&slot)
-                .then(|| current(self.world, self.pos, slot)),
+                .then(|| current(self.world.ground_mut(self.pos), self.pos, slot)),
             SlotHolder::This => executor_get(self.world, self.executor, slot),
             SlotHolder::Absent => None,
         }
@@ -447,7 +448,8 @@ impl SlotBackend for BlockSlots<'_, '_> {
     fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
         match holder {
             SlotHolder::Container => {
-                slots::set_block_slot(self.world, self.pos, slot, stack, false);
+                let ground = self.world.ground_mut(self.pos);
+                slots::set_block_slot(ground, self.pos, slot, stack, false);
                 true
             }
             SlotHolder::This => executor_set(self.world, self.executor, slot, stack),
@@ -595,7 +597,8 @@ fn accessor(
     }
     let coords = value.as_block_pos().ok_or_else(|| fail("command.failed"))?;
     let pos = block_position(coords, source::of(region, id));
-    Ok(Accessor::Block(loaded_block(region, pos)?))
+    let ground = region.ground(region.current(), pos);
+    Ok(Accessor::Block(loaded_block(ground, pos)?))
 }
 
 fn slot_source<'a>(
@@ -699,7 +702,8 @@ fn get_items(
     let executor = executor_of(region, id, slots);
     let copies: Vec<ItemStack> = match source {
         Accessor::Block(pos) => {
-            let own = slots::block_items(region, *pos, &slots.ids, true, BlockRole::Source)?;
+            let ground = region.ground_mut(*pos);
+            let own = slots::block_items(ground, *pos, &slots.ids, true, BlockRole::Source)?;
             let executor = executor_items(region, executor);
             slots.item_copies(&own, executor.as_ref())
         }
@@ -916,7 +920,8 @@ fn set_tree(
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let present = slots::block_items(region, pos, &slots.ids, true, BlockRole::Target)?;
+            let ground = region.ground_mut(pos);
+            let present = slots::block_items(ground, pos, &slots.ids, true, BlockRole::Target)?;
             provider.restart();
             let mut backend = BlockSlots {
                 world: region,
@@ -957,18 +962,19 @@ fn set_flat(
     match target {
         Accessor::Block(pos) => {
             let pos = *pos;
-            let existing = block_slots(region, pos, slots)?;
+            let existing = block_slots(region.ground_mut(pos), pos, slots)?;
             provider.restart();
             let mut written = 0;
             for (index, slot) in existing {
                 if !provider.has_next() {
                     break;
                 }
-                if !slots.selects(index, &current(region, pos, slot), *selected) {
+                let ground = region.ground_mut(pos);
+                if !slots.selects(index, &current(ground, pos, slot), *selected) {
                     continue;
                 }
                 *selected += 1;
-                slots::set_block_slot(region, pos, slot, provider.next(), false);
+                slots::set_block_slot(ground, pos, slot, provider.next(), false);
                 written += 1;
             }
             tracker.track(Owner::Block(pos), written);
@@ -1038,16 +1044,16 @@ fn apply_modifier(
     stack: &ItemStack,
 ) -> Result<ItemStack, CommandFail> {
     let command_source = source::of(region, id);
-    let here = region.here();
+    let sight = region.sight(region.current());
     let this_entity = command_source
         .entity
-        .and_then(|entity| predicate_view::entity_view(region.holder(entity), entity, 0));
-    let level = predicate_view::CommandLevel::new(here);
+        .and_then(|entity| predicate_view::entity_view(sight, entity, 0));
+    let level = predicate_view::CommandLevel::over(sight);
     let origin = command_source.position;
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
     params.this_entity = this_entity;
-    let random = here.random.source();
+    let random = sight.hat.random.source();
     let context = LootContext::new(&params, random);
     let modified = modifier
         .apply(crate::loot_stacks::from_item(stack), &context)

@@ -7,6 +7,7 @@ use crate::{
     BadLibrary, Layout, PluginState,
     check::samples::native,
     manifest::package::{CACHE_DIR, file_digest},
+    words::StrayKind,
 };
 
 struct Place {
@@ -878,10 +879,16 @@ fn misplaced_things_are_pointed_out() {
         fs::create_dir_all(place.at(folder)).unwrap();
     }
     fs::write(place.at("unpacked/shop/plugin.toml"), "").unwrap();
-    for file in ["EssentialsX.JAR", "libfoo.so", "notes.txt"] {
+    for file in [
+        "EssentialsX.JAR",
+        "libfoo.so",
+        "notes.txt",
+        "OTHER.ZIP",
+        "shop.off",
+    ] {
         fs::write(place.at(file), "").unwrap();
     }
-    let strays = place.shelf.strays();
+    let strays = crate::words::strays(&place.shelf.plugins);
     let strays: Vec<_> = strays.iter().map(|s| (s.file.as_str(), s.why)).collect();
     assert_eq!(
         strays,

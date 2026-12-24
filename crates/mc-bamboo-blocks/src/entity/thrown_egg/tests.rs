@@ -507,3 +507,165 @@ fn thrown_items_hit_a_cushion_and_respect_the_throwers_game_mode() {
         );
     }
 }
+
+/// `Cushion.hurtServer`：`DamageSource.getEntity()` 是玩家时，不能建造的、或者那一格在他的出生点
+/// 保护范围里的都打不掉，箭、三叉戟、潜影弹和扔的东西一样。没有主人的照样打掉。
+///
+/// `Cushion.hurtServer`: with a player as `DamageSource.getEntity()`, one who may not build or
+/// for whom the cell is spawn protected cannot break it, whether by arrow, trident, shulker
+/// bullet or thrown item. Without an owner it still breaks.
+#[test]
+fn projectiles_break_a_cushion_only_for_players_who_may_build_there() {
+    use crate::{
+        BlockTicks,
+        entity::{
+            arrow::{ArrowShot, Pickup, TridentShot},
+            shulker_bullet::{self, BulletHit, BulletShot},
+        },
+        testing::TestLevel,
+    };
+    let start = Vec3::new(0.0, 64.18, 0.5);
+    let direction = Vec3::new(1.0, 0.0, 0.0);
+    for kind in ["arrow", "trident", "bullet", "snowball"] {
+        for (owner, mode, protected, breaks) in [
+            (Some(1), 0, false, true),
+            (Some(1), 1, false, true),
+            (Some(1), 2, false, false),
+            (Some(1), 0, true, false),
+            (Some(1), 1, true, false),
+            (None, 2, true, true),
+        ] {
+            if kind == "bullet" && owner.is_none() {
+                continue;
+            }
+            let what = format!("{kind} {owner:?} mode {mode} protected {protected}");
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut thrower = player(1, Vec3::new(-3.0, 64.0, 0.5), 0.0);
+            thrower.game_mode = mode;
+            thrower.creative = mode == 1;
+            level.players.push(thrower);
+            if protected {
+                level.spawn_protected.insert(BlockPos::new(1, 64, 0));
+            }
+            let mut world = World::new(&mut level, &mut ticks);
+            let seat = world.spawn_entity(Entity::cushion(Vec3::new(1.5, 64.0, 0.5), 14));
+            let owner_uuid = owner.map(|_| [1; 16]);
+            match kind {
+                "arrow" => {
+                    world.spawn_arrow_shot(ArrowShot {
+                        position: start,
+                        direction,
+                        power: 2.0,
+                        uncertainty: 0.0,
+                        source_movement: None,
+                        owner,
+                        owner_uuid,
+                        ammo: ItemStack::new(items::ARROW, 1),
+                        weapon: None,
+                        critical: false,
+                        pickup: Pickup::Allowed,
+                    });
+                }
+                "trident" => {
+                    world.spawn_trident_shot(TridentShot {
+                        position: start,
+                        direction,
+                        power: 2.0,
+                        uncertainty: 0.0,
+                        source_movement: None,
+                        owner,
+                        owner_uuid,
+                        item: ItemStack::new(items::TRIDENT, 1),
+                        pickup: Pickup::Allowed,
+                    });
+                }
+                "bullet" => {
+                    let uid = shulker_bullet::spawn(
+                        &mut world,
+                        &BulletShot {
+                            owner: 1,
+                            owner_uuid: [1; 16],
+                            owner_box: crate::shape::Aabb::new(0.0, 66.0, 0.0, 1.0, 67.0, 1.0),
+                            target: seat,
+                            axis: mc_bamboo_core::Axis::Y,
+                        },
+                    );
+                    let bullet = world.entity(uid).unwrap().clone();
+                    shulker_bullet::hit(
+                        &bullet,
+                        &mut world,
+                        BulletHit {
+                            location: Vec3::new(1.5, 64.1, 0.5),
+                            target: Some((seat, false)),
+                            block: None,
+                        },
+                    );
+                }
+                _ => {
+                    let mut ball = shot(start);
+                    ball.owner = owner;
+                    ball.owner_uuid = owner_uuid;
+                    ball.projectile = ThrowableKind::Snowball;
+                    world.spawn_egg_shot(&ball);
+                }
+            }
+            if kind != "bullet" {
+                world.tick_entities();
+            }
+            assert_eq!(
+                world.entity(seat).is_none_or(|seat| seat.removed),
+                breaks,
+                "{what}"
+            );
+        }
+    }
+}
+
+/// `ArmorStand.hurtServer` 也看 `mayBuild`：冒险模式玩家射的箭打不碎盔甲架。
+///
+/// `ArmorStand.hurtServer` checks `mayBuild` too: an adventure player's arrow leaves an armour
+/// stand alone.
+#[test]
+fn an_adventure_players_arrow_leaves_an_armor_stand_alone() {
+    use crate::{
+        BlockTicks,
+        entity::{
+            arrow::{ArrowShot, Pickup},
+            mob::MobType,
+        },
+        testing::TestLevel,
+    };
+    for (mode, breaks) in [(0, true), (2, false)] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut shooter = player(1, Vec3::new(-3.0, 64.0, 0.5), 0.0);
+        shooter.game_mode = mode;
+        level.players.push(shooter);
+        let mut world = World::new(&mut level, &mut ticks);
+        let stand = world.spawn_entity(Entity::by_mob_type(
+            MobType::ArmorStand,
+            Vec3::new(1.5, 64.0, 0.5),
+        ));
+        world.spawn_arrow_shot(ArrowShot {
+            position: Vec3::new(0.0, 65.0, 0.5),
+            direction: Vec3::new(1.0, 0.0, 0.0),
+            power: 2.0,
+            uncertainty: 0.0,
+            source_movement: None,
+            owner: Some(1),
+            owner_uuid: Some([1; 16]),
+            ammo: ItemStack::new(items::ARROW, 1),
+            weapon: None,
+            critical: false,
+            pickup: Pickup::Allowed,
+        });
+        for _ in 0..3 {
+            world.tick_entities();
+        }
+        let broken = world.entity(stand).is_none_or(|stand| {
+            stand.removed || stand.kind.mob().is_some_and(|mob| mob.health <= 0.0)
+        });
+        assert_eq!(broken, breaks, "mode {mode}");
+    }
+}

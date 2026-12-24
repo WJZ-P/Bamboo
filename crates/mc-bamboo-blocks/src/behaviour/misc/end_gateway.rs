@@ -209,6 +209,12 @@ impl BlockEntity for EndGatewayBlockEntity {
         }
     }
 
+    /// 官方 `portalTick` 只在出生动画或冷却开始、结束时 `setChanged`，`Age` 每刻加一不算。
+    /// Vanilla `portalTick` calls `setChanged` only when spawning or cooling down flips.
+    fn saved_stamp(&self) -> Option<u64> {
+        Some(u64::from(self.age < 200) | u64::from(self.is_cooling_down()) << 1)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

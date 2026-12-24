@@ -1,0 +1,119 @@
+# 插件的自动编译和发布：每次推送都在各平台上编，推一个 v1.2.0 这样的标签就发布一个装着全部平台的 zip。
+# 放在插件仓库的 .github/workflows/plugin.yml。仓库里要有提交过的 Cargo.lock，以及 package.py、pack.py。
+#
+# Builds the plugin on every platform and, when a tag such as v1.2.0 is pushed, publishes one zip holding
+# all of them. Belongs at .github/workflows/plugin.yml; the repository needs a committed Cargo.lock,
+# package.py and pack.py.
+name: plugin
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 官方 Linux 服务端用 glibc 2.35。在 ubuntu-latest 上编会要更新的 glibc，服主那边打不开。
+          # The official Linux server has glibc 2.35. Libraries built on ubuntu-latest need a newer one.
+          - { os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, targets: x86_64-pc-windows-msvc }
+          # 官方没有下面两种平台的服务端，留给自己编服务端的人。不需要就删掉。
+          # There is no official server for these; they serve people who build their own. Delete them if
+          # you do not need them.
+          - { os: ubuntu-22.04-arm, targets: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.targets }}
+      - name: Check that the tag, Cargo.toml and plugin.toml agree on the version
+        run: |
+          python - <<'PY'
+          import os, sys, tomllib
+          crate = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          manifest = tomllib.load(open("plugin.toml", "rb"))["version"]
+          tagged = os.environ["GITHUB_REF_TYPE"] == "tag"
+          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v") if tagged else crate
+          if not tag == crate == manifest:
+              sys.exit(f"tag {tag}, Cargo.toml {crate}, plugin.toml {manifest}: make them the same")
+          PY
+      # package.py 离线编译，先把依赖下全。 / package.py builds offline, so fetch everything first.
+      - run: cargo fetch --locked
+      # 测试工具要编译整个服务端，第一次要几分钟，在一个平台上跑就够了。
+      # The test kit compiles the whole server, which takes minutes; one platform is enough.
+      - name: Test
+        if: matrix.targets == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y pkg-config libssl-dev
+          cargo test --locked
+      - name: Build
+        run: |
+          targets=()
+          for target in ${{ matrix.targets }}; do targets+=(--target "$target"); done
+          python package.py "${targets[@]}" --output-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: single-${{ matrix.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: single-*
+          path: single
+      - name: Merge the platforms and check every library
+        run: python pack.py single/*/*.zip --output-dir release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd release && sha256sum *.zip > SHA256SUMS)
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes

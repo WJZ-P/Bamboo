@@ -100,7 +100,6 @@ pub fn with_packs<T>(
         crate::lectern::Book::from_archive(
             mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::WRITABLE_BOOK, 1),
             0,
-            mc_bamboo_core::Direction::North,
         ),
     );
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};

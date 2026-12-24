@@ -7,6 +7,9 @@ on:
       - "plugins/catalog.json"
       - "plugins/bamboo-*/plugin.toml"
       - "plugins/bamboo-*/Cargo.toml"
+      - "plugins/wasm-host/Cargo.toml"
+      - "plugins/wasm-host/host/plugin.toml"
+      - "plugins/wasm-host/host/Cargo.toml"
       - "crates/bamboo-plugin/Cargo.toml"
 
 permissions:
@@ -36,6 +39,9 @@ jobs:
             /plugins/catalog.json
             /plugins/bamboo-*/plugin.toml
             /plugins/bamboo-*/Cargo.toml
+            /plugins/wasm-host/Cargo.toml
+            /plugins/wasm-host/host/plugin.toml
+            /plugins/wasm-host/host/Cargo.toml
             /crates/bamboo-plugin/Cargo.toml
       - uses: actions/setup-node@v4
         with:
@@ -45,7 +51,8 @@ jobs:
         run: |
           # Read only the expected data blobs, without following working-tree symlinks.
           for file in plugins/catalog.json crates/bamboo-plugin/Cargo.toml \
-              plugins/bamboo-{lands,essentials,welcome}/{Cargo,plugin}.toml; do
+              plugins/bamboo-{lands,essentials,welcome,menus}/{Cargo,plugin}.toml \
+              plugins/wasm-host/Cargo.toml plugins/wasm-host/host/{Cargo,plugin}.toml; do
             mkdir -p "checker/$(dirname "$file")"
             git -C candidate cat-file blob "HEAD:$file" > "checker/$file"
           done

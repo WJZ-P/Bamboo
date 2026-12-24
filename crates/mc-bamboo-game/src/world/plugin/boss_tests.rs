@@ -47,7 +47,8 @@ impl<const OTHER: bool> Plugin for Boss<OTHER> {
             }
             "show" => edit(Viewer(player, true)),
             "remove" => edit(Remove),
-            "disable" => Err(Status::REFUSED),
+            // 主动停用自己。 / Asks to be disabled.
+            "disable" => Err(Status::PANICKED),
             _ => Err(Status::INVALID),
         }
     }

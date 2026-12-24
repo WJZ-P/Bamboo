@@ -1,6 +1,7 @@
-//! `ExecuteCommand.createRelationOperations` 查询当前岛上的实体关系。
+//! `ExecuteCommand.createRelationOperations`：在实体自己的维度里查它的关系。
 //!
-//! `ExecuteCommand.createRelationOperations` resolves entities in the current island.
+//! `ExecuteCommand.createRelationOperations` resolves an entity's relations in its own
+//! dimension.
 
 use mc_bamboo_blocks::entity::{
     EntityKind, FIRST_ENTITY_ID, KindPublic,
@@ -8,19 +9,33 @@ use mc_bamboo_blocks::entity::{
 };
 use mc_bamboo_core::Hand;
 
-use crate::{command::select::Target, inbound::PlayerId, region::Region, riding};
+use crate::{
+    command::{
+        command_world::{Dims, Sight},
+        select::Target,
+    },
+    inbound::PlayerId,
+    region::Region,
+    riding,
+};
 
-pub(super) fn targets(region: &Region, entity: Target, relation: &str) -> Vec<Target> {
+pub(super) fn targets(world: &impl Dims, entity: Target, relation: &str) -> Vec<Target> {
+    let region = world.holder(entity);
+    let sight = world.sight(region.dim);
     match (entity, relation) {
         (Target::World(uid), "passengers") => riding::passengers(region, uid)
             .into_iter()
-            .filter_map(|uid| by_id(region, uid))
+            .filter_map(|uid| by_id(sight, uid))
             .collect(),
-        _ => single(region, entity, relation).into_iter().collect(),
+        _ => single(sight, region, entity, relation)
+            .into_iter()
+            .collect(),
     }
 }
 
-fn single(region: &Region, entity: Target, relation: &str) -> Option<Target> {
+/// `region` 是 `entity` 所在的那块地；和它有关系的可能在别的地上。
+/// `region` is the ground `entity` is on; those related to it may be on others.
+fn single(sight: Sight<'_>, region: &Region, entity: Target, relation: &str) -> Option<Target> {
     let uid = match entity {
         Target::Player(id) if relation == "vehicle" => region.players.get(&id)?.riding.vehicle?,
         // 玩家是 `Attackable`：`getLastAttacker` 是 100 刻内的 `lastHurtByMob`。
@@ -33,23 +48,23 @@ fn single(region: &Region, entity: Target, relation: &str) -> Option<Target> {
                 .last_hurt_by_mob?
         }
         Target::Player(_) => return None,
-        Target::World(uid) => return world_relation(region, uid, relation),
+        Target::World(uid) => return world_relation(sight, region, uid, relation),
     };
-    by_id(region, uid)
+    by_id(sight, uid)
 }
 
-fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
+fn world_relation(sight: Sight<'_>, region: &Region, uid: i32, relation: &str) -> Option<Target> {
     let public = region.entities.public_at(uid)?;
     if relation == "origin" {
-        return origin(region, &region.entities.get(uid)?.kind);
+        return origin(sight, &region.entities.get(uid)?.kind);
     }
     let related = match (&public.kind, relation) {
         (_, "vehicle") => public.vehicle?,
         (KindPublic::Boat(_), "controller") => {
-            return by_id(region, *public.passengers.first()?)
+            return by_id(sight, *public.passengers.first()?)
                 .filter(|target| matches!(target, Target::Player(_)));
         }
-        (KindPublic::Mob(_), "controller") => mob_controller(region, uid)?,
+        (KindPublic::Mob(_), "controller") => mob_controller(sight, region, uid)?,
         (KindPublic::Boat(boat), "leasher") => boat.leash_holder?,
         (KindPublic::Mob(mob), "leasher") => mob.leash_holder?,
         (KindPublic::Mob(mob), "target") => match mob.mob_type {
@@ -79,31 +94,29 @@ fn world_relation(region: &Region, uid: i32, relation: &str) -> Option<Target> {
             } else {
                 interaction.interaction?
             };
-            return region
-                .players
-                .iter()
-                .find(|(_, player)| *player.uuid.as_bytes() == action.player)
-                .map(|(id, _)| Target::Player(*id));
+            return player_by_uuid(sight, action.player);
         }
         (KindPublic::Mob(mob), "owner") if mob.mob_type == MobType::Vex => {
-            return origin(region, &region.entities.get(uid)?.kind).filter(|&owner| {
-                matches!(owner, Target::Player(_))
-                    || matches!(owner, Target::World(id) if region.entities.public_at(id).is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))))
+            return origin(sight, &region.entities.get(uid)?.kind).filter(|&owner| match owner {
+                Target::Player(_) => true,
+                Target::World(id) => ground_with(sight, id)
+                    .and_then(|region| region.entities.public_at(id))
+                    .is_some_and(|owner| matches!(owner.kind, KindPublic::Mob(_))),
             });
         }
         (KindPublic::Mob(mob), "owner") => {
-            return by_uuid(region, mob.owner?);
+            return by_uuid(sight, mob.owner?);
         }
         _ => return None,
     };
-    by_id(region, related)
+    by_id(sight, related)
 }
 
-fn mob_controller(region: &Region, uid: i32) -> Option<i32> {
+fn mob_controller(sight: Sight<'_>, region: &Region, uid: i32) -> Option<i32> {
     let entity = region.entities.get(uid)?;
     let mob = entity.kind.mob()?;
     let passenger = *entity.passengers.first()?;
-    if let Some(player) = region.players.get(&PlayerId(passenger)) {
+    if let Some(player) = sight.hat.players.get(&PlayerId(passenger)) {
         if mob.controlling_passenger(Some(passenger)) != Some(passenger) {
             return None;
         }
@@ -133,7 +146,7 @@ fn mob_controller(region: &Region, uid: i32) -> Option<i32> {
 /// `TraceableEntity.getOwner`：按实体类型读主人引用，而不是物品的捡取限制。
 ///
 /// `TraceableEntity.getOwner` uses the type's owner reference, not an item's pickup restriction.
-fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
+fn origin(sight: Sight<'_>, kind: &EntityKind) -> Option<Target> {
     let (id, uuid) = match kind {
         EntityKind::Item(item) => (None, item.thrower),
         EntityKind::Tnt(tnt) => (tnt.owner, tnt.owner_uuid),
@@ -154,32 +167,39 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         EntityKind::Mob(mob) if mob.mob_type == MobType::Vex => (mob.vex.owner, mob.vex.owner_uuid),
         _ => return None,
     };
-    id.and_then(|id| by_id(region, id))
-        .or_else(|| by_uuid(region, uuid?))
+    id.and_then(|id| by_id(sight, id))
+        .or_else(|| by_uuid(sight, uuid?))
 }
 
-fn by_uuid(region: &Region, uuid: [u8; 16]) -> Option<Target> {
-    if let Some(uid) = region.entities.registered_uid(&uuid) {
-        return by_id(region, uid);
+fn by_uuid(sight: Sight<'_>, uuid: [u8; 16]) -> Option<Target> {
+    match sight.grounds.registered(sight.dim, &uuid) {
+        Some(uid) => by_id(sight, uid),
+        None => player_by_uuid(sight, uuid),
     }
-    region
-        .players
-        .iter()
-        .find(|(_, p)| p.uuid.as_bytes() == &uuid)
+}
+
+fn player_by_uuid(sight: Sight<'_>, uuid: [u8; 16]) -> Option<Target> {
+    let mut players = sight.hat.players.iter();
+    players
+        .find(|(_, player)| *player.uuid.as_bytes() == uuid)
         .map(|(id, _)| Target::Player(*id))
 }
 
-fn by_id(region: &Region, uid: i32) -> Option<Target> {
+fn by_id(sight: Sight<'_>, uid: i32) -> Option<Target> {
     if uid < FIRST_ENTITY_ID {
         let id = PlayerId(uid);
-        region
-            .players
-            .contains_key(&id)
-            .then_some(Target::Player(id))
+        let players = &sight.hat.players;
+        players.contains_key(&id).then_some(Target::Player(id))
     } else {
-        let public = region.entities.public_at(uid)?;
+        let public = ground_with(sight, uid)?.entities.public_at(uid)?;
         (!public.removed).then_some(Target::World(uid))
     }
+}
+
+/// 这个维度里拿着这个实体的那块地。 / The ground of this dimension holding this entity.
+fn ground_with(sight: Sight<'_>, uid: i32) -> Option<&Region> {
+    let region = sight.grounds.holding(Target::World(uid));
+    (region.dim == sight.dim).then_some(region)
 }
 
 #[cfg(test)]

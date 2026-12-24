@@ -1232,7 +1232,10 @@ impl LightStorage {
             if entry.column.is_some() {
                 target.column = entry.column;
             }
-            if entry.revision != 0 {
+            // 那边只剩卸载后的旧版本号、这边已经加载着的，留这边的。
+            // Keep ours when the chunk is loaded here and the other side only has the revision
+            // left by an unload.
+            if entry.revision != 0 && (entry.loaded || !target.loaded) {
                 target.revision = entry.revision;
             }
             // 已加载登记只在两边都是已加载模式时并过来。

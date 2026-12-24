@@ -606,7 +606,7 @@ fn collect_mace_targets(region: &Region, attacker: PlayerId, enemy: &Enemy) -> V
     for player in region.players.values() {
         if player.id == attacker
             || player.id.0 == main_target
-            || player.game_mode == GameMode::Spectator
+            || player.absent()
             || (player.game_mode == GameMode::Creative && player.sync.flying)
         {
             continue;
@@ -1081,6 +1081,10 @@ fn attack_inner(
                     part.position,
                     entity_bounds(part.position, part.dimensions),
                 ))
+            })
+            .or_else(|| {
+                let other = region.players.get(&PlayerId(entity_id))?;
+                (other.id != id).then(|| (entity_id, other.position(), player_bounds(other).1))
             });
         if let Some((subject, position, bounds)) = target
             && (touch
@@ -1600,24 +1604,8 @@ fn resolve_target(
     if entity_id == attacker.0 {
         return None;
     }
-    let bounds = other.bounding_box();
-    // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
-    // 所以从真正的包围盒取，不能写死站立尺寸。
-    //
-    // A crouching player is only 1.5 tall; both the sweep box and the
-    // damage-indicator particle read this size, so take it from the real
-    // bounding box instead of hard-coding the standing size.
-    let dimensions = (
-        (bounds.max_x - bounds.min_x) as f32,
-        (bounds.max_y - bounds.min_y) as f32,
-    );
-    // EntityDimensions 在 float 上算半宽，再转 double 构建碰撞盒。
-    // EntityDimensions halves the float width before widening it for the box.
-    in_reach(
-        other.position(),
-        entity_bounds(other.position(), dimensions),
-    )
-    .then(|| TargetInfo {
+    let (dimensions, bounds) = player_bounds(other);
+    in_reach(other.position(), bounds).then(|| TargetInfo {
         position: other.position(),
         entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
         is_living: true,
@@ -1633,6 +1621,26 @@ fn resolve_target(
         }),
         vehicle: false,
     })
+}
+
+/// 被点的玩家的宽高和碰撞盒，左键和右键的够距都按它算。
+///
+/// A clicked player's width, height and box; attack and interaction reach both use it.
+pub(crate) fn player_bounds(player: &Player) -> ((f32, f32), Aabb) {
+    // 蹲下时玩家只有 1.5 高，横扫盒和伤害指示粒子都读这个尺寸，
+    // 所以从真正的包围盒取，不能写死站立尺寸。
+    //
+    // A crouching player is only 1.5 tall; both the sweep box and the
+    // damage-indicator particle read this size, so take it from the real
+    // bounding box instead of hard-coding the standing size.
+    let bounds = player.bounding_box();
+    let dimensions = (
+        (bounds.max_x - bounds.min_x) as f32,
+        (bounds.max_y - bounds.min_y) as f32,
+    );
+    // EntityDimensions 在 float 上算半宽，再转 double 构建碰撞盒。
+    // EntityDimensions halves the float width before widening it for the box.
+    (dimensions, entity_bounds(player.position(), dimensions))
 }
 
 /// 官方 `AttackRange` 里玩家攻击者读得到的几项。`mob_factor` 只对非玩家
@@ -1912,8 +1920,7 @@ fn plan_attack(
         sweep_targets,
         smash,
         smash_fall_distance,
-        attacker_flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        attacker_flying: player.sync.is_fall_flying() || player.abilities().flying,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
             .enemy
@@ -2304,7 +2311,9 @@ fn finish_hit(
             y: SMASH_IMPULSE_Y,
             ..player.motion.delta
         };
-        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+        if let Some(movement) =
+            crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+        {
             player.carried_save.start_impulse(player.position(), true);
             player.motion.delta = movement;
             player.motion.travel_active = true;
@@ -2686,9 +2695,8 @@ fn do_sweep(
     let dz = -mth::cos(radians);
     for target in nearby {
         if let Some((hooks, dim)) = hooks
-            && !target.is_player
-            && let Some(public) = world.level().entities_table().public_at(target.id)
-            && hooks.sweep_attack(*dim, attacker, public)
+            && let Some(subject) = world.subject_of(target.id)
+            && hooks.sweep_attack(*dim, attacker, subject)
         {
             continue;
         }
@@ -3056,8 +3064,11 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
     } else {
         (range.min_reach, range.max_reach)
     };
-    // `getHitEntitiesAlong` 的两端：`min_point` 是实体射线的终点，`max_point`
-    // 是方块裁剪的终点（`effectiveMaxRange + max(0, look · knownMovement)`）。
+    // `getHitEntitiesAlong` 的两端：实体射线从 `min_point`（`effectiveMinRange`）开始，到
+    // `max_point`（`effectiveMaxRange + max(0, look · knownMovement)`）或先碰到的方块为止。
+    // Both ends of `getHitEntitiesAlong`: the entity ray runs from `min_point`
+    // (`effectiveMinRange`) to `max_point` or the first block in the way, so nothing closer than
+    // the minimum range is hit.
     let movement = player.motion.known_movement;
     let speed = look.x * movement.x + look.y * movement.y + look.z * movement.z;
     let min_point = eye.add(look.scale(f64::from(min_reach)));
@@ -3303,7 +3314,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     // (PVP off, or teammates without friendly fire) the ray passes through.
     for player in region.players.values() {
         if player.id.0 == 0
-            || player.game_mode == GameMode::Spectator
+            || player.absent()
             || player.health.health <= 0.0
             || !can_harm_player(region, id, player.id.0)
             || root_of(player.id.0, player.riding.vehicle) == attacker_root
@@ -3332,7 +3343,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     let (mut level, ticks) = region.block_level();
     let world = World::new(&mut level, ticks);
     for (bb, hit, _) in candidates {
-        if spear_clip_hit(&world, bb, setup.eye, setup.min_point, context, margin) {
+        if spear_clip_hit(&world, bb, setup.min_point, to2, context, margin) {
             hits.push(hit);
         }
     }
@@ -3571,16 +3582,13 @@ fn stab_attached(
     if !may_interact {
         return false;
     }
-    let broken = !cushion_denied
-        && world.hurt_hanging(
-            target.id,
-            mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
-                .with_source(Some(attacker.0)),
-        );
+    let hit = mc_bamboo_blocks::entity::hanging::HangingHurt::player(setup.creative)
+        .with_source(Some(attacker.0));
+    let broken = !cushion_denied && world.hurt_hanging(target.id, hit);
     if broken || !knockback {
         return false;
     }
-    world.push_attached(target.id);
+    world.push_attached(target.id, &hit.told);
     true
 }
 
@@ -3734,8 +3742,7 @@ fn stabber_facts(region: &Region, id: PlayerId) -> Option<StabberFacts> {
             mc_bamboo_data::tags::fluid_tags::WATER,
         ),
         fall_flying: player.sync.is_fall_flying(),
-        flying: player.sync.is_fall_flying()
-            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        flying: player.sync.is_fall_flying() || player.abilities().flying,
         has_vehicle: player.riding.vehicle.is_some(),
         game_mode: match player.game_mode {
             GameMode::Survival => "survival",
@@ -3839,9 +3846,11 @@ fn apply_self_effect(
             };
             let movement = player.motion.delta.add(impulse);
             // 插件的速度事件可以拒绝这次冲量。 / The plugin's velocity event may veto the impulse.
-            if crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            let Some(movement) =
+                crate::player_hurt::accepted_velocity(&region.entities.hooks, player, movement)
+            else {
                 return;
-            }
+            };
             player.motion.delta = movement;
             player.carried_save.apply_lunge_grace();
             // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.
@@ -5641,6 +5650,42 @@ mod tests {
         );
     }
 
+    /// 铁长矛打 2 到 4.5 格：眼睛和最近点之间的打不到，再远一点的、排成一串的都打得到，
+    /// 超出最远点和墙后面的打不到。改坏确认：射线从眼睛打到最近点时这条失败。
+    ///
+    /// An iron spear reaches from 2 to 4.5 blocks: nothing between the eyes and the minimum
+    /// range is hit, everything in line beyond it is, and nothing past the maximum or behind a
+    /// wall.
+    #[test]
+    fn a_spear_reaches_between_its_minimum_and_maximum_range() {
+        use mc_bamboo_blocks::entity::Entity;
+        let hit = |distances: &[f64], wall: Option<i32>| {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            if let Some(z) = wall {
+                assert!(
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(0, 65, z), mc_bamboo_data::blocks::STONE)
+                );
+            }
+            let cows: Vec<_> = distances
+                .iter()
+                .map(|z| Entity::cow(Vec3::new(0.5, 64.8, 0.5 + z)))
+                .map(|cow| region.entities.spawn(cow))
+                .collect();
+            on_stab(&mut region, id);
+            let health = |cow: &i32| {
+                let cow = region.entities.get(*cow).expect("牛");
+                cow.kind.mob().expect("牛").health
+            };
+            cows.iter()
+                .map(|cow| health(cow) < 10.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hit(&[1.2, 3.0, 4.5, 6.0], None), [false, true, true, false]);
+        assert_eq!(hit(&[3.0, 4.5], Some(4)), [true, false]);
+    }
+
     /// `PiercingWeapon.canHitEntity` 只要 `canBeHitByProjectile`：船也算，`Player.stabAttack`
     /// 走 `VehicleEntity.hurtServer`。
     ///
@@ -5714,7 +5759,7 @@ mod tests {
         let painting = region
             .entities
             .spawn(mc_bamboo_blocks::entity::Entity::painting(
-                BlockPos::new(0, 65, 1),
+                BlockPos::new(0, 65, 3),
                 Direction::North,
                 0,
             ));
@@ -5950,7 +5995,7 @@ mod tests {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
         use mc_bamboo_core::Direction;
         let (mut region, id) = spear_region(GameMode::Survival);
-        let mut entity = Entity::painting(BlockPos::new(0, 65, 1), Direction::North, 0);
+        let mut entity = Entity::painting(BlockPos::new(0, 65, 3), Direction::North, 0);
         if let EntityKind::Painting(painting) = &mut entity.kind {
             painting.invulnerable = true;
         }
@@ -5977,7 +6022,7 @@ mod tests {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
         for invulnerable in [false, true] {
             let (mut region, id) = spear_region(GameMode::Survival);
-            let mut entity = Entity::leash_knot(BlockPos::new(0, 65, 1));
+            let mut entity = Entity::leash_knot(BlockPos::new(0, 65, 3));
             if let EntityKind::LeashKnot(knot) = &mut entity.kind {
                 knot.invulnerable = invulnerable;
             }

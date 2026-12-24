@@ -6,6 +6,9 @@ use bamboo_wasm::{
 
 struct Gateway {
     payload: bool,
+    /// 每次登录检查先算这么多轮，像在扫一份名单。
+    /// Rounds of work before each login check answers, like scanning a list.
+    turns: u32,
 }
 impl Plugin for Gateway {
     const MANIFEST: Manifest = Manifest::new("gateway", "1.0.0").single();
@@ -15,7 +18,7 @@ impl Plugin for Gateway {
     fn restore_dev_state(&mut self, bytes: &[u8]) {
         self.payload = bytes == [1];
     }
-    fn load(_: &str, r: &Registrar) -> Result<Self, Status> {
+    fn load(config: &str, r: &Registrar) -> Result<Self, Status> {
         r.permission_node("gate.enter", 3)?;
         r.permission_provider(17)?;
         r.command_tree_with_permissions(
@@ -38,7 +41,15 @@ impl Plugin for Gateway {
         ] {
             r.event(k, priority::NORMAL, false, 0)?;
         }
-        Ok(Self { payload: false })
+        let turns = config
+            .trim()
+            .strip_prefix("turns = ")
+            .and_then(|turns| turns.parse().ok())
+            .unwrap_or(0);
+        Ok(Self {
+            payload: false,
+            turns,
+        })
     }
     fn on_permission(
         &mut self,
@@ -52,6 +63,11 @@ impl Plugin for Gateway {
         match &e.data {
             EventData::PreLogin(p) => {
                 assert_eq!(api::game_tick(), Err(Status::NO_CONTEXT));
+                let mut mix = 1u64;
+                for _ in 0..self.turns {
+                    mix = std::hint::black_box(mix.wrapping_mul(6364136223846793005) ^ 17);
+                }
+                assert_ne!(p.name, "Crash");
                 if p.name == "Blocked" {
                     e.deny_login("Denied by gateway")?;
                 }

@@ -15,6 +15,7 @@ import type { Topic } from "../api";
 import { setLanguage } from "../i18n";
 import { backups, startScene } from "./backups";
 import { chatter, flushLogs, log, logs, seedLogs } from "./logs";
+import { inventory } from "./inventory";
 import { map, tile } from "./map";
 import { installPanel } from "./panel";
 import { lagNow, performance as speed, recent, sample } from "./performance";
@@ -55,7 +56,7 @@ const live = {
 
 /** 一个请求叫什么、谁答。少写一个，`test-mock.mjs` 会说。 */
 const handlers: Record<string, (args: never) => unknown> = {
-  ...server, ...live, ...players, ...islands, ...world, ...speed, ...timeline, ...backups, ...plugins, ...settings, ...logs, ...map,
+  ...server, ...live, ...players, ...inventory, ...islands, ...world, ...speed, ...timeline, ...backups, ...plugins, ...settings, ...logs, ...map,
 };
 export const methods = () => Object.keys(handlers);
 
@@ -100,13 +101,15 @@ function installNative() {
   ipc.invoke = (name, args) => invoke(name, name === "plugin:event|unlisten" ? { ...args, id: args?.eventId } : args);
 }
 
-export function installMock() {
+export async function installMock() {
   // `isPanel` 在这之前就看过地址栏了，场面里带的 `host` 要写明再开一次。
   // `isPanel` has read the address bar already, so a `host` that comes with the scene is spelled out.
   const address = new URL(window.location.href);
   if (params.host === "panel" && !address.searchParams.has("host")) {
     address.searchParams.set("host", "panel");
     window.location.replace(address);
+    // 这一页马上就没了，别往下跑。 / This page is about to go; run nothing more.
+    await new Promise(() => {});
   }
   if (params.lang === "zh" || params.lang === "en") setLanguage(params.lang);
   if (params.host === "panel") installPanel();

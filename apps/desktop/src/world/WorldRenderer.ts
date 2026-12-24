@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "./shader";
 import { generateTerrain, riverX, SEA_LEVEL, WORLD_SIZE } from "./terrain";
 
@@ -77,7 +78,7 @@ type UniformName = (typeof UNIFORMS)[number];
 function createShader(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type);
   if (!shader) {
-    throw new Error("创建着色器失败");
+    throw new Error(t("创建着色器失败", "Could not create a shader"));
   }
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
@@ -165,7 +166,7 @@ export class WorldRenderer {
       failIfMajorPerformanceCaveat: true,
     });
     if (!gl || isSoftware(gl)) {
-      throw new Error("这台设备没有可用的显卡加速");
+      throw new Error(t("这台设备没有可用的显卡加速", "No GPU acceleration on this device"));
     }
     this.canvas = canvas;
     this.gl = gl;
@@ -182,7 +183,7 @@ export class WorldRenderer {
     const fragment = createShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
     const program = gl.createProgram();
     if (!program) {
-      throw new Error("创建着色器程序失败");
+      throw new Error(t("创建着色器程序失败", "Could not create the shader program"));
     }
     gl.attachShader(program, vertex);
     gl.attachShader(program, fragment);
@@ -243,7 +244,7 @@ export class WorldRenderer {
       const log = [gl.getProgramInfoLog(program), ...this.shaders.map((shader) => gl.getShaderInfoLog(shader))]
         .filter(Boolean)
         .join("\n");
-      throw new Error(`着色器编译失败：${log}`);
+      throw new Error(t(`着色器编译失败：${log}`, `The shaders do not compile: ${log}`));
     }
     this.shaders.forEach((shader) => gl.deleteShader(shader));
     this.shaders = [];

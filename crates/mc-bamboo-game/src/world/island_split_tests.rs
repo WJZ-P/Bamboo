@@ -68,18 +68,41 @@ pub(super) fn rng(seed: u64) -> impl FnMut() -> u64 + Clone {
 
 /// 测试线程的栈给足：`World` 很大，调试构建按值搬它时栈余量很薄。
 pub(crate) fn with_stack(test: impl FnOnce() + Send + 'static) {
+    join(on_big_stack(test));
+}
+
+/// 同一个测试体在 `count` 条大栈线程上同时跑，全部跑完才返回。给「很多轮、每轮各搭各的世界」
+/// 的模糊测试分摊时间用，轮次由测试体自己领。
+///
+/// Run one test body on `count` big-stack threads at once and wait for all of them. For fuzz
+/// tests of many rounds that each build their own worlds; the body hands out the rounds.
+pub(crate) fn with_stacks(count: usize, test: impl Fn() + Send + Sync + 'static) {
+    let test = std::sync::Arc::new(test);
+    let workers: Vec<_> = (0..count)
+        .map(|_| {
+            let test = std::sync::Arc::clone(&test);
+            on_big_stack(move || test())
+        })
+        .collect();
+    workers.into_iter().for_each(join);
+}
+
+fn on_big_stack(test: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     // 测试正文换到这条线程上跑：把起它的线程的标签和启动表绑定带过来。
     // The test body moves to this thread: carry over the binding of tags and startup
     // registries of the thread that starts it.
     let world = mc_bamboo_data::world_data::carry();
-    let handle = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
             let _bound = world.bind();
             test()
         })
-        .expect("开测试线程");
-    if let Err(payload) = handle.join() {
+        .expect("开测试线程")
+}
+
+fn join(worker: std::thread::JoinHandle<()>) {
+    if let Err(payload) = worker.join() {
         std::panic::resume_unwind(payload);
     }
 }
@@ -661,7 +684,7 @@ pub(super) fn fingerprint(
     }
     for (id, player) in &region.players {
         let root_vehicle = crate::riding::root_vehicle_save(region, *id);
-        let [(_, save), ..] = player_files_of(player, root_vehicle);
+        let [(_, save), ..] = player_files_of(player, root_vehicle, Vec::new());
         let save = (player.uuid, hash_of(&save.get().unwrap()));
         let tracked: Vec<ChunkPos> = region
             .chunks
@@ -1312,6 +1335,7 @@ fn leaving_any_class_behind_on_a_split_is_reported() {
                 result: None,
                 entities_only: false,
                 portals: None,
+                content: None,
             });
             island.save_report.changes = Some(crate::island::SaveChanges {
                 changed: vec![crate::island::ChangedChunk {
@@ -1609,7 +1633,9 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
         for k in 128..=256 {
             assert_eq!(
                 extended.contains(k),
+                // 进出区域等有了区域才听。 / Crossings are heard only once there is a region.
                 usize::from(k) < mc_bamboo_plugin::abi::EVENT_COUNT
+                    && k != mc_bamboo_plugin::abi::REGION_CROSS
             );
         }
         use mc_bamboo_plugin::{Context, abi::Status};
