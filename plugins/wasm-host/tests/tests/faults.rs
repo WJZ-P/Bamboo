@@ -158,6 +158,14 @@ fn a_failing_guest_goes_on_with_a_new_instance() {
             // spin 一次、trap 五次（第六次是停用）、invalid 一次。
             // One of spin, five of trap (the sixth disabled it), one of invalid.
             assert_eq!(plugin.errors, 7, "{}", plugin.last_error);
+            assert_eq!(plugin.stopped_components, 1);
+            assert!(
+                plugin
+                    .last_error
+                    .contains("wasm.trap (5): the component stopped in "),
+                "{}",
+                plugin.last_error
+            );
             assert!(
                 plugin.last_error.contains("wasm.invalid (1): "),
                 "{}",
