@@ -312,9 +312,11 @@ export function Lines({ label, lines, toneOf, query, follow, onFollow, picked, o
     const box = own.current!;
     const end = box.scrollHeight - box.clientHeight - box.scrollTop < 1;
     if (following.current) {
+      // 是框刚被底下的结果挤矮了，不是人往上翻，量好新的高度会自己回到底。
+      // The box has just been squeezed by the results below it and returns to the end once measured.
+      if (end || box.clientHeight !== size.height) return;
       // 拖滚动条、按键往上翻了。 / Scrolled up by the bar or the keyboard.
-      if (!end) pause();
-      else return;
+      pause();
     }
     hold(box.scrollTop);
     if (end && box.scrollTop > top && onFollow) {
