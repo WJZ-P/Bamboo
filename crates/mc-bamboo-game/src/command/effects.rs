@@ -74,12 +74,10 @@ pub(crate) fn report(
     feedback::success(region, source, message, true);
 }
 
-pub(crate) fn display_name(region: &Region, id: PlayerId) -> Component {
-    Component::text(
-        region
-            .players
-            .get(&id)
-            .map(|player| player.name.clone())
-            .unwrap_or_default(),
-    )
+/// 玩家在反馈里的名字，他在哪个维度都行。 / A player's name in feedback, in whatever dimension.
+pub(crate) fn display_name(
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+) -> Component {
+    source::display_name(region, source::Entity::Player(id)).unwrap_or_else(|| Component::text(""))
 }

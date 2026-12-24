@@ -217,6 +217,17 @@ impl Sight {
         }
     }
 
+    /// 名单里的这个人找不找得到。 / Whether someone in the player list can be found.
+    pub(crate) fn finds(self, world: &impl Dims, id: PlayerId, uuid: &uuid::Uuid) -> bool {
+        let Self::Unhidden(own) = self else {
+            return true;
+        };
+        let hiding = world.here().global.hiding.as_ref();
+        own == Some(id)
+            || hiding
+                .is_none_or(|hiding| hiding.what(uuid) & mc_bamboo_plugin::abi::HIDE_LISTED == 0)
+    }
+
     fn admits(self, region: &Region, id: PlayerId) -> bool {
         matches!(self, Self::Everyone) || region.players.get(&id).is_none_or(|p| self.sees(p))
     }

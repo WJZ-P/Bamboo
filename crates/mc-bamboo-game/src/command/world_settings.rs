@@ -360,11 +360,7 @@ pub(crate) fn spawnpoint(
     let (key, last): (&str, TranslateArg) = match targets.as_slice() {
         [only] => (
             "commands.spawnpoint.success.single",
-            region
-                .players
-                .get(only)
-                .map(|player| Component::text(player.name.clone()).into())
-                .unwrap_or_else(|| "".into()),
+            super::effects::display_name(region, *only).into(),
         ),
         _ => (
             "commands.spawnpoint.success.multiple",

@@ -533,6 +533,22 @@ fn hidden_players_are_missing_from_lists_and_selectors() {
         // 控制台什么都看得见。 / The console sees everyone.
         console(&mut h, "tag Alice add found");
         assert!(h.player(&alice).tags.iter().any(|tag| tag == "found"));
+        // 手写的名字也一样：看不见他的人认不到他，照写的来。
+        // Typed score holders too: whoever cannot see him gets just the name as typed.
+        console(&mut h, "scoreboard objectives add typed dummy");
+        say(&mut h, "scoreboard players set alice typed 1");
+        console(&mut h, "scoreboard players set aLICE typed 2");
+        let board = h.global().scoreboard();
+        assert_eq!(board.score_value("alice", "typed"), Some(1));
+        assert_eq!(board.score_value("Alice", "typed"), Some(2));
+        // 名字写对了也看不出他在线。 / Even the exact name does not tell that he is online.
+        let line = "scoreboard players set Alice typed 3";
+        assert!(!has(&say(&mut h, line), id::SYSTEM_CHAT, b"/tell Alice"));
+        assert!(has(
+            &run(&mut h, &alice, line),
+            id::SYSTEM_CHAT,
+            b"/tell Alice"
+        ));
         // 后来的人名单上也没有他；看得见的人一直有。 / Newcomers do not get him either.
         let late = settle(&mut h, "Late", 12.5);
         // 命令方块看不见他。 / A command block does not see him.
@@ -799,6 +815,151 @@ fn announcements_are_asked_about_and_keep_hidden_players_quiet() {
         ));
         finish(&mut h);
     }
+}
+
+/// 日志里说给全服听的话。 / What the log says the whole server was told.
+fn told(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.split_once(" INFO mc_bamboo_game::chat: System chat: "))
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// 控制台记的是改写后的话，取消的不记，藏起来的人照记，每条恰好一次；关服时留在服里的人也一样。
+/// The console reads the rewritten words, nothing when cancelled and hidden players as usual, each
+/// exactly once; those still online at shutdown are no different.
+#[test]
+fn the_console_reads_what_plugins_make_of_announcements() {
+    let _alone = alone();
+    for threads in [0, 2] {
+        let mut h = installed(threads);
+        let bob = settle(&mut h, "Bob", 648.5);
+        let check =
+            |what: &str, h: &mut Harness, act: &mut dyn FnMut(&mut Harness), expected: &[&str]| {
+                let ((), log) = super::command_name_tests::logged(|| {
+                    act(h);
+                    for _ in 0..3 {
+                        h.tick();
+                    }
+                });
+                assert_eq!(told(&log), expected, "{what}，{threads} 条线程");
+            };
+        let mut joined = Vec::new();
+        for (name, line) in [
+            ("Alice", &["Alice joined the game"][..]),
+            ("Star", &["a star arrives"]),
+            ("Muted", &[]),
+        ] {
+            check(name, &mut h, &mut |h| joined.push(h.join(name)), line);
+        }
+        let [alice, star, muted] = &joined[..] else {
+            unreachable!()
+        };
+        h.receive_all_chunks(alice);
+        let mut kill = |h: &mut Harness| {
+            let region = h.player_region(alice);
+            let player = region.players.get_mut(&alice.id).unwrap();
+            player.game_mode = GameMode::Survival;
+            player.motion.mark_loaded();
+            console(h, "kill Alice");
+            h.request(
+                alice,
+                PlayRequest::ClientCommand {
+                    action: mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn,
+                },
+            );
+        };
+        let died = &["Alice was killed"][..];
+        check("死亡", &mut h, &mut kill, died);
+        hide(&mut h, alice, abi::HIDE_ANNOUNCED);
+        check("藏起来死亡", &mut h, &mut kill, died);
+        console(&mut h, "team add quiet");
+        console(&mut h, "team join quiet Alice");
+        console(
+            &mut h,
+            "team modify quiet deathMessageVisibility hideForOwnTeam",
+        );
+        check("只有一部分人看", &mut h, &mut kill, &[]);
+        console(&mut h, "team modify quiet prefix \"[Q] \"");
+        check(
+            "藏起来离开",
+            &mut h,
+            &mut |h| h.leave(alice),
+            &["[Q] Alice left the game"],
+        );
+        check(
+            "改写离开",
+            &mut h,
+            &mut |h| h.leave(star),
+            &["a star arrives"],
+        );
+        check("取消离开", &mut h, &mut |h| h.leave(muted), &[]);
+
+        let stay = ["Star", "Muted"].map(|name| h.join(name));
+        h.tick();
+        let gone = h.join("Early");
+        h.tick();
+        let ((), log) = super::command_name_tests::logged(|| {
+            // 世界还没处理他的离开就关服了。 / The server stops before handling this leave.
+            gone.hang_up();
+            assert!(h.world.shut_down().is_break());
+            for client in [&bob].into_iter().chain(&stay) {
+                client.hang_up();
+            }
+        });
+        assert_eq!(
+            told(&log),
+            ["Early left the game", "Bob left the game", "a star arrives"],
+            "关服，{threads} 条线程"
+        );
+    }
+}
+
+/// 世界线程崩了也照样说谁离开了，已经说过的不再说。
+/// A world thread that crashed still says who left, and nobody twice.
+#[test]
+fn a_crashed_world_still_says_who_left() {
+    let _alone = alone();
+    for threads in [0, 2] {
+        let mut h = Harness::new_islands(2, threads);
+        let [early, bob] = ["Early", "Bob"].map(|name| h.join_and_settle(name));
+        let ((), log) = super::command_name_tests::logged(|| {
+            early.hang_up();
+            h.tick();
+            let crash = std::panic::AssertUnwindSafe(move || {
+                let _world = h;
+                std::panic::resume_unwind(Box::new("crash"));
+            });
+            assert!(std::panic::catch_unwind(crash).is_err());
+            bob.hang_up();
+        });
+        assert_eq!(
+            told(&log),
+            ["Early left the game", "Bob left the game"],
+            "{threads} 条线程"
+        );
+    }
+}
+
+/// 控制台看到的命令反馈里，名字带着换行也冒充不了别的日志；控制符写成转义。
+/// A line break in a name cannot pass for another log line in feedback the console gets, and
+/// control characters are escaped.
+#[test]
+fn feedback_cannot_forge_log_lines() {
+    let _alone = alone();
+    let mut h = installed(0);
+    settle(&mut h, "Alice", 8.5);
+    for line in [
+        "team add red",
+        "team join red Alice",
+        r#"team modify red prefix "a\nforged \u001b[2J""#,
+    ] {
+        console(&mut h, line);
+    }
+    let ((), log) = super::command_name_tests::logged(|| console(&mut h, "tag Alice add one"));
+    assert!(log.contains("forged"), "{log}");
+    assert!(!log.contains('\u{1b}'), "{log:?}");
+    assert!(log.lines().all(|line| line.contains(" INFO ")), "{log}");
 }
 
 fn chat(h: &mut Harness, client: &Client, text: &str) {

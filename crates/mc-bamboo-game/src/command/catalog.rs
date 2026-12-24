@@ -1228,6 +1228,7 @@ fn register_scoreboard(builder: &mut Builder, root: usize) {
         0,
     );
     let objective = builder.argument(targets, "objective", ArgumentType::Objective, 0);
+    ask_server(builder, objective, scoreboard::suggest_triggers);
     builder.run(objective, scoreboard::players_enable);
 
     let operation = builder.literal(players, "operation", 0);

@@ -420,7 +420,6 @@ pub(crate) async fn handle(
         return;
     };
 
-    session.entered = true;
     let (outcome, turned_away) = play::serve(connection, &session, client, &shared, cancel).await;
     if session.was_inside() {
         session.parting = Some(match &outcome {
@@ -428,10 +427,6 @@ pub(crate) async fn handle(
             Err(error) => error.parting(),
         });
     } else if let Some(refusal) = turned_away {
-        // 世界线程又查了一遍名单、没放他进去的，日志里也不能写成离开了游戏。
-        // Whoever the world thread turned away after checking the lists once more did not leave
-        // the game either.
-        session.entered = !matches!(outcome, Err(ConnectionError::Kicked(_)));
         shared.journal.refused(refusal);
     }
 }

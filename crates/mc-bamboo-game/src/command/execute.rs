@@ -1754,8 +1754,12 @@ fn evaluate(
         // 官方 `checkScore`：`getPlayerScoreInfo` 为空（没有分数）时条件不成立，不按 0 算。
         // Official `checkScore`: a null `getPlayerScoreInfo` (no score) fails the
         // condition instead of counting as 0.
+        let score_of = |name: &str, objective: &str| {
+            let holder = crate::scoreboard::typed_holder(region, board, context.source, name);
+            board.score_value(&holder, objective)
+        };
         let score = match holder {
-            mc_bamboo_command::ScoreHolderSpec::Text(name) => board.score_value(name, objective),
+            mc_bamboo_command::ScoreHolderSpec::Text(name) => score_of(name, objective),
             mc_bamboo_command::ScoreHolderSpec::Wildcard => Some(0),
             mc_bamboo_command::ScoreHolderSpec::Selector(_) => {
                 return Err(fail("command.failed"));
@@ -1770,9 +1774,7 @@ fn evaluate(
                 .and_then(Value::as_str)
                 .ok_or_else(|| fail("command.failed"))?;
             let other_score = match other {
-                mc_bamboo_command::ScoreHolderSpec::Text(name) => {
-                    board.score_value(name, other_objective)
-                }
+                mc_bamboo_command::ScoreHolderSpec::Text(name) => score_of(name, other_objective),
                 mc_bamboo_command::ScoreHolderSpec::Wildcard => Some(0),
                 mc_bamboo_command::ScoreHolderSpec::Selector(_) => {
                     return Err(fail("command.failed"));
@@ -1852,7 +1854,10 @@ fn bind_store(
         let mut elsewhere = false;
         let (names, selected) = match spec {
             mc_bamboo_command::ScoreHolderSpec::Wildcard => (board.tracked_players(), false),
-            mc_bamboo_command::ScoreHolderSpec::Text(name) => (vec![name.clone()], false),
+            mc_bamboo_command::ScoreHolderSpec::Text(name) => {
+                let name = crate::scoreboard::typed_holder(region, board, context.source, name);
+                (vec![name.into_owned()], false)
+            }
             mc_bamboo_command::ScoreHolderSpec::Selector(selector) => {
                 let find = || {
                     let found = select::score_holders_with(

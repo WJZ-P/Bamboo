@@ -485,13 +485,15 @@ impl InboundSender {
     /// receiver goes into [`JoinRequest::inbox`].
     pub fn player_channel(&self) -> (PlayerSender, PlayerInbox) {
         let (sender, receiver) = mpsc::channel();
+        let inbox = PlayerInbox::from_receiver(receiver, Arc::clone(&self.bell));
         (
             PlayerSender {
                 stamp: self.stamp.clone(),
                 bell: Arc::clone(&self.bell),
                 sender,
+                farewell: inbox.farewell.clone(),
             },
-            PlayerInbox::from_receiver(receiver, Arc::clone(&self.bell)),
+            inbox,
         )
     }
 }
@@ -636,6 +638,44 @@ impl InboundReceiver {
     }
 }
 
+/// 一名玩家的离开消息由谁写进日志。平时世界处理他的离开时写；关服时世界不再处理离开，照官方也
+/// 要在 `lost connection` 之后有这一行，就把话留在这里，由连接结束时写。两边先后不定，恰好一次。
+///
+/// Who logs a player's leave message. Normally the world does when it handles the leave. At
+/// shutdown it no longer handles leaves, yet vanilla still writes the line after `lost
+/// connection`, so the words are left here for the end of the connection to write. Whichever side
+/// comes last writes it, exactly once.
+#[derive(Clone, Default)]
+pub(crate) struct Farewell(Arc<Mutex<FarewellState>>);
+
+#[derive(Default)]
+enum FarewellState {
+    #[default]
+    Connected,
+    Lost,
+    Words(Component),
+}
+
+impl Farewell {
+    fn turn(&self, next: FarewellState) -> FarewellState {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut state, next)
+    }
+
+    /// 世界不会再处理他的离开了。 / The world will not handle this leave any more.
+    pub(crate) fn leave_words(&self, words: Component) {
+        if let FarewellState::Lost = self.turn(FarewellState::Words(words.clone())) {
+            crate::chat::log_told(&words);
+        }
+    }
+
+    fn lost(&self) {
+        if let FarewellState::Words(words) = self.turn(FarewellState::Lost) {
+            crate::chat::log_told(&words);
+        }
+    }
+}
+
 /// 一名玩家自己的队列的发端，连接任务持有，只发这名玩家的
 /// [`Request`](Inbound::Request) 和 [`Leave`](Inbound::Leave)。
 ///
@@ -647,9 +687,18 @@ pub struct PlayerSender {
     stamp: Stamp,
     bell: Arc<Bell>,
     sender: Sender<Sequenced>,
+    farewell: Farewell,
 }
 
 impl PlayerSender {
+    /// 连接结束了，告诉世界他走了。世界已经停下时不用通知，它留了话就写进日志。
+    /// The connection ended: tell the world the player left. A world that has stopped needs no
+    /// telling; the words it left are logged.
+    pub fn leave(&self, player: PlayerId) {
+        let _ = self.send(Inbound::Leave { player });
+        self.farewell.lost();
+    }
+
     /// 盖上序号发出。世界已经不收这名玩家的消息时失败。
     pub fn send(&self, message: Inbound) -> Result<(), Closed> {
         debug_assert!(matches!(
@@ -680,6 +729,7 @@ impl PlayerSender {
 pub struct PlayerInbox {
     state: Mutex<InboxState>,
     bell: Arc<Bell>,
+    pub(crate) farewell: Farewell,
 }
 
 struct InboxState {
@@ -791,6 +841,7 @@ impl PlayerInbox {
                 deferred: Vec::new(),
             }),
             bell,
+            farewell: Farewell::default(),
         }
     }
 }

@@ -1906,7 +1906,7 @@
   队伍颜色、前后缀会用在聊天显示名和命令反馈里；Tab 列表的 `display_name` 和官方一样是空的（`ServerPlayer.getTabListDisplayName` 返回 null），客户端按队伍自己画名字。
   `/bossbar` 支持 `add|remove|list|set (name|color|style|value|max|visible|players)|get (value|max|visible|players)`，
   玩家加入、离开和重连按官方 `ServerBossEvent` 发 add/remove 包。命令反馈用官方翻译键，`send_command_feedback` 照旧管自己的系统消息。
-  `/trigger <目标> [add|set <值>]` 照官方 `TriggerCommand`：不要权限等级，只有玩家能用；目标要是 `trigger` 准则，并且这名玩家的分数先被 `/scoreboard players enable` 解锁，用一次就重新上锁；补全只列出自己已解锁的目标。
+  `/trigger <目标> [add|set <值>]` 照官方 `TriggerCommand`：不要权限等级，只有玩家能用；目标要是 `trigger` 准则，并且这名玩家的分数先被 `/scoreboard players enable` 解锁，用一次就重新上锁；补全只列出自己已解锁的目标。`/scoreboard players enable` 的目标反过来，只列选中的人里还有谁没解锁的 `trigger` 目标（`ScoreboardCommand.suggestTriggers`）。靠选中的实体给候选的补全（`tag … remove`、`attribute … modifier …`、这一条）跟在 `execute … run`、`return run` 后面也一样有。
   选择器的 `scores=` 和 `team=` 能查计分板；`/scoreboard players` 和 `/team join|leave` 里的选择器也能选非玩家实体，记分板名字是它的 UUID，选不到实体报 `argument.entity.notfound.entity`。
   队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`；近战照官方仍出手、只播 `nodamage`；箭和长矛的刺击 / 冲锋直接穿过队友（`AbstractArrow` / `PiercingWeapon.canHitEntity`），这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`Entity.doTeamsAllowDamage` 也管爆炸对实体的伤害（来源是 TNT / 苦力怕本体，击退照给）、史莱姆和河豚的接触伤害；死亡消息和 `player_combat_kill` 里的玩家名、生物名照 `Player` / `Entity.getDisplayName` 套上队伍的前后缀和颜色；船的推挤和拉生物上船照 `EntitySelector.pushableBy` 判 `collisionRule`；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
   `mc-bamboo-vanilla scoreboard-oracle java` 在官方假世界里跑整条命令和 `ServerPlayer.awardStat` / `resetStat` / `awardKillScore` / `Player.killedEntity`、`Entity.doTeamsAllowDamage`、`EntitySelector.pushableBy`，逐题比反馈和整张计分板。
@@ -1931,6 +1931,9 @@
   `/stop` 走同一条关服流程，所以控制台 `stop` 和客户端 `/stop` 都能正常关服并存盘。
   控制台反馈和 `log_admin_commands` 那一行照官方 `MinecraftServer.sendSystemMessage` 记成
   `System chat: <纯文本>`，翻译键按专用服务端自带的英语语言表展开（如 `System chat: [Kitten: Set the time to 1000]`）。
+  说给全服听的（官方 `PlayerList.broadcastSystemMessage`：进服离服、死亡消息、进度公告、`/random roll`，还有插件的
+  全服消息）也各记一行 `System chat: …`，几个岛都只记一次；规则关掉的，或者队伍规则让只有一部分人看到的死亡消息不记，
+  和官方一样。插件改写了进服、离服、死亡、进度的话，记的是改写后的那句，取消的不记；隐身的人照记。文字里的换行等控制字符写成转义，一条只占一行。发给控制台的命令反馈有几行时每行各记一条。世界线程崩溃停服时，还在线的人照样各记一行离开。
   已知限制：控制台来源不是世界里的实体，无参 `/kill` 这类要实体的命令按官方报
   `permissions.requires.entity`，只收玩家的 `@s` 等报 `permissions.requires.player`；坐标类命令以世界出生点方块的左下角为执行位置（官方
   `MinecraftServer.createCommandSourceStack`），绝对坐标照用、`~` / `^` 也从这个位置算；

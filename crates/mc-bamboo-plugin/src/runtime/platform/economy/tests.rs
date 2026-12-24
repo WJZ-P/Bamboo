@@ -1104,7 +1104,12 @@ fn a_ledger_an_older_server_uses_is_left_alone() {
     let old = v1(&FIRST);
     let directory = holding(&old);
     let mut options = std::fs::OpenOptions::new();
-    let held = options.append(true).open(file(directory.path())).unwrap();
+    // Windows 上只能追加的文件锁不了。 / Windows cannot lock a file opened for appending only.
+    let held = options
+        .read(true)
+        .append(true)
+        .open(file(directory.path()))
+        .unwrap();
     held.try_lock().unwrap();
     assert_eq!(open(directory.path()).err(), Some(Status::REFUSED));
     assert!(beside(directory.path(), ".old").is_empty());

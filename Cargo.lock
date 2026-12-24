@@ -2415,7 +2415,6 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "crc32fast",
- "crossbeam-channel",
  "libloading",
  "mc-bamboo-data",
  "mc-bamboo-nbt",

@@ -122,6 +122,8 @@ pub(crate) struct Global {
     /// 名单换过几版：有人进出、改模式、改权限时加一。延迟变了不算。
     /// Goes up when someone comes or goes or their mode or permission changes, not for latency.
     roster_version: u64,
+    /// 关服时留给各条连接写的离开消息。 / Leave messages left for the connections at shutdown.
+    pub(crate) farewells: BTreeMap<PlayerId, crate::inbound::Farewell>,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
     /// 插件排的列表次序，每个插件一层，后装的算数。
     /// List orders set by plugins, one layer each; the plugin loaded last decides.
@@ -443,6 +445,7 @@ impl Default for Global {
             pack_clocks: None,
             roster: BTreeMap::new(),
             roster_version: 0,
+            farewells: BTreeMap::new(),
             tab_names: None,
             tab_orders: BTreeMap::new(),
             permission_players: None,
@@ -1392,6 +1395,8 @@ impl Global {
                 Some(crate::management::player(entry.uuid, &entry.name)),
             );
         }
+        self.scoreboard_mut()
+            .player_joined(id, entry.uuid, &entry.name);
         self.roster.insert(id, entry);
         self.roster_version += 1;
         self.list_frames(PlayerInfoUpdate::ALL_ACTIONS, &[id])
@@ -1414,8 +1419,10 @@ impl Global {
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<ListFrames> {
         self.tick_requests.remove(&id);
+        self.farewells.remove(&id);
         let entry = self.roster.remove(&id)?;
         self.roster_version += 1;
+        self.scoreboard_mut().player_left(id);
         if let Some(service) = &self.management {
             service.notify(
                 "players/left",
@@ -1536,53 +1543,64 @@ impl Global {
     }
 
     /// 这名玩家的加入消息。
-    pub(crate) fn joined_message(&self, id: PlayerId) -> Option<Vec<u8>> {
+    pub(crate) fn joined_message(&self, id: PlayerId) -> Option<Component> {
         self.player_message(id, "multiplayer.player.joined")
     }
 
     /// 这名玩家的离开消息。
-    pub(crate) fn left_message(&self, id: PlayerId) -> Option<Vec<u8>> {
+    pub(crate) fn left_message(&self, id: PlayerId) -> Option<Component> {
         self.player_message(id, "multiplayer.player.left")
     }
 
-    fn player_message(&self, id: PlayerId, key: &str) -> Option<Vec<u8>> {
+    fn player_message(&self, id: PlayerId, key: &str) -> Option<Component> {
         let entry = self.roster.get(&id)?;
-        Some(crate::chat::system_frames(&Self::player_text(entry, key)))
+        Some(self.player_text(entry, key))
     }
 
-    fn player_text(entry: &RosterEntry, key: &str) -> Component {
-        Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow)
+    fn player_text(&self, entry: &RosterEntry, key: &str) -> Component {
+        let name = crate::player_death::player_display_name(
+            self.scoreboard(),
+            &entry.name,
+            *entry.uuid.as_bytes(),
+        );
+        Component::translate(key, [name.into()]).color(Color::Yellow)
     }
 
     /// 有插件要看这条进出消息，或者他不想让人知道时，交给主控先问过再发，返回真。
     /// Whether this join or quit message was handed on to ask plugins and pick who hears it,
     /// because a plugin listens or the player is not to be announced.
     pub(crate) fn screen_notice(&mut self, id: PlayerId, kind: u32) -> bool {
-        use mc_bamboo_plugin::abi;
-        let (Some(session), Some(entry)) = (&self.plugin_session, self.roster.get(&id)) else {
+        let Some(notice) = self.screened_notice(id, kind) else {
             return false;
         };
+        self.plugin_world_effects.push(notice.into_effect());
+        true
+    }
+
+    /// 要先问插件、挑人的那条进出消息。 / The join or quit message that must be screened first.
+    pub(crate) fn screened_notice(&self, id: PlayerId, kind: u32) -> Option<crate::plugin::Notice> {
+        use mc_bamboo_plugin::abi;
+        let session = self.plugin_session.as_ref()?;
+        let entry = self.roster.get(&id)?;
         let hiding = self.hiding.as_ref();
         if !session.hooks.listens(abi::ANNOUNCEMENT)
             && hiding.is_none_or(|hiding| hiding.what(&entry.uuid) & abi::HIDE_ANNOUNCED == 0)
         {
-            return false;
+            return None;
         }
         let key = if kind == abi::ANNOUNCE_JOIN {
             "multiplayer.player.joined"
         } else {
             "multiplayer.player.left"
         };
-        let notice = crate::plugin::Notice {
+        Some(crate::plugin::Notice {
             kind,
             player: id,
             uuid: entry.uuid,
             name: entry.name.clone(),
             killer: 0,
-            text: Self::player_text(entry, key),
-        };
-        self.plugin_world_effects.push(notice.into_effect());
-        true
+            text: self.player_text(entry, key),
+        })
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1957,16 +1975,13 @@ mod tests {
     fn messages_are_yellow_translations() {
         let global = roster_with_steve();
 
-        for (frames, key) in [
+        for (message, key) in [
             (global.joined_message(STEVE), "multiplayer.player.joined"),
             (global.left_message(STEVE), "multiplayer.player.left"),
         ] {
-            let content = Component::translate(key, ["Steve".into()]).color(Color::Yellow);
-            let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
-                content: &content,
-                overlay: false,
-            });
-            assert_eq!(frames, Some(expected));
+            let name = crate::player_death::victim_component("Steve", *STEVE_UUID.as_bytes());
+            let content = Component::translate(key, [name.into()]).color(Color::Yellow);
+            assert_eq!(message, Some(content));
         }
         assert_eq!(global.joined_message(PlayerId(8)), None);
     }

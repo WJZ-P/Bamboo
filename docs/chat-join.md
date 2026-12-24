@@ -560,7 +560,7 @@ M2 的广播做法：`message` 写玩家输入的文本（`TAG_String`），`cha
 
 `uuid` 是 `TAG_Int_Array`，4 个 Int，字节就是 UUID 的 16 字节（`0b 00 04 "uuid" 00 00 00 04 db 80 81 6f ...`）。
 
-Bamboo 的 M2 用简化结构 `{translate:"multiplayer.player.joined",with:["Kitten"],color:"yellow"}`，字节见 2.3。少了点击填 `/tell`、悬停提示和 Shift 插入，显示文本相同。不要加 `click_event`，Bamboo 没有 `/tell`。
+Bamboo 发的就是这个结构，队伍的颜色和前后缀也带着；命令反馈、进度公告里的玩家名字同样是 `getDisplayName()`。2.3 的简化字节只用来说明编码。
 
 `multiplayer.player.joined.renamed` 依赖名字缓存，Bamboo 没有存档，不会用到。
 

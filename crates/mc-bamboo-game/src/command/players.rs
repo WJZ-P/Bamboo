@@ -252,7 +252,11 @@ pub(crate) fn list(
                     ],
                 )
             } else {
-                Component::text(player.name.clone())
+                crate::player_death::player_display_name(
+                    &region.global.scoreboard,
+                    &player.name,
+                    *player.uuid.as_bytes(),
+                )
             }
         })
         .collect();
@@ -294,7 +298,7 @@ pub(crate) fn kick(
     // no singleplayer owner to skip).
     feedback::set_count(targets.len());
     for target in targets {
-        let name = Component::text(player_name(region, target));
+        let name = super::effects::display_name(region, target);
         region.links.kick(target, &reason);
         feedback::success(
             region,
@@ -412,7 +416,7 @@ pub(crate) fn apply_mode(
             Component::translate(
                 "commands.gamemode.success.other",
                 [
-                    Component::text(region.players[&target].name.clone()).into(),
+                    super::effects::display_name(region, target).into(),
                     mode_name.into(),
                 ],
             ),
@@ -624,7 +628,7 @@ fn broadcast_chat(
 /// For the admin UI: the server says something to these players, like `/say`. Whoever turned the
 /// chat off gets nothing; returns how many did get it.
 pub(crate) fn server_says(region: &mut Region, targets: &[PlayerId], text: &Component) -> usize {
-    let name = Component::text(player_name(region, super::console::SOURCE));
+    let name = Component::text(super::console::name(super::console::SOURCE));
     let chat_type = chat_type_id(ChatKey::SayCommand);
     let mut reached = 0;
     for &to in targets {
@@ -639,7 +643,7 @@ pub(crate) fn server_says(region: &mut Region, targets: &[PlayerId], text: &Comp
 /// 界面用的：服务器给一个人发悄悄话，和控制台的 `/msg` 一样。
 /// For the admin UI: a private message from the server, like `/msg` from the console.
 pub(crate) fn whisper(region: &mut Region, to: PlayerId, text: &str) {
-    let name = Component::text(player_name(region, super::console::SOURCE));
+    let name = Component::text(super::console::name(super::console::SOURCE));
     if can_chat(region, to) {
         let chat_type = chat_type_id(ChatKey::MsgCommandIncoming);
         send_chat(region, to, &Component::text(text), chat_type, &name, None);
@@ -770,17 +774,6 @@ fn required_players<'a>(
 
 pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     super::source::level(region, id)
-}
-
-fn player_name(region: &Region, id: PlayerId) -> String {
-    if super::console::is_console(id) {
-        return super::console::name(id).to_owned();
-    }
-    region
-        .players
-        .get(&id)
-        .map(|player| player.name.clone())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

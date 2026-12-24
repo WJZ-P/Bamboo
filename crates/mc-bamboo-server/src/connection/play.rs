@@ -156,10 +156,7 @@ struct LeaveGuard<'a> {
 
 impl Drop for LeaveGuard<'_> {
     fn drop(&mut self) {
-        // 世界线程已经结束时发送会失败，这时也不需要通知了。
-        let _ = self.inbox.send(Inbound::Leave {
-            player: self.player,
-        });
+        self.inbox.leave(self.player);
     }
 }
 

@@ -441,8 +441,7 @@ pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Compon
             Arc::new(move |r| chat::send_system_message(r, id, &content, false))
         });
     } else {
-        let frames = crate::chat::system_frames(content);
-        chat::broadcast_system_message(r, &frames, None);
+        chat::tell_everyone(r, content, None);
     }
 }
 

@@ -181,7 +181,7 @@ fn run_give(
         .unwrap_or(false);
     let targets = targets(region, source, parsed)?;
     let mut successes = 0;
-    let mut only_name = None;
+    let mut only = None;
     for target in &targets {
         // 在目标自己所在的维度里加效果（粒子、给旁观者的包都在那里）。
         // Apply the effect in the target's own dimension (particles and packets to
@@ -204,11 +204,14 @@ fn run_give(
         };
         if ok {
             successes += 1;
-            only_name = super::kill::display(region, *target, source::entity_name(region, *target));
+            only = Some(*target);
         }
     }
     let seconds = TranslateArg::from(ticks / 20);
     let label = display(effect).into();
+    let name = only
+        .and_then(|target| source::display_name(region, target))
+        .map_or_else(|| TranslateArg::from(0), TranslateArg::from);
     report(
         region,
         source,
@@ -216,11 +219,7 @@ fn run_give(
         "commands.effect.give.failed",
         "commands.effect.give.success.single",
         "commands.effect.give.success.multiple",
-        vec![
-            label,
-            only_name.unwrap_or_else(|| TranslateArg::from(0)),
-            seconds,
-        ],
+        vec![label, name, seconds],
         vec![
             display(effect).into(),
             TranslateArg::from(successes as i32),
@@ -251,7 +250,7 @@ pub(crate) fn clear(
         None => vec![Target::Player(source)],
     };
     let mut successes = 0;
-    let mut only_name = None;
+    let mut only = None;
     for target in &targets {
         let region = ground_of(region, *target);
         let ok = match *target {
@@ -264,7 +263,7 @@ pub(crate) fn clear(
         };
         if ok {
             successes += 1;
-            only_name = super::kill::display(region, *target, source::entity_name(region, *target));
+            only = Some(*target);
         }
     }
     let (failed, single, multiple) = if effect.is_some() {
@@ -283,7 +282,9 @@ pub(crate) fn clear(
     let label: Vec<TranslateArg> = effect
         .map(|effect| vec![display(effect).into()])
         .unwrap_or_default();
-    let name = only_name.unwrap_or_else(|| TranslateArg::from(0));
+    let name = only
+        .and_then(|target| source::display_name(region, target))
+        .map_or_else(|| TranslateArg::from(0), TranslateArg::from);
     let mut single_args = label.clone();
     single_args.push(name);
     let mut multiple_args = label;

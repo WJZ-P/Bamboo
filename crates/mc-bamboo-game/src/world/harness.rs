@@ -87,6 +87,12 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    /// 他的连接断了，和连接层做的一样。 / His connection ended, as the connection layer does it.
+    #[cfg(test)]
+    pub(crate) fn hang_up(&self) {
+        self.inbox.leave(self.id);
+    }
+
     pub(crate) fn take_frames(&self) -> Vec<Frame> {
         let bytes = std::mem::take(&mut self.sink.0.lock().unwrap().bytes);
         split_frames(&bytes)

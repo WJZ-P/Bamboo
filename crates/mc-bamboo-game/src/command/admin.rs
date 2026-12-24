@@ -1112,7 +1112,7 @@ pub(crate) fn transfer(
         Component::translate(
             "commands.transfer.success.single",
             [
-                Component::text(player_name(region, *only)).into(),
+                super::effects::display_name(region, *only).into(),
                 TranslateArg::from(hostname),
                 TranslateArg::from(port),
             ],

@@ -940,12 +940,12 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         }
         GlobalEffect::LeaveMessage { player } => {
             if !global.screen_notice(player, mc_bamboo_plugin::abi::ANNOUNCE_QUIT)
-                && let Some(frames) = global.left_message(player)
+                && let Some(content) = global.left_message(player)
             {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player.
-                crate::chat::broadcast_system_message(region, &frames, None);
+                crate::chat::tell_everyone(region, &content, None);
             }
         }
         GlobalEffect::WanderingTraderData(data) => {

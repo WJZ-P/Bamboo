@@ -3,7 +3,7 @@
 
 use mc_bamboo_loot::EntityView;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::components::text::checked_component;
+use mc_bamboo_protocol::{components::text::checked_component, text::Component};
 use serde_json::{Value, json};
 
 use crate::global::GlobalView;
@@ -76,20 +76,10 @@ fn resolve_part(
             .unwrap_or_else(|| json!(""))
     } else if line["selector"] == "@s" {
         result.remove("selector");
-        if let Some(name) = source.components.get("minecraft:custom_name") {
-            name.clone()
-        } else if source.player.is_some() {
-            json!(source.scoreboard_name.as_deref().unwrap_or_default())
-        } else if let Some(Tag::Compound(tag)) = &source.nbt
-            && let Some((_, name)) = tag.iter().find(|(key, _)| key == "CustomName")
-        {
-            mc_bamboo_loot::inline_to_json(name, None)
-        } else {
-            let Some(name) = mc_bamboo_loot::entity_type_name(source.entity_type) else {
-                return line.clone();
-            };
-            json!({"translate":format!("entity.{}",name.replace(':',"."))})
-        }
+        let Some(name) = source_name(level, global, source) else {
+            return line.clone();
+        };
+        mc_bamboo_loot::inline_to_json(name.tag(), None)
     } else if let Some(pattern) = line["selector"].as_str() {
         let Some(targets) = level.text_targets(source, pattern) else {
             return line.clone();
@@ -208,10 +198,56 @@ fn resolve_part(
         return content;
     }
     if let Value::Object(mut values) = content {
+        // 自己的子项接在名字的后面（队伍的前后缀也是子项）。
+        // Its own siblings follow the name's (a team's prefix and suffix are siblings too).
+        if let (Some(Value::Array(own)), Some(Value::Array(extra))) =
+            (values.get_mut("extra"), result.get_mut("extra"))
+        {
+            own.append(extra);
+            result.remove("extra");
+        }
         values.extend(result);
         Value::Object(values)
     } else {
         result.insert("text".to_owned(), content);
         Value::Object(result)
     }
+}
+
+/// 来源的 `Entity.getDisplayName()`：种类不认识时是 `None`。
+/// The source's `Entity.getDisplayName()`; `None` for an unknown type.
+fn source_name(
+    level: &super::ChunkLevel<'_>,
+    global: &GlobalView,
+    source: &EntityView,
+) -> Option<Component> {
+    let board = &global.scoreboard;
+    let holder = source.scoreboard_name.as_deref().unwrap_or_default();
+    if source.player.is_some() {
+        let player = level
+            .players
+            .and_then(|players| players.values().find(|player| player.name == holder));
+        return Some(match player {
+            Some(player) => {
+                crate::player_death::player_display_name(board, holder, *player.uuid.as_bytes())
+            }
+            None => board.format_player_name(holder),
+        });
+    }
+    let kind = mc_bamboo_loot::entity_type_name(source.entity_type)?;
+    let custom = match (source.components.get("minecraft:custom_name"), &source.nbt) {
+        (Some(name), _) => Some(mc_bamboo_loot::json_to_tag(name)),
+        (None, Some(Tag::Compound(tag))) => tag
+            .iter()
+            .find(|(key, _)| key == "CustomName")
+            .map(|(_, name)| name.clone()),
+        _ => None,
+    };
+    let uuid = uuid::Uuid::parse_str(holder).unwrap_or_default();
+    Some(crate::vehicle_display_name::mob(
+        board,
+        *uuid.as_bytes(),
+        kind,
+        custom.as_ref(),
+    ))
 }
