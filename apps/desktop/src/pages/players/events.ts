@@ -25,12 +25,12 @@ export function eventText(event: TimelineEvent): string | null {
     case "left": {
       const stayed = formatSpan(event.stayedMs);
       if (event.reason === "kicked") {
-        return event.detail ? t(`待了${stayed}，被踢出去：${event.detail}`, `Kicked after ${stayed}: ${event.detail}`) : t(`待了${stayed}，被踢出去`, `Kicked after ${stayed}`);
+        return event.detail ? t(`待了 ${stayed}，被踢出去：${event.detail}`, `Kicked after ${stayed}: ${event.detail}`) : t(`待了 ${stayed}，被踢出去`, `Kicked after ${stayed}`);
       }
       const how = {
         quit: t("走了", "Left"), timeout: t("掉线了", "Lost connection"), error: t("出错断开了", "Disconnected by an error"), shutdown: t("关服时离开", "Left as the server stopped"),
       }[event.reason];
-      return t(`${how}，待了${stayed}`, `${how} after ${stayed}`);
+      return t(`${how}，待了 ${stayed}`, `${how} after ${stayed}`);
     }
     case "refused": {
       const why = REFUSED()[event.reason];

@@ -33,6 +33,7 @@ export function useOld(island: number | undefined) {
 /** 名字，管理员带着王冠；底下一排心。 */
 export function NameCell({ n, name, opLevel }: { n: number; name: string; opLevel: number }) {
   const now = living.use((view) => view.byN.get(n));
+  const quiet = useQuiet();
   const old = useOld(now?.island);
   return (
     <>
@@ -45,7 +46,7 @@ export function NameCell({ n, name, opLevel }: { n: number; name: string; opLeve
         {now?.health != null ? (
           now.dead ? <Dim>{t("死了，还没重生", "Dead, not respawned")}</Dim> : <Hearts value={now.health} max={now.maxHealth ?? 20} />
         ) : (
-          <Dim>{now ? t("那边没反应，看不到血量", "No answer there, health unknown") : t("刚进来", "Just joined")}</Dim>
+          <Dim>{now ? t("那边没反应，看不到血量", "No answer there, health unknown") : quiet ? t("没有数据", "No data") : t("刚进来", "Just joined")}</Dim>
         )}
       </Fresh>
     </>
@@ -100,7 +101,15 @@ export function PingCell({ n }: { n: number }) {
   return ping === undefined ? null : <Ping ms={ping} />;
 }
 
-const Mark = styled.span`
+/** 名字底下灰色的一句，放不下就省略。 */
+export const Below = styled.span`
+  display: block;
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+`;
+
+const Mark = styled.i`
   display: grid;
   flex: none;
   place-items: center;

@@ -4,14 +4,14 @@ import styled from "styled-components";
 import { type GameModeName, playerDetail, type PlayerDetail, playerInventory, type PlayerInfo } from "../../api";
 import { errorText, formatNumber, formatSpan, t } from "../../i18n";
 import { rosters } from "../../state/lists";
-import { islands, living } from "../../state/live";
+import { islands, living, useQuiet } from "../../state/live";
 import { players } from "../../state/players";
 import { usePhase } from "../../state/server";
 import { world } from "../../state/world";
 import { usePhone } from "../../theme";
 import {
-  Ago, Button, Choices, copyText, Count, Dim, Doll, Empty, Facts, Food, Grow, Hearts, Input, Line, media, MenuButton, Notice, Ping, Since, Skeleton,
-  Stack, Tag, tip, When, Window,
+  Ago, Button, Choices, copyText, Count, Dim, Doll, Empty, Facts, Food, Grow, Hearts, Input, Line, media, MenuButton, Notice, Ping, Icon, Since, Skeleton,
+  Stack, tip, Unseen, When, Window,
 } from "../../ui";
 import { pardon, type Person as Who, quietly, setMode, teleport, whisper, whitelist } from "./act";
 import { useAsk } from "./ask";
@@ -21,7 +21,7 @@ import { askRank, type Doing } from "./dialogs";
 import { eventText } from "./events";
 import { known } from "./known";
 import { banText, StartButton } from "./lists";
-import { coordinates, dimensionName, islandState, modeChoices, modeName, placeText, whereabouts } from "./words";
+import { coordinates, dimensionName, islandState, modeChoices, modeName, levelText, placeText, whereabouts } from "./words";
 
 /** 背包隔这么久看一眼。 */
 const BAG_MS = 5000;
@@ -89,7 +89,9 @@ export function Modes({ people, now, label }: { people: Who[]; now: GameModeName
 /** 在线的人这一秒怎么样：血、饿、等级、在哪。 */
 function Now({ player }: { player: PlayerInfo }) {
   const now = living.use((view) => view.byN.get(player.n));
+  const quiet = useQuiet();
   const old = useOld(now?.island);
+  if (!now && quiet) return <Dim>{t("服务器没有新数据，不知道他怎么样。", "No news from the server, so how they are is unknown.")}</Dim>;
   if (!now) return <Dim>{t("刚进来，等下一秒的数据；在看片尾的人也没有。", "Waiting for the next update. Players watching the credits have none.")}</Dim>;
   return (
     <Fresh data-old={old ? "" : undefined}>
@@ -210,14 +212,7 @@ export function PersonPanel({ uuid, onDo }: { uuid: string; onDo: (doing: Doing)
   /** 在名单里、但从来没进来过。 */
   const stranger = !online && !detail && about.error !== null;
   return (
-    <Window look="chest" title={name} aside={player ? <Where player={player} /> : <Dim>{!detail ? null : detail.lastSeenMs === null ? t("不在线", "Offline") : <Ago at={detail.lastSeenMs} />}</Dim>}>
-      {(level > 0 || whitelisted || ban) && (
-        <Line $gap={6} style={{ marginBottom: 12 }}>
-          {ban && <Tag tone="bad">{t("封着", "Banned")}</Tag>}
-          {level > 0 && <Tag tone="good">{t(`管理员 ${level} 级`, `Operator, level ${level}`)}</Tag>}
-          {whitelisted && <Tag>{t("白名单", "Whitelisted")}</Tag>}
-        </Line>
-      )}
+    <Window look="chest" title={<Title name={name} level={level} whitelisted={whitelisted} />} aside={player ? <Where player={player} /> : <Dim>{!detail ? null : detail.lastSeenMs === null ? t("不在线", "Offline") : <Ago at={detail.lastSeenMs} />}</Dim>}>
       {ban && (
         <Notice
           tone="bad" icon="barrier" style={{ marginBottom: 12 }}
@@ -233,16 +228,17 @@ export function PersonPanel({ uuid, onDo }: { uuid: string; onDo: (doing: Doing)
         {player ? (
           <Stack $gap={8}>
             <Now player={player} />
-            <Modes people={[who]} now={player.mode} label={phone ? undefined : <Dim>{modeName(player.mode)}</Dim>} />
+            {!phone && <Modes people={[who]} now={player.mode} label={<Dim>{modeName(player.mode)}</Dim>} />}
           </Stack>
         ) : (
           <Stack $gap={4}>
             <p>{stranger ? t("还没来过", "Never been here") : t("不在线", "Offline")}</p>
             {detail?.lastPlace && <Dim>{t(`下线时在${placeText(detail.lastPlace)}`, `Left at ${placeText(detail.lastPlace)}`)}</Dim>}
-            {detail && <Dim>{t(`一共玩了${formatSpan(detail.playedMs)}`, `Played ${formatSpan(detail.playedMs)} in all`)}</Dim>}
+            {detail && <Dim>{t(`一共玩了 ${formatSpan(detail.playedMs)}`, `Played ${formatSpan(detail.playedMs)} in all`)}</Dim>}
           </Stack>
         )}
       </Body>
+      {phone && player && <div style={{ marginBottom: 14 }}><Modes people={[who]} now={player.mode} label={<Dim>{modeName(player.mode)}</Dim>} /></div>}
       {!stranger && (
         <Stack $gap={10}>
           <Line $nowrap>
@@ -275,6 +271,30 @@ export function PersonPanel({ uuid, onDo }: { uuid: string; onDo: (doing: Doing)
     </Window>
   );
 }
+/** 名字，后面跟着王冠、盾牌：是管理员、在白名单里。 */
+function Title({ name, level, whitelisted }: { name: string; level: number; whitelisted: boolean }) {
+  return (
+    <Named>
+      {name}
+      {level > 0 && <Badge icon="crown" title={t(`管理员 ${level} 级`, `Operator, level ${level}`)} lore={levelText(level)} />}
+      {whitelisted && <Badge icon="shield" title={t("在白名单里", "On the whitelist")} />}
+    </Named>
+  );
+}
+function Badge({ icon, title, lore }: { icon: "crown" | "shield"; title: string; lore?: string }) {
+  return (
+    <span {...tip({ title, lore }, { tap: true })}>
+      <Icon name={icon} dots={0.75} />
+      <Unseen>{t("，", ", ")}{title}</Unseen>
+    </span>
+  );
+}
+const Named = styled.span`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+`;
 const Hand = styled.div`
   flex: none;
   width: 44px;
@@ -325,12 +345,12 @@ function Actions({ who, online, running, level, whitelisted, banned, onDo }: {
         <Dim>{t("他不在线，私信、传送、换模式、踢都要等他来。", "They are offline. Messages, teleports, modes and kicks have to wait until they are back.")}</Dim>
       )}
       <Line $gap={8}>
-        {online && <Button size="small" onClick={() => onDo({ kind: "teleport", people })}>{t("传送到…", "Teleport…")}</Button>}
+        {online && <Button size="small" onClick={() => onDo({ kind: "teleport", people })}>{t("传送到…", "Teleport")}</Button>}
         {online && <Button size="small" onClick={() => void quietly(teleport(people, "spawn", t("在出生点", "At spawn")))}>{t("回出生点", "To spawn")}</Button>}
         <MenuButton size="small" align="start" items={more}>{t("更多", "More")}</MenuButton>
         <Grow />
-        {online && <Button size="small" tone="redstone" onClick={() => onDo({ kind: "kick", people })}>{t("踢…", "Kick…")}</Button>}
-        {!banned && <Button size="small" tone="redstone" onClick={() => onDo({ kind: "ban", people })}>{t("封…", "Ban…")}</Button>}
+        {online && <Button size="small" tone="redstone" onClick={() => onDo({ kind: "kick", people })}>{t("踢…", "Kick")}</Button>}
+        {!banned && <Button size="small" tone="redstone" onClick={() => onDo({ kind: "ban", people })}>{t("封…", "Ban")}</Button>}
       </Line>
     </Foot>
   );

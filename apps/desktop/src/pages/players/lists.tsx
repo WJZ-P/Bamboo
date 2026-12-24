@@ -2,19 +2,20 @@ import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "
 import styled from "styled-components";
 
 import type { BanDetail, KnownPlayer, PlayerInfo } from "../../api";
+import { startNow } from "../../app/power";
 import { hrefTo } from "../../app/route";
 import { errorText, formatWhen, n as count, t } from "../../i18n";
 import { rosters, changeRoster } from "../../state/lists";
 import { living, useQuiet } from "../../state/live";
 import { players } from "../../state/players";
-import { start, usePhase } from "../../state/server";
+import { usePhase } from "../../state/server";
 import { NARROW, useMedia } from "../../theme/mode";
 import {
   Ago, ask, Button, type Column, Dim, Empty, Icon, Input, Lever, Line, Link, media, Notice, Rows, type RowsHandle, SearchInput, Since,
   Skeleton, type Sort, toast, useNow, Window,
 } from "../../ui";
 import { pardon, pardonAddress, type Person, quietly, whitelist } from "./act";
-import { Face, NameCell, PingCell, WhereCell } from "./cells";
+import { Below, Face, NameCell, PingCell, WhereCell } from "./cells";
 import { crew, endCrew, pickAlso, startCrew, togglePick } from "./crew";
 import { askRank, type Doing } from "./dialogs";
 import { olderKnown, readKnown, useKnown } from "./known";
@@ -97,7 +98,7 @@ export function StartButton() {
   const phase = usePhase();
   const starting = phase === "starting" || phase === "restarting";
   return (
-    <Button size="small" busy={starting} disabled={phase === "stopping"} onClick={() => void quietly(start())}>
+    <Button size="small" busy={starting} disabled={phase === "stopping"} onClick={() => void startNow()}>
       {starting ? t("正在开服", "Starting") : phase === "stopping" ? t("正在存盘", "Saving") : t("开服", "Start the server")}
     </Button>
   );
@@ -144,6 +145,7 @@ export function OnlineList({ query, onQuery, open, onOpen, onKnown, table }: Lis
   const all = players.use((view) => view.list);
   const phase = usePhase();
   const quiet = useQuiet();
+  const heard = living.use((view) => view.atMs > 0);
   const narrow = useMedia(NARROW);
   const beside = useBeside();
   const choosing = crew.use((view) => view.on);
@@ -182,7 +184,9 @@ export function OnlineList({ query, onQuery, open, onOpen, onKnown, table }: Lis
       <List>
         {quiet && all.length > 0 && (
           <Notice tone="wait" icon="clock" style={{ marginBottom: 10 }}>
-            {t("三秒多没有新数据了，服务器可能卡住了。血量和位置是最后一次收到的。", "No news for over three seconds; the server may be stuck. Health and places are the last ones received.")}
+            {heard
+              ? t("三秒多没有新数据了，服务器可能卡住了。血量和位置是最后一次收到的。", "No news for over three seconds; the server may be stuck. Health and places are the last ones received.")
+              : t("三秒多没有新数据了，服务器可能卡住了，血量和位置都还不知道。", "No news for over three seconds; the server may be stuck. Health and places are not known yet.")}
           </Notice>
         )}
         <Rows
@@ -215,17 +219,16 @@ function LastSeen({ uuid, lastSeenMs }: KnownPlayer) {
   return <Dim>{lastSeenMs === null ? t("不知道什么时候", "Unknown when") : <Ago at={lastSeenMs} />}</Dim>;
 }
 function Marks({ opLevel, whitelisted, banned }: KnownPlayer) {
-  const said = [
-    banned && ([t("封着", "Banned"), "barrier"] as const), opLevel > 0 && ([t("管理员", "Operator"), "crown"] as const),
-    whitelisted && ([t("白名单", "Whitelisted"), "shield"] as const),
-  ].filter((mark) => mark !== false);
+  const said = [banned && t("封着", "Banned"), opLevel > 0 && t("管理员", "Operator"), whitelisted && t("白名单", "Whitelisted")].filter(Boolean);
   if (!said.length) return null;
-  return <Dim style={banned ? { color: "var(--bad)" } : undefined}>{said.map(([word]) => word).join(t("，", ", "))}</Dim>;
+  return <span style={banned ? { color: "var(--bad)" } : undefined}>{said.join(t("，", ", "))}</span>;
 }
 const knownColumns = (narrow: boolean): Column<KnownPlayer>[] => [
   {
     id: "name", title: t("名字", "Name"), width: "1fr",
-    cell: (player) => (narrow ? <>{player.name}<span><LastSeen {...player} /> <Marks {...player} /></span></> : <>{player.name}<Marks {...player} /></>),
+    cell: (player) => (
+      <>{player.name}<Below>{narrow && <LastSeen {...player} />}{narrow && " "}<Marks {...player} /></Below></>
+    ),
   },
   ...(narrow ? [] : [{ id: "seen", title: t("最后一次来", "Last here"), width: "200px", align: "end" as const, cell: (player: KnownPlayer) => <LastSeen {...player} /> }]),
 ];
@@ -297,14 +300,14 @@ export function banText({ reason, expiresAtMs }: BanDetail, now = Date.now()) {
 function Note({ id, address, level, ban }: Entry) {
   const now = useNow();
   const online = players.use((view) => view.byUuid.has(id));
-  if (ban) return <Dim>{address && t("这个 IP，", "This IP address. ")}{banText(ban, now)}</Dim>;
-  if (level !== undefined) return <Dim>{t(`${level} 级：${levelText(level)}`, `Level ${level}: ${levelText(level)}`)}</Dim>;
-  return online ? <Dim style={{ color: "var(--green)" }}>{t("在线", "Online")}</Dim> : <Dim>{t("不在线", "Offline")}</Dim>;
+  if (ban) return <Below>{address && t("这个 IP，", "This IP address. ")}{banText(ban, now)}</Below>;
+  if (level !== undefined) return <Below>{t(`${level} 级：${levelText(level)}`, `Level ${level}: ${levelText(level)}`)}</Below>;
+  return online ? <Below style={{ color: "var(--green)" }}>{t("在线", "Online")}</Below> : <Below>{t("不在线", "Offline")}</Below>;
 }
 const rosterColumns = (): Column<Entry>[] => [
   { id: "name", title: t("名字", "Name"), width: "1fr", cell: (entry) => <>{entry.name}<Note {...entry} /></> },
 ];
-const rosterLead = ({ id, address }: Entry) => (address ? <Icon name="barrier" dots={2.5} /> : <Face uuid={id} choosing={false} />);
+const rosterLead = ({ id, address }: Entry) => (address ? <Icon name="barrier" dots={1.25} /> : <Face uuid={id} choosing={false} />);
 
 const WORDS = () => ({
   whitelist: {
@@ -369,7 +372,7 @@ export function RosterList({ list, query, onQuery, open, onOpen, onDo, table }: 
           <StoppedNote>{t("没开服，名单只能看。开服以后才能加人、移出去。", "The server is stopped, so the lists can only be read. Start it to change them.")}</StoppedNote>
         )}
         {running && value && <Adder key={list} list={list} known={all} label={words.add} onDo={onDo} />}
-        {all.length > 8 && <SearchInput label={t("在名单里找", "Search this list")} value={query} onChange={onQuery} />}
+        {(all.length > 8 || query) && <SearchInput label={t("在名单里找", "Search this list")} value={query} onChange={onQuery} />}
       </Tools>
       <List>
         <Rows

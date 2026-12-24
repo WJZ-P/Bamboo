@@ -1,6 +1,7 @@
 import styled from "styled-components";
 
 import type { InventoryItem } from "../../api";
+import { ITEMS, PALETTE } from "../../art/pixels";
 import { INK, THINGS } from "../../art/things";
 import { language } from "../../i18n";
 import { itemName } from "./itemNames";
@@ -109,6 +110,18 @@ const BOOK = [
   "................", "................", "....kkkkkkkkk...", "...k11111112k...", "..k11111112wk...", "..k11222112wk...", "..k11111112wk...", "..k11222112wk...",
   "..k11111112wk...", "..k11111112wk...", "..k2222222wwk...", "..kwwwwwwwwk....", "...kkkkkkkk.....", "................", "................", "................",
 ];
+const BOW = [
+  "................", "......kkkk......", ".....kd11Dkk....", "......kkkd1Dk...", ".........wkd1k..", "........w..kdDk.", ".......w....kdk.", "......w.....k1k.",
+  ".....w......k1k.", "....w.......kDk.", "...w.......kdk..", "..w.......kd1k..", ".kwkkkkkkkd1Dk..", ".kd1ddddd1Ddk...", "..kkkkkkkkkk....", "................",
+];
+const ARROW = [
+  "................", "...........kkkk.", "..........k112k.", "...........k22k.", "..........kdk2k.", ".........kDk.kk.", "........kdk.....", ".......kDk......",
+  "......kdk.......", ".....kDk........", ".kkkkdk.........", ".kwwDk..........", "..kwwkk.........", "...kwwk.........", "....kkk.........", "................",
+];
+const MEAT = [
+  "................", "................", ".....kkkkk......", "...kk11111kk....", "..k1112222112k..", "..k1222222221k..", ".k122233322221k.", ".k122322232221k.",
+  ".k122232322221k.", ".k112223222211k.", "..k1122222211k..", "...k33111133k...", "....kkkkkkkk....", "................", "................", "................",
+];
 /** 斜着看的一块：上面亮、左边中、右边暗，带一点颗粒。 */
 function cube(half: boolean) {
   const inside = (x: number, y: number) => {
@@ -171,6 +184,11 @@ function drawing(id: string): Drawing | null {
   if (/book$/.test(id)) return ["book", BOOK, TINTS[id === "enchanted_book" ? "purple" : "leather"]];
   const plain = /^(enchanted_)?(golden_)?(apple)$/.exec(id);
   if (plain) return plain[2] ? ["apple", THINGS.apple.map((row) => row.replace(/r/g, "2").replace(/R/g, "3")), TINTS.gold] : ["apple", THINGS.apple, TINTS.red];
+  if (id === "bow") return ["bow", BOW, TINTS.wood];
+  if (/arrow$/.test(id)) return ["arrow", ARROW, TINTS.stone];
+  if (id === "shield") return ["shield", ITEMS.shield, TINTS.iron];
+  if (/_sapling$/.test(id)) return ["sapling", ITEMS.sapling, TINTS.leaf];
+  if (/^(cooked_)?(beef|porkchop|mutton|chicken|rabbit)$/.test(id)) return ["meat", MEAT, id.startsWith("cooked_") ? TINTS.dirt : ["#ffc0b0", "#e87868", "#b04038"]];
   if (id === "bread") return ["bread", THINGS.bread, TINTS.wood];
   if (/^(\w+_)?torch$/.test(id)) return ["torch", THINGS.torch, TINTS.wood];
   if (/^(\w+_)?chest$/.test(id)) return ["chest", THINGS.chest, TINTS.wood];
@@ -194,11 +212,11 @@ function pictureOf(id: string) {
   const found = drawing(id);
   let url: string | null = null;
   if (found) {
-    const [, rows, [light, middle, dark]] = found;
+    const [shape, rows, [light, middle, dark]] = found;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 16;
     const pen = canvas.getContext("2d");
-    const inks: Record<string, string> = { ...INK, 1: light, 2: middle, 3: dark };
+    const inks: Record<string, string> = { ...(shape === "shield" || shape === "sapling" ? PALETTE : INK), 1: light, 2: middle, 3: dark };
     rows.forEach((row, y) =>
       [...row].forEach((char, x) => {
         if (!pen || !inks[char]) return;
@@ -226,6 +244,12 @@ const Words = styled.span`
   word-break: break-all;
   pointer-events: none;
 
+  /* 右下角写着个数，字往上让。 */
+  &[data-many] {
+    place-content: start center;
+    padding-top: 3px;
+  }
+
   &:lang(zh) {
     font-size: 16px;
     line-height: 17px;
@@ -245,11 +269,11 @@ const Wear = styled.i`
 
 /** 没有图的写几个字：中文两行各两个字，英文每个词取头几个字母。 */
 function letters(name: string) {
-  if (/[㐀-鿿]/.test(name)) {
+  if (/\p{Script=Han}/u.test(name)) {
     const short = [...name.replace(/[（(].*/, "")].slice(0, 4);
     return [short.slice(0, 2).join(""), short.slice(2).join("")];
   }
-  return name.replace(/ (of|the|on|a) /gi, " ").split(/\s+/).slice(0, 2).map((word) => word.slice(0, 5));
+  return name.replace(/ (of|the|on|a) /gi, " ").split(/\s+/).slice(0, 2).map((word) => word.slice(0, 6));
 }
 
 /** 一件东西画在格子里的样子。 */
@@ -264,7 +288,7 @@ export function ItemArt({ item }: { item: InventoryItem }) {
       {url ? (
         <img src={url} width={32} height={32} alt="" draggable={false} />
       ) : (
-        <Words lang={language()}>
+        <Words lang={language()} data-many={item.count > 1 ? "" : undefined}>
           {letters(name).map((line, index) => line && <span key={index}>{line}</span>)}
         </Words>
       )}
