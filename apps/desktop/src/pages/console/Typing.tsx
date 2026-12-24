@@ -88,7 +88,7 @@ const Pop = styled.div`
   min-width: min(460px, 100%);
   max-width: 100%;
   border: 2px solid #000000;
-  background: rgb(0 0 0 / 0.92);
+  background: #0c0c10;
   ${onDark}
   animation: ${unroll} 120ms steps(5);
 
@@ -169,6 +169,15 @@ export function Typing({ off, why, ref }: TypingProps) {
   const composing = useRef(false);
   const [spelling, setSpelling] = useState(false);
 
+  /** 改了字以后光标该在哪。画之前就放好，接着打的字才不会插错地方。 / Placed before paint, ahead of the next key. */
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caret.current === null || !input.current) return;
+    input.current.setSelectionRange(caret.current, caret.current);
+    setSlid(input.current.scrollLeft);
+    caret.current = null;
+  });
+
   const slash = text.startsWith("/");
   const reading = useMemo((): Reading | null => {
     if (!read || !slash) return null;
@@ -180,7 +189,7 @@ export function Typing({ off, why, ref }: TypingProps) {
   const open = focused && !off && !folded && past < 0 && !spelling;
   const options = open && reading ? reading.options : [];
   const pick = Math.min(at, options.length - 1);
-  const shown = open && (options.length > 0 || (reading && (reading.error || reading.usage.length > 0)) || meant);
+  const shown = open && (options.length > 0 || (reading && (reading.error || (reading.usage.length > 0 && !(reading.ready && reading.usage.length === 1)))) || meant);
   const chosen = options[pick] as Option | undefined;
   const ending = cursor === text.length;
   /** 灰色的下半截：回头按 Tab 会补上什么。 */
@@ -192,8 +201,7 @@ export function Typing({ off, why, ref }: TypingProps) {
     setAt(0);
     setPast(-1);
     setFolded(false);
-    // 值换了以后光标会跑到最后，放回该在的地方。 / Setting the value moves the caret; put it back.
-    requestAnimationFrame(() => input.current?.setSelectionRange(to, to));
+    caret.current = to;
   };
   useImperativeHandle(ref, () => ({
     fill(next) {
@@ -215,7 +223,7 @@ export function Typing({ off, why, ref }: TypingProps) {
     event?.preventDefault();
     if (off || composing.current || !text.trim() || text.trim() === "/") return;
     clickSound(1.1);
-    void send(text);
+    void send(text, reading?.error?.why);
     write("");
   };
 
@@ -227,7 +235,7 @@ export function Typing({ off, why, ref }: TypingProps) {
     setPast(to);
     setText(next);
     setCursor(next.length);
-    requestAnimationFrame(() => input.current?.setSelectionRange(next.length, next.length));
+    caret.current = next.length;
   };
 
   const keys = (event: KeyboardEvent<HTMLInputElement>) => {

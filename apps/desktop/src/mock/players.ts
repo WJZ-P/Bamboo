@@ -62,7 +62,7 @@ export function join(name = pick(NAMES.filter((each) => people.every((person) =>
   if (!running() || !name) return;
   const first = !known.some((person) => person.name === name);
   people = [...people, arrive(name, Date.now())];
-  log("INFO", "mc_bamboo_server::players", `${name} joined the game`);
+  log("INFO", "mc_bamboo_game::chat", `System chat: ${name} joined the game`);
   remember({ kind: "joined", uuid: uuidOf(name), name, first });
   changed();
 }
@@ -71,7 +71,7 @@ export function leave(uuid = pick(people)?.uuid, reason: "quit" | "kicked" | "ti
   const person = people.find((each) => each.uuid === uuid);
   if (!person) return;
   people = people.filter((each) => each !== person);
-  log("INFO", "mc_bamboo_server::players", `${person.name} left the game`);
+  log("INFO", "mc_bamboo_game::chat", `System chat: ${person.name} left the game`);
   remember({ kind: "left", uuid: person.uuid, name: person.name, stayedMs: Date.now() - person.joinedAtMs, reason, detail });
   changed();
   serverLeft();

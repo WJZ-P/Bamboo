@@ -5,7 +5,7 @@ import type { Text } from "../../api/text";
 import { L, t } from "../../i18n";
 import { readList, writeList } from "../../state/prefs";
 import { createStore } from "../../state/store";
-import { Button, Choices, Dialog, Dim, Field, Grow, Icon, IconButton, type IconName, Input, Line, media, Slot, Slots, toast } from "../../ui";
+import { Button, Choices, Dialog, Dim, Field, Grow, Icon, IconButton, type IconName, Input, Line, media, Slot, Slots } from "../../ui";
 import { send } from "./answers";
 
 /** 一条常用的。`line` 末尾是空格的只填进输入框，等人写完。 / A trailing space means it is only filled in. */
@@ -59,6 +59,7 @@ const Bar = styled(Slots)`
   grid-auto-columns: 60px;
 
   ${media.phone} {
+    flex: 1;
     grid-auto-flow: row;
     grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)) !important;
 
@@ -98,7 +99,6 @@ function Edit({ first, onClose }: { first: string; onClose: () => void }) {
     setTried(true);
     if (!name.trim() || !line.trim() || full) return;
     keep([...list, JSON.stringify({ name: name.trim(), line: line.trimStart(), icon } satisfies Handy)]);
-    toast({ title: t("放进格子里了", "Added to the slots"), text: name.trim(), icon });
     setName("");
     setLine("");
     setTried(false);

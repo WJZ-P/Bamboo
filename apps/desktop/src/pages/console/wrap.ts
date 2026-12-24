@@ -11,12 +11,18 @@ let font = "";
 let widths = new Float32Array(0x10000);
 let rare = new Map<string, number>();
 
-/** 用哪种字。字体换了、刚到了，量过的都作废。 / Returns true when earlier measurements no longer hold. */
-export function useFont(next: string, again = false) {
+/** 照这个盒子的字来量。字体换了、刚到了，量过的都作废。 / Measure with this box's font from now on. */
+export function setFont(box: Element, again = false) {
+  // 整串的 `font` 有时是空的，自己拼。 / The `font` shorthand may serialise to nothing.
+  const { fontSize, fontFamily } = getComputedStyle(box);
+  const next = `400 ${fontSize} ${fontFamily}`;
   if (next === font && !again) return;
   font = next;
   pen ??= document.createElement("canvas").getContext("2d");
-  if (pen) pen.font = font;
+  if (pen) {
+    pen.font = font;
+    pen.fontKerning = "none";
+  }
   widths = new Float32Array(0x10000);
   rare = new Map();
 }
@@ -54,8 +60,8 @@ export function wrap(text: string, width: number): Cut {
       if (!step) widths[code] = step = measure(text[at]);
     }
     if (wide + step > width && at > start) {
-      // 二十几个字以内有空格就在空格后面断，没有就硬断。 / Break after a nearby space, else right here.
-      const cut = space >= start && at - space < 28 ? space + 1 : at;
+      // 汉字哪里都能断；拉丁字母二十几个以内有空格就在空格后面断。 / Han breaks anywhere, words after a space.
+      const cut = code < 0x2e80 && space >= start && at - space < 28 ? space + 1 : at;
       cuts.push(start, cut);
       start = cut;
       at = cut;

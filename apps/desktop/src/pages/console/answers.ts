@@ -12,7 +12,7 @@ export interface Answer {
   output: readonly string[];
 }
 export const answers = createStore<readonly Answer[]>([]);
-const KEPT = 3;
+const KEPT = 1;
 let count = 0;
 
 export const forget = () => answers.set(answers.get().filter(({ state }) => state === "busy"));
@@ -22,8 +22,8 @@ const MOST = 100;
 /** 发过的，新的在前。 / Sent lines, newest first. */
 export const history = () => readList(HISTORY);
 
-/** `/` 开头是命令，别的是说给大家听的。结果进 {@link answers}。 */
-export async function send(text: string) {
+/** `/` 开头是命令，别的是说给大家听的。结果进 {@link answers}。`why` 是这边看出来错在哪，服务器只会说英文。 */
+export async function send(text: string, why?: string) {
   const line = text.trim();
   const command = line.startsWith("/");
   if (!line || line === "/") return;
@@ -40,7 +40,7 @@ export async function send(text: string) {
   try {
     if (command) {
       const { ok, output } = await runCommand(line);
-      put({ state: ok ? "ok" : "bad", output });
+      put({ state: ok ? "ok" : "bad", output: !ok && why ? [why, ...output] : output });
     } else {
       const { reached } = await say(line, "chat");
       put({ state: "ok", output: [reached ? t(`${reached} 个人听到了`, `${n(reached, "player")} heard it`) : t("没人在线，没有人听到", "Nobody is online to hear it")] });

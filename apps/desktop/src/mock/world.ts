@@ -133,7 +133,7 @@ export const world = {
   say({ text, to }: { text: string; to: string[] | null }) {
     requireRunning();
     if (fails("say")) throw refuse("没有说出去。", "It was not said.") satisfies Text;
-    log("INFO", "mc_bamboo_server::chat", `[Server] ${text}`);
+    log("INFO", "mc_bamboo_game::chat", `[Server] ${text}`);
     const reached = to?.length ?? crowd().length;
     if (reached) remember({ kind: "said", by: me(), text });
     return { reached };

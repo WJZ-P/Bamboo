@@ -144,7 +144,6 @@ export function useDay(day: string, by: Sieve, at: number | null): DayView {
     });
   }, [day, run]);
 
-  const first = useRef(at);
   useEffect(() => {
     setGoTo(null);
     if (!day) {
@@ -152,14 +151,13 @@ export function useDay(day: string, by: Sieve, at: number | null): DayView {
       setHeld(NOTHING);
       return;
     }
-    // 地址里带着时刻，头一次直接翻到那里。 / The address may name a moment.
-    if (first.current !== null && !words) seek({ at: first.current });
+    // 地址里带着时刻就直接翻到那里。 / The address may name a moment.
+    if (at !== null && !words) seek({ at });
     else start();
-    first.current = null;
     return () => {
       turn.current += 1;
     };
-  }, [day, words, start, seek]);
+  }, [day, words, at, start, seek]);
 
   const later = useCallback(() => {
     if (busy.current || !held.more || !day || error) return;

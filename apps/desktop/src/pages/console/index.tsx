@@ -70,7 +70,11 @@ const Tools = styled.div`
   ${media.narrow} { padding-left: 0; & > :first-child { max-width: none; } }
   ${media.phone} {
     & > [role="combobox"] { width: 112px; padding-inline: 10px; }
-    & > [role="combobox"] + [role="combobox"] { width: 84px; }
+
+    /* 翻旧日志时多一个钟点，搜索自己占一行。 */
+    &[data-day] { flex-wrap: wrap; }
+    &[data-day] > :first-child { flex-basis: 100%; }
+    &[data-day] > [role="combobox"] { flex: 1; }
   }
 `;
 
@@ -320,7 +324,7 @@ export default function ConsolePage() {
             label: { all: t("全部", "All"), chat: t("聊天", "Chat"), door: t("进出", "Joins"), bad: t("报错", "Errors") }[id],
           }))}
         />
-        <Tools>
+        <Tools data-day={day ? "" : undefined}>
           <SearchInput label={phone ? t("找字", "Find") : t("找日志里的字", "Find in the log")} value={typed} onChange={setTyped} />
           <Pick
             label={t("看哪天的", "Which day")}

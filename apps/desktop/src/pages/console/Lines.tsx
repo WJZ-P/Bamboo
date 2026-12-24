@@ -5,7 +5,7 @@ import type { LogLine } from "../../api";
 import { formatClock, formatDay, formatSeconds } from "../../i18n";
 import { usePhone } from "../../theme";
 import { media, onDark } from "../../ui";
-import { type Cut, firstFrom, useFont, wrap } from "./wrap";
+import { type Cut, firstFrom, setFont, wrap } from "./wrap";
 
 /** 一行画成什么颜色。 / What a line is. */
 export type Tone = "chat" | "door" | "me" | "reply" | "warn" | "bad" | "info" | "faint";
@@ -35,7 +35,10 @@ const Scroller = styled.div`
   scrollbar-gutter: stable;
   user-select: text;
   -webkit-user-select: text;
+  /* 和量字宽时一样：不收紧、数字不另排。 / The way the widths are measured. */
   font-kerning: none;
+  font-variant-numeric: normal;
+  font-variant-ligatures: none;
 
   &:focus-visible {
     outline-offset: -4px;
@@ -146,6 +149,18 @@ const Piece = memo(function Piece({ line, from, to, query, tone, on, short }: Pi
   );
 });
 
+/** 第几行上的是第几条。 / Which line a row belongs to. */
+function indexAt(rows: Int32Array, row: number) {
+  let low = 0;
+  let high = Math.max(0, rows.length - 2);
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle + 1] > row) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
 const cuts = new WeakMap<LogLine, { width: number; font: number; cut: Cut }>();
 
 export interface LinesProps {
@@ -188,13 +203,13 @@ export function Lines({ label, lines, toneOf, query, follow, onFollow, picked, o
   useLayoutEffect(() => {
     const box = own.current!;
     const look = () => setSize((old) => (old.width === box.clientWidth && old.height === box.clientHeight ? old : { width: box.clientWidth, height: box.clientHeight }));
-    useFont(getComputedStyle(box).font);
+    setFont(box);
     look();
     const watch = new ResizeObserver(look);
     watch.observe(box);
     // 整份字体按需才来，来了以后字宽可能不一样。 / The full font arrives on demand and may be wider.
     const arrived = () => {
-      useFont(getComputedStyle(box).font, true);
+      setFont(box, true);
       setFonts((count) => count + 1);
     };
     document.fonts.addEventListener("loadingdone", arrived);
@@ -239,24 +254,22 @@ export function Lines({ label, lines, toneOf, query, follow, onFollow, picked, o
   const total = rows[lines.length] * ROW;
   const bottom = Math.max(0, total - size.height);
 
-  /** 在第几行的是第几条。 */
-  const lineAt = (row: number) => {
-    let low = 0;
-    let high = Math.max(0, lines.length - 1);
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (rows[middle + 1] > row) high = middle;
-      else low = middle + 1;
-    }
-    return low;
-  };
-  const hold = (at: number) => {
-    const index = lineAt(Math.floor(at / ROW));
-    anchor.current = lines[index] ? { id: lines[index].id, past: at - rows[index] * ROW } : null;
+  const lineAt = (row: number) => indexAt(rows, row);
+  /** 上一次画的是哪几条、滚到了哪。 */
+  const drawn = useRef({ lines, rows, top: 0 });
+  const hold = (at: number, by = { lines, rows }) => {
+    const index = indexAt(by.rows, Math.floor(at / ROW));
+    anchor.current = by.lines[index] ? { id: by.lines[index].id, past: at - by.rows[index] * ROW } : null;
+    drawn.current = { lines, rows, top: at };
   };
 
   useLayoutEffect(() => {
     const box = own.current!;
+    // 刚滚过、事件还没来就又添了几条：按添之前的样子认人滚到了哪，不然会被拽回去。
+    // Scrolled, but the event has yet to come: read the position by the old rows, or it would jump back.
+    const { top: before, ...old } = drawn.current;
+    const clamped = before > box.scrollTop && box.scrollHeight - box.clientHeight - box.scrollTop < 1;
+    if (!follow && anchor.current && Math.abs(box.scrollTop - before) >= 1 && !clamped) hold(box.scrollTop, old);
     if (follow) box.scrollTop = box.scrollHeight;
     else if (anchor.current) {
       const index = firstFrom(lines, anchor.current.id);
