@@ -1929,20 +1929,15 @@ impl RowBox {
         starts(first.0, here.0, self.bounds.min_x)
             && starts(first.1, here.1, self.bounds.min_y)
             && starts(first.2, here.2, self.bounds.min_z)
-            || self.is_oversized() && {
-                let (low, _) = indexed_range(&self.bounds);
-                here.0 == low.0.max(first.0)
-                    && here.1 == low.1.max(first.1)
-                    && here.2 == low.2.max(first.2)
-            }
     }
 
-    /// 大到只登记了一部分段，见 [`indexed_range`]。 / So big that only part of it is indexed.
-    #[inline]
-    fn is_oversized(&self) -> bool {
-        let limit = f64::from(INDEX_REACH * 2 * SECTION_SIZE);
-        let b = &self.bounds;
-        b.max_x - b.min_x > limit || b.max_y - b.min_y > limit || b.max_z - b.min_z > limit
+    /// 同 [`Self::first_overlap`]，给大到只登记了一部分段的实体，见 [`indexed_range`]。
+    /// As [`Self::first_overlap`] for an entity so big that only part of it is indexed, see
+    /// [`indexed_range`].
+    #[cold]
+    fn first_indexed(&self, first: (i32, i32, i32), here: (i32, i32, i32)) -> bool {
+        let (low, _) = indexed_range(&self.bounds);
+        here.0 == low.0.max(first.0) && here.1 == low.1.max(first.1) && here.2 == low.2.max(first.2)
     }
 }
 
@@ -2120,6 +2115,9 @@ pub struct EntityStore {
     /// box anyway. Range queries filter on it alone instead of touching the large row.
     /// Keep the old range during checkout. Queries check the slot when visiting.
     boxes: Vec<RowBox>,
+    /// 登记过大到只登记了一部分段的实体，见 [`indexed_range`]；登记过就一直是真。
+    /// Whether an entity too big to be indexed whole was ever added, see [`indexed_range`].
+    oversized: bool,
     /// 正在跟随路径的行。 / Rows following a path.
     navigating: RowBits,
     /// 至少有一个标签的行。标签在那一大行里，`tag=` 选择器先按这里筛。只在行进表、离表和被
@@ -2270,6 +2268,7 @@ impl Clone for EntityStore {
             hooks: Default::default(),
             slots: self.slots.clone(),
             boxes: self.boxes.clone(),
+            oversized: self.oversized,
             navigating: self.navigating.clone(),
             tagged: self.tagged.clone(),
             index: self.index.clone(),
@@ -2443,6 +2442,7 @@ impl EntityStore {
             hooks: Default::default(),
             slots: Vec::new(),
             boxes: Vec::new(),
+            oversized: false,
             navigating: RowBits::default(),
             tagged: RowBits::default(),
             index: BTreeMap::new(),
@@ -3259,7 +3259,7 @@ impl EntityStore {
             self.for_each_grid_section_in(first, last, &mut |&key, slice| {
                 for &row in slice {
                     let recorded = &self.boxes[row];
-                    if !recorded.passes(area, types) || !recorded.first_overlap(first, key) {
+                    if !recorded.passes(area, types) || !self.first_hit(recorded, first, key) {
                         continue;
                     }
                     let Some(entry) = self.slots.get(row).and_then(Option::as_ref) else {
@@ -3297,7 +3297,7 @@ impl EntityStore {
         // leaving the visit sequence exactly as if it had been filtered out here.
         let mut consider = |row: usize, key| {
             let recorded = &self.boxes[row];
-            if recorded.passes(area, types) && recorded.first_overlap(first, key) {
+            if recorded.passes(area, types) && self.first_hit(recorded, first, key) {
                 found.push((recorded.uid, row));
             }
         };
@@ -3943,6 +3943,20 @@ impl EntityStore {
         &self.boxes[row]
     }
 
+    /// 跨段查询里 `here` 是不是这一行头一个被看到的段。没登记过大得离谱的实体时不用管它们。
+    /// Whether `here` is the first section of a query to show this row. Huge entities only count
+    /// once one was indexed.
+    #[inline]
+    pub(crate) fn first_hit(
+        &self,
+        recorded: &RowBox,
+        first: (i32, i32, i32),
+        here: (i32, i32, i32),
+    ) -> bool {
+        recorded.first_overlap(first, here)
+            || (self.oversized && recorded.first_indexed(first, here))
+    }
+
     /// 先记下行的碰撞箱、类型和入段序号，再登记空间索引：段里的类型位读的是这一项。
     /// Record the row's box, type and entry order before indexing: section type bits read it.
     fn update_grid(
@@ -3957,6 +3971,7 @@ impl EntityStore {
         let old_type = self.boxes[row].entity_type;
         self.boxes[row] = RowBox::of(public, bounds, order);
         if previous != Some(sections) {
+            self.oversized |= sections != section_range(&bounds);
             if let Some(old) = previous {
                 self.grid_remove_range(row, old);
             }
@@ -5934,7 +5949,20 @@ const INDEX_REACH: i32 = 12;
 /// (`EntitySectionStorage.forEachAccessibleNonEmptySection`).
 #[inline]
 fn indexed_range(bounds: &Aabb) -> SectionRange {
-    let (mut first, mut last) = section_range(bounds);
+    let (first, last) = section_range(bounds);
+    // 每个实体每刻要算几遍，三根轴合成一次比较：都不到 16 段，或起来也不到。
+    // Worked out several times per entity and tick, so one comparison covers all three axes: when
+    // each is under 16 sections, so are their bits together.
+    let spans = (last.0 - first.0) | (last.1 - first.1) | (last.2 - first.2);
+    if (0..16).contains(&spans) {
+        (first, last)
+    } else {
+        clamped_range((first, last))
+    }
+}
+
+#[cold]
+fn clamped_range((mut first, mut last): SectionRange) -> SectionRange {
     let around = |low: &mut i32, high: &mut i32| {
         if *high - *low > INDEX_REACH * 2 {
             let middle = *low + (*high - *low) / 2;

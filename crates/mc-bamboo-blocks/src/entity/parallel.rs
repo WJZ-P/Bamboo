@@ -614,7 +614,7 @@ impl Shared<'_> {
                 let recorded = self.entities.row_box(row);
                 if recorded.uid != exclude
                     && recorded.passes(area, types)
-                    && recorded.first_overlap(first, key)
+                    && self.entities.first_hit(recorded, first, key)
                 {
                     scratch.found.push((recorded.uid, row));
                 }

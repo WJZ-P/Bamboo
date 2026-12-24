@@ -2187,15 +2187,17 @@ impl Visited {
     const FEW: usize = 64;
 
     /// 记下一格，早先记没记过都行。 / Record a cell, whether or not it was seen.
+    #[inline]
     fn note(&mut self, pos: BlockPos) {
         if self.few.len() < Self::FEW {
             self.few.push(pos);
         } else {
-            self.many.get_or_insert_default().insert(pos);
+            self.insert_many(pos);
         }
     }
 
     /// 头一次来是真。 / True the first time.
+    #[inline]
     fn insert(&mut self, pos: BlockPos) -> bool {
         if self.few.contains(&pos) {
             return false;
@@ -2204,6 +2206,11 @@ impl Visited {
             self.few.push(pos);
             return true;
         }
+        self.insert_many(pos)
+    }
+
+    #[cold]
+    fn insert_many(&mut self, pos: BlockPos) -> bool {
         self.many.get_or_insert_default().insert(pos)
     }
 }
