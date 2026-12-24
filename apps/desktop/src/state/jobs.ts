@@ -1,4 +1,4 @@
-import { getJobs, type Job, onJob } from "../api";
+import { cancelJob, getJobs, type Job, onJob } from "../api";
 import { createStore } from "./store";
 
 /**
@@ -35,6 +35,19 @@ export async function begin(started: Promise<Job>) {
   const job = await started;
   accept(job);
   return job;
+}
+
+const cancelled = new Set<string>();
+/** 自己取消的，不算没做成。 / Cancelled here, so its end is no failure. */
+export const wasCancelled = (job: Job) => cancelled.has(job.id);
+export async function cancel(job: Job) {
+  cancelled.add(job.id);
+  try {
+    await cancelJob(job.id);
+  } catch (error) {
+    cancelled.delete(job.id);
+    throw error;
+  }
 }
 
 let listening: Promise<unknown> | null = null;
