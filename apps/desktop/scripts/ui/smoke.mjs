@@ -37,6 +37,9 @@ const PAGES = [
   { name: "settings-panel", path: "/?scene=panel&host=panel&quiet=1", hash: "#/settings/panel", ready: "#main h1", nodes: 1200 },
   { name: "settings-broken", path: "/?scene=broken&host=panel&quiet=1", hash: "#/settings", ready: "#main section", nodes: 1000 },
   { name: "login", path: "/?scene=login&host=panel&quiet=1", ready: "form", nodes: 200 },
+  { name: "players", path: "/?scene=packed&host=panel&quiet=1", hash: "#/players", ready: "[role=grid] [role=row] img", nodes: 1800 },
+  { name: "players-lists", path: "/?scene=running&host=panel&quiet=1", hash: "#/players/bans", ready: "[role=grid] [role=row] img", nodes: 1400 },
+  { name: "players-stopped", path: "/?scene=stopped&host=panel&quiet=1", hash: "#/players/whitelist", ready: "[role=grid] [role=row] img", nodes: 1400 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
 const skip = chromePath() ? false : "这台机器上没装 Chrome";

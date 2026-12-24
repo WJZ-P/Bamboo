@@ -42,6 +42,8 @@ export const PARAMS = {
   quiet: "quiet",
   /** 不给实况，看「没有新数据」的样子。 */
   silent: "silent",
+  /** 有一处在有人来看之前就卡住了：上面的人只知道在哪个区块，血量那些都没有。常和 `lag=stuck` 一起。 */
+  blind: "blind",
   /** 每秒多灌这么多行日志。 */
   flood: "flood",
   /** 开场的日志级别：`debug`、`trace`。 */
