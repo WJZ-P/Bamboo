@@ -32,6 +32,11 @@ const PAGES = [
   { name: "players", path: "/?scene=packed&host=panel&quiet=1", hash: "#/players", ready: "[role=grid] [role=row] img", nodes: 1800 },
   { name: "players-lists", path: "/?scene=running&host=panel&quiet=1", hash: "#/players/bans", ready: "[role=grid] [role=row] img", nodes: 1400 },
   { name: "players-stopped", path: "/?scene=stopped&host=panel&quiet=1", hash: "#/players/whitelist", ready: "[role=grid] [role=row] img", nodes: 1400 },
+  { name: "perf", path: "/?scene=packed&host=panel&quiet=1", hash: "#/perf/1", ready: "li[data-open]", nodes: 1400 },
+  { name: "perf-stuck", path: "/?scene=stuck&host=panel&quiet=1", hash: "#/perf/2", ready: "li[data-open]", nodes: 1400 },
+  { name: "perf-stopped", path: "/?scene=stopped&host=panel&quiet=1", hash: "#/perf", ready: "#perf-past", nodes: 1200 },
+  { name: "console", path: "/?scene=running&host=panel&quiet=1", hash: "#/console?line=/time%20set%20day", ready: "[role=tabpanel] *", nodes: 1200 },
+  { name: "console-stopped", path: "/?scene=stopped&host=panel&quiet=1", hash: "#/console", ready: "[role=tabpanel] *", nodes: 1200 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
 const skip = chromePath() ? false : "这台机器上没装 Chrome";
