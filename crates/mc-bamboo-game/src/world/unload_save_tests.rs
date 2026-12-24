@@ -124,8 +124,26 @@ struct World {
     /// 故意漏掉的标记。 / Marks dropped on purpose.
     missed: u16,
     trusting: bool,
+    /// 装着插件，随机操作里加上插件的各种写入。 / With plugins: random steps include their writes.
+    plugins: bool,
+    /// 每种插件写入做成了几次。 / How often each kind of plugin write went through.
+    written: [u32; PLUGIN_WRITES as usize],
     unloads: UnloadCounters,
 }
+
+/// 什么都不听：装上只为了让接口能用，写入由 [`World::plugin_write`] 直接调。
+/// Hears nothing: installed so that the interface works, with [`World::plugin_write`] calling it.
+struct Writer;
+
+impl bamboo_plugin::Plugin for Writer {
+    fn on_load(_: &bamboo_plugin::Registrar) -> Result<Self, bamboo_plugin::Status> {
+        Ok(Self)
+    }
+}
+bamboo_plugin::export_plugin!(Writer, static_when = test);
+
+/// 插件写入有几种，见 [`World::plugin_write`]。 / The kinds of plugin writes there are.
+const PLUGIN_WRITES: u64 = 12;
 
 impl World {
     /// `drive` 是岛线程数（0 = 齐步）和计算线程数。
@@ -144,6 +162,8 @@ impl World {
             drive,
             missed,
             trusting,
+            plugins: false,
+            written: Default::default(),
             unloads: UnloadCounters::default(),
         };
         world.set_up();
@@ -162,6 +182,13 @@ impl World {
         self.command("gamerule random_tick_speed 400");
         self.command("gamerule spawn_mobs false");
         self.each_region(|region, missed| region.dirty.missed = missed);
+        if self.plugins {
+            let mut loader = mc_bamboo_plugin::Loader::default();
+            unsafe { loader.register("writer", std::path::Path::new("."), bamboo_plugin_v1()) }
+                .expect("描述符是好的");
+            let hooks = loader.freeze().expect("登记得上");
+            self.server.world.install_plugins(hooks, false);
+        }
     }
 
     fn host(&mut self) -> &mut DirectorHost {
@@ -254,8 +281,13 @@ impl World {
 
     fn step(&mut self, rng: &mut Rng) {
         let (x, z) = rng.pick(&CHUNKS);
-        let operation = rng.below(46);
-        self.edit(rng, ChunkPos::new(x, z), operation);
+        let chunk = ChunkPos::new(x, z);
+        if self.plugins && rng.below(3) == 0 {
+            self.plugin_write(rng, chunk);
+        } else {
+            let operation = rng.below(46);
+            self.edit(rng, chunk, operation);
+        }
         let wait = rng.pick(&[0, 0, 1, 1, 3, 12]);
         self.ticks(wait);
     }
@@ -274,8 +306,12 @@ impl World {
         let chunk = ChunkPos::new(x, z);
         self.force(chunk, true);
         self.ticks(8);
-        let edit = rng.pick(&EDITS);
-        self.edit(rng, chunk, edit);
+        if self.plugins && rng.below(4) != 0 {
+            self.plugin_write(rng, chunk);
+        } else {
+            let edit = rng.pick(&EDITS);
+            self.edit(rng, chunk, edit);
+        }
         let saved = rng.below(3);
         if saved > 0 {
             let failing = if saved == 1 {
@@ -295,6 +331,134 @@ impl World {
         self.disturb_writes(0, false);
         self.ticks(3);
         self.check_settled();
+    }
+
+    /// 插件接口里会改区块内容的，随便挑一样，在岛上照插件那样调。
+    /// One of the plugin calls that change what a chunk holds, made on the island as plugins do.
+    fn plugin_write(&mut self, rng: &mut Rng, chunk: ChunkPos) {
+        use mc_bamboo_plugin::{
+            BlocksContext, Context, SlotChange,
+            abi::{Area, BlockPos as At, BlockWrite, DataTarget, Location},
+        };
+        use mc_bamboo_protocol::item::ItemStack;
+        let what = rng.below(PLUGIN_WRITES);
+        let (dim, lift) = (self.dim.index() as u64, self.lift());
+        let edge = rng.pick(&[0, 5, 8, 15]);
+        let at = At {
+            x: chunk.x * 16 + edge,
+            y: -60 + lift + rng.below(3) as i32,
+            z: chunk.z * 16 + rng.pick(&[0, 5, 8, 15]),
+        };
+        let size = rng.pick(&[1, 4, 16]);
+        let low = At {
+            x: chunk.x * 16,
+            y: -48 + lift,
+            z: chunk.z * 16,
+        };
+        let mut area = Area {
+            dimension: dim,
+            min: low,
+            max: At {
+                x: low.x + size,
+                y: low.y + size,
+                z: low.z + size,
+            },
+        };
+        let state =
+            u64::from(rng.pick(&[blocks::STONE, blocks::GLOWSTONE, blocks::CHEST, blocks::AIR]));
+        // 几千个箱子的区块编码太慢，箱子只铺一层。
+        // Chunks with thousands of chests take too long to encode: lay a single layer of them.
+        if state == u64::from(blocks::CHEST) {
+            area.max.y = low.y;
+        }
+        let edit = rng.pick(&[
+            mc_bamboo_plugin::abi::EDIT_QUIET,
+            mc_bamboo_plugin::abi::EDIT_ALL,
+        ]);
+        let count = 1 + rng.below(60) as i32;
+        let Some(region) = self.region_of(chunk) else {
+            return;
+        };
+        let kept = region.containers.in_chunk(chunk).map(|(at, _)| at).next();
+        let kept = kept.map(|at| At {
+            x: at.x,
+            y: at.y,
+            z: at.z,
+        });
+        let entity = region
+            .entities
+            .snapshot_chunk(chunk)
+            .and_then(|e| Some(e.rows().first()?.public.uid))
+            .map(|uid| crate::plugin::handle(PlayerId(uid)));
+        let mut value = |fields: &mut mc_bamboo_plugin::fields::Fields| {
+            fields.retain(|(key, _)| key != "n");
+            fields.push(("n".to_owned(), Tag::Int(count)));
+            Ok(true)
+        };
+        let done = crate::plugin::scoped(region, |_, api, _| match what {
+            0 => api.write_block(dim, at, state) == mc_bamboo_plugin::abi::Status::OK,
+            1 => api.fill_blocks(area, state, &[], edit).is_ok_and(|n| n > 0),
+            2 => {
+                let cells: Vec<_> = (0..40)
+                    .map(|n| BlockWrite {
+                        pos: At {
+                            x: low.x + n % 16,
+                            y: low.y,
+                            z: low.z + n / 16,
+                        },
+                        reserved: 0,
+                        state,
+                    })
+                    .collect();
+                api.write_blocks(dim, &cells, edit).is_ok_and(|n| n > 0)
+            }
+            3 => api.set_biome(area, count as u32).is_ok_and(|n| n > 0),
+            4 => kept.is_some_and(|at| {
+                let stone = mc_bamboo_plugin::abi::Item { id: 1, count };
+                api.set_container_slot(dim, at, 0, stone).is_ok()
+            }),
+            5 => kept.is_some_and(|at| {
+                let name = Tag::Compound(vec![(
+                    "CustomName".to_owned(),
+                    Tag::String(format!("p{count}")),
+                )]);
+                let mut bytes = Vec::new();
+                name.write_network(&mut bytes);
+                api.write_block_entity(dim, at, &bytes).is_ok()
+            }),
+            6 => kept.is_some_and(|at| {
+                let change = SlotChange {
+                    slot: 5,
+                    expected: ItemStack::empty(),
+                    replacement: ItemStack::new(1, count),
+                };
+                api.commit_slots(DataTarget::block_entity(dim, at), &[change]) == Ok(-1)
+            }),
+            7 => api
+                .edit_persistent(DataTarget::chunk(dim, chunk.x, chunk.z), &mut value)
+                .is_ok(),
+            8 => kept.is_some_and(|at| {
+                let target = DataTarget::block_entity(dim, at);
+                api.edit_persistent(target, &mut value).is_ok()
+            }),
+            9 => entity.is_some_and(|entity| {
+                api.edit_persistent(DataTarget::entity(entity), &mut value)
+                    .and_then(|()| api.set_entity_tag(entity, &format!("t{count}"), 1))
+                    .is_ok()
+            }),
+            10 => entity.is_some_and(|entity| api.remove_entity(entity).is_ok()),
+            _ => {
+                let pig = mc_bamboo_data::registries::entity_type::PIG;
+                let place = Location {
+                    dimension: dim,
+                    x: f64::from(at.x) + 0.5,
+                    y: f64::from(at.y),
+                    z: f64::from(at.z) + 0.5,
+                };
+                api.spawn_entity(pig, place).is_ok()
+            }
+        });
+        self.written[what as usize] += u32::from(done == Some(true));
     }
 
     fn edit(&mut self, rng: &mut Rng, chunk: ChunkPos, operation: u64) {
@@ -514,8 +678,13 @@ fn run(
     trusting: bool,
 ) -> UnloadCounters {
     let tmp = D6TempDir::new(&format!("unload-{dim}-{seed}-{missed}-{trusting}"));
-    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut world = World::new(&tmp.0, dim, drive, missed, trusting);
+    run_in(&mut world, seed);
+    world.unloads
+}
+
+fn run_in(world: &mut World, seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     // 平常两轮，专门跑一段种子时四轮。 / Two rounds usually, four when running a range of seeds.
     let rounds = if std::env::var_os("UNLOAD_SEEDS").is_some() {
         4
@@ -543,7 +712,6 @@ fn run(
         }
         world.restart();
     }
-    world.unloads
 }
 
 /// 存好以后没改过的：卸载、重新加载、停服都不写，有实体的只写实体；改过一格的照写。
@@ -626,6 +794,37 @@ fn random_edits_survive_unloads_and_restarts() {
         }
     }
     assert!(skipped > 30, "没改过的要真的省下来：{skipped}");
+}
+
+/// 装着插件，把插件接口里各种写入混进随机操作：没漏一处标记，停服重开以后盘上都有。
+/// With plugins, their writes mixed into the random edits: none misses its mark, and the disk has
+/// everything after a restart.
+#[test]
+fn random_plugin_writes_survive_unloads_and_restarts() {
+    let range = std::env::var("UNLOAD_SEEDS").ok().and_then(|range| {
+        let (from, to) = range.split_once('-')?;
+        Some((from.parse::<u64>().ok()?, to.parse::<u64>().ok()?))
+    });
+    let mut written = [0; PLUGIN_WRITES as usize];
+    for (index, drive) in [(0, 0), (2, 0), (2, 2)].into_iter().enumerate() {
+        let (from, to) = range.unwrap_or((index as u64 + 1, index as u64 + 1));
+        for seed in from..=to {
+            let dim = DimId::ALL[(seed as usize + 2) % 3];
+            println!("种子 {seed}，{dim}，{drive:?}");
+            let tmp = D6TempDir::new(&format!("unload-plugin-{dim}-{seed}"));
+            let mut world = World::new(&tmp.0, dim, drive, 0, false);
+            world.plugins = true;
+            world.set_up();
+            run_in(&mut world, seed);
+            for (all, one) in written.iter_mut().zip(world.written) {
+                *all += one;
+            }
+        }
+    }
+    assert!(
+        written.iter().all(|&count| count > 0),
+        "都要做成过：{written:?}"
+    );
 }
 
 /// 改坏确认：任意漏掉一种标记，随机操作都要抓得到。兜底的那几张表另有一份自己的记录，漏上层内容的
