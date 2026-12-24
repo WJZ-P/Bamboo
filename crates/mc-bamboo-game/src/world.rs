@@ -4446,6 +4446,8 @@ impl World {
             .flat_map(|island| island.region.links.take_for_others())
             .collect();
         self.run_everywhere(said);
+        // 等着问插件的进服消息也是。 / And join messages still to be put to plugins.
+        self.drain_plugin_world_events();
         // 两份 JSON 在前一半里就定好了用哪份。 / Which copy of the two JSON files to use was
         // settled in the first half.
         let request_advancements = request.saves.advancements.take();

@@ -250,6 +250,34 @@ fn far_announcements_are_asked_about_once_and_read_as_rewritten() {
     });
 }
 
+/// 插件听公告时也一样：同一刻里晚进来的人读不到前面的死亡消息和进服消息。
+/// With a plugin asked about announcements it stays so: someone joining later in the same tick does
+/// not read the death and join messages before them.
+#[test]
+fn newcomers_do_not_read_earlier_rewritten_words() {
+    with_stack(|| {
+        let _alone = alone();
+        *ANSWER.lock().unwrap() = 1;
+        for threads in [None, Some(0), Some(2)] {
+            let mut stage = Stage::new(threads);
+            install(&mut stage.scene.server, 0);
+            stage.heard.clear();
+            console(&stage.scene, &format!("kill {}", stage.names[2]));
+            let first = stage.scene.server.join("first");
+            let second = stage.scene.server.join("second");
+            stage.settle(12);
+            let read = |client: &super::tests::Client| {
+                frames_with_id(&client.take_frames(), clientbound::SYSTEM_CHAT).len()
+            };
+            assert_eq!((read(&first), read(&second)), (1, 0), "{threads:?}");
+            let near = first_of(&stage.scene, 0);
+            let heard = &stage.heard[&near.id];
+            assert_eq!(heard[&clientbound::SYSTEM_CHAT], 3, "{threads:?}");
+            uninstall(&mut stage.scene.server);
+        }
+    });
+}
+
 /// 控制台、别的岛上的人伤到隐身的人：他身边的人照样听不见他。
 /// The console or someone on another island hurts a hidden player: those beside him still hear
 /// nothing of him.
