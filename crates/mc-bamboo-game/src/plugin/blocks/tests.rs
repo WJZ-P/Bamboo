@@ -39,10 +39,12 @@ pub(crate) fn named(name: &str) -> u32 {
     mc_bamboo_plugin::parse_state(name).unwrap() as u32
 }
 
-/// 逐格安静写一格。 / One quiet per-cell write.
-pub(crate) fn set_quietly(r: &mut Region, pos: BlockPos, state: u32) {
+/// 逐格安静写，写完一起收尾。 / Quiet per-cell writes settled together at the end.
+pub(crate) fn set_quietly(r: &mut Region, cells: impl IntoIterator<Item = (BlockPos, u32)>) {
     entity_api::block_world(r, |world| {
-        edit::set(world, pos, state, edit::update_flags(abi::EDIT_QUIET));
+        for (pos, state) in cells {
+            edit::set(world, pos, state, edit::update_flags(abi::EDIT_QUIET));
+        }
     });
 }
 

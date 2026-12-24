@@ -142,9 +142,9 @@ impl Stage {
 /// The same cells one by one, in section order: chunk by chunk, section by section.
 fn write_singly(r: &mut Region, mut cells: Vec<(BlockPos, u32)>) {
     cells.sort_by_key(|(pos, _)| (pos.chunk(), pos.y >> 4, pos.y, pos.z, pos.x));
-    for (pos, state) in cells {
-        set_quietly(r, pos, state);
-    }
+    // 一口气写完再收尾：开着的大箱子两半一起换掉时，菜单在都换完以后才关，和按段写一样。
+    // In one go: a menu open on a double chest closes once both halves are gone, as with sections.
+    set_quietly(r, cells);
 }
 
 #[test]
