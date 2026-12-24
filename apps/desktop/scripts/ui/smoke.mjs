@@ -52,7 +52,7 @@ before(async () => {
   chrome = await openChrome();
   // 头一次要先编一遍，不算在每页的时间里。 / Warm up the transform cache.
   const page = await chrome.tab();
-  await page.open(`http://localhost:${PORT}${PAGES[0].path}`, PAGES[0].ready);
+  await page.open(`http://localhost:${PORT}${PAGES[0].path}${PAGES[0].hash ?? ""}`, PAGES[0].ready);
   await page.close();
 });
 
