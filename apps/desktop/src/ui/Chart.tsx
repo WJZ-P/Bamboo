@@ -194,23 +194,32 @@ const Gone = styled.span`
 
 const Segment = styled.button`
   position: absolute;
-  top: 26px;
-  height: 12px;
-  border: 2px solid #000000;
-  background: #ff4a3a;
-  box-shadow: inset 0 2px 0 #ffb0a0, inset 0 -2px 0 #8f1511;
+  top: 12px;
+  height: 40px;
 
-  /* 看着细，上下左右多出一圈能点。 */
+  /* 看着细，按得到的地方有 40 高，左右也各多一点。 / Looks thin, but forty pixels answer a finger. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 14px 0;
+    border: 2px solid #000000;
+    background: #ff4a3a;
+    box-shadow: inset 0 2px 0 #ffb0a0, inset 0 -2px 0 #8f1511;
+  }
+
   &::after {
     content: "";
     position: absolute;
-    inset: -14px -10px -12px;
+    inset: 0 -10px;
   }
 
   &:hover,
   &[aria-pressed="true"] {
-    border-color: #ffffff;
     transform: translateY(-2px);
+
+    &::before {
+      border-color: #ffffff;
+    }
   }
 
   &:active {
