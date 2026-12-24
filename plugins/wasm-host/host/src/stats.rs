@@ -56,7 +56,7 @@ pub(crate) fn render() -> String {
             out,
             ",\"slots\":{},\"live\":{},\"calls\":{},\"other_slot\":{},\"waited\":{},\
              \"wait_nanos\":{},\"wait_max_nanos\":{},\"timeouts\":{},\"nested_skips\":{},\
-             \"pending_tasks\":{},\"faults\":{}}}",
+             \"pending_tasks\":{},\"structures\":{},\"open_saves\":{},\"faults\":{}}}",
             stats.slots,
             stats.live,
             stats.calls,
@@ -67,6 +67,8 @@ pub(crate) fn render() -> String {
             stats.timeouts,
             stats.nested_skips,
             guest.shared.tasks.lock().live(),
+            guest.shared.structures.len(),
+            guest.shared.saves.len(),
             guest.shared.faulted(),
         );
     }

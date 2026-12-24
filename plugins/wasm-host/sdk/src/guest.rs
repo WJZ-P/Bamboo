@@ -187,6 +187,29 @@ impl Registrar {
     pub fn on_islands_merged(&self, slot: u64, user: u64) -> Result<(), Status> {
         done(bindings::on_islands_merged(slot, user))
     }
+    /// 让自己登记过的命令占住和原版重名的短名，原版那条改叫 `minecraft:<root>`。别的插件先占了是
+    /// `REFUSED`。
+    /// Let a command you registered take the short name of a vanilla one, which stays available as
+    /// `minecraft:<root>`. `REFUSED` when another plugin took it first.
+    pub fn override_command(&self, root: &str) -> Result<(), Status> {
+        done(bindings::override_command(root))
+    }
+    /// 说好 `BlockChanges` 要哪些原因的变化，`causes` 是几个 `1 << CAUSE_*` 合起来，说几次就加在一起。
+    /// 没说就一条都不来。事件本身照常用 [`Self::monitor`] 登记。
+    ///
+    /// Choose which causes `BlockChanges` reports, as `1 << CAUSE_*` bits that add up over calls.
+    /// Without this none arrive. The event itself is registered as usual with [`Self::monitor`].
+    ///
+    /// ```no_run
+    /// # use bamboo_wasm::{Registrar, Status, abi, kind};
+    /// # fn load(registrar: &Registrar) -> Result<(), Status> {
+    /// registrar.watch_blocks(1 << abi::CAUSE_PLAYER | 1 << abi::CAUSE_EXPLOSION)?;
+    /// registrar.monitor(kind::BLOCK_CHANGES, false, 0)
+    /// # }
+    /// ```
+    pub fn watch_blocks(&self, causes: u32) -> Result<(), Status> {
+        done(bindings::watch_blocks(causes))
+    }
     /// 登记带一段原文参数的根命令。 / Register a root command taking one raw argument.
     pub fn command(&self, name: &str, level: u8, user: u64) -> Result<(), Status> {
         done(bindings::command(name, level, user))
@@ -215,10 +238,17 @@ pub trait Plugin: Sized + 'static {
     /// Runs once on the initial instance, after load and before enable.
     fn restore_dev_state(&mut self, _state: &[u8]) {}
 
-    /// A permission provider must answer from local state. No world access is available.
+    /// 权限提供者只凭自己的数据回答，碰不到世界。`false` 就是不允许，原版命令
+    /// （`minecraft.command.<名字>`）和选择器也来问，没见过的节点答 `false` 会把它们全关掉，所以平时写
+    /// [`Self::on_permission_query`]。
+    ///
+    /// A permission provider must answer from local state. No world access is available. `false`
+    /// denies, and vanilla commands (`minecraft.command.<name>`) and selectors are asked about too:
+    /// answering `false` to nodes you do not know switches them all off, so prefer
+    /// [`Self::on_permission_query`].
     fn on_permission(
         &mut self,
-        _player: &bindings::PermissionSubject,
+        _player: &crate::PermissionSubject,
         _node: &str,
         _user: u64,
     ) -> Result<bool, Status> {
@@ -232,9 +262,24 @@ pub trait Plugin: Sized + 'static {
     /// which denies nodes nobody registered. Implement this one instead of the above, not both. An
     /// error or a lack of free instances also falls back to the default level, so answer
     /// `Some(false)` to deny.
+    ///
+    /// 答案记在玩家身上，权限变了要 [`refresh_commands`](crate::api::refresh_commands)。
+    /// Answers about commands are remembered per player; call
+    /// [`refresh_commands`](crate::api::refresh_commands) when permissions change.
+    ///
+    /// ```
+    /// # use bamboo_wasm::{PermissionSubject, Status};
+    /// # fn staff(_: &str) -> bool { true }
+    /// fn on_permission_query(who: &PermissionSubject, node: &str) -> Result<Option<bool>, Status> {
+    ///     Ok(match node {
+    ///         "minecraft.command.gamemode" => Some(staff(&who.name)),
+    ///         _ => None, // 别的照旧 / leave everything else alone
+    ///     })
+    /// }
+    /// ```
     fn on_permission_query(
         &mut self,
-        player: &bindings::PermissionSubject,
+        player: &crate::PermissionSubject,
         node: &str,
         user: u64,
     ) -> Result<Option<bool>, Status> {
@@ -285,13 +330,24 @@ pub trait Plugin: Sized + 'static {
     ) -> Result<(), Status> {
         Ok(())
     }
-    /// 到期的任务。跟随玩家的任务带玩家句柄，其余为零。
-    /// A due task; player tasks carry the player handle, others zero.
+    /// 到期的任务。跟随玩家的任务带玩家句柄，[`run_command`](crate::api::run_command) 做完来的那次带
+    /// 结果值，其余为零。
+    /// A due task; player tasks carry the player handle, the one after
+    /// [`run_command`](crate::api::run_command) its result, others zero.
     fn on_task(&mut self, _player: u64, _user: u64) -> Result<(), Status> {
         Ok(())
     }
     /// 目标已经消失、不会再执行的任务。 / A task whose target is gone and will not run.
     fn on_retired(&mut self, _user: u64) -> Result<(), Status> {
+        Ok(())
+    }
+    /// [`read_chunk`](crate::api::read_chunk) 要的那一块，没有就是 `None`。在后台线程上，碰不到世界，要改
+    /// 方块就排 [`run_at`](crate::api::run_at)。预算 20 ms。
+    ///
+    /// The chunk [`read_chunk`](crate::api::read_chunk) asked for, `None` when there is none. Runs on
+    /// a background thread without a world; schedule [`run_at`](crate::api::run_at) to change blocks.
+    /// The budget is 20 ms.
+    fn on_chunk(&mut self, _chunk: Option<crate::ChunkCopy>, _user: u64) -> Result<(), Status> {
         Ok(())
     }
     /// 两座岛合并，把一个槽两边的值并成一个；`kept` 是接收岛的，缺省留它。要先
@@ -369,7 +425,7 @@ impl<P: Plugin> Adapter<P> {
             Ok(())
         }))
     }
-    pub fn permission(subject: &bindings::PermissionSubject, node: &str, user: u64) -> i32 {
+    pub fn permission(subject: &crate::PermissionSubject, node: &str, user: u64) -> i32 {
         let answer = with::<P, _>(|plugin| plugin.on_permission_query(subject, node, user));
         match answer {
             Ok(answer) => answer.map_or(i32::from(crate::abi::PERMISSION_DEFAULT), i32::from),
@@ -427,6 +483,11 @@ impl<P: Plugin> Adapter<P> {
     #[doc(hidden)]
     pub fn task(player: u64, user: u64) -> i32 {
         code(with::<P, _>(|p| p.on_task(player, user)))
+    }
+    #[doc(hidden)]
+    pub fn chunk(chunk: Option<bindings::ChunkCopy>, user: u64) -> i32 {
+        let chunk = chunk.map(crate::ChunkCopy::new);
+        code(with::<P, _>(|p| p.on_chunk(chunk, user)))
     }
     #[doc(hidden)]
     pub fn retired(user: u64) -> i32 {

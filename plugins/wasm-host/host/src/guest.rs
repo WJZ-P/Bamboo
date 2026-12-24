@@ -61,9 +61,10 @@ pub(crate) enum Wait {
     /// Commands, tasks and services: up to [`limits::ACQUIRE_WAIT`] every time. There are few and a
     /// skipped one does not come again.
     Call,
-    /// 登录检查：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
+    /// 登录检查和读来的区块，都不占世界的线程：最多 [`limits::LOGIN_WAIT`]，一次只放一个去等实例，其余的在后面排队，各岛的回调最多
     /// 和一个这样的抢。
-    /// Login checks: up to [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
+    /// Login checks and chunks that were read, neither of which holds a world thread: up to
+    /// [`limits::LOGIN_WAIT`], sending one at a time to wait for an instance with
     /// the rest queued behind it, so island callbacks compete with at most one of them.
     Login,
 }
@@ -143,8 +144,7 @@ pub(crate) enum Instances {
     Single,
 }
 
-/// 组件契约的次版本；原生契约先走一步，见 `wit/pending.py`。
-/// Minor version of the component contract. The native one is ahead, see `wit/pending.py`.
+/// 组件契约的次版本。 / Minor version of the component contract.
 const WIT_MINOR: u16 = 4;
 
 impl Manifest {
@@ -161,20 +161,20 @@ impl Manifest {
         if manifest.version.is_empty() || manifest.version.len() > 64 {
             return Err("manifest version must be 1 to 64 bytes".into());
         }
-        let supported = manifest
-            .abi
-            .split_once('.')
-            .and_then(|(major, minor)| {
-                Some((major.parse::<u16>().ok()?, minor.parse::<u16>().ok()?))
-            })
-            .is_some_and(|(major, minor)| major == 1 && minor <= WIT_MINOR);
-        if !supported {
+        if manifest.minor().is_none() {
             return Err(format!(
                 "manifest abi {:?} is not supported by contract 1.{WIT_MINOR}",
                 manifest.abi
             ));
         }
         Ok(manifest)
+    }
+
+    /// 清单里写的次版本，不支持的是 `None`。 / The minor version named, `None` when unsupported.
+    fn minor(&self) -> Option<u16> {
+        let (major, minor) = self.abi.split_once('.')?;
+        let (major, minor) = (major.parse::<u16>().ok()?, minor.parse::<u16>().ok()?);
+        (major == 1 && minor <= WIT_MINOR).then_some(minor)
     }
 }
 
@@ -193,6 +193,8 @@ pub(crate) struct Guest {
     pub state_path: std::path::PathBuf,
     pub version: String,
     pub instances: Instances,
+    /// 它按哪个次版本的契约写的。 / Minor version of the contract it was written for.
+    pub minor: u16,
     config: String,
     pre: InstancePre<State>,
     forms: Arc<Forms>,
@@ -391,6 +393,7 @@ impl Guest {
         })();
         BUSY.fetch_sub(1, Ordering::SeqCst);
         let (manifest, instance) = first?;
+        let minor = manifest.minor().unwrap_or(WIT_MINOR);
         let forms = instance.exports.forms();
 
         let count = match manifest.instances {
@@ -405,6 +408,7 @@ impl Guest {
             state_path,
             version: manifest.version,
             instances: manifest.instances,
+            minor,
             config,
             pre,
             forms,
@@ -620,6 +624,7 @@ pub(crate) fn call<R>(
     let state = instance.store.data_mut();
     state.queries_left = limits::QUERIES;
     state.permissions_left = limits::PERMISSION_CHECKS;
+    state.said.take();
     state.meter.begin(budget_ms);
     instance.store.set_epoch_deadline(1);
     run(&instance.exports, &mut instance.store)
@@ -640,11 +645,11 @@ impl Lease<'_> {
             .expect("a lease always holds an instance")
     }
 
-    /// 丢掉这个实例和它的全部内存，归还空位；下次借到时另建一个。
+    /// 丢掉这个实例和它的全部内存，归还空位；下次借到时另建一个。返回它是第几个实例。
     /// Drop this instance with all its memory and return the empty slot; the next borrow
-    /// creates another.
-    pub(crate) fn discard(mut self) {
-        self.guard.take();
+    /// creates another. Returns the number of the instance.
+    pub(crate) fn discard(mut self) -> Option<u32> {
+        self.guard.take().map(|instance| instance.store.data().id)
     }
 }
 
@@ -664,6 +669,7 @@ mod tests {
         let text = "id = \"demo\"\nversion = \"1.0.0\"\nabi = \"1.2\"\ninstances = \"single\"\nname = \"x\"";
         let manifest = Manifest::parse(text, "demo").unwrap();
         assert_eq!(manifest.instances, Instances::Single);
+        assert_eq!(manifest.minor(), Some(2));
         assert!(Manifest::parse(text, "other").is_err());
         let pooled = Manifest::parse("id = \"a\"\nversion = \"1\"\nabi = \"1.0\"", "a").unwrap();
         assert_eq!(pooled.instances, Instances::Pooled);

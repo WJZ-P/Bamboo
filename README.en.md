@@ -214,7 +214,7 @@ They are in `optional-plugins/` of the [release packages](https://github.com/WJZ
 
 [Patrol and return](docs/plugin-api-1.3.md#导航与行为) · [World controls and visibility](docs/plugin-api-1.3.md#世界与观察者) · [Plugin services](docs/plugin-api-1.3.md#跨插件服务协议) · [Economy ledger](docs/plugin-api-1.3.md#经济账本)
 
-Native and WASM plugins can run together. The native SDK has 349 host functions and 217 events; components share 325 and 213 of them. Native plugins load directly and suit frequent callbacks. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
+Native and WASM plugins can run together. The native SDK has 349 host functions and 217 events; components share 346 of the functions and every event. Native plugins load directly and suit frequent callbacks. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
 
 | | Native plugins | WASM component plugins |
 |---|---|---|
@@ -222,8 +222,8 @@ Native and WASM plugins can run together. The native SDK has 349 host functions 
 | Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap gets a new instance and only repeated ones disable that guest |
-| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; 125 of them added in 1.4 | 325, plus eight helpers for suggestions, network replies and the component's own data |
-| Events | 217; 12 of them added in 1.4 | 213, including login, server list queries, plugin messages, windows, regions and state changes |
+| Host functions | 349, including navigation, AI goals, world controls, visibility, services and ledgers; 125 of them added in 1.4 | 346, plus eight helpers for suggestions, network replies and the component's own data |
+| Events | 217; 12 of them added in 1.4 | 217, including login, server list queries, plugin messages, windows, regions and state changes |
 
 With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 

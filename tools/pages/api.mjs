@@ -1,7 +1,7 @@
 // Enrich the Markdown reference with declarations from the same checkout.
 // Fail the Pages build when an ABI entry is missing or a binding has moved.
 import { readFileSync } from "node:fs";
-import { folder, pendingFunctions } from "./wit.mjs";
+import { folder, neverFunctions, pendingFunctions } from "./wit.mjs";
 
 const read = name => readFileSync(name, "utf8").replaceAll("\r", "");
 const repo = "https://github.com/WJZ-P/Bamboo/blob/main/";
@@ -45,7 +45,8 @@ function interfaces() {
     return declaration;
   });
   if (!data.length) throw Error("Missing guest data imports");
-  if (imports.size + pendingFunctions.size !== fields.size || [...pendingFunctions].some(name => !fields.has(name)))
+  const absent = new Set([...pendingFunctions, ...neverFunctions]);
+  if (imports.size + absent.size !== fields.size || [...absent].some(name => !fields.has(name)))
     throw Error("Native and WASM host functions have drifted");
   return { abi, fields, imports, wit, suggestion, reply, data };
 }
@@ -64,7 +65,7 @@ function signature(file, method) {
 function binding(receiver, name, wasm) {
   let files;
   if (wasm) {
-    files = receiver === "registrar" ? ["guest"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", ...["display", "players", "entities", "stacks", "blocks", "regions"].map(name => "api/" + name)];
+    files = receiver === "registrar" ? ["guest"] : receiver === "event" ? ["event"] : ["key", "item"].includes(receiver) ? ["persistent"] : ["api", "extended", ...["display", "players", "entities", "stacks", "blocks", "regions", "server"].map(name => "api/" + name)];
     if (name === "entity_subject") name = "entity_subject_of";
   } else {
     const added = ["players", "entities", "stacks", "blocks", "regions", "server", "ledger"];
@@ -104,11 +105,12 @@ function cards(tokens, md, entries) {
     const nativeSig = binding(receiver, method, false);
     const witName = name === "entity_subject" ? "entity-subject-of" : name.replaceAll("_", "-");
     const wit = entries.imports.get(witName);
-    if (Boolean(wit) === pendingFunctions.has(name)) throw Error("Check WIT binding or pending.py: " + name);
+    const never = neverFunctions.has(name);
+    if (Boolean(wit) === (never || pendingFunctions.has(name))) throw Error("Check WIT binding or pending.py: " + name);
     const wasmSig = wit && binding(receiver, method, true);
     entries.imports.delete(witName);
     const sample = wit && wasmSig.call + (wasmSig.code.includes("-> Result") ? "?" : "");
-    const wasm = !wit ? "<p>组件插件暂时没有这个函数。</p>" : sdk(wasmSig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
+    const wasm = !wit ? (never ? "<p>组件插件不提供这个函数，原因见本节开头。</p>" : "<p>组件插件暂时没有这个函数。</p>") : sdk(wasmSig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
     const args = entries.fields.get(name);
     entries.methods.set(name, {
       name, description: description.content, notes: notes.content, call, args,

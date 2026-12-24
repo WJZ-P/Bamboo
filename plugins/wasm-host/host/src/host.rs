@@ -611,9 +611,9 @@ pub(crate) fn command_tree(
     })
 }
 
-/// 停用一个 guest：记日志，交回它的加载票。之后它的回调都被跳过。
-/// Disable a guest: log it and hand back its chunk tickets; its callbacks are skipped from
-/// now on.
+/// 停用一个 guest：记日志，交回它的加载票、结构模板和离线存档。之后它的回调都被跳过。
+/// Disable a guest: log it and hand back its chunk tickets, structures and offline saves; its
+/// callbacks are skipped from now on.
 fn fail(guest: &Guest, reason: &str) {
     if !guest.shared.disable(reason) {
         return;
@@ -622,7 +622,7 @@ fn fail(guest: &Guest, reason: &str) {
         abi::LOG_ERROR,
         &format!("guest {} disabled: {reason}", guest.shared.id),
     );
-    release_tickets(guest);
+    release_held(guest);
 }
 
 /// 出错时给的状态码；0 说不清是什么，按约定外的值算。
@@ -648,8 +648,13 @@ fn heed(guest: &Guest, what: &str, status: Status) -> Status {
 /// An instance went wrong (a trap, a panic, a timeout): drop it with its memory and let the next
 /// call use a new one. Too many within a minute disable the whole guest.
 fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
-    if let Some(lease) = lease {
-        lease.discard();
+    if let Some(instance) = lease.and_then(Lease::discard) {
+        // 只有它知道的句柄，没人还得了，宿主替它还。还在它的回调里，身份是对的。
+        // Nobody else can give back the handles only it knew, so the host does, still inside the
+        // component's callback and thus under its name.
+        guest.shared.structures.lost(instance);
+        guest.shared.saves.lost(instance);
+        give_back(&guest.shared);
     }
     let times = guest.shared.fault();
     if times > limits::FAULTS {
@@ -676,7 +681,56 @@ fn fault(guest: &Guest, lease: Option<Lease<'_>>, reason: &str) {
     );
 }
 
-fn release_tickets(guest: &Guest) {
+/// 主人没了的句柄都还掉。这时还不了的（这次回调已经被放弃，或者在没有世界的线程上）记着，下次叫到
+/// 这个组件时再试。
+/// Give back every handle whose holder is gone. What cannot be now, because the server gave up on
+/// this callback or the thread has no world, stays noted and is tried again at the component's next
+/// callback.
+#[cold]
+fn give_back(shared: &Shared) {
+    // 先清再看：别的线程这时又欠下的不会被盖掉。
+    // Clear before looking, so what another thread adds meanwhile is not overwritten.
+    shared.owing.store(false, Ordering::SeqCst);
+    let (structures, saves) = (shared.structures.strays(), shared.saves.strays());
+    let owed = structures.len() + saves.len();
+    let done = free_structures(shared, structures) + close_saves(shared, saves);
+    if done < owed {
+        shared.owing.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 还掉几份模板，返回还成了几份。 / Free structures and return how many went through.
+fn free_structures(shared: &Shared, structures: Vec<u64>) -> usize {
+    let Some(free) = table().and_then(|table| table.free_structure) else {
+        return 0;
+    };
+    let gone = |&structure: &u64| {
+        let status = unsafe { free(structure) };
+        matches!(status, Status::OK | Status::NOT_FOUND)
+    };
+    let gone = structures.into_iter().filter(gone);
+    gone.map(|structure| shared.structures.freed(0, structure))
+        .count()
+}
+
+/// 关掉几份离线存档，改过的都存，返回关成了几份。
+/// Close offline saves, keeping what was changed, and return how many went through.
+fn close_saves(shared: &Shared, saves: Vec<u64>) -> usize {
+    let Some(close) = table().and_then(|table| table.close_player) else {
+        return 0;
+    };
+    let gone = |&save: &u64| {
+        let status = unsafe { close(save, 1) };
+        matches!(status, Status::OK | Status::NOT_FOUND)
+    };
+    let gone = saves.into_iter().filter(gone);
+    gone.map(|save| shared.saves.freed(0, save)).count()
+}
+
+/// 交回加载票、结构模板和离线存档。 / Hand back chunk tickets, structures and offline saves.
+fn release_held(guest: &Guest) {
+    free_structures(&guest.shared, guest.shared.structures.all());
+    close_saves(&guest.shared, guest.shared.saves.all());
     let tickets = std::mem::take(&mut *guest.shared.tickets.lock());
     if let Some(release) = table().and_then(|table| table.release_chunk_ticket) {
         for (ticket, _) in tickets.into_iter().filter(|(_, persist)| !persist) {
@@ -697,6 +751,9 @@ fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
 fn lease_within(guest: &'static Guest, wait: Wait) -> Option<Lease<'static>> {
     if guest.shared.disabled() {
         return None;
+    }
+    if guest.shared.owing.load(Ordering::Relaxed) {
+        give_back(&guest.shared);
     }
     let engine = ENGINE.get()?;
     match guest.acquire(engine, wait) {
@@ -751,7 +808,13 @@ fn run(
     let Some(mut lease) = lease(guest) else {
         return Status::OK;
     };
-    match guest::call(lease.instance(), budget_ms, call) {
+    let result = guest::call(lease.instance(), budget_ms, call);
+    finish(guest, lease, what, result)
+}
+
+/// 一次调用完了，看它的结果。 / A call is over; act on its result.
+fn finish(guest: &Guest, lease: Lease<'_>, what: &str, result: Result<i32, String>) -> Status {
+    match result {
         Ok(code) => heed(guest, what, Status(code.unsigned_abs() as i32)),
         Err(reason) => {
             fault(guest, Some(lease), &format!("{what} {reason}"));
@@ -822,7 +885,7 @@ unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
                 limits::LIFECYCLE_BUDGET_MS,
                 |exports, store| exports.call_disable(store),
             );
-            release_tickets(guest);
+            release_held(guest);
             if crate::restart::requested(&guest.state_path)
                 && let Some(mut guard) = lease(guest)
             {
@@ -870,7 +933,7 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         // 别的事件跳过就是保持原样；登录检查没做却说成功，被封的人就进来了。
         // Skipping other events leaves them as they were. A login check reported as done
         // without having run would let banned players in.
-        let (wait, skipped) = if kind == abi::PRE_LOGIN {
+        let (wait, skipped) = if matches!(kind, abi::PRE_LOGIN | abi::LOGIN_VERDICT) {
             (Wait::Login, Status::REFUSED)
         } else {
             (Wait::Event, Status::OK)
@@ -888,6 +951,9 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         instance.store.data_mut().reply = match kind {
             abi::PRE_LOGIN if size >= size_of::<abi::PreLogin>() => unsafe {
                 (*event.cast::<abi::PreLogin>()).reply
+            },
+            abi::LOGIN_VERDICT if size >= size_of::<abi::LoginVerdict>() => unsafe {
+                (*event.cast::<abi::LoginVerdict>()).reply
             },
             abi::SERVER_LIST_PING if size >= size_of::<abi::ServerListPing>() => unsafe {
                 (*event.cast::<abi::ServerListPing>()).reply
@@ -1089,6 +1155,102 @@ pub(crate) unsafe extern "C" fn task(player: abi::Handle, token: u64) -> Status 
     })
 }
 
+/// `open_player` 打开了。存档从这里起记在接到它的实例名下；没有实例接，就当场关掉。
+/// `open_player` succeeded. From here on the save is noted under the instance that receives it, and
+/// closed on the spot when none does.
+pub(crate) unsafe extern "C" fn opened(save: abi::Handle, token: u64) -> Status {
+    answered("an opened save", || {
+        let Some((guest, user)) = scheduled(token, false) else {
+            return Status::OK;
+        };
+        let Some(mut lease) = lease(guest) else {
+            close_saves(&guest.shared, vec![save]);
+            return Status::OK;
+        };
+        let instance = lease.instance();
+        guest.shared.saves.gained(instance.store.data().id, save);
+        let result = guest::call(instance, limits::CALL_BUDGET_MS, |exports, store| {
+            exports.call_on_task(store, save, user)
+        });
+        finish(guest, lease, "on-task", result)
+    })
+}
+
+/// 读到的一块，在后台线程上。副本只借到本次调用结束，所以整份抄给组件。
+/// A chunk that was read, on a background thread. It is lent for this call only, so the component
+/// gets a full copy.
+pub(crate) unsafe extern "C" fn chunk(view: *const abi::ChunkView, token: u64) -> Status {
+    answered("a chunk", || {
+        let Some((guest, user)) = scheduled(token, false) else {
+            return Status::OK;
+        };
+        // 这条线程不占世界，等得起；跳过了它就再也不来了。
+        // This thread holds no world and can wait, and a skipped chunk does not come again.
+        let Some(mut lease) = lease_within(guest, Wait::Login) else {
+            return Status::OK;
+        };
+        let copy = unsafe { view.as_ref() }.map(|view| unsafe { copied(guest, view) });
+        let result = guest::call(
+            lease.instance(),
+            limits::CHUNK_BUDGET_MS,
+            |exports, store| exports.call_on_chunk(store, copy, user),
+        );
+        finish(guest, lease, "on-chunk", result)
+    })
+}
+
+/// 抄一份给组件。方块最多几 MiB，方块实体没有上限，超过 [`limits::CHUNK_NBT_BYTES`] 的部分不抄。
+/// A copy for the component. Blocks take a few MiB at most; block entities have no bound, so what
+/// exceeds [`limits::CHUNK_NBT_BYTES`] is left out.
+unsafe fn copied(guest: &Guest, chunk: &abi::ChunkView) -> wit::ChunkCopy {
+    let mut room = limits::CHUNK_NBT_BYTES;
+    let mut left_out = 0;
+    let block_entities = unsafe { view(chunk.block_entities, chunk.block_entity_count as usize) }
+        .iter()
+        .map(|entity| {
+            let nbt = unsafe { entity.nbt.as_slice() }.unwrap_or_default();
+            let fits = room.checked_sub(nbt.len());
+            room = fits.unwrap_or(room);
+            left_out += usize::from(fits.is_none());
+            wit::BlockEntityCopy {
+                pos: convert::pos(entity.pos),
+                kind: entity.kind,
+                nbt: fits.map(|_| nbt.to_vec()),
+            }
+        })
+        .collect();
+    if left_out > 0 && guest.shared.due(Warning::Chunk) {
+        log(
+            abi::LOG_WARN,
+            &format!(
+                "guest {}: chunk {} {} holds over {} MiB of block entity data, {left_out} of them \
+                 were handed over without it",
+                guest.shared.id,
+                chunk.x,
+                chunk.z,
+                limits::CHUNK_NBT_BYTES >> 20
+            ),
+        );
+    }
+    let maps = if chunk.heightmaps.is_null() { 0 } else { 1024 };
+    wit::ChunkCopy {
+        x: chunk.x,
+        z: chunk.z,
+        min_section: chunk.min_section,
+        sections: unsafe { view(chunk.sections, chunk.section_count as usize) }
+            .iter()
+            .map(|section| wit::SectionCopy {
+                palette: unsafe { view(section.palette, section.palette_count as usize) }.to_vec(),
+                bits: section.bits,
+                data: unsafe { view(section.data, section.data_count as usize) }.to_vec(),
+            })
+            .collect(),
+        heightmaps: unsafe { view(chunk.heightmaps, maps) }.to_vec(),
+        block_entities,
+        entity_count: chunk.entity_count,
+    }
+}
+
 /// 目标已经消失的任务。 / A task whose target is gone.
 pub(crate) unsafe extern "C" fn retired(_: abi::Handle, token: u64) -> Status {
     answered("a retired task", || {
@@ -1197,23 +1359,30 @@ unsafe extern "C" fn permission(
         let Some((guest, user)) = bound(user) else {
             return Status::OK;
         };
+        let node = text(node);
+        // 1.4 以前的提供者答不出「没有意见」，没见过的节点一律答否。拿原版命令去问，就把它们全关了。
+        // Providers older than 1.4 cannot abstain and deny nodes they never heard of, which would
+        // switch every vanilla command off.
+        if guest.minor < 4 && node.starts_with("minecraft.command.") {
+            return Status::OK;
+        }
         // 每个玩家的每个节点都可能问一次，和事件一样多。
         // It may be asked for every node of every player, as often as events.
         let Some(mut lease) = lease_within(guest, Wait::Event) else {
             return Status::OK;
         };
         let subject = unsafe { &*subject };
-        let query = wit::PermissionSubject {
+        let query = wit::PermissionSubjectV2 {
             player: subject.player,
             uuid: convert::uuid(subject.uuid),
             name: text(subject.name),
             level: subject.level,
+            dimension: subject.dimension,
         };
-        let node = text(node);
         match guest::call(
             lease.instance(),
             limits::CALL_BUDGET_MS,
-            |exports, store| exports.call_permission_check(store, &query, &node, user),
+            |exports, store| exports.call_permission_check(store, query, &node, user),
         ) {
             Ok(value @ 0..=2) => {
                 unsafe { out.write(value as u8) };

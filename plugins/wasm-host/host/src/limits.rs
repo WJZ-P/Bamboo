@@ -23,6 +23,9 @@ pub(crate) const WASM_STACK: usize = 256 << 10;
 pub(crate) const INPUT_BYTES: usize = 1 << 20;
 /// 一整个玩家、实体或结构文件最多多少字节，进出都是。 / A whole player, entity or structure file, either way.
 pub(crate) const LARGE_BYTES: usize = 16 << 20;
+/// 交给 `on-chunk` 的一块里，方块实体的数据加起来最多多少字节。
+/// Bytes of block entity data in one chunk handed to `on-chunk`.
+pub(crate) const CHUNK_NBT_BYTES: usize = 4 << 20;
 /// 一行日志最多多少字节，超出的截掉。 / Log lines are cut at this many bytes.
 pub(crate) const LOG_LINE_BYTES: usize = 4096;
 /// 每个 guest 每秒最多写多少行日志，超出的丢弃。 / Log lines per guest per second; extras are dropped.
@@ -57,6 +60,10 @@ pub(crate) const GUEST_DEPTH: u32 = 4;
 
 /// 事件、任务和命令回调的预算，毫秒。 / Budget of event, task and command callbacks in milliseconds.
 pub(crate) const CALL_BUDGET_MS: u64 = 5;
+/// `on-chunk` 的预算，毫秒。它在后台线程上，不占世界；抄一整块进组件也算在里面。
+/// Budget of `on-chunk` in milliseconds. It runs on a background thread without holding a world;
+/// copying the chunk into the component counts too.
+pub(crate) const CHUNK_BUDGET_MS: u64 = 20;
 /// 装载、启用、停用和实例化的预算，毫秒。 / Budget of load, enable, disable and instantiation.
 pub(crate) const LIFECYCLE_BUDGET_MS: u64 = 50;
 /// 一次调用的墙上时间硬上限，毫秒，和预算无关。只兜底：机器被别的程序占满时，线程可能上百毫秒

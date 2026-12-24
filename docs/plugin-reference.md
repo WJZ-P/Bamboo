@@ -1,6 +1,6 @@
 # 插件接口速查
 
-面向 C ABI 1.4 开发版，组件契约是 WIT 1.4.0。标题带「1.4」的几节是这一版新加的，还没接到组件的几个只有原生插件能看到，展开的卡片上标着「仅原生」。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
+面向 C ABI 1.4 开发版，组件契约是 WIT 1.4.0。标题带「1.4」的几节是这一版新加的，组件没有的几个只有原生插件能看到，展开的卡片上标着「仅原生」。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
 
 这里列的是底层接口。写新的 Rust 插件先看[高层写法](plugin-kit.md)，那边没包到的再用 `server.api()` 调这里的函数。
 
@@ -355,8 +355,6 @@ Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&
 
 ## 玩家与名单（1.4）
 
-> 组件插件没有 `open_player`、`close_player`，`set_hidden`、`set_sees_hidden`、`set_name_tag`、`set_tab_order` 也还没有。
-
 标着「任何线程」的函数在补全、后台任务和网络回调里也能调，不用持有玩家。别的只能对自己这个岛上的人用，不在手里是 `NOT_OWNED`；只借到事件主体的回调里除了 `player_view` 都是 `UNAVAILABLE`，用 `run_on_player` 等一刻再做。`HIDE_*`、`PART_*`、`PLAYER_TEXT_*` 都在 `abi` 里。传错参数一律是 `INVALID`，下表不再重复。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
@@ -454,8 +452,6 @@ let lost = api.damage(abi::DataTarget::entity(target), 6.0, spec)?;
 
 ## 事件里的物品、聊天和死亡（1.4）
 
-> 组件插件还没有 `chat_recipients`、`chat_content`、`set_event_text`、`set_event_sign_lines`、`deny_login_json`。
-
 只在对应的事件回调里能用，别的事件里是 `UNAVAILABLE`，不在回调里是 `NO_CONTEXT`。普通监听器能改，`on_monitor` 只能读。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
@@ -504,7 +500,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 方块、结构和地图（1.4）
 
-> 组件插件没有 `read_chunk`、`regenerate_chunk`、`watch_blocks`。组件的 `write_area` 用 `None` 表示不动的格。
+> 组件的 `write_area` 用 `None` 表示不动的格。
 
 `edit` 是 `EDIT_*` 相加：通知邻居、重算形状、放置和移除回调。`EDIT_QUIET` 只写方块，大片改动用它最快；`EDIT_ALL` 等于 `write_block`。方块状态编号 0 是空气，「这一格不动」用 `BLOCK_UNCHANGED`。范围里有一列不在手里就整个 `NOT_OWNED`、一格不写。这些写法都不发事件，和 `write_block` 一样。先后顺序、出错和各种场合的结果见[批量写方块和结构](plugin-api.md#批量写方块和结构14)。
 
@@ -563,8 +559,6 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 命令、权限和控制台（1.4）
 
-> 组件插件还没有本节的函数。
-
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `reply` | 回给执行命令的人 | `api.reply("Saved")?` | 只在命令回调里，别处 `NO_CONTEXT`。玩家进聊天，控制台进日志，RCON 进回包，命令方块进它的输出；函数和告示牌是静默的，谁都收不到。组件用 `api.reply_json`。 |
@@ -588,7 +582,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 
 ## 自己的线程、合岛和出错原因（1.4）
 
-> 组件插件还没有 `last_error`；`remote` 那几个是给插件自己的线程用的，组件没有线程，不会有。
+> 组件插件不提供 `remote` 那几个：它们给插件自己起的线程用，组件起不了线程，代码只在宿主叫它时跑，那时 `schedule`、`run_*`、`log` 都能直接用。
 
 插件自己起的线程不能直接用 `Api`。先在任意回调里取一个 `Remote`，它能跨线程传，插件停用以后失效。
 
@@ -658,7 +652,7 @@ fn count(player: u64) -> Result<(), Status> {
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
 | 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
 | 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
-| 权限 | `on_permission`、`on_permission_query` | 同名 | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（进服途中按主世界算）。原版命令（`minecraft.command.<名字>`）和选择器（`minecraft.command.selector`）也问它，组件的提供者除外。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
+| 权限 | `on_permission`、`on_permission_query` | 同名 | 已登记的权限提供者返回是否允许。后者还能返回 `None`，表示没有意见、按缺省等级算，也能看到玩家在哪个维度（进服途中按主世界算）。原版命令（`minecraft.command.<名字>`）和选择器（`minecraft.command.selector`）也问它，用 1.3 编的组件除外。返回错误也按缺省等级算，要拒绝就明确答不允许。 |
 | 区块副本 | `on_chunk` | 暂无 | `read_chunk` 读好了，在后台线程上收到 `ChunkCopy`，没有这一块时是 `None`。 |
 | 合岛 | `on_islands_merged` | 同名 | 两座岛并成一座时，返回这个岛内临时值该留下什么。 |
 | 同步调用 | `on_service_call` | 同名 | 别的插件调了你用 `provide_call` 发布的服务，返回答复。 |

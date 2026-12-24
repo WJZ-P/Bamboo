@@ -120,3 +120,24 @@ pub fn send_map(player: u64, id: i32, at: MapRect, colors: &[u8]) -> Result<(), 
     } = at;
     ok(bindings::send_map(player, id, x, y, width, height, colors))
 }
+
+/// 在后台读一块，从 [`Plugin::on_chunk`](crate::Plugin::on_chunk) 拿到一份副本。`flags` 是 `READ_*`；同时
+/// 最多等 256 块，要得多会分几刻到。这一块在手里时抄的是调用那一刻的，岛上只花抄的时间，每个方块实体
+/// 约 0.15 µs。
+///
+/// Read a chunk in the background and receive a copy in
+/// [`Plugin::on_chunk`](crate::Plugin::on_chunk). `flags` holds `READ_*`; at most 256 at once, and
+/// many may arrive over several ticks. When the chunk is at hand the copy is of the moment of the
+/// call and only taking it uses island time, about 0.15 µs per block entity.
+pub fn read_chunk(dim: u64, x: i32, z: i32, flags: u32, user: u64) -> Result<(), Status> {
+    ok(bindings::read_chunk(dim, x, z, flags, user))
+}
+/// 没人看着时丢掉这一块，下次加载重新生成，箱子里的东西和实体一起没了。做完 `on_task`；有人看着、有票
+/// 时进 `on_retired`，原样不动。
+///
+/// Discard a chunk while nobody watches it, so it generates anew; items in containers and entities go
+/// with it. Ends with `on_task`, or with `on_retired` and nothing changed when it is watched or
+/// ticketed.
+pub fn regenerate_chunk(dim: u64, x: i32, z: i32, user: u64) -> Result<(), Status> {
+    ok(bindings::regenerate_chunk(dim, x, z, user))
+}

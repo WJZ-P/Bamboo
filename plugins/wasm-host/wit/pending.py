@@ -8,32 +8,26 @@ error; an addition that is not listed gets carried or fails to generate, and `ge
 --check` reports the stale files.
 """
 
-# 名牌、隐身、聊天、公告、登录结论、命令和权限：等 abi14-server 接好游戏那一侧。
-# `last_error` 也归它。`remote*` 是给插件自己的线程用的，组件没有线程，接好了也用不上。
+# 等着接的函数。 / Functions waiting to be carried.
+FUNCTIONS = set()
+
+# 不会接的。`remote*` 是给插件自己起的线程回到世界用的：那条线程不在任何回调里，凭句柄排任务、写日志。
+# 组件起不了线程（`wasm32-wasip2` 没有，宿主也不给），它的代码只在宿主叫它时跑，那时 `schedule`、
+# `run-*`、`log` 都能直接用，`run-async` 的回调里也一样。
 #
-# Name tags, hiding, chat, announcements, login verdicts, commands and permissions wait for
-# abi14-server to connect the game side, and so does `last_error`. `remote*` serves a plugin's
-# own threads, which components do not have.
-#
-# 离线存档、区块副本、重新生成和 `BlockChanges`（连同 `watch_blocks`）：等 abi14-last。
-# Offline saves, chunk copies, regeneration and `BlockChanges` with `watch_blocks` wait for
-# abi14-last.
-FUNCTIONS = set("""
-set_hidden set_sees_hidden set_name_tag set_tab_order chat_recipients chat_content
-set_event_text set_event_sign_lines deny_login_json reply sender_info run_command
-permission_node_at refresh_commands override_command remote remote_schedule remote_log last_error
-open_player close_player read_chunk regenerate_chunk watch_blocks
+# Never carried. `remote*` lets a thread the plugin started itself, outside every callback, schedule
+# tasks and write to the log through a handle. A component cannot start threads (`wasm32-wasip2` has
+# none and the host offers none): its code only runs when the host calls it, and then `schedule`,
+# `run-*` and `log` work directly, in `run-async` callbacks too.
+NEVER = set("""
+remote remote_schedule remote_log
 """.split())
 
-EVENTS = set("""
-CUSTOM_CLICK ANNOUNCEMENT LOGIN_VERDICT
-BLOCK_CHANGES
-""".split())
+# 等着接的事件。 / Events waiting to be carried.
+EVENTS = set()
 
-# 旧记录末尾补的字段。 / Fields appended to records that components already receive.
-FIELDS = {
-    ("PermissionSubject", "dimension"),
-}
+# 旧记录末尾补的、还没接的字段。 / Fields appended to older records that are not carried yet.
+FIELDS = set()
 
 
 def keep(record, fields):

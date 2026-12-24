@@ -210,9 +210,13 @@ events! {
     205, ENTITY_DROPS, EntityDrops, on_entity_drops, none, EntityDrops;
     206, ENTITY_DAMAGED, EntityDamaged, on_entity_damaged, none, EntityDamaged;
     207, ENTITY_LOADED, EntityLoaded, on_entity_loaded, none, EntityLoaded;
+    208, CUSTOM_CLICK, CustomClick, on_custom_click, player, CustomClick;
     209, WINDOW_CLICK, WindowClick, on_window_click, player, WindowClick;
     210, WINDOW_CLOSE, WindowClose, on_window_close, player, WindowClose;
     211, PLAYER_DYING, PlayerDying, on_player_dying, player, PlayerDying;
+    212, ANNOUNCEMENT, Announcement, on_announcement, player, Announcement;
+    213, LOGIN_VERDICT, LoginVerdict, on_login_verdict, none, LoginVerdict;
     214, CONTAINER_CHANGE, ContainerChange, on_container_change, player, ContainerChange;
+    215, BLOCK_CHANGES, BlockChanges, on_block_changes, none, BlockChanges;
     216, REGION_CROSS, RegionCross, on_region_cross, player, RegionCross;
 }

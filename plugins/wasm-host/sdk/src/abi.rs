@@ -8,8 +8,8 @@ pub use crate::{
 };
 pub use crate::{
     AccountRow, BlockHit, BlockInfo, BlockWrite, ChunkTicket, DamageSpec, DimensionInfo, Offer,
-    ParticlePoint, PlaceSpec, PlayerRef, PlayerView, ServerMetrics, SpawnPoint, StructureInfo,
-    WindowEdit, WindowSlot, WindowSpec,
+    ParticlePoint, PlaceSpec, PlayerRef, PlayerView, SenderInfo, ServerMetrics, SpawnPoint,
+    StructureInfo, WindowEdit, WindowSlot, WindowSpec,
 };
 pub const ABI_MAJOR: u16 = 1;
 pub const ABI_MINOR: u16 = 4;

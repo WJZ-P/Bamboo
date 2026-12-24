@@ -5,6 +5,7 @@ Refuse an unmapped type or a duplicate so new HostTable entries cannot silently 
 """
 import re
 
+import frozen
 import pending
 
 SCALAR = {"Handle": "u64", "u64": "u64", "u32": "u32", "u16": "u16", "u8": "u8",
@@ -13,7 +14,7 @@ VIEW = {"Food": "FoodView", "Experience": "XpView", "AttributeModifier": "Modifi
         "EntityBounds": "CollisionBounds",
         # 函数和记录在 WIT 的 world 里不能同名。 / A function and a record cannot share a name in a world.
         "PlayerView": "PlayerPose", "BlockInfo": "BlockFacts", "DimensionInfo": "DimensionDetails",
-        "StructureInfo": "StructureDetails", "ServerMetrics": "ServerHealth"}
+        "StructureInfo": "StructureDetails", "ServerMetrics": "ServerHealth", "SenderInfo": "CommandSource"}
 RECORDS = ("Velocity AttackTarget EntityHit AttributeInfo AttributeModifier EntityBounds DamageInfo "
            "NavigationInfo GoalInfo ClockInfo WeatherInfo BorderInfo AccountInfo PermissionSubject").split()
 BOOL_OUT = set("entity_ai is_grounded can_navigate_to is_hidden_from is_hidden_by_me "
@@ -22,10 +23,10 @@ BOOL_IN = {"json", "paused", "enabled"}
 # 1.4 的记录，去掉 `size` 和 `reserved`。 / Records of 1.4, without `size` and `reserved`.
 NEW_RECORDS = ("PlayerView PlayerRef SpawnPoint ParticlePoint BlockWrite DamageSpec BlockHit WindowSlot "
                "WindowEdit WindowSpec Offer DimensionInfo BlockInfo StructureInfo PlaceSpec ChunkTicket "
-               "ServerMetrics AccountRow").split()
+               "ServerMetrics AccountRow SenderInfo").split()
 # 只取 0 和 1 的字段和参数。 / Fields and arguments that only hold 0 or 1.
 BOOL_FIELDS = {"has_ceiling", "has_skylight", "persist"}
-BOOL_ARGS = {"allowed", "flying", "forced", "reset", "required", "persist"}
+BOOL_ARGS = {"allowed", "flying", "forced", "reset", "required", "persist", "sees", "save"}
 # 「不动」写成 `none`。 / "Leave alone" becomes `none`.
 OPTIONAL_FIELDS = {("BlockWrite", "state")}
 # 每次都要扫一片、解一份数据的，算进一次回调的 64 次查询里。
@@ -35,6 +36,16 @@ QUERIES = set("raycast_block is_free block_entities_in capture_structure decode_
               "restore_player".split())
 # 一整个玩家、实体或结构，比一般的参数大得多。 / Whole players, entities or structures are far larger.
 LARGE = {"restore_player", "spawn_entity_data", "merge_entity_data", "decode_structure"}
+# 结构模板和离线存档的句柄记在拿到它的实例名下，见 `state.rs` 的 `Held`：拿到的、用过的、放掉的。
+# Handles of structures and offline saves are noted under the instance that got them, see `Held` in
+# `state.rs`: those handed out, used and freed.
+HELD = {"capture_structure": "structures.gained(out)", "decode_structure": "structures.gained(out)",
+        "encode_structure": "structures.used(structure)", "structure_info": "structures.used(structure)",
+        "free_structure": "structures.freed(structure)", "close_player": "saves.freed(data)"}
+# 做完时交来一个要记账的句柄的。 / Those whose completion hands over a handle to note.
+DONE = {"open_player": "opened"}
+# 收玩家句柄、也收存档句柄的。 / Those taking a player's handle or a save's.
+SAVES = {"capture_player", "restore_player"}
 BYTE_RESULTS = {"item_encode", "capture_player", "entity_data", "encode_structure"}
 # Interfaces whose shapes cannot be expressed by a simple out-pointer transformation.
 MANUAL = {
@@ -57,10 +68,18 @@ MANUAL = {
     "on_islands_merged": "slot: u64, user: u64",
     "currency_top": "name: string, offset: u32, limit: u32",
     "provide_call": "name: string, version: u32, user: u64",
+    "set_name_tag": "player: u64, tag: option<name-tag>",
+    "run_command": "as-player: u64, level: u8, line: string, user: option<u64>",
+    "permission_node_at": "index: u32",
+    "override_command": "root: string",
+    "last_error": "",
+    "read_chunk": "dim: u64, x: s32, z: s32, %flags: u32, user: u64",
+    "watch_blocks": "causes: u32",
 }
 SPECIAL_RESULT = {"open_chest": "s32", "entities_in": "list<entity-subject>", "count_items": "item-stock",
                   "roll_loot": "list<u64>", "open_window": "s32", "write_area": "u32",
-                  "when_loaded": "u64", "acquire_chunk_ticket_at": "u64", "currency_top": "list<account-row>"}
+                  "when_loaded": "u64", "acquire_chunk_ticket_at": "u64", "currency_top": "list<account-row>",
+                  "permission_node_at": "permission-entry", "last_error": "string"}
 COMMENTS = {
     "write_area": "`none` 是不动。 / `none` leaves a cell alone.",
     "when_loaded": "`hold` 时返回票号，用完自己放；不要就是 0。 / With `hold` the ticket is yours to "
@@ -71,6 +90,23 @@ COMMENTS = {
     "on_islands_merged": "只在 `load` 里，走 `on-islands-merged`。 / During `load` only; calls `on-islands-merged`.",
     "provide_call": "走 `on-service-call`。组件的实例都在忙时，调用方收到 10（BUSY）。 / Calls "
                     "`on-service-call`. The caller gets 10 (BUSY) while every instance is busy.",
+    "set_name_tag": "`none` 撤掉自己这一层；字段是 `none` 的不管。 / `none` removes your layer; a field that is "
+                    "`none` is left alone.",
+    "chat_recipients": "发送者总收得到。 / The sender always receives it.",
+    "deny_login_json": "`on-pre-login` 和 `on-login-verdict` 里。写了就是拒绝。 / In `on-pre-login` and "
+                       "`on-login-verdict`; writing one denies the login.",
+    "reply": "只在命令回调里，`text` 是 JSON。 / In command callbacks only; `text` is JSON.",
+    "sender_info": "只在命令回调里。 / In command callbacks only.",
+    "run_command": "`as-player` 是 0 时用控制台身份。给了 `user` 时做完来一次 `on-task(结果值, user)`。 / As the "
+                   "console when `as-player` is 0. With `user`, `on-task(result, user)` follows once it ran.",
+    "override_command": "只在 `load` 里，先登记这条命令。 / During `load` only, after registering the command.",
+    "last_error": "这次回调里的，组件宿主自己拒绝的也算；没有是 4（NOT_FOUND）。 / Within this callback, refusals of "
+                  "the component host included; 4 (NOT_FOUND) if none.",
+    "open_player": "句柄从 `on-task` 的 `player` 来，没来过的进 `on-retired`。记着它的实例出了错，宿主替它存好关掉。 / "
+                   "The handle comes as `player` of `on-task`; `on-retired` for someone unknown. If the "
+                   "instance holding it fails, the host saves and closes it.",
+    "read_chunk": "走 `on-chunk`。 / Answers through `on-chunk`.",
+    "watch_blocks": "只在 `load` 里。 / During `load` only.",
     "world_directory": "组件打不开文件，自己的数据用 `kv-*`。 / Components cannot open files; use `kv-*`.",
 }
 # 组件 SDK 里手写的，见 `sdk/src/api/`。 / Written by hand in the guest SDK, see `sdk/src/api/`.
@@ -81,6 +117,7 @@ restore_player set_entity_rotation spawn_entity_data entity_data merge_entity_da
 teleport particles_at sound_at capture_structure paint_map send_map write_blocks
 give_item take_items drop_item event_weapon event_item_copy set_event_item_copies event_grid
 set_event_result set_event_vector window_item set_window_slots close_window open_merchant
+set_event_sign_lines deny_login_json reply refresh_commands open_player close_player regenerate_chunk
 """.split())
 # Names shared with native convenience methods.
 NAMES = {"chat_replace": "replace_chat", "chat_decorate": "decorate_chat",
@@ -226,8 +263,11 @@ def shape(name, proto, new):
 def generate(src, static, wit_name):
     types = []
     for name in RECORDS:
-        fields_wit = [f"{wit_name(k)}: {wit_type(t)}" for k, t in fields(src, name)]
-        types.append(f"    record {record(name)} {{ {', '.join(fields_wit)} }}")
+        whole = fields(src, name)
+        added = frozen.ADDED.get(name, ())
+        for label, shown in [("", [f for f in whole if f[0] not in added])] + [("-v2", whole)] * bool(added):
+            fields_wit = [f"{wit_name(k)}: {wit_type(t)}" for k, t in shown]
+            types.append(f"    record {record(name)}{label} {{ {', '.join(fields_wit)} }}")
     types += ["", "    // 1.4"]
     for name in NEW_RECORDS:
         if name == "WindowSpec":
@@ -237,13 +277,16 @@ def generate(src, static, wit_name):
         fields_wit = [f"{wit_name(k)}: {wit_type(t)}" for k, t in fields(src, name)]
         types.append(f"    record {record(name)} {{ {', '.join(fields_wit)} }}")
     types.append("    record item-stock { count: s32, room: s32 }")
+    types.append("    record name-tag { prefix: option<string>, suffix: option<string>, color: option<u8>, "
+                 "visibility: option<u8>, collision: option<u8>, see-invisible: option<bool> }")
+    types.append("    record permission-entry { name: string, level: u8 }")
     types.append("    record kv-entry { key: string, value: list<u8> }")
     native = [GENERATED]
     sdk = [GENERATED]
     imports = []
     table = src.split("HostTable {", 1)[1].split("});", 1)[0]
     existing = set(re.findall(r"import ([\w-]+):", static)) - HELPERS
-    waiting = set(pending.FUNCTIONS)
+    waiting = pending.FUNCTIONS | pending.NEVER
     passed_1_3 = False
     for doc, name, callback in re.findall(r"/// ([^\n]+)\n\s+(\w+): Option<(\w+)>", table):
         if name in waiting:
@@ -285,6 +328,8 @@ def generate(src, static, wit_name):
         # `load` 里也能问的只有这一个。 / The only one that also answers during `load`.
         phase = "self.tables(false)?" if name == "world_directory" else "self.run()?"
         native.append(f"let f=entry!({phase}, {name});")
+        if name in SAVES:
+            native.append("self.save(player)?;")
         if name in QUERIES or name in {"can_navigate_to", "navigate_to", "return_home", "raycast_entity",
                                        "read_block_entity", "write_block_entity", "open_currency"}:
             native.append("self.charge_query()?;")
@@ -292,15 +337,19 @@ def generate(src, static, wit_name):
         for how, k, t in plan:
             if how == "value":
                 if t == "Str":
-                    native.append(f"let {k}=self::text(&{k})?;")
+                    native.append(f"let {k}=self.text(&{k})?;")
                 if t == "Bytes":
-                    native.append(f"{'large' if name in LARGE else 'short'}({k}.len())?;")
-                call.append(forward_in(src, k, t))
+                    native.append(f"self.{'large' if name in LARGE else 'short'}({k}.len())?;")
+                if t == "DataTarget":
+                    native.append(f"let {k}=self.target({k})?;")
+                    call.append(k)
+                else:
+                    call.append(forward_in(src, k, t))
             elif how == "list":
                 if t == "Str":
-                    native.append(f"let {k}=texts(&{k})?;")
+                    native.append(f"let {k}=self.texts(&{k})?;")
                 else:
-                    native.append(f"let {k}=rows({k})?;")
+                    native.append(f"let {k}=self.rows({k})?;")
                     if t != "Handle":
                         native.append(f"let {k}:Vec<_>={k}.into_iter().map(|v|{forward_in(src, 'v', t)}).collect();")
                 call += [f"list_ptr(&{k})", f"{k}.len() as u32"]
@@ -311,7 +360,7 @@ def generate(src, static, wit_name):
                 native.append(f"let {k}={forward_in(src, k, t)};")
                 call.append(f"&{k}")
             elif how == "receipt":
-                call += ["user", "Some(host::task)", "Some(host::retired)"]
+                call += ["user", f"Some(host::{DONE.get(name, 'task')})", "Some(host::retired)"]
             elif byte_result or text_result:
                 call.append("out")
             elif how == "rows":
@@ -321,9 +370,11 @@ def generate(src, static, wit_name):
                 if how == "sized":
                     call.append(f"size_of::<abi::{t}>() as u32")
         native_call = f"f({','.join(call)})"
+        note = f"self.shared.{HELD[name].replace('(', '(self.id,', 1)};" if name in HELD else ""
         if byte_result or text_result:
             helper = "block_buffer" if out == "ByteBuffer" else "buffer"
             native.append(f"let bytes=self.native(|| {helper}(|out|unsafe{{{native_call}}}))?;")
+            native.append(note)
             native.append("String::from_utf8(bytes).map_err(|_|INVALID)" if text_result else "Ok(bytes)")
         elif mode == "rows":
             native.append(f"let out=self.native(||list(|out,capacity,count|unsafe{{{native_call}}}))?;")
@@ -337,9 +388,10 @@ def generate(src, static, wit_name):
             # Spell the type of 1.4 results out where inference has nothing to go by.
             native.append("let mut out=Default::default();")
             native.append(f"done(self.native(||unsafe{{{native_call}}}))?;")
+            native.append(note)
             native.append("Ok(" + forward_out(src, "out", out) + ")")
         else:
-            native.append(f"done(self.native(||unsafe{{{native_call}}}))")
+            native.append(f"done(self.native(||unsafe{{{native_call}}}))" + (f"?;{note}Ok(())" if note else ""))
         native.append("}")
 
         if name in SDK_MANUAL:
@@ -354,7 +406,7 @@ def generate(src, static, wit_name):
                    f"ok(bindings::{name}({', '.join(call)}))}}")
     if waiting:
         raise ValueError(f"pending functions missing from HostTable: {sorted(waiting)}")
-    carried = table.count("Option<") - len(pending.FUNCTIONS)
+    carried = table.count("Option<") - len(pending.FUNCTIONS | pending.NEVER)
     written = sum(line.startswith("    import ") for line in "\n".join(imports).split("\n"))
     if existing or written + len(re.findall(r"import [\w-]+:", static)) - len(HELPERS) != carried:
         raise ValueError(f"unmatched host imports: {existing}")

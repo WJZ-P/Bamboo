@@ -704,6 +704,18 @@ pub fn set_player_spawn(
 ) -> Result<(), Status> {
     ok(bindings::set_player_spawn(player, at, forced))
 }
+/// 按 HIDE_* 隐身，0 是现身 / Hide a player by HIDE_* bits, zero to show.
+pub fn set_hidden(player: u64, what: u32) -> Result<(), Status> {
+    ok(bindings::set_hidden(player, what))
+}
+/// 设置能否看见隐身的人 / Set whether a player sees hidden ones.
+pub fn set_sees_hidden(viewer: u64, sees: bool) -> Result<(), Status> {
+    ok(bindings::set_sees_hidden(viewer, sees))
+}
+/// 设置列表里的次序 / Set the order in the tab list.
+pub fn set_tab_order(player: u64, order: i32) -> Result<(), Status> {
+    ok(bindings::set_tab_order(player, order))
+}
 /// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
 pub fn clear_title(player: u64, reset: bool) -> Result<(), Status> {
     ok(bindings::clear_title(player, reset))
@@ -767,6 +779,18 @@ pub fn damage_item(player: u64, slot: i32, amount: i32) -> Result<(), Status> {
 /// 决定死亡以后怎么办 / Choose what happens after death.
 pub fn set_death_outcome(flags: u32) -> Result<(), Status> {
     ok(bindings::set_death_outcome(flags))
+}
+/// 这句话只发给这些人 / Send this chat to these players only.
+pub fn chat_recipients(players: &[u64]) -> Result<(), Status> {
+    ok(bindings::chat_recipients(players))
+}
+/// 只换显示的正文，签名照走 / Replace the displayed body and keep the signature.
+pub fn chat_content(json: &str) -> Result<(), Status> {
+    ok(bindings::chat_content(json))
+}
+/// 把广播换成别的话 / Replace the announcement text.
+pub fn set_event_text(json: &str) -> Result<(), Status> {
+    ok(bindings::set_event_text(json))
 }
 /// 读铁砧窗口改名框的字 / Read the text typed in an anvil window.
 pub fn window_text(player: u64, window: i32) -> Result<String, Status> {
@@ -868,6 +892,10 @@ pub fn island_time_left() -> Result<u32, Status> {
 /// 读取运行状况，任何线程 / Read server health on any thread.
 pub fn server_metrics() -> Result<bindings::ServerHealth, Status> {
     ok(bindings::server_metrics())
+}
+/// 读取执行命令的来源 / Read the command sender.
+pub fn sender_info() -> Result<bindings::CommandSource, Status> {
+    ok(bindings::sender_info())
 }
 /// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
 pub fn share_currency(name: &str, plugin: &str) -> Result<(), Status> {

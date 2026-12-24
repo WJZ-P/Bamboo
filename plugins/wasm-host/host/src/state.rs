@@ -4,7 +4,9 @@ use crate::{clock, exports::Index, kv, limits};
 use mc_bamboo_plugin_abi as abi;
 use parking_lot::Mutex;
 use std::{
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    cell::Cell,
+    collections::HashMap,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     time::Instant,
 };
 use wasmtime::{StoreLimits, StoreLimitsBuilder, UpdateDeadline};
@@ -21,6 +23,16 @@ pub(crate) struct Shared {
     /// 这次运行取得的加载票；真的是要留过重启的，停用时不交回去。
     /// Tickets acquired in this run; true for those kept over a restart, which stay when disabled.
     pub tickets: Mutex<Vec<(u64, bool)>>,
+    /// 还没放掉的结构模板。 / Structures not freed yet.
+    pub structures: Held,
+    /// 打开着的离线存档。 / Offline saves that are open.
+    pub saves: Held,
+    /// 有主人没了、还没还成的句柄。每次借实例都看一眼。
+    /// Some handle lost its holder and is not given back yet. Looked at whenever an instance is
+    /// borrowed.
+    pub owing: AtomicBool,
+    /// 已经建过几个实例，从 1 编号。 / Instances created so far, numbered from 1.
+    instances: AtomicU32,
     /// 它有哪些导出。 / The exports it has.
     pub exports: Index,
     /// `kv-*` 的数据。 / The `kv-*` data.
@@ -44,10 +56,12 @@ pub(crate) enum Warning {
     Permissions,
     /// 要回调却没有导出。 / A callback was asked for without the export.
     Export,
+    /// 一块里的方块实体数据太多。 / Too much block entity data in a chunk.
+    Chunk,
 }
 
 impl Warning {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 }
 
 struct LogWindow {
@@ -65,6 +79,10 @@ impl Shared {
             failure: Mutex::new(None),
             tasks: Mutex::new(Tasks::default()),
             tickets: Mutex::new(Vec::new()),
+            structures: Held::default(),
+            saves: Held::default(),
+            owing: AtomicBool::new(false),
+            instances: AtomicU32::new(0),
             exports,
             store: kv::Store::default(),
             faults: Mutex::new((None, 0)),
@@ -143,6 +161,67 @@ impl Shared {
         }
         *last = Some(Instant::now());
         true
+    }
+}
+
+/// 一种要自己还的句柄归谁：结构模板、离线存档。句柄只是一个数，拿着它的实例被丢掉以后没人还得了：
+/// 模板占着 256 份的名额，存档让别人一直打不开这个人，所以在这里记着，由宿主替它还。别的实例用过的就
+/// 算整个组件的，丢掉谁都不还，停用时才还。
+///
+/// Who holds which handle of a kind that must be given back: structures and offline saves. A handle
+/// is a mere number: once the instance keeping it is discarded nobody can give it back, and a
+/// structure takes one of 256 places while an open save keeps everyone else out. They are noted here
+/// and the host gives them back. One that another instance has used belongs to the whole component
+/// and stays until that is disabled, whichever instance goes.
+#[derive(Default)]
+pub(crate) struct Held(Mutex<HashMap<u64, u32>>);
+
+/// 归整个组件。 / Belongs to the whole component.
+const COMMON: u32 = 0;
+/// 主人没了，还没还成。 / Its holder is gone and it could not be freed yet.
+const STRAY: u32 = u32::MAX;
+
+impl Held {
+    /// 一个实例拿到一份。 / An instance got one.
+    pub(crate) fn gained(&self, instance: u32, handle: u64) {
+        self.0.lock().insert(handle, instance);
+    }
+    /// 一个实例用了一份。返回它是不是这个组件的。
+    /// An instance used one. Returns whether it is this component's.
+    pub(crate) fn used(&self, instance: u32, handle: u64) -> bool {
+        let mut held = self.0.lock();
+        let Some(holder) = held.get_mut(&handle) else {
+            return false;
+        };
+        if *holder != instance {
+            *holder = COMMON;
+        }
+        true
+    }
+    /// 放掉了一份。 / One was freed.
+    pub(crate) fn freed(&self, _: u32, handle: u64) {
+        self.0.lock().remove(&handle);
+    }
+    /// 一个实例没了。 / An instance is gone.
+    pub(crate) fn lost(&self, instance: u32) {
+        let mut held = self.0.lock();
+        for holder in held.values_mut().filter(|holder| **holder == instance) {
+            *holder = STRAY;
+        }
+    }
+    /// 该还的。没还成的照旧记着。 / Those to free; one that could not be stays noted.
+    pub(crate) fn strays(&self) -> Vec<u64> {
+        let held = self.0.lock();
+        let strays = held.iter().filter(|(_, holder)| **holder == STRAY);
+        strays.map(|(&handle, _)| handle).collect()
+    }
+    /// 组件停用，全部要还。 / The component is disabled, so all of them.
+    pub(crate) fn all(&self) -> Vec<u64> {
+        self.0.lock().keys().copied().collect()
+    }
+    /// 有几份。 / How many there are.
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().len()
     }
 }
 
@@ -331,7 +410,12 @@ fn over_limit(budget_ms: u64, used: u64, wall: u64) -> bool {
 /// 存在每个实例的 store 里的数据。 / Data kept in every instance's store.
 pub(crate) struct State {
     pub shared: std::sync::Arc<Shared>,
+    /// 组件里第几个实例，从 1 起。 / Which instance of the component this is, from 1.
+    pub id: u32,
     pub phase: Phase,
+    /// 组件宿主自己拒绝了最近一次失败的调用时，为什么。
+    /// Why, when it was the component host itself that turned down the last failed call.
+    pub said: Cell<Option<Box<str>>>,
     pub suggest: Option<SuggestOut>,
     pub edits: Edits,
     pub reply: Option<abi::NetworkReplyFn>,
@@ -346,8 +430,10 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn new(shared: std::sync::Arc<Shared>, phase: Phase) -> Self {
         Self {
+            id: shared.instances.fetch_add(1, Ordering::Relaxed) + 1,
             shared,
             phase,
+            said: Cell::new(None),
             suggest: None,
             edits: Edits::default(),
             reply: None,
@@ -402,6 +488,32 @@ mod tests {
         }
         assert_eq!(tasks.insert(0, 0), None);
         assert_eq!(tasks.live(), limits::PENDING_TASKS);
+    }
+
+    #[test]
+    fn handles_go_with_the_instance_that_alone_knew_them() {
+        let held = Held::default();
+        for (instance, handle) in [(1, 10), (1, 11), (1, 12), (2, 20)] {
+            held.gained(instance, handle);
+        }
+        assert!(held.used(1, 10));
+        // 二号实例用过 11，它就不随一号走。 / The second instance used 11, so it outlives the first.
+        held.used(2, 11);
+        held.used(1, 11);
+        held.freed(2, 12);
+        // 别的组件的、早没了的。 / Foreign or long gone.
+        assert!(!held.used(1, 99));
+        assert!(held.strays().is_empty());
+        held.lost(1);
+        assert_eq!(held.strays(), [10]);
+        // 没还成就一直欠着。 / It is owed until it is freed.
+        held.lost(3);
+        assert_eq!(held.strays(), [10]);
+        held.freed(0, 10);
+        assert!(held.strays().is_empty());
+        let mut all = held.all();
+        all.sort_unstable();
+        assert_eq!((all, held.len()), (vec![11, 20], 2));
     }
 
     #[test]

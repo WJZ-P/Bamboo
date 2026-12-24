@@ -55,7 +55,7 @@ python3 tools/my-greeter/package.py
 
 ## WASM 组件
 
-组件有 325 个宿主入口、213 个事件，原生接口里只差还没做完的 24 个入口和 4 个事件。服务端和宿主要一起更新；用已发布的 1.3 SDK 编的组件不用重编。文件名为 `shop.wasm` 时，清单 ID 为 `shop`，服务端身份为 `wasm.shop`。查阅[组件接口示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)和[组件事件字段](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。
+组件有 346 个宿主入口、217 个事件，原生的只差 3 个给插件线程用的 `remote*`。服务端和宿主要一起更新；用已发布的 1.3 SDK 编的组件不用重编。文件名为 `shop.wasm` 时，清单 ID 为 `shop`，服务端身份为 `wasm.shop`。查阅[组件接口示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)和[组件事件字段](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。
 
 在 `plugins/wasm-host` 目录执行 `cargo test --locked -p bamboo-wasm-host-tests --test parity`，验证导航、战斗、世界控制、服务、交易、权限、开发重启和网络回复。示例位于 `examples/fixtures/{parity,peer,gateway}.rs`，仅供测试。
 

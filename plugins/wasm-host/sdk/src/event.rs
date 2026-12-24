@@ -49,7 +49,7 @@ macro_rules! events {
         }
 
         impl<P: Plugin> bindings::Guest for Adapter<P> {
-            fn permission_check(subject:bindings::PermissionSubject,node:String,user:u64)->i32{
+            fn permission_check(subject:bindings::PermissionSubjectV2,node:String,user:u64)->i32{
                 Self::permission(&subject,&node,user)
             }
             fn save_dev_state()->Vec<u8>{ Self::save_state() }
@@ -85,6 +85,9 @@ macro_rules! events {
             fn on_retired(user: u64) -> i32 {
                 Self::retired(user)
             }
+            fn on_chunk(chunk: Option<bindings::ChunkCopy>, user: u64) -> i32 {
+                Self::chunk(chunk, user)
+            }
             fn on_islands_merged(
                 slot: u64,
                 kept: String,
@@ -118,12 +121,45 @@ pub struct Event {
 }
 
 impl Event {
-    /// Supply the pre-login refusal reason and set the cancellation flag.
+    /// `PreLogin` 和 `LoginVerdict` 里：拒绝登录，原因是纯文字。
+    /// In `PreLogin` and `LoginVerdict`: refuse the login with a plain text reason.
     pub fn deny_login(&mut self, reason: &str) -> Result<(), crate::Status> {
-        if !matches!(self.data, EventData::PreLogin(_)) {
+        match self.data {
+            EventData::PreLogin(_) => bindings::network_reply(reason),
+            // 213 收 JSON，字符串本身就是合法的组件。 / 213 takes JSON, and a JSON string is a component.
+            EventData::LoginVerdict(_) => {
+                bindings::network_reply(&serde_json::Value::from(reason).to_string())
+            }
+            _ => return Err(crate::Status::INVALID),
+        }
+        .map_err(crate::Status)?;
+        self.set_cancelled(true);
+        Ok(())
+    }
+    /// 同 [`Self::deny_login`]，原因是 JSON 组件，能带颜色和翻译。
+    /// As [`Self::deny_login`], with a JSON component for colors and translations.
+    ///
+    /// ```no_run
+    /// # use bamboo_wasm::{Event, EventData, Status, abi};
+    /// # fn check(event: &mut Event) -> Result<(), Status> {
+    /// if let EventData::LoginVerdict(login) = &event.data {
+    ///     if login.verdict == abi::VERDICT_FULL && login.name == "Owner" {
+    ///         event.set_cancelled(false); // 满员也放行 / let in although the server is full
+    ///     } else if login.name == "Griefer" {
+    ///         event.deny_login_json(r#"{"text":"你被请出去了","color":"red"}"#)?;
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn deny_login_json(&mut self, json: &str) -> Result<(), crate::Status> {
+        if !matches!(
+            self.data,
+            EventData::PreLogin(_) | EventData::LoginVerdict(_)
+        ) {
             return Err(crate::Status::INVALID);
         }
-        bindings::network_reply(reason).map_err(crate::Status)?;
+        bindings::deny_login_json(json).map_err(crate::Status)?;
         self.set_cancelled(true);
         Ok(())
     }

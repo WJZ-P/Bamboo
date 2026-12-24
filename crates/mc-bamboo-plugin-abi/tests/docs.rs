@@ -43,6 +43,31 @@ fn numbers(text: &str, unit: &str) -> Vec<usize> {
         .collect()
 }
 
+/// 组件契约里和原生对应的函数、事件各有几个。补全、网络回复和 `kv-*` 是组件自己的，不算。
+/// Functions and events the component contract shares with the native one. Suggestions, network
+/// replies and `kv-*` are the components' own and do not count.
+fn component(root: &std::path::Path) -> (usize, usize) {
+    let versions = root.join("../../plugins/wasm-host/wit");
+    let minor = mc_bamboo_plugin_abi::ABI_MINOR;
+    let contract = versions.join(format!("1.{minor}.0/plugin.wit"));
+    let contract = std::fs::read_to_string(contract).unwrap();
+    let own = |name: &&str| {
+        !(name.starts_with("kv-") || ["add-suggestion", "network-reply"].contains(name))
+    };
+    let imports = contract.lines().filter_map(|line| {
+        let (name, _) = line
+            .trim_start()
+            .strip_prefix("import ")?
+            .split_once(": func(")?;
+        Some(name)
+    });
+    // 只有事件导出收事件记录和标志。 / Only event exports take an event record and flags.
+    let events = contract
+        .lines()
+        .filter(|line| line.trim_start().starts_with("export on-") && line.contains("(event: "));
+    (imports.filter(own).count(), events.count())
+}
+
 #[test]
 fn the_docs_count_functions_and_events_like_the_contract() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -76,10 +101,16 @@ fn the_docs_count_functions_and_events_like_the_contract() {
         assert!(api.contains(&told), "plugin-api.md does not say: {told}");
     }
 
-    // 组件的契约可以比原生的晚一个版本，所以哪个版本的总数都算对。
-    // Components may lag a version behind native plugins, so any version's total is right.
-    let known: BTreeSet<_> = versions.iter().map(|v| functions(v).len()).collect();
-    let known_events: BTreeSet<_> = versions.iter().map(|v| events(v)).collect();
+    // 哪个版本的总数都算对，组件的另外数：它们有几个用不上的函数。
+    // Any version's total is right. Components are counted on their own, as a few functions are of
+    // no use to them.
+    let mut known: BTreeSet<_> = versions.iter().map(|v| functions(v).len()).collect();
+    let mut known_events: BTreeSet<_> = versions.iter().map(|v| events(v)).collect();
+    let (component_functions, component_events) = component(root);
+    known.insert(component_functions);
+    known_events.insert(component_events);
+    let told = format!("组件有 **{component_functions} 个宿主接口、{component_events} 个事件**");
+    assert!(api.contains(&told), "plugin-api.md does not say: {told}");
     let mut seen = 0;
     for name in [
         "plugin-api.md",

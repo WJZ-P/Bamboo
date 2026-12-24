@@ -125,3 +125,41 @@ pub fn remove_resource_pack(player: u64, id: Option<Uuid>) -> Result<(), Status>
         id.unwrap_or_default(),
     ))
 }
+
+/// 打开不在线的人的存档。`on_task` 的第一个参数是存档句柄，用
+/// [`DataTarget::player_file`](crate::DataTarget::player_file) 包起来读写；他在线时回调在他的岛上，句柄就
+/// 指着他。没来过进 `on_retired`，已经有插件开着是 `BUSY`。用完要 [`close_player`]，不然别人一直打不开。
+///
+/// 记着句柄的那个实例出了错，宿主替它存好关掉；别的实例也用过的，留到组件停用。
+///
+/// Open the save of someone offline. The first argument of `on_task` is the save's handle, wrapped in
+/// [`DataTarget::player_file`](crate::DataTarget::player_file) to use it; when they are online the
+/// callback runs on their island and the handle means them. Ends in `on_retired` for someone who
+/// never played; `BUSY` means a plugin has the save open. Finish with [`close_player`], or nobody else
+/// can open it.
+///
+/// Should the instance holding the handle fail, the host saves and closes it; one that another
+/// instance has used stays open until the component is disabled.
+///
+/// ```no_run
+/// # use bamboo_wasm::{DataTarget, ItemCopy, Status, api};
+/// # const GIFT: u64 = 1;
+/// # fn command(name: &str) -> Result<(), Status> {
+/// api::open_player(api::find_player(name)?.uuid, GIFT)?;
+/// # Ok(())
+/// # }
+/// // on_task(data, GIFT)
+/// # fn task(data: u64, gift: ItemCopy) -> Result<(), Status> {
+/// api::give_item(DataTarget::player_file(data), gift, 1, 0)?;
+/// api::close_player(data, true)
+/// # }
+/// ```
+pub fn open_player(uuid: Uuid, user: u64) -> Result<(), Status> {
+    ok(bindings::open_player(uuid, user))
+}
+/// 关掉 [`open_player`] 打开的存档，`save` 时写回去，否则丢掉改动。他已经进服就丢不掉了。
+/// Close a save from [`open_player`], writing it when `save` and dropping the changes otherwise,
+/// which is too late once they have joined.
+pub fn close_player(data: u64, save: bool) -> Result<(), Status> {
+    ok(bindings::close_player(data, save))
+}

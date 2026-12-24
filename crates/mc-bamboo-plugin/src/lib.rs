@@ -1854,17 +1854,15 @@ impl HookTable {
             .iter()
             .map(|(node, level)| (node.as_str(), *level))
     }
-    /// 有答得出「没有意见」的权限提供者。1.4 以前的和组件写的只会答是或否，不拿原版命令去问，免得
-    /// 它们没见过的节点一律答否、把原版命令全关掉。
+    /// 有答得出「没有意见」的权限提供者。1.4 以前的只会答是或否，不拿原版命令去问，免得它们没见过的
+    /// 节点一律答否、把原版命令全关掉。旧组件由组件宿主替它们答没有意见。
     ///
-    /// Whether a provider that can abstain is registered. Providers older than 1.4 and components
-    /// only answer yes or no and are not asked about vanilla commands, or their "no" to nodes they
-    /// never heard of would switch every one off.
+    /// Whether a provider that can abstain is registered. Providers older than 1.4 only answer yes
+    /// or no and are not asked about vanilla commands, or their "no" to nodes they never heard of
+    /// would switch every one off. The component host abstains for older components.
     pub fn provider_abstains(&self) -> bool {
-        self.frozen.provider.as_ref().is_some_and(|provider| {
-            let plugin = &self.frozen.plugins[provider.owner];
-            plugin.abi_minor() >= 4 && plugin.component.is_none()
-        })
+        let provider = self.frozen.provider.as_ref();
+        provider.is_some_and(|provider| self.frozen.plugins[provider.owner].abi_minor() >= 4)
     }
     /// 用 `override_command` 占住这个短名的插件。 / The plugin that took over this short name.
     pub fn overrides(&self, root: &str) -> Option<usize> {
