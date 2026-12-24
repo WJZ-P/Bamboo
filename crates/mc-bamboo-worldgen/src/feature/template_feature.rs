@@ -336,7 +336,7 @@ pub fn place(
     }
     let palette_index = random.next_int(template.palettes.len() as i32) as usize;
     let palette = &template.palettes[palette_index];
-    let mut placed_any = false;
+    let mut placed = Vec::new();
     // `placeInWorld` 按 `Palette.blocks()`（`buildInfoList` 的顺序）逐格放置。
     // `placeInWorld` walks `Palette.blocks()` in `buildInfoList` order.
     for index in crate::structure::template_place::ordered_blocks(&template, palette_index) {
@@ -374,7 +374,7 @@ pub fn place(
             world.set_block_with_heightmaps(target.0, target.1, target.2, barrier_state());
         }
         world.set_block_with_heightmaps(target.0, target.1, target.2, state);
-        placed_any = true;
+        placed.push(target);
         // `AppendLoot.apply` 用 `settings.getRandom(pos)`（按位置派生的
         // `RandomSource.create(Mth.getSeed(pos))`）取一次 `nextLong()` 当种子，
         // 和模板里的方块实体 nbt 一起交给 `loadWithComponents`。
@@ -404,7 +404,10 @@ pub fn place(
             world.set_block_entity(target.0, target.1, target.2, tag);
         }
     }
-    placed_any
+    // 没设 `knownShape`：井里的水和周围的沙子在这里排上计划刻。
+    // `knownShape` is unset: the well's water and the sand around it get scheduled here.
+    crate::structure::template_place::update_placed_shapes(world, &placed, &mut Vec::new());
+    !placed.is_empty()
 }
 
 /// `Blocks.BARRIER.defaultBlockState()`。

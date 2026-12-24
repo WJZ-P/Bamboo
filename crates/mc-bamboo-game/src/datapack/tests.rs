@@ -604,6 +604,37 @@ fn datapack_listing_rediscovers_files_without_installing_resources() {
     assert!(world.global.packs.repository.is_selected("file/added"));
 }
 
+/// 后台还在加载时函数阶段没有事做（多岛时有事做就要把全部岛拼起来）；加载线程做完了才有，
+/// 收掉以后又没有了。
+///
+/// While the load runs in the background the function phase has nothing to do (with several
+/// islands, having work joins them all); it does once the loading thread is done, and no more
+/// after the result is taken.
+#[test]
+fn a_background_load_is_no_work_until_it_is_done() {
+    let mut world = harness(&[], &[]);
+    super::tick(&mut world.global, &mut world.region);
+    assert!(!super::has_work(&world.global));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let source = super::game_loop_sender(&world.region);
+    world.global.packs.pending = Some(super::Pending {
+        receiver,
+        source,
+        worker: Some(std::thread::spawn(move || {
+            let _ = held.recv();
+            let _ = sender.send(Err(std::io::Error::other("broken pack")));
+        })),
+    });
+    assert!(!super::has_work(&world.global), "还在加载");
+    release.send(()).unwrap();
+    while !super::has_work(&world.global) {
+        std::thread::yield_now();
+    }
+    super::tick(&mut world.global, &mut world.region);
+    assert!(!super::has_work(&world.global), "结果收掉了");
+}
+
 #[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");

@@ -1,5 +1,5 @@
 //! 回调期借用和分发。 / Call-scoped borrows and dispatch.
-use super::{HookTable, Plugin, abi};
+use super::{HookTable, Plugin, abi, fields};
 use abi::{Handle, Status};
 use std::{
     cell::{Cell, RefCell},
@@ -15,7 +15,7 @@ impl Lease {
     pub fn revoke(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
-    fn revoked(&self) -> bool {
+    pub(super) fn revoked(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 }
@@ -51,14 +51,65 @@ pub enum Target {
     /// 等待传送落地的连接 / The connection whose teleport landed.
     Arrival(abi::Uuid, Handle),
     /// 在主控报告请求已作废 / Report a void request on the master.
-    Retired,
+    Retired(RetireReason),
 }
+
+/// 任务为什么没能执行，数值和契约里 `RETIRED_*` 一致。
+/// Why a task never ran, with the numbers of `RETIRED_*` in the contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RetireReason {
+    /// 区块没加载。 / The chunk was not loaded.
+    NotLoaded = 1,
+    /// 玩家不在线。 / The player was offline.
+    Offline = 2,
+    /// 传送被拒绝，或者人死了。 / The teleport was refused, or the player had died.
+    Refused = 3,
+    /// 后来的另一次传送顶替了它。 / A later teleport took its place.
+    Replaced = 4,
+    /// 目的地一直没准备好。 / The destination was never ready.
+    TimedOut = 5,
+    /// 实体没了。 / The entity was gone.
+    Gone = 6,
+    /// 服务器正在关。 / The server is stopping.
+    Stopping = 7,
+}
+
+const _: () = {
+    assert!(RetireReason::NotLoaded as u8 == abi::RETIRED_NOT_LOADED);
+    assert!(RetireReason::Offline as u8 == abi::RETIRED_OFFLINE);
+    assert!(RetireReason::Refused as u8 == abi::RETIRED_REFUSED);
+    assert!(RetireReason::Replaced as u8 == abi::RETIRED_REPLACED);
+    assert!(RetireReason::TimedOut as u8 == abi::RETIRED_TIMEOUT);
+    assert!(RetireReason::Gone as u8 == abi::RETIRED_GONE);
+    assert!(RetireReason::Stopping as u8 == abi::RETIRED_STOPPING);
+};
+
+impl Target {
+    fn retired(self) -> RetireReason {
+        match self {
+            Self::Retired(reason) => reason,
+            Self::At(..) => RetireReason::NotLoaded,
+            Self::Player(_) | Self::Arrival(..) => RetireReason::Offline,
+            Self::Global | Self::Exclusive | Self::Entity(_) => RetireReason::Gone,
+        }
+    }
+}
+
+/// 一个插件用 `run_global` 这类接口排的任务和还没到的回执，最多这么多件在等。真有用处的远远到不了；写错的
+/// 循环到这里停下，不会把服务器的内存吃光。
+///
+/// Most tasks from `run_global` and its kin and receipts one plugin may have waiting. Useful plugins stay far
+/// below it; a runaway loop stops here instead of taking all of the server's memory.
+pub const PENDING_TASKS: usize = 65_536;
 
 /// 等待主控编号或派出的任务。 / Submitted task awaiting numbering or dispatch.
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
     timer: Handle,
     goal: bool,
+    /// 占着 [`PENDING_TASKS`] 的一个名额。 / Holds one of the [`PENDING_TASKS`].
+    counted: bool,
     /// 插件装载序 / Plugin index.
     pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
@@ -67,6 +118,29 @@ pub struct Scheduled {
     pub delay: u32,
     /// 入口和不透明值 / Callbacks and cookie.
     task: abi::Task,
+    /// 来自回执，办不成必须说一声，关服也一样。
+    /// From a receipt, whose failure must be reported even at shutdown.
+    promised: bool,
+}
+
+impl Scheduled {
+    /// 这件事办不成了，`reason` 在退役回调里问得到。
+    /// It will not be done; the retired callback can ask for `reason`.
+    #[must_use]
+    pub fn because(mut self, reason: RetireReason) -> Self {
+        self.target = Target::Retired(reason);
+        self
+    }
+
+    /// 两个回调必须来一个，不能丢。 / One of its two callbacks must arrive; it cannot be dropped.
+    pub fn promised(&self) -> bool {
+        self.promised
+    }
+
+    /// 提交它的插件，装载序。 / Load index of the plugin that submitted it.
+    pub fn owner(&self) -> usize {
+        self.plugin
+    }
 }
 
 /// 交回后生效的插件区块票操作。 / Plugin chunk ticket change applied on hand-back.
@@ -85,13 +159,18 @@ pub enum TicketChange {
     },
     /// 释放自有票。 / Release an owned ticket.
     Release(Handle),
+    /// 申请带半径和档位的票，记录里的 `ticket` 是它的句柄。
+    /// Acquire a ticket with a radius and level; `ticket` in the record is its handle.
+    Place(abi::ChunkTicket),
 }
 
 impl TicketChange {
     /// 票归属插件的装载序。 / Owning plugin's load index.
     pub fn owner(self) -> usize {
         let id = match self {
-            Self::Acquire { ticket, .. } | Self::Release(ticket) => ticket,
+            Self::Acquire { ticket, .. }
+            | Self::Release(ticket)
+            | Self::Place(abi::ChunkTicket { ticket, .. }) => ticket,
         };
         ((id >> 32) as usize).saturating_sub(1)
     }
@@ -107,8 +186,82 @@ pub struct SlotChange {
     pub replacement: mc_bamboo_protocol::item::ItemStack,
 }
 
-/// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
-pub trait Context {
+/// 一组 1.4 的游戏侧方法，每个都缺省返回 `UNAVAILABLE`；`then` 里的照抄。
+/// One group of 1.4 game methods, each defaulting to `UNAVAILABLE`; `then` is copied as is.
+macro_rules! defaults {
+    ($(#[$doc:meta])* pub trait $name:ident(&mut self) {
+        $($(#[$note:meta])* fn $method:ident($($arg:ident: $kind:ty),* $(,)?) -> $answer:ty;)*
+    } $(then {$($rest:tt)*})?) => {
+        $(#[$doc])*
+        pub trait $name {
+            $(
+                $(#[$note])*
+                fn $method(&mut self, $($arg: $kind),*) -> std::result::Result<$answer, Status> {
+                    let _ = ($($arg,)*);
+                    Err(Status::UNAVAILABLE)
+                }
+            )*
+            $($($rest)*)?
+        }
+    };
+    ($(#[$doc:meta])* pub trait $name:ident(&self): Send + Sync {
+        $($(#[$note:meta])* fn $method:ident($($arg:ident: $kind:ty),* $(,)?) -> $answer:ty;)*
+    }) => {
+        $(#[$doc])*
+        pub trait $name: Send + Sync {
+            $(
+                $(#[$note])*
+                fn $method(&self, $($arg: $kind),*) -> std::result::Result<$answer, Status> {
+                    let _ = ($($arg,)*);
+                    Err(Status::UNAVAILABLE)
+                }
+            )*
+        }
+    };
+}
+
+mod anywhere;
+mod args;
+pub(super) mod blocks;
+pub(super) mod entities;
+pub(super) mod ledger;
+mod places;
+pub(super) mod players;
+#[cfg(test)]
+mod probe;
+pub(super) mod regions;
+mod remote;
+pub(super) mod server;
+pub(super) mod stacks;
+pub(super) use anywhere::Sources;
+pub use args::Receipt;
+pub use blocks::{BlocksAnywhere, BlocksContext, ChunkReader, MapRect};
+pub use entities::EntitiesContext;
+pub use players::{PlayersAnywhere, PlayersContext, ResourcePack};
+pub use regions::{RegionsAnywhere, RegionsContext};
+pub use server::{NameTagLayer, ServerAnywhere, ServerContext};
+pub use stacks::{StacksContext, Trade, Window, WindowCell};
+
+/// 1.4 的几组一样都不实现，给测试和不碰世界的上下文用。
+/// Leaves every 1.4 group unimplemented, for tests and contexts without a world.
+#[macro_export]
+macro_rules! plain_context {
+    ($($name:ty),* $(,)?) => {$(
+        impl $crate::PlayersContext for $name {}
+        impl $crate::EntitiesContext for $name {}
+        impl $crate::StacksContext for $name {}
+        impl $crate::BlocksContext for $name {}
+        impl $crate::RegionsContext for $name {}
+        impl $crate::ServerContext for $name {}
+    )*};
+}
+plain_context!(());
+
+/// 游戏层为一次回调实际持有的资源。1.4 起的方法按主题分在六个上级 trait 里。
+/// Resources borrowed by one game callback. Methods since 1.4 live in the six supertraits.
+pub trait Context:
+    PlayersContext + EntitiesContext + StacksContext + BlocksContext + RegionsContext + ServerContext
+{
     /// None retires a removed goal. False skips this turn without dropping the timer.
     fn goal_due(&mut self, _: usize, _: Handle, _: Handle) -> Option<bool> {
         None
@@ -508,14 +661,6 @@ pub trait Context {
     fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
         Err(Status::UNAVAILABLE)
     }
-    /// 解析完整方块状态。 / Parse block state properties.
-    fn parse_state(&self, _: &str) -> Result<Handle, Status> {
-        Err(Status::UNAVAILABLE)
-    }
-    /// 方块及全部属性。 / Canonical state name.
-    fn format_state(&self, _: Handle) -> Result<String, Status> {
-        Err(Status::UNAVAILABLE)
-    }
     /// 比较全部前值后一次写入。 / Compare all slots before applying any edit.
     fn commit_slots(&mut self, _: abi::DataTarget, _: &[SlotChange]) -> Result<i32, Status> {
         Err(Status::UNAVAILABLE)
@@ -875,18 +1020,20 @@ pub trait Context {
     ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
-    /// 读取对象存档中的插件复合。 / Read the object's persistent compound.
-    fn persistent_data(
+    /// 借看对象存档里各插件的字段。 / Look at the plugin fields in the object's save.
+    fn look_persistent(
         &mut self,
         _: abi::DataTarget,
-    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, Status> {
+        _: &mut fields::Look<'_>,
+    ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
-    /// 更新对象的插件复合并标记存档。 / Replace the compound and mark its owner dirty.
-    fn write_persistent_data(
+    /// 就地改对象存档里各插件的字段，真改了才标记存档。
+    /// Edit the plugin fields in the object's save in place, marking it only when they changed.
+    fn edit_persistent(
         &mut self,
         _: abi::DataTarget,
-        _: Vec<(String, mc_bamboo_nbt::Tag)>,
+        _: &mut fields::Edit<'_>,
     ) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
@@ -910,17 +1057,34 @@ pub trait Context {
     fn read_block(&self, _: Handle, _: abi::BlockPos) -> Result<Handle, Status> {
         Err(Status::NOT_OWNED)
     }
+    /// 读一整块长方体，按 y、z、x 排（x 最快），读不到的格子写 `Handle::MAX`。`out` 正好一格
+    /// 一个。
+    /// Read a box in y, z, x order (x fastest) with `Handle::MAX` for cells that cannot be read.
+    /// `out` holds exactly one entry per cell.
+    fn read_blocks(
+        &self,
+        area: abi::Area,
+        out: &mut [std::mem::MaybeUninit<Handle>],
+    ) -> Result<(), Status> {
+        let (lo, hi) = (area.min, area.max);
+        let mut cells = out.iter_mut();
+        for y in lo.y..hi.y {
+            for z in lo.z..hi.z {
+                for x in lo.x..hi.x {
+                    let state = match self.read_block(area.dimension, abi::BlockPos { x, y, z }) {
+                        Ok(state) => state,
+                        Err(Status::NOT_OWNED) => Handle::MAX,
+                        Err(status) => return Err(status),
+                    };
+                    cells.next().ok_or(Status::INVALID)?.write(state);
+                }
+            }
+        }
+        Ok(())
+    }
     /// 修改方块 / Set an owned block.
     fn write_block(&mut self, _: Handle, _: abi::BlockPos, _: Handle) -> Status {
         Status::NOT_OWNED
-    }
-    /// 按名字取默认状态 / Resolve a default state.
-    fn find_block(&self, _: &str) -> Result<Handle, Status> {
-        Err(Status::NOT_FOUND)
-    }
-    /// 状态的注册名 / Registry name of a state.
-    fn block_name(&self, _: Handle) -> Result<&str, Status> {
-        Err(Status::NOT_FOUND)
     }
     /// 主控刻或其快照 / Master tick or its snapshot.
     fn tick(&self) -> i64 {
@@ -938,10 +1102,13 @@ impl Context for () {}
 
 pub(super) mod combat;
 pub(super) mod extensions;
+pub(super) mod fault;
 pub(super) mod items;
 pub(super) mod platform;
 pub(super) mod queries;
 pub(super) mod timers;
+
+use fault::{early, failed, traced};
 
 struct Active<'a> {
     hooks: &'a HookTable,
@@ -960,6 +1127,21 @@ struct Active<'a> {
     /// 嵌套进来的回调用掉的纳秒，从本层的计时里扣掉。只在本层计时时累计。
     /// Nanoseconds spent in nested callbacks; accumulated only while this frame is timed.
     nested: Cell<u64>,
+    /// 直接调别的插件用的。 / For calling other plugins directly.
+    calls: platform::calls::Nested,
+    /// 最后一次没做成的宿主调用。 / The last host call that failed.
+    fault: Cell<Option<fault::Fault>>,
+    /// 正在跑 `retired` 时，任务没执行的原因。 / Why the task never ran, while in `retired`.
+    retired: Cell<Option<RetireReason>>,
+}
+
+impl Active<'_> {
+    /// 补全只看得到请求本身，连任务也不能排；从里面调的服务也一样。
+    /// A suggestion only sees its request and cannot even schedule a task, nor can the services
+    /// called from it.
+    fn suggesting(&self) -> bool {
+        self.calls.suggesting
+    }
 }
 
 thread_local! { static ACTIVE: Cell<*const Active<'static>> = const { Cell::new(std::ptr::null()) }; }
@@ -991,18 +1173,28 @@ pub(super) extern "C" fn current_component() -> u32 {
     })
 }
 
-fn component_status(plugin: &Plugin, status: Status) -> Status {
-    if status == Status::OK && plugin.component.is_some_and(|c| (c.failed)(c.index) != 0) {
-        Status::REFUSED
-    } else {
-        status
-    }
+/// 正在调宿主的是第几个插件，不在回调里就没有。
+/// Which plugin is calling the host; none outside a callback.
+pub fn caller() -> Option<usize> {
+    frame(|f| f.map(|f| f.index))
 }
+
+/// 当前 `retired` 回调的任务为什么没执行；别的回调里没有。
+/// Why the task of the current `retired` callback never ran; none in other callbacks.
+pub fn retire_reason() -> Option<RetireReason> {
+    frame(|f| f?.retired.get())
+}
+
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
     fn drop(&mut self) {
         ACTIVE.set(self.0);
     }
+}
+
+/// 给致命信号的处理函数用：只读指针，不分配。 / For fatal signal handlers: reads pointers only.
+pub(super) fn name_current(tell: &mut dyn FnMut(&str, &'static str)) -> bool {
+    frame(|s| s.map(|s| tell(&s.plugin.id, s.callback))).is_some()
 }
 
 pub(super) fn current() -> Option<(String, &'static str)> {
@@ -1019,46 +1211,85 @@ pub(super) fn with_logger(write: impl FnOnce(&Plugin) -> Status) -> Option<Statu
         })
     })
 }
-fn context(f: impl FnOnce(&mut dyn Context, usize) -> Status) -> Status {
-    active(|s| {
-        let Some(s) = s else {
-            return Status::NO_CONTEXT;
-        };
-        if s.lease.is_some_and(Lease::revoked) {
-            return Status::NO_CONTEXT;
+/// 借出这次回调的上下文做一次宿主调用；没做成就记下是哪个函数。
+/// Run one host call with the context of this callback, recording the function if it fails.
+fn context<F: FnOnce(&mut dyn Context, usize) -> Status>(f: F) -> Status {
+    let status = borrow(f).unwrap_or_else(|status| status);
+    if status != Status::OK {
+        return failed(std::any::type_name::<F>(), status);
+    }
+    status
+}
+/// 借出这次回调的上下文，借不到时说明原因；记下是哪个函数归调用的那层管。
+/// Lend the context of this callback, or explain why not; recording the function is up to the caller.
+fn borrow<T>(f: impl FnOnce(&mut dyn Context, usize) -> T) -> Result<T, Status> {
+    frame(|s| {
+        let s = s.ok_or(Status::NO_CONTEXT)?;
+        if !s.world || s.lease.is_some_and(Lease::revoked) {
+            return Err(fault::no_context(s));
         }
-        let Ok(mut ctx) = s.context.try_borrow_mut() else {
-            return Status::NO_CONTEXT;
-        };
-        f(*ctx, s.index)
+        let mut ctx = s
+            .context
+            .try_borrow_mut()
+            .map_err(|_| fault::no_context(s))?;
+        Ok(f(*ctx, s.index))
     })
 }
+/// 先看给没给结果的位置，再做事：没给的话什么都不能动。
+/// Check for a place to put the result before doing anything: without one nothing may change.
+unsafe fn fill<T, F: FnOnce(&mut dyn Context, usize) -> Result<T, Status>>(
+    out: *mut T,
+    f: F,
+) -> Status {
+    context(|ctx, plugin| {
+        if out.is_null() {
+            return no_output();
+        }
+        unsafe { output(out, f(ctx, plugin)) }
+    })
+}
+#[cold]
+fn no_output() -> Status {
+    crate::fail!(INVALID, "the output pointer is null")
+}
+#[cold]
+fn no_task() -> Status {
+    crate::fail!(INVALID, "the task has no function to call")
+}
 pub(super) unsafe extern "C" fn network_reply(input: abi::Str) -> Status {
-    frame(|f| {
-        let Some(f) = f.filter(|f| !f.world && !f.lease.is_some_and(Lease::revoked)) else {
-            return Status::NO_CONTEXT;
+    traced!(frame(|f| {
+        let Some(f) =
+            f.filter(|f| !f.world && !f.suggesting() && !f.lease.is_some_and(Lease::revoked))
+        else {
+            return crate::fail!(
+                NO_CONTEXT,
+                "only a login or server list callback that is still awaited can reply"
+            );
         };
         if input.len > 98301 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the reply is {} bytes, over 98301", input.len);
         }
         let Some(text) = (unsafe { input.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "text is not valid UTF-8");
         };
         f.context
             .try_borrow_mut()
             .map_or(Status::NO_CONTEXT, |mut c| c.network_reply(text))
-    })
+    }))
 }
 const COMMAND: usize = abi::EVENT_COUNT;
 const SUGGESTION: usize = COMMAND + 1;
 const TASK: usize = SUGGESTION + 1;
 const RETIRED: usize = TASK + 1;
-const ENABLE: usize = RETIRED + 1;
-const DISABLE: usize = ENABLE + 1;
+pub(super) const ENABLE: usize = RETIRED + 1;
+pub(super) const DISABLE: usize = ENABLE + 1;
 const PERMISSION: usize = DISABLE + 1;
 pub(super) const ASYNC: usize = PERMISSION + 1;
-pub(super) const CALLBACK_COUNT: usize = ASYNC + 1;
-const NAMES: [&str; CALLBACK_COUNT] = [
+const CHUNK_VIEW: usize = ASYNC + 1;
+const MERGE: usize = CHUNK_VIEW + 1;
+const SERVICE: usize = MERGE + 1;
+pub(super) const CALLBACK_COUNT: usize = SERVICE + 1;
+pub(super) const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerJoin",
     "PlayerQuit",
     "PlayerChat",
@@ -1264,6 +1495,18 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityFlagsChange",
     "EntityEquipmentChange",
     "EntityAttributeChange",
+    "EntityDrops",
+    "EntityDamaged",
+    "EntityLoaded",
+    "CustomClick",
+    "WindowClick",
+    "WindowClose",
+    "PlayerDying",
+    "Announcement",
+    "LoginVerdict",
+    "ContainerChange",
+    "BlockChanges",
+    "RegionCross",
     "command",
     "suggestion",
     "task",
@@ -1272,45 +1515,107 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "on_disable",
     "permission",
     "async task",
+    "chunk view",
+    "on_islands_merged",
+    "service call",
 ];
 pub(super) fn busy(p: &Plugin) -> Option<&'static str> {
-    p.slots
-        .iter()
-        .zip(NAMES)
-        .find(|(slot, _)| slot.active.load(Ordering::SeqCst) != 0)
-        .map(|(_, name)| name)
+    active_callbacks(p).next().map(|(name, _)| name)
 }
+
+/// 还没回来的回调和个数。 / Callbacks still inside, with their counts.
+pub(super) fn active_callbacks(p: &Plugin) -> impl Iterator<Item = (&'static str, usize)> + '_ {
+    NAMES
+        .into_iter()
+        .enumerate()
+        .map(|(kind, name)| (name, p.meters.active(kind)))
+        .filter(|&(_, count)| count != 0)
+}
+
+/// 只给相关插件的事件：区域、窗口、自定义点击是哪个插件的就给哪个，实体载入要看有没有它的持久键，
+/// 方块变化要看它登记了哪些原因。走 [`HookTable::dispatch`] 编译不过，免得一个插件收到另一个
+/// 插件的点击、又把 `user` 当成自己的。
+///
+/// Events only the concerned plugins receive: the owner of a region, window or custom click, those
+/// whose persistent keys an entity carries, those that asked for a cause of block changes. They do
+/// not compile through [`HookTable::dispatch`], so no plugin mistakes another's `user` for its own.
+pub const fn addressed(kind: u16) -> bool {
+    matches!(
+        kind,
+        abi::ENTITY_LOADED
+            | abi::CUSTOM_CLICK
+            | abi::WINDOW_CLICK
+            | abi::WINDOW_CLOSE
+            | abi::BLOCK_CHANGES
+            | abi::REGION_CROSS
+    )
+}
+
 impl HookTable {
-    /// 权限提供者注册后，所有在线玩家查询由它回答。 / The registered provider answers all player queries.
+    /// 权限提供者注册后，所有在线玩家查询先问它；它没有意见、出错或已停用时按缺省等级算。
+    /// The registered provider is asked first for every online player; the default level decides
+    /// when it abstains, fails or is disabled.
     pub fn allows(
         &self,
         player: Handle,
         uuid: abi::Uuid,
         name: &str,
         level: u8,
+        dimension: Handle,
         key: &str,
     ) -> bool {
+        self.ask_provider(player, uuid, name, level, dimension, key)
+            .unwrap_or_else(|| {
+                self.permission_level(key)
+                    .is_some_and(|needed| level >= needed)
+            })
+    }
+
+    /// 只问权限提供者。没有提供者，或者它没有意见、出错、已停用，都是 `None`：调用方按缺省等级算。
+    /// Ask the provider alone. `None` without one, or when it abstains, fails or is disabled; the
+    /// caller then falls back to the default level.
+    pub fn ask_provider(
+        &self,
+        player: Handle,
+        uuid: abi::Uuid,
+        name: &str,
+        level: u8,
+        dimension: Handle,
+        key: &str,
+    ) -> Option<bool> {
+        let provider = self.frozen.provider.as_ref()?;
         let subject = abi::PermissionSubject {
             player,
             uuid,
             name: abi::Str::borrowed(name),
             level,
-        };
-        let Some(provider) = &self.frozen.provider else {
-            return self
-                .permission_level(key)
-                .is_some_and(|level| subject.level >= level);
+            dimension,
         };
         let mut answer = 0;
-        let status = self.callback(provider.owner, PERMISSION, &mut (), None, || unsafe {
-            (provider.call)(
-                &subject,
-                abi::Str::borrowed(key),
-                provider.user,
-                &mut answer,
-            )
-        });
-        status == Status::OK && answer == 1
+        let status = self.labelled(
+            provider.owner,
+            PERMISSION,
+            Some(key),
+            &mut (),
+            None,
+            || unsafe {
+                (provider.call)(
+                    &subject,
+                    abi::Str::borrowed(key),
+                    provider.user,
+                    &mut answer,
+                )
+            },
+        );
+        // 没有意见、出错、已经停用，都按登记的缺省等级算。
+        // An abstaining, failing or disabled provider leaves it to the registered default level.
+        (status == Status::OK && answer != abi::PERMISSION_DEFAULT).then_some(answer == 1)
+    }
+
+    /// 有过提供者，已经停用了。 / There was a provider and it is disabled.
+    pub fn provider_gone(&self) -> bool {
+        let provider = self.frozen.provider.as_ref();
+        provider.is_some_and(|provider| self.frozen.plugins[provider.owner].disabled())
     }
 
     /// 缺省的最低 OP 等级。 / The registered default OP level.
@@ -1337,12 +1642,41 @@ impl HookTable {
         lease: Option<&Lease>,
         call: impl FnOnce() -> Status,
     ) -> Status {
+        self.labelled(index, kind, None, ctx, lease, call)
+    }
+
+    /// 同 [`Self::callback`]，`label` 在日志里指明是哪条命令、哪个节点。
+    /// As [`Self::callback`]; `label` tells which command or node in the log.
+    fn labelled(
+        &self,
+        index: usize,
+        kind: usize,
+        label: Option<&str>,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+        call: impl FnOnce() -> Status,
+    ) -> Status {
         assert_callback_thread();
         let plugin = &self.frozen.plugins[index];
-        if plugin.disabled() {
+        if plugin.disabled() && kind != DISABLE {
             return Status::NO_CONTEXT;
         }
-        let (depth, outer_timing) = active(|s| s.map_or((1, false), |s| (s.depth + 1, s.timing)));
+        // 不借世界的回调也能调别的插件的服务，一样要数层数。
+        // Callbacks without a world can call other plugins' services too, so they count as well.
+        let (depth, outer_timing, outer_world, outer_stopping, outer_suggesting) = frame(|s| {
+            s.map_or((1, false, false, false, false), |s| {
+                let calls = &s.calls;
+                (
+                    s.depth + 1,
+                    s.timing,
+                    s.world,
+                    calls.stopping,
+                    calls.suggesting,
+                )
+            })
+        });
+        let stopping = kind == DISABLE || kind == SERVICE && outer_stopping;
+        let suggesting = kind == SERVICE && outer_suggesting;
         if depth > 8 {
             tracing::error!(
                 plugin = plugin.id(),
@@ -1351,7 +1685,7 @@ impl HookTable {
             );
             return Status::INVALID;
         }
-        let slot = &plugin.slots[kind];
+        let slot = &plugin.meters.mine()[kind];
         let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         struct Count<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -1362,7 +1696,7 @@ impl HookTable {
         }
         let _count = Count(count);
         if lease.is_some_and(Lease::revoked)
-            || self.frozen.stopped.load(Ordering::SeqCst) && kind != DISABLE
+            || self.frozen.stopped.load(Ordering::SeqCst) && !stopping
         {
             return Status::NO_CONTEXT;
         }
@@ -1375,8 +1709,12 @@ impl HookTable {
         let timing = sampled || outer_timing;
         let frame = Active {
             hooks: self,
-            world: kind != ASYNC
+            // 被调的服务用的是调用方借到的东西。 / A called service has what its caller borrowed.
+            world: (kind != SERVICE || outer_world)
+                && kind != ASYNC
+                && kind != CHUNK_VIEW
                 && kind != usize::from(abi::PRE_LOGIN)
+                && kind != usize::from(abi::LOGIN_VERDICT)
                 && kind != usize::from(abi::SERVER_LIST_PING),
             context: RefCell::new(ctx),
             items: RefCell::default(),
@@ -1387,6 +1725,9 @@ impl HookTable {
             depth,
             timing,
             nested: Cell::new(0),
+            fault: Cell::new(None),
+            retired: Cell::new(None),
+            calls: platform::calls::Nested::new(stopping, suggesting),
         };
         let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
         let start = timing.then(std::time::Instant::now);
@@ -1400,16 +1741,14 @@ impl HookTable {
                 frame.context.borrow_mut().charge(index, own);
             }
             if outer_timing {
-                active(|outer| {
+                self::frame(|outer| {
                     if let Some(outer) = outer {
                         outer.nested.set(outer.nested.get().saturating_add(spent));
                     }
                 });
             }
         }
-        let result = component_status(plugin, result);
-        plugin.result(NAMES[kind], result);
-        result
+        plugin.settle(kind, label, result, frame.fault.take())
     }
 
     /// 按冻结的顺序分发，每个监听器只可改取消位。 / Dispatch in frozen order, committing only cancellation.
@@ -1422,7 +1761,30 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
-        unsafe { self.dispatch_with(event, ctx, lease, |_, _, _| {}) }
+        const { assert!(!addressed(E::KIND), "use dispatch_to for this event") };
+        unsafe { self.dispatch_with(event, ctx, lease, |_, _| true, |_, _, _| {}) }
+    }
+
+    /// 同 [`Self::dispatch`]，由 `to` 逐个决定。它收到监听器所属插件的装载序和将要交出去的那份
+    /// 记录：返回 `false` 就跳过；也可以改这份记录，只有这个插件看得到，比如把别人的 `user` 抹掉。
+    /// [`addressed`] 里的事件只能走这里。
+    ///
+    /// As [`Self::dispatch`], with `to` deciding per listener. It receives the load index of the
+    /// listening plugin and the copy about to be handed over: return `false` to skip it, or edit
+    /// the copy for that plugin alone, for instance to blank another plugin's `user`. Events in
+    /// [`addressed`] can only be sent this way.
+    ///
+    /// # Safety
+    /// 事件中的视图在分发期间有效，包括 `to` 换上的。 / Views in the event, and any `to` puts in, stay valid for dispatch.
+    pub unsafe fn dispatch_to<E: Event>(
+        &self,
+        to: impl Fn(usize, &mut E) -> bool,
+        event: &mut E,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        let to = |listener: &crate::Registration, copy: &mut E| to(listener.plugin, copy);
+        unsafe { self.dispatch_with(event, ctx, lease, to, |_, _, _| {}) }
     }
 
     /// 聊天额外提交由本次监听器提出的替换或装饰。 / Commit replacement or decoration requested by each chat listener.
@@ -1436,9 +1798,13 @@ impl HookTable {
         lease: Option<&Lease>,
     ) -> Status {
         unsafe {
-            self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
-                ctx.finish_chat_listener(accept, flags);
-            })
+            self.dispatch_with(
+                event,
+                ctx,
+                lease,
+                |_, _| true,
+                |ctx, accept, flags| ctx.finish_chat_listener(accept, flags),
+            )
         }
     }
 
@@ -1453,10 +1819,15 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
+        const { assert!(!addressed(E::KIND), "use dispatch_to for this event") };
         unsafe {
-            self.dispatch_with(event, ctx, lease, |ctx, accept, _| {
-                ctx.finish_block_listener(accept);
-            })
+            self.dispatch_with(
+                event,
+                ctx,
+                lease,
+                |_, _| true,
+                |ctx, accept, _| ctx.finish_block_listener(accept),
+            )
         }
     }
 
@@ -1465,12 +1836,24 @@ impl HookTable {
         event: &mut E,
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
+        to: impl Fn(&crate::Registration, &mut E) -> bool,
         mut finish: impl FnMut(&mut dyn Context, bool, &mut u16),
     ) -> Status {
         let kind = E::KIND;
+        // 种类是编译期的常量，没有坐标的事件不会有按区域听的登记。
+        // The kind is a compile-time constant; events without coordinates have no such listener.
+        let located = const { places::located(E::KIND) };
         let mut flags = event.header().flags;
         for listener in self.listeners_for(kind) {
             if flags & abi::CANCELLED != 0 && listener.flags & abi::IGNORE_CANCELLED != 0 {
+                continue;
+            }
+            if located
+                && listener.within
+                && !unsafe {
+                    regions::reaches(kind, (&raw const *event).cast(), listener.plugin, ctx)
+                }
+            {
                 continue;
             }
             let mut copy = *event;
@@ -1479,6 +1862,9 @@ impl HookTable {
                 size: size_of::<E>() as u32,
                 flags,
             };
+            if !to(listener, &mut copy) {
+                continue;
+            }
             let status = self.callback(listener.plugin, usize::from(kind), ctx, lease, || unsafe {
                 (listener.call)((&raw mut copy).cast(), listener.user)
             });
@@ -1495,11 +1881,29 @@ impl HookTable {
                 );
             }
             let accept = status == Status::OK && listener.priority != abi::MONITOR;
-            if accept && event.can_cancel() {
+            // 返回错误的监听器已经设好的取消位照算，它改过的数值和列表不算；panic 的都不算。
+            // A listener that returned an error keeps its veto but not its other edits; one
+            // that panicked keeps neither.
+            if status != Status::PANICKED && listener.priority != abi::MONITOR && event.can_cancel()
+            {
                 flags = copy.header().flags & abi::CANCELLED;
             }
             if matches!(kind, abi::PLAYER_HURT | abi::ENTITY_HURT) {
                 ctx.finish_damage_listener(accept);
+            }
+            // 种类是编译期的常量，别的事件这三行什么都不剩。
+            // The kind is a compile-time constant; other events compile these three to nothing.
+            if const { entities::edits(E::KIND) } {
+                ctx.finish_entity_edits(kind, accept);
+            }
+            if const { stacks::edits(E::KIND) } {
+                // 收走窗口里的东西不算修改，最后一级的监听器也能收。
+                // Collecting from a closing window is no edit, so a monitor may do it as well.
+                let accept = accept || kind == abi::WINDOW_CLOSE && status == Status::OK;
+                ctx.finish_item_edits(kind, accept);
+            }
+            if const { server::edits(E::KIND) } {
+                ctx.finish_server_edits(kind, accept);
             }
             finish(ctx, accept, &mut flags);
         }
@@ -1527,7 +1931,7 @@ impl HookTable {
         let Some(cmd) = self.frozen.commands.get(index) else {
             return Status::NOT_FOUND;
         };
-        self.callback(cmd.plugin, COMMAND, ctx, None, || unsafe {
+        self.labelled(cmd.plugin, COMMAND, Some(&cmd.name), ctx, None, || unsafe {
             (cmd.call)(sender, abi::Str::borrowed(args), cmd.user)
         })
     }
@@ -1554,7 +1958,8 @@ impl HookTable {
         let Some(call) = node.execute else {
             return Status::NOT_FOUND;
         };
-        self.callback(tree.plugin, COMMAND, ctx, None, || {
+        let name = tree.nodes.first().map(|root| root.name.as_str());
+        self.labelled(tree.plugin, COMMAND, name, ctx, None, || {
             super::command::with_arguments(args, |args| unsafe { call(sender, args, node.user) })
         })
     }
@@ -1573,23 +1978,55 @@ impl HookTable {
             return;
         };
         let plugin = &self.frozen.plugins[tree.plugin];
-        let slot = &plugin.slots[SUGGESTION];
+        let slot = &plugin.meters.mine()[SUGGESTION];
         let count = &slot.active;
         count.fetch_add(1, Ordering::SeqCst);
         if !self.frozen.stopped.load(Ordering::SeqCst) && !plugin.disabled() {
             // 补全线程上没有外层回调，只看自己抽没抽中。
             // No outer callback on the suggestion worker; only this call's sample matters.
             let start = slot.count().then(std::time::Instant::now);
-            let status = input.call(call, node.suggest_user, values);
+            let (status, fault) =
+                self.suggesting(tree.plugin, || input.call(call, node.suggest_user, values));
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
-            plugin.result(NAMES[SUGGESTION], component_status(plugin, status));
-            if status != Status::OK {
+            let name = tree.nodes.first().map(|root| root.name.as_str());
+            if plugin.settle(SUGGESTION, name, status, fault) != Status::OK {
                 values.clear();
             }
         }
         count.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// 在补全线程上替这个插件跑：世界碰不到，哪条线程都能问的照常，也说得出没做成的是哪个宿主函数。
+    /// Run for this plugin on a suggestion worker: the world stays out of reach, what any thread may
+    /// ask still works, and the host call that failed can be named.
+    fn suggesting(
+        &self,
+        index: usize,
+        call: impl FnOnce() -> Status,
+    ) -> (Status, Option<fault::Fault>) {
+        let mut nowhere = ();
+        let frame = Active {
+            hooks: self,
+            world: false,
+            context: RefCell::new(&mut nowhere),
+            items: RefCell::default(),
+            lease: None,
+            plugin: &self.frozen.plugins[index],
+            index,
+            callback: NAMES[SUGGESTION],
+            depth: 1,
+            timing: false,
+            nested: Cell::new(0),
+            fault: Cell::new(None),
+            retired: Cell::new(None),
+            calls: platform::calls::Nested::new(false, true),
+        };
+        let restore = Restore(ACTIVE.replace((&raw const frame).cast()));
+        let status = call();
+        drop(restore);
+        (status, frame.fault.take())
     }
 
     /// Allocate a bounded entity timer. The opaque token also distinguishes a
@@ -1617,9 +2054,11 @@ impl HookTable {
                 timer,
                 plugin,
                 goal: true,
+                counted: false,
                 target: Target::Entity(uuid),
                 delay: 1,
                 task,
+                promised: false,
             },
             timer,
         ))
@@ -1644,6 +2083,9 @@ impl HookTable {
         let Some(plugin) = self.frozen.plugins.get(task.plugin) else {
             return;
         };
+        if task.counted {
+            plugin.settled();
+        }
         let period = if task.timer == 0 {
             0
         } else {
@@ -1667,26 +2109,26 @@ impl HookTable {
         } else {
             true
         };
-        let result = if run {
-            self.callback(
-                task.plugin,
-                if retired { RETIRED } else { TASK },
-                ctx,
-                lease,
-                || unsafe { call(player, task.task.user) },
-            )
-        } else {
-            Status::OK
-        };
+        // 周期任务这一次没做成也接着排下一次。 / A failed run does not end a repeating task.
+        if run {
+            let kind = if retired { RETIRED } else { TASK };
+            self.callback(task.plugin, kind, ctx, lease, || {
+                if retired {
+                    frame(|f| f.map(|f| f.retired.set(Some(task.target.retired()))));
+                }
+                unsafe { call(player, task.task.user) }
+            });
+        }
         if period != 0 {
-            let valid = result == Status::OK
-                && !plugin.disabled()
+            let valid = !plugin.disabled()
+                && !self.frozen.stopped.load(Ordering::SeqCst)
                 && !lease.is_some_and(Lease::revoked)
                 && ctx.tick().checked_add(i64::from(period)).is_some();
             if !valid
                 || !plugin.timers.pending(task.timer)
                 || ctx.schedule(Scheduled {
                     delay: period,
+                    counted: false,
                     ..task
                 }) != Status::OK
             {
@@ -1700,7 +2142,7 @@ impl HookTable {
         enable: bool,
         ctx: &mut dyn Context,
         call: abi::LifecycleFn,
-    ) {
+    ) -> Status {
         self.callback(
             index,
             if enable { ENABLE } else { DISABLE },
@@ -1713,7 +2155,7 @@ impl HookTable {
                     call()
                 }
             },
-        );
+        )
     }
 }
 
@@ -1733,6 +2175,16 @@ impl Event for abi::PlayerFish {
 impl sealed::Sealed for abi::EntityRide {}
 impl Event for abi::EntityRide {
     const KIND: u16 = abi::ENTITY_RIDE;
+    fn header(&mut self) -> &mut abi::EventHeader {
+        &mut self.header
+    }
+    fn can_cancel(&self) -> bool {
+        self.can_cancel != 0
+    }
+}
+impl sealed::Sealed for abi::RegionCross {}
+impl Event for abi::RegionCross {
+    const KIND: u16 = abi::REGION_CROSS;
     fn header(&mut self) -> &mut abi::EventHeader {
         &mut self.header
     }
@@ -1951,11 +2403,22 @@ EntityArrowCountChange:ENTITY_ARROW_COUNT_CHANGE,
 EntityStingerCountChange:ENTITY_STINGER_COUNT_CHANGE,
 EntityFlagsChange:ENTITY_FLAGS_CHANGE,
 EntityEquipmentChange:ENTITY_EQUIPMENT_CHANGE,
-EntityAttributeChange:ENTITY_ATTRIBUTE_CHANGE);
+EntityAttributeChange:ENTITY_ATTRIBUTE_CHANGE,
+EntityDrops:ENTITY_DROPS,
+EntityDamaged:ENTITY_DAMAGED,
+EntityLoaded:ENTITY_LOADED,
+CustomClick:CUSTOM_CLICK,
+WindowClick:WINDOW_CLICK,
+WindowClose:WINDOW_CLOSE,
+PlayerDying:PLAYER_DYING,
+Announcement:ANNOUNCEMENT,
+LoginVerdict:LOGIN_VERDICT,
+ContainerChange:CONTAINER_CHANGE,
+BlockChanges:BLOCK_CHANGES);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
-        return Status::INVALID;
+        return no_output();
     }
     match value {
         Ok(value) => {
@@ -1970,7 +2433,7 @@ unsafe fn text(out: *mut abi::TextBuffer, value: Result<&str, Status>) -> Status
 }
 unsafe fn bytes_out(out: *mut abi::TextBuffer, value: Result<&[u8], Status>) -> Status {
     let Some(out) = (unsafe { out.as_mut() }) else {
-        return Status::INVALID;
+        return no_output();
     };
     let value = match value {
         Ok(v) => v,
@@ -1986,14 +2449,14 @@ unsafe fn copy_to_buffer(value: &[u8], ptr: *mut u8, capacity: usize, len: &mut 
     }
     if !value.is_empty() {
         if ptr.is_null() {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the buffer pointer is null");
         }
         unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), ptr, value.len()) };
     }
     Status::OK
 }
 pub(super) unsafe extern "C" fn player_info(p: Handle, out: *mut abi::PlayerInfo) -> Status {
-    context(|c, _| unsafe { output(out, c.player(p).map(|v| v.0)) })
+    unsafe { fill(out, |c, _| c.player(p).map(|v| v.0)) }
 }
 pub(super) unsafe extern "C" fn player_name(p: Handle, out: *mut abi::TextBuffer) -> Status {
     context(|c, _| unsafe { text(out, c.player(p).map(|v| v.1)) })
@@ -2001,13 +2464,19 @@ pub(super) unsafe extern "C" fn player_name(p: Handle, out: *mut abi::TextBuffer
 pub(super) unsafe extern "C" fn message(p: Handle, s: abi::Str, json: u8) -> Status {
     context(|c, _| match unsafe { s.as_str() } {
         Some(s) if json <= 1 => c.message(p, s, json == 1),
-        _ => Status::INVALID,
+        _ => crate::fail!(
+            INVALID,
+            "the text is not valid UTF-8, or json is not 0 or 1"
+        ),
     })
 }
 pub(super) unsafe extern "C" fn chat_replace(content: abi::Str, json: u8) -> Status {
     context(|ctx, _| match unsafe { content.as_str() } {
         Some(content) if json <= 1 => ctx.chat_replace(content, json == 1),
-        _ => Status::INVALID,
+        _ => crate::fail!(
+            INVALID,
+            "the text is not valid UTF-8, or json is not 0 or 1"
+        ),
     })
 }
 pub(super) unsafe extern "C" fn chat_decorate(
@@ -2020,51 +2489,98 @@ pub(super) unsafe extern "C" fn chat_decorate(
             (Some(chat_type), Some(sender), Some(target)) => {
                 ctx.chat_decorate(chat_type, sender, target)
             }
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
 pub(super) unsafe extern "C" fn read_block(d: Handle, p: abi::BlockPos, o: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(o, c.read_block(d, p)) })
+    unsafe { fill(o, |c, _| c.read_block(d, p)) }
 }
 pub(super) unsafe extern "C" fn write_block(d: Handle, p: abi::BlockPos, v: Handle) -> Status {
     context(|c, _| c.write_block(d, p, v))
 }
+// 方块编在程序里，查它们不要上下文，装载时、任何线程上都行。
+// Blocks are compiled in. Looking them up needs no context and works while loading and on any
+// thread.
 pub(super) unsafe extern "C" fn find_block(n: abi::Str, o: *mut Handle) -> Status {
-    context(|c, _| match unsafe { n.as_str() } {
-        Some(n) => unsafe { output(o, c.find_block(n)) },
-        None => Status::INVALID,
+    traced!(match unsafe { n.as_str() } {
+        Some(n) => unsafe { output(o, super::states::find(n)) },
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 pub(super) unsafe extern "C" fn block_name(v: Handle, o: *mut abi::TextBuffer) -> Status {
-    context(|c, _| unsafe { text(o, c.block_name(v)) })
+    traced!(unsafe { text(o, super::states::name(v)) })
 }
 pub(super) unsafe extern "C" fn game_tick(o: *mut i64) -> Status {
-    context(|c, _| unsafe { output(o, Ok(c.tick())) })
+    unsafe { fill(o, |c, _| Ok(c.tick())) }
+}
+/// 关服以后排的任务没有机会执行了。 / Tasks submitted during shutdown would never run.
+#[cold]
+fn stopping() -> Status {
+    crate::fail!(
+        NO_CONTEXT,
+        "the server is stopping, so the task would never run"
+    )
+}
+/// 答应插件以后回头叫它一次，占一个名额；关服以后和名额用完时不答应。
+/// Promise the plugin one callback later, taking a place; refused on shutdown and at the limit.
+fn promise(f: &Active<'_>) -> Result<(), Status> {
+    admit(f.hooks, f.plugin)
+}
+fn admit(hooks: &HookTable, plugin: &Plugin) -> Result<(), Status> {
+    if hooks.frozen.executor.closed() {
+        return Err(stopping());
+    }
+    if plugin.pending.fetch_add(1, Ordering::Relaxed) >= PENDING_TASKS {
+        plugin.settled();
+        return Err(crate::fail!(
+            REFUSED,
+            "this plugin already has {PENDING_TASKS} tasks waiting; does a task schedule more than one successor?"
+        ));
+    }
+    Ok(())
 }
 fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
     frame(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+        let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
-        if task.call.is_none() {
-            return Status::INVALID;
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
+            return fault::no_context(f);
         }
-        let pending = Scheduled {
+        if task.call.is_none() {
+            return no_task();
+        }
+        if !f.world && !matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
+            return crate::fail!(
+                NO_CONTEXT,
+                "outside the world only run_global, run_at and run_on_player can be used"
+            );
+        }
+        if let Err(status) = promise(f) {
+            return status;
+        }
+        let task = Scheduled {
             timer: 0,
             goal: false,
+            counted: true,
             plugin: f.index,
             target,
             delay: delay.max(1),
             task,
+            promised: false,
         };
-        if f.world {
-            context(|ctx, _| ctx.schedule(pending))
-        } else if matches!(target, Target::Global | Target::At(..) | Target::Player(_)) {
-            f.hooks.return_to_world(pending)
+        let status = if !f.world {
+            f.hooks.return_to_world(task)
+        } else if let Ok(mut ctx) = f.context.try_borrow_mut() {
+            ctx.schedule(task)
         } else {
-            Status::NO_CONTEXT
+            fault::no_context(f)
+        };
+        if status != Status::OK {
+            f.plugin.settled();
         }
+        status
     })
 }
 
@@ -2072,17 +2588,19 @@ fn channel_context(
     channel: abi::Str,
     work: impl FnOnce(&mut dyn Context, &str) -> Status,
 ) -> Status {
-    active(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
-            return Status::NO_CONTEXT;
-        };
+    context(|ctx, plugin| {
         let Some(channel) = (unsafe { channel.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the channel name is not valid UTF-8");
         };
-        if !f.hooks.channel_owners(channel).contains(&f.index) {
-            return Status::NOT_OWNED;
+        let registered =
+            active(|f| f.is_some_and(|f| f.hooks.channel_owners(channel).contains(&plugin)));
+        if !registered {
+            return crate::fail!(
+                NOT_OWNED,
+                "this plugin did not register channel {channel:?} in on_load"
+            );
         }
-        context(|ctx, _| work(ctx, channel))
+        work(ctx, channel)
     })
 }
 pub(super) unsafe extern "C" fn send_payload(
@@ -2095,7 +2613,7 @@ pub(super) unsafe extern "C" fn send_payload(
             return Status::INVALID;
         }
         let Some(bytes) = (unsafe { data.as_slice() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the data pointer is null");
         };
         ctx.send_payload(player, channel, bytes)
             .err()
@@ -2117,7 +2635,7 @@ pub(super) unsafe extern "C" fn event_blocks(
     count: *mut u32,
 ) -> Status {
     if count.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the count pointer is null");
     }
     context(|ctx, _| {
         let len = match ctx.event_block_count() {
@@ -2132,7 +2650,7 @@ pub(super) unsafe extern "C" fn event_blocks(
             return Status::TOO_OLD;
         }
         if len > 0 && out.is_null() {
-            return Status::INVALID;
+            return no_output();
         }
         for index in 0..len {
             let Some(pos) = ctx.event_block(index) else {
@@ -2154,7 +2672,10 @@ pub(super) unsafe extern "C" fn set_event_blocks(
         };
         let count = count as usize;
         if count > len || (count > 0 && blocks.is_null()) {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a null list, or {count} entries where the event has {len}"
+            );
         }
         let kept = if count == 0 {
             &[][..]
@@ -2165,7 +2686,7 @@ pub(super) unsafe extern "C" fn set_event_blocks(
     })
 }
 pub(super) unsafe extern "C" fn event_amount(out: *mut i32) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.event_amount()) })
+    unsafe { fill(out, |ctx, _| ctx.event_amount()) }
 }
 pub(super) extern "C" fn set_event_amount(value: i32) -> Status {
     context(|ctx, _| ctx.set_event_amount(value))
@@ -2176,7 +2697,7 @@ pub(super) unsafe extern "C" fn event_items(
     count: *mut u32,
 ) -> Status {
     if count.is_null() {
-        return Status::INVALID;
+        return early!(INVALID, "the count pointer is null");
     }
     context(|ctx, _| {
         let len = match ctx.event_item_count() {
@@ -2191,7 +2712,7 @@ pub(super) unsafe extern "C" fn event_items(
             return Status::TOO_OLD;
         }
         if len > 0 && out.is_null() {
-            return Status::INVALID;
+            return no_output();
         }
         for index in 0..len {
             let Some(item) = ctx.event_item(index) else {
@@ -2210,7 +2731,10 @@ pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: 
         };
         let count = count as usize;
         if count > len || (count > 0 && items.is_null()) {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a null list, or {count} entries where the event has {len}"
+            );
         }
         let next = if count == 0 {
             &[][..]
@@ -2221,24 +2745,27 @@ pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: 
     })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
-    frame(|f| {
-        let Some(f) = f.filter(|f| !f.lease.is_some_and(Lease::revoked)) else {
+    traced!(frame(|f| {
+        let Some(f) = f else {
             return Status::NO_CONTEXT;
         };
+        if f.lease.is_some_and(Lease::revoked) || f.suggesting() {
+            return fault::no_context(f);
+        }
         let Some(call) = task.call else {
-            return Status::INVALID;
+            return no_task();
         };
         let hooks = f.hooks.clone();
         let index = f.index;
         f.hooks
-            .submit_async(move || {
+            .submit_async(index, move || {
                 hooks.callback(index, ASYNC, &mut (), None, || unsafe {
                     call(0, task.user)
                 });
             })
             .err()
             .unwrap_or(Status::OK)
-    })
+    }))
 }
 
 pub(super) extern "C" fn request_teleport(
@@ -2250,7 +2777,13 @@ pub(super) extern "C" fn request_teleport(
 ) -> Status {
     context(|c, plugin| {
         if task.call.is_none() || task.retired.is_none() {
-            return Status::INVALID;
+            return crate::fail!(
+                INVALID,
+                "a teleport needs both a call and a retired function"
+            );
+        }
+        if active(|f| f.is_some_and(|f| f.hooks.frozen.executor.closed())) {
+            return stopping();
         }
         let uuid = match c.player(player) {
             Ok((info, _)) => info.uuid,
@@ -2264,26 +2797,28 @@ pub(super) extern "C" fn request_teleport(
             Scheduled {
                 timer: 0,
                 goal: false,
+                counted: false,
                 plugin,
                 target: Target::Arrival(uuid, player),
                 delay: 1,
                 task,
+                promised: false,
             },
         )
     })
 }
 pub(super) extern "C" fn run_global(d: u32, t: abi::Task) -> Status {
-    schedule(Target::Global, d, t)
+    traced!(schedule(Target::Global, d, t))
 }
 pub(super) extern "C" fn run_at(dim: Handle, x: i32, z: i32, d: u32, t: abi::Task) -> Status {
-    schedule(Target::At(dim, x, z), d, t)
+    traced!(schedule(Target::At(dim, x, z), d, t))
 }
 pub(super) extern "C" fn run_on_player(p: abi::Uuid, d: u32, t: abi::Task) -> Status {
-    schedule(Target::Player(p), d, t)
+    traced!(schedule(Target::Player(p), d, t))
 }
 
 pub(super) unsafe extern "C" fn health(player: abi::Handle, out: *mut f32) -> Status {
-    context(|c, _| unsafe { output(out, c.health(player)) })
+    unsafe { fill(out, |c, _| c.health(player)) }
 }
 pub(super) unsafe extern "C" fn set_health(player: abi::Handle, value: f32) -> Status {
     context(|c, _| {
@@ -2292,7 +2827,7 @@ pub(super) unsafe extern "C" fn set_health(player: abi::Handle, value: f32) -> S
     })
 }
 pub(super) unsafe extern "C" fn food(player: abi::Handle, out: *mut abi::Food) -> Status {
-    context(|c, _| unsafe { output(out, c.food(player)) })
+    unsafe { fill(out, |c, _| c.food(player)) }
 }
 pub(super) unsafe extern "C" fn set_food(player: abi::Handle, value: abi::Food) -> Status {
     context(|c, _| {
@@ -2304,7 +2839,7 @@ pub(super) unsafe extern "C" fn experience(
     player: abi::Handle,
     out: *mut abi::Experience,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.experience(player)) })
+    unsafe { fill(out, |c, _| c.experience(player)) }
 }
 pub(super) unsafe extern "C" fn set_experience(
     player: abi::Handle,
@@ -2326,7 +2861,7 @@ pub(super) unsafe extern "C" fn effect(
     effect: i32,
     out: *mut abi::MobEffect,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.effect(player, effect)) })
+    unsafe { fill(out, |c, _| c.effect(player, effect)) }
 }
 pub(super) unsafe extern "C" fn add_effect(player: abi::Handle, value: abi::MobEffect) -> Status {
     context(|c, _| {
@@ -2343,7 +2878,7 @@ pub(super) unsafe extern "C" fn remove_effect(player: abi::Handle, effect: i32) 
 pub(super) unsafe extern "C" fn kick(player: abi::Handle, reason: abi::Str) -> Status {
     context(|c, _| {
         let Some(reason) = (unsafe { reason.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the reason is not valid UTF-8");
         };
         c.kick(player, reason).map_or_else(|s| s, |()| Status::OK)
     })
@@ -2355,10 +2890,10 @@ pub(super) unsafe extern "C" fn title(
 ) -> Status {
     context(|c, _| {
         let Some(title) = (unsafe { title.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the title is not valid UTF-8");
         };
         let Some(subtitle) = (unsafe { subtitle.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the subtitle is not valid UTF-8");
         };
         c.title(player, title, subtitle)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2367,7 +2902,7 @@ pub(super) unsafe extern "C" fn title(
 pub(super) unsafe extern "C" fn action_bar(player: abi::Handle, message: abi::Str) -> Status {
     context(|c, _| {
         let Some(message) = (unsafe { message.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the message is not valid UTF-8");
         };
         c.action_bar(player, message)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2391,7 +2926,7 @@ pub(super) unsafe extern "C" fn particles(
 ) -> Status {
     context(|c, _| {
         let Some(options) = (unsafe { options.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the particle options is not valid UTF-8");
         };
         c.particles(player, options, count)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2402,7 +2937,7 @@ pub(super) unsafe extern "C" fn inventory_slot(
     slot: i32,
     out: *mut abi::Item,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.inventory_slot(player, slot)) })
+    unsafe { fill(out, |c, _| c.inventory_slot(player, slot)) }
 }
 pub(super) unsafe extern "C" fn set_inventory_slot(
     player: abi::Handle,
@@ -2415,22 +2950,22 @@ pub(super) unsafe extern "C" fn set_inventory_slot(
     })
 }
 pub(super) extern "C" fn run_on_entity(uuid: abi::Uuid, delay: u32, task: abi::Task) -> Status {
-    schedule(Target::Entity(uuid), delay, task)
+    traced!(schedule(Target::Entity(uuid), delay, task))
 }
 pub(super) unsafe extern "C" fn entity_by_uuid(uuid: abi::Uuid, out: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_by_uuid(uuid)) })
+    unsafe { fill(out, |c, _| c.entity_by_uuid(uuid)) }
 }
 pub(super) unsafe extern "C" fn entity_by_id(id: i32, out: *mut Handle) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_by_id(id)) })
+    unsafe { fill(out, |c, _| c.entity_by_id(id)) }
 }
 pub(super) unsafe extern "C" fn entity_subject(
     entity: Handle,
     out: *mut abi::EntitySubject,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_subject(entity)) })
+    unsafe { fill(out, |c, _| c.entity_subject(entity)) }
 }
 pub(super) unsafe extern "C" fn entity_velocity(entity: Handle, out: *mut abi::Velocity) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_velocity(entity)) })
+    unsafe { fill(out, |c, _| c.entity_velocity(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_velocity(
     entity: Handle,
@@ -2461,7 +2996,7 @@ pub(super) unsafe extern "C" fn chest_user(
     container: i32,
     out: *mut u64,
 ) -> Status {
-    context(|c, index| unsafe { output(out, c.chest_user(index, player, container)) })
+    unsafe { fill(out, |c, index| c.chest_user(index, player, container)) }
 }
 pub(super) unsafe extern "C" fn finish_chest(
     player: Handle,
@@ -2470,7 +3005,7 @@ pub(super) unsafe extern "C" fn finish_chest(
 ) -> Status {
     context(|c, index| {
         let Some(cmd) = (unsafe { command.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the command is not valid UTF-8");
         };
         c.finish_chest(index, player, container, cmd)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2479,19 +3014,19 @@ pub(super) unsafe extern "C" fn finish_chest(
 pub(super) unsafe extern "C" fn show_dialog(player: Handle, json: abi::Str) -> Status {
     context(|c, _| {
         let Some(json) = (unsafe { json.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the JSON is not valid UTF-8");
         };
         c.show_dialog(player, json)
             .map_or_else(|s| s, |()| Status::OK)
     })
 }
 pub(super) unsafe extern "C" fn entity_ai(entity: Handle, enabled: *mut u8) -> Status {
-    context(|c, _| unsafe { output(enabled, c.entity_ai(entity).map(u8::from)) })
+    unsafe { fill(enabled, |c, _| c.entity_ai(entity).map(u8::from)) }
 }
 pub(super) unsafe extern "C" fn set_entity_ai(entity: Handle, enabled: u8) -> Status {
     context(|c, _| {
         if enabled > 1 {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "enabled is {enabled}, not 0 or 1");
         }
         c.set_entity_ai(entity, enabled == 1)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2501,7 +3036,7 @@ pub(super) unsafe extern "C" fn entity_target(
     entity: Handle,
     out: *mut abi::AttackTarget,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_target(entity)) })
+    unsafe { fill(out, |c, _| c.entity_target(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_target(entity: Handle, target: abi::Uuid) -> Status {
     context(|c, _| {
@@ -2516,7 +3051,7 @@ pub(super) unsafe extern "C" fn clear_entity_target(entity: Handle) -> Status {
     })
 }
 pub(super) unsafe extern "C" fn entity_health(entity: Handle, out: *mut f32) -> Status {
-    context(|c, _| unsafe { output(out, c.entity_health(entity)) })
+    unsafe { fill(out, |c, _| c.entity_health(entity)) }
 }
 pub(super) unsafe extern "C" fn set_entity_health(entity: Handle, value: f32) -> Status {
     context(|c, _| {
@@ -2530,7 +3065,7 @@ pub(super) unsafe extern "C" fn entity_name(entity: Handle, out: *mut abi::TextB
 pub(super) unsafe extern "C" fn set_entity_name(entity: Handle, value: abi::Str) -> Status {
     context(|c, _| {
         let Some(value) = (unsafe { value.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the text is not valid UTF-8");
         };
         c.set_entity_name(entity, value)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2546,7 +3081,7 @@ pub(super) unsafe extern "C" fn set_entity_tag(
 ) -> Status {
     context(|c, _| {
         let Some(name) = (unsafe { name.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the name is not valid UTF-8");
         };
         c.set_entity_tag(entity, name, present)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2557,7 +3092,7 @@ pub(super) unsafe extern "C" fn spawn_entity(
     location: abi::Location,
     out: *mut Handle,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.spawn_entity(kind, location)) })
+    unsafe { fill(out, |c, _| c.spawn_entity(kind, location)) }
 }
 pub(super) unsafe extern "C" fn remove_entity(entity: Handle) -> Status {
     context(|c, _| c.remove_entity(entity).map_or_else(|s| s, |()| Status::OK))
@@ -2569,7 +3104,7 @@ pub(super) unsafe extern "C" fn ride_entity(entity: Handle, vehicle: Handle) -> 
     })
 }
 pub(super) unsafe extern "C" fn island_random(out: *mut u64) -> Status {
-    context(|c, plugin| unsafe { output(out, c.island_random(plugin)) })
+    unsafe { fill(out, |c, plugin| c.island_random(plugin)) }
 }
 pub(super) unsafe extern "C" fn island_value(slot: u64, out: *mut abi::TextBuffer) -> Status {
     context(|c, plugin| unsafe {
@@ -2579,7 +3114,7 @@ pub(super) unsafe extern "C" fn island_value(slot: u64, out: *mut abi::TextBuffe
 pub(super) unsafe extern "C" fn set_island_value(slot: u64, value: abi::Str) -> Status {
     context(|c, plugin| {
         let Some(value) = (unsafe { value.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the text is not valid UTF-8");
         };
         c.set_island_value(plugin, slot, value)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2593,7 +3128,7 @@ pub(super) unsafe extern "C" fn read_block_entity(
 ) -> Status {
     context(|c, _| {
         let Some(out) = (unsafe { out.as_mut() }) else {
-            return Status::INVALID;
+            return no_output();
         };
         match c.read_block_entity(dim, pos) {
             Ok(value) => unsafe { copy_to_buffer(&value, out.ptr, out.capacity, &mut out.len) },
@@ -2609,7 +3144,7 @@ pub(super) unsafe extern "C" fn write_block_entity(
 ) -> Status {
     context(|c, _| {
         let Some(bytes) = (unsafe { value.as_slice() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the data pointer is null");
         };
         c.write_block_entity(dim, pos, bytes)
             .map_or_else(|s| s, |()| Status::OK)
@@ -2622,7 +3157,7 @@ pub(super) unsafe extern "C" fn container_slot(
     slot: i32,
     out: *mut abi::Item,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.container_slot(dim, pos, slot)) })
+    unsafe { fill(out, |c, _| c.container_slot(dim, pos, slot)) }
 }
 
 pub(super) unsafe extern "C" fn set_container_slot(
@@ -2638,7 +3173,7 @@ pub(super) unsafe extern "C" fn set_container_slot(
 }
 
 pub(super) unsafe extern "C" fn biome(dim: Handle, pos: abi::BlockPos, out: *mut u32) -> Status {
-    context(|c, _| unsafe { output(out, c.biome(dim, pos)) })
+    unsafe { fill(out, |c, _| c.biome(dim, pos)) }
 }
 
 pub(super) unsafe extern "C" fn heightmap(
@@ -2648,11 +3183,11 @@ pub(super) unsafe extern "C" fn heightmap(
     kind: u8,
     out: *mut i32,
 ) -> Status {
-    context(|c, _| unsafe { output(out, c.heightmap(dim, x, z, kind)) })
+    unsafe { fill(out, |c, _| c.heightmap(dim, x, z, kind)) }
 }
 
 pub(super) extern "C" fn run_exclusive(delay: u32, task: abi::Task) -> Status {
-    schedule(Target::Exclusive, delay, task)
+    traced!(schedule(Target::Exclusive, delay, task))
 }
 
 pub(super) unsafe extern "C" fn acquire_chunk_ticket(
@@ -2661,36 +3196,25 @@ pub(super) unsafe extern "C" fn acquire_chunk_ticket(
     z: i32,
     out: *mut Handle,
 ) -> Status {
-    if active(|frame| frame.is_none_or(|frame| frame.lease.is_some_and(Lease::revoked))) {
-        return Status::NO_CONTEXT;
-    }
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        return Status::INVALID;
-    };
-    if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
-        return Status::NOT_OWNED;
-    }
-    let ticket = active(|frame| {
-        let frame = frame?;
-        let owner = u32::try_from(frame.index).ok()?.checked_add(1)?;
-        let serial = frame.plugin.next_ticket.fetch_add(1, Ordering::Relaxed);
-        let serial = u32::try_from(serial).ok()?.checked_add(1)?;
-        Some((u64::from(owner) << 32) | u64::from(serial))
-    });
-    let Some(ticket) = ticket else {
-        return active(|frame| {
-            if frame.is_some() {
-                Status::REFUSED
-            } else {
-                Status::NO_CONTEXT
+    unsafe {
+        fill(out, |ctx, _| {
+            if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+                return Err(crate::fail!(
+                    NOT_OWNED,
+                    "chunk {x}, {z} is outside the world"
+                ));
             }
-        });
-    };
-    let status = context(|ctx, _| ctx.chunk_ticket(TicketChange::Acquire { ticket, dim, x, z }));
-    if status == Status::OK {
-        *out = ticket;
+            let ticket = active(|frame| {
+                let frame = frame?;
+                frame.hooks.next_ticket(frame.index)
+            })
+            .ok_or_else(|| crate::fail!(REFUSED, "this plugin has used up its ticket numbers"))?;
+            match ctx.chunk_ticket(TicketChange::Acquire { ticket, dim, x, z }) {
+                Status::OK => Ok(ticket),
+                failed => Err(failed),
+            }
+        })
     }
-    status
 }
 
 pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
@@ -2703,7 +3227,7 @@ pub(super) extern "C" fn release_chunk_ticket(ticket: Handle) -> Status {
 }
 
 pub(super) unsafe extern "C" fn world_stats(out: *mut abi::WorldStats) -> Status {
-    context(|ctx, _| unsafe { output(out, ctx.world_stats()) })
+    unsafe { fill(out, |ctx, _| ctx.world_stats()) }
 }
 
 pub(super) unsafe extern "C" fn scoreboard_read(
@@ -2718,7 +3242,7 @@ pub(super) unsafe extern "C" fn scoreboard_read(
             let value = ctx.scoreboard_read(query, id, argument, slot);
             unsafe { text(out, value.as_deref().map_err(|status| *status)) }
         }
-        _ => Status::INVALID,
+        _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -2735,7 +3259,7 @@ pub(super) unsafe extern "C" fn scoreboard_write(
                 .scoreboard_write(operation, id, argument, number, component)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2751,7 +3275,7 @@ pub(super) unsafe extern "C" fn tab_header_footer(
                 .tab_header_footer(player, header, footer)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2762,7 +3286,7 @@ pub(super) unsafe extern "C" fn tab_display_name(player: Handle, name: abi::Str)
             .tab_display_name(player, name)
             .err()
             .unwrap_or(Status::OK),
-        None => Status::INVALID,
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -2772,7 +3296,7 @@ pub(super) unsafe extern "C" fn boss_bar_read(id: abi::Str, out: *mut abi::TextB
             let value = ctx.boss_bar_read(owner, id);
             unsafe { text(out, value.as_deref().map_err(|status| *status)) }
         }
-        None => Status::INVALID,
+        None => crate::fail!(INVALID, "the text is not valid UTF-8"),
     })
 }
 
@@ -2789,7 +3313,7 @@ pub(super) unsafe extern "C" fn boss_bar_write(
                 .boss_bar_write(owner, operation, id, value, player, title)
                 .err()
                 .unwrap_or(Status::OK),
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2804,7 +3328,7 @@ pub(super) unsafe extern "C" fn chat_decorate_inline(
             (Some(definition), Some(sender), Some(target)) => {
                 ctx.chat_decorate_inline(definition, sender, target)
             }
-            _ => Status::INVALID,
+            _ => crate::fail!(INVALID, "the text is not valid UTF-8"),
         },
     )
 }
@@ -2816,10 +3340,10 @@ pub(super) unsafe extern "C" fn has_permission(
 ) -> Status {
     context(|ctx, _| {
         let Some(node) = (unsafe { node.as_str() }) else {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "the permission node is not valid UTF-8");
         };
         if !super::valid_permission_key(node) {
-            return Status::INVALID;
+            return crate::fail!(INVALID, "{node:?} is not a permission node");
         }
         unsafe { output(out, ctx.has_permission(player, node).map(u8::from)) }
     })

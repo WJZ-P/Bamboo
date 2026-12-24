@@ -609,6 +609,12 @@ impl Region {
                 .partition(|pos| inside(pos));
             self.block_changes.changed = kept;
             block_changes.changed = moved;
+            if let Some(log) = &mut self.block_changes.log {
+                block_changes.log = Some(log.split_off(inside));
+            }
+            let biomes = std::mem::take(&mut self.block_changes.biomes);
+            (block_changes.biomes, self.block_changes.biomes) =
+                biomes.into_iter().partition(|chunk| chunks.contains(chunk));
         }
         lap("BlockChanges");
         if moves(IslandPart::ChunkCache) {
@@ -631,6 +637,11 @@ impl Region {
         let none = const { &BTreeSet::new() };
         let pick = |part: IslandPart| if moves(part) { players } else { none };
         let new_players = split_players(&mut self.players, pick(IslandPart::Players));
+        // 载具刚离表、还没落地的玩家：记录跟着他走。
+        // Players whose vehicle just left and who have not landed yet take the record along.
+        self.entities.hand_over_ejected(&mut entities, |uid| {
+            new_players.contains_key(&PlayerId(uid))
+        });
         // 原岛留下的玩家不能还引用已经搬走的载具名单（双向一致检查）。只装
         // 一名玩家的跨岛小岛例外：调用方在返回后立刻把整棵树搬走，此刻源表
         // 还暂时留着名单里的玩家 ID。
@@ -651,6 +662,10 @@ impl Region {
         let peer_ips = split_players(&mut self.peer_ips, pick(IslandPart::PeerIps));
         let last_action_millis =
             split_players(&mut self.last_action_millis, pick(IslandPart::LastAction));
+        let pending_triggers = crate::advancement_triggers::split_off(
+            &mut self.pending_triggers,
+            pick(IslandPart::Players),
+        );
         lap("Players");
 
         let IslandRandom {
@@ -680,7 +695,7 @@ impl Region {
             player_grid,
             chunk_observers,
             links,
-            pending_triggers: Vec::new(),
+            pending_triggers,
             pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
@@ -780,6 +795,11 @@ impl Region {
             },
         };
         crate::plugin::bind_entities(&mut region);
+        // 区域跟着区块走，两边各听各的。 / Regions follow their chunks, so each side hears its own.
+        crate::plugin::regions::rescope(&mut region);
+        if !chunks.is_empty() {
+            crate::plugin::regions::rescope(self);
+        }
         Ok(region)
     }
 
@@ -802,8 +822,12 @@ impl Region {
         self.profiler.merge(&identity.profiler);
         if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
             local.due.append(&mut donor.due);
+            local.placing.append(&mut donor.placing);
             local.chunk_events.append(&mut donor.chunk_events);
+            local.loaded.append(&mut donor.loaded);
+            local.convoys.append(&mut donor.convoys);
             local.bridge.append(donor.bridge.take());
+            crate::plugin::regions::merge_values(&local.bridge, &donor.bridge);
         }
     }
 
@@ -870,15 +894,52 @@ impl Region {
         Ok(region)
     }
 
+    /// 玩家要去别的岛，却等不到视野和配对自己散开：当场清干净。视野跟到他现在的位置，看得见他的
+    /// 人和他看得见的玩家、实体互相收到移除包，菜单和讲台关掉，鱼钩收回。
+    ///
+    /// A player leaves for another island without waiting for views and pairings to come apart:
+    /// clear them now. The view follows their position, they and everything they see or are seen
+    /// by get removal packets, menus and lecterns close and the fishing hook goes.
+    pub(crate) fn clear_for_crossing(&mut self, id: PlayerId) {
+        let view_distance = self.view_distance;
+        if let Some(player) = self.players.get_mut(&id) {
+            crate::chunk_tracking::update_player_view(
+                player,
+                &mut self.links,
+                &mut self.chunk_observers,
+                &mut self.chunk_cache,
+                view_distance,
+            );
+        }
+        let players = self.players.values();
+        let gone: Vec<i32> = players
+            .filter(|other| other.sync.seen_by().contains(&id))
+            .map(|other| other.id.0)
+            .chain(self.entity_tracking.watched(id))
+            .collect();
+        if !gone.is_empty() {
+            self.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &gone },
+            );
+        }
+        crate::entity_sync::on_change_dimension(self, id);
+        crate::entity_tracking::on_leave(self, id);
+        crate::menu::close_for_crossing(self, id);
+        crate::lectern::close_for_crossing(self, id);
+        crate::player_fishing::remove_on_leave(self, id);
+    }
+
     /// 骑乘树有区块落在切口另一侧（相对骑手要去的那一边）的那些树：取出整棵树的实体行，
     /// 标上要放到哪一边（`true` 是拆出去的新岛）。按玩家编号的顺序走，结果确定；同一棵树
-    /// 有两名骑手时只取一次，跟第一名骑手走。
+    /// 有几名骑手时只取一次，他们都在同一边（`Islands::divide` 先把分在几个岛的归拢了）。
     ///
     /// The riding trees with a chunk across the cut from the side their
     /// rider goes to: take every row of the tree out, tagged with the side it
     /// belongs on (`true` for the new island). Walked in player order, so the
-    /// result is deterministic; a tree with two riders is taken once and
-    /// follows the first.
+    /// result is deterministic; a tree with several riders is taken
+    /// once, all of them being on one side (`Islands::divide` first brings together those of
+    /// several islands).
     fn take_cut_riding_trees(
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
@@ -1003,8 +1064,8 @@ impl Region {
             enforce_secure_profile: _,
             service_keys: _,
             clock_millis: _,
-            hook_mask: _,
-            extended_hooks: _,
+            hook_mask,
+            extended_hooks,
             plugins,
             global: _,
             broadcast_console_to_ops: _,
@@ -1124,6 +1185,11 @@ impl Region {
         self.dirty.absorb(dirty);
         self.light_changes.extend(light_changes);
         self.block_changes.changed.extend(block_changes.changed);
+        self.block_changes.biomes.extend(block_changes.biomes);
+        // 两座岛的插件一样，有没有账也一样。 / Both islands have the same plugins.
+        if let Some(log) = block_changes.log {
+            self.block_changes.log.get_or_insert_default().absorb(*log);
+        }
         lap("merge Dirty/Light/BlockChanges");
         self.sleep.mark_stale();
         for (id, player) in players {
@@ -1140,18 +1206,20 @@ impl Region {
         self.admin_changes.merge(admin_changes);
         lap("merge Players");
         self.partitioning = self.partitioning.fresh_like();
+        crate::plugin::regions::join_hooks(self, hook_mask, extended_hooks);
         identity
     }
 }
 
-/// 一批玩家在一个岛上的全部「跟着玩家走」的表（计划 3.3 表里按玩家分的七类：玩家、
-/// 玩家网格、出站链路、菜单、讲台视图和待发格子、对端 IP、最后操作时刻）。主控借玩家
+/// 一批玩家在一个岛上的全部「跟着玩家走」的表（计划 3.3 表里按玩家分的八类：玩家、
+/// 玩家网格、出站链路、菜单、讲台视图和待发格子、对端 IP、最后操作时刻、待判的进度事件）。主控借玩家
 /// （[`Region::lend_players`]）时整套借出、整套还回，和拆合时搬的是同一套，少一类都会
 /// 让借来的玩家在发起人的岛上留下东西（比如 `/tp` 写进网格的登记）。
 ///
 /// Every player-following table of a batch of players on one island (the
-/// seven per-player classes of plan 3.3: players, player grid, outbound
-/// links, menus, lectern views and pending slots, peer IPs, last action).
+/// eight per-player classes of plan 3.3: players, player grid, outbound
+/// links, menus, lectern views and pending slots, peer IPs, last action, advancement
+/// events awaiting judgement).
 /// The master's borrowing ([`Region::lend_players`]) moves the whole set out
 /// and back, the same set a split moves; missing one would leave something of
 /// a borrowed player on the sender's island (such as a grid entry written by
@@ -1164,6 +1232,10 @@ pub(crate) struct PlayerTables {
     lecterns: crate::lectern::Tables,
     peer_ips: BTreeMap<PlayerId, String>,
     last_action_millis: BTreeMap<PlayerId, i64>,
+    /// 触发了还没判的进度事件，在玩家自己的岛上派发。
+    ///
+    /// Advancement events not judged yet, dispatched on the player's own island.
+    pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
     /// 借出时岛的时钟。玩家身上有按岛时钟记的绝对时刻（传送确认的 `sent_at`、讲台待发
     /// 格子的 `deliver_at`），放进另一个岛时按两岛时钟差平移（计划 5.5.2）。
     ///
@@ -1225,13 +1297,17 @@ impl LentViews {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub(crate) fn holds(&self, player: PlayerId) -> bool {
+        self.0.iter().any(|&(id, _)| id == player)
+    }
 }
 
 impl Region {
-    /// 把 `players` 的七类表整套借出去（见 [`PlayerTables`]）。不在这个岛上的编号跳过。
+    /// 把 `players` 的八类表整套借出去（见 [`PlayerTables`]）。不在这个岛上的编号跳过。
     /// 区块观察者索引不动，见 [`LentViews`]。
     ///
-    /// Lend the seven tables of `players` (see [`PlayerTables`]); ids not on
+    /// Lend the eight tables of `players` (see [`PlayerTables`]); ids not on
     /// this island are skipped. The chunk-observer index stays as it is, see
     /// [`LentViews`].
     pub(crate) fn lend_players(&mut self, players: &BTreeSet<PlayerId>) -> PlayerTables {
@@ -1245,7 +1321,7 @@ impl Region {
         self.split_player_tables(moved, players, views)
     }
 
-    /// 七类表里除了玩家本身以外的六类跟着 `players` 拆出来。
+    /// 八类表里除了玩家本身以外的七类跟着 `players` 拆出来。
     fn split_player_tables(
         &mut self,
         moved: crate::player::PlayerMap,
@@ -1261,6 +1337,10 @@ impl Region {
             lecterns: self.lecterns.split_off(&BTreeSet::new(), players),
             peer_ips: split_players(&mut self.peer_ips, players),
             last_action_millis: split_players(&mut self.last_action_millis, players),
+            pending_triggers: crate::advancement_triggers::split_off(
+                &mut self.pending_triggers,
+                players,
+            ),
             clock: self.tick.game_time(),
             views,
         }
@@ -1362,6 +1442,7 @@ impl Region {
             mut lecterns,
             peer_ips,
             last_action_millis,
+            pending_triggers,
             clock,
             views,
         } = tables;
@@ -1385,6 +1466,7 @@ impl Region {
         self.lecterns.absorb(lecterns);
         self.peer_ips.extend(peer_ips);
         self.last_action_millis.extend(last_action_millis);
+        self.pending_triggers.extend(pending_triggers);
     }
 }
 

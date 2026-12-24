@@ -171,7 +171,7 @@ fn post_features_layers(
     cx: i32,
     cz: i32,
     terrain: &[Arc<GeneratedChunk>; 9],
-) -> Result<Vec<Vec<Vec<u32>>>, String> {
+) -> Result<Vec<Vec<Vec<u16>>>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
     let mut scratch = Vec::new();
     Ok(terrain
@@ -191,13 +191,13 @@ fn post_features_layers(
 ///
 /// Read light sections back as block layers (the `GeneratedChunk.blocks` layout).
 #[cfg(any(test, feature = "oracle-samples"))]
-fn layers_of(light: &LightChunk, height: mc_bamboo_world::LevelHeight) -> Vec<Vec<u32>> {
+fn layers_of(light: &LightChunk, height: mc_bamboo_world::LevelHeight) -> Vec<Vec<u16>> {
     (height.min_y()..height.top_y())
         .map(|y| {
             let mut layer = vec![0; 256];
             for x in 0..16 {
                 for z in 0..16 {
-                    layer[x * 16 + z] = light.block(x, y, z);
+                    layer[x * 16 + z] = mc_bamboo_data::state_cell(light.block(x, y, z));
                 }
             }
             layer
@@ -253,7 +253,7 @@ pub fn generate_light_stage_with_input(
         );
     }
     let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
-    let columns: Vec<(ChunkPos, &[Vec<u32>])> = view_positions(cx, cz)
+    let columns: Vec<(ChunkPos, &[Vec<u16>])> = view_positions(cx, cz)
         .zip(&view)
         .map(|(pos, cell)| (pos, cell.blocks.as_slice()))
         .collect();
@@ -274,7 +274,7 @@ pub fn post_features_blocks(
     cz: i32,
     center: Option<Arc<GeneratedChunk>>,
     neighbors: SnapshotView<'_>,
-) -> Result<Vec<Vec<Vec<u32>>>, String> {
+) -> Result<Vec<Vec<Vec<u16>>>, String> {
     let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
     // 从喂给光引擎的那份光照段里读回来，对拍看到的就是引擎看到的。
     // Read back from the very light sections handed to the engine, so the oracle
@@ -294,7 +294,7 @@ pub fn full_post_features_blocks(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
-) -> Result<Vec<Vec<Vec<u32>>>, String> {
+) -> Result<Vec<Vec<Vec<u16>>>, String> {
     let view = resolve_shared_view(config, cx, cz, None, &[])?;
     view_positions(cx, cz)
         .zip(view)
@@ -441,7 +441,7 @@ mod tests {
         let original = terrain_cell(&config, 0, 0).unwrap();
         let mut changed = (*original).clone();
         let top_layer = changed.blocks.last_mut().unwrap();
-        top_layer[0] = mc_bamboo_data::blocks::STONE;
+        top_layer[0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
         let original_base = light_base::get(&config, 0, 0, &original, 4, || &[]).unwrap();
         let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed), 4, || &[]).unwrap();
         let top = config.level_height().top_y() - 1;

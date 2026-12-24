@@ -547,7 +547,9 @@ fn source_neighbor_count(world: &World, kind: Fluid, pos: BlockPos) -> usize {
 }
 
 /// `canHoldAnyFluid`：流体能装进去，或者能冲掉。
-fn can_hold_any_fluid(state: BlockState) -> bool {
+///
+/// `canHoldAnyFluid`: a fluid can fill the block or wash it away.
+pub fn can_hold_any_fluid(state: BlockState) -> bool {
     state.is_a(BlockAncestor::LiquidBlockContainer)
         || state.is_tagged(block_tags::WASHED_AWAY_BY_FLUIDS)
 }

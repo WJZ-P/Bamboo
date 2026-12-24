@@ -595,6 +595,9 @@ impl Hits {
         mut attacker: Option<(&mut crate::entity::Entity, &mut super::Mob)>,
     ) -> bool {
         let mut feedback = false;
+        let _lent = self.source.direct.and_then(|uid| {
+            crate::entity::hooks::lend_weapon(world, uid, || Some(self.held.clone()))
+        });
         for hit in self.hits {
             let held = attacker.as_ref().map(|(me, mob)| (&**me, &**mob));
             let mut damage = hit.amount;

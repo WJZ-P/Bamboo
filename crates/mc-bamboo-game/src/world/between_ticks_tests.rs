@@ -14,10 +14,13 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{
-    blocks,
+    blocks, items,
     packets::play::{clientbound, serverbound},
 };
-use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest, PlayerActionKind};
+use mc_bamboo_protocol::{
+    item::ItemStack,
+    packet::play::{GameMode, PlayRequest, PlayerActionKind},
+};
 
 use super::{
     island_crossing_tests::first_of,
@@ -921,6 +924,60 @@ fn the_admin_ui_looks_past_a_running_island_but_changes_wait_for_it() {
         let done = changes.try_recv().expect("岛回来以后就做");
         assert_eq!(done.after.time.rem_euclid(24_000), 13_000);
         assert!(changes.try_recv().is_err(), "只做一次");
+    });
+}
+
+/// 看一个人身上的只等他自己的岛：别的岛卡着照样有答，不在线的当场说没有；卡住的那个岛回来以后
+/// 再答，这期间不拦别的岛出发。
+///
+/// What someone carries waits for their island only: another island being stuck does not matter,
+/// someone offline is answered at once, and the stuck one's players are answered once it is back.
+#[test]
+fn what_a_player_carries_waits_for_their_island_only() {
+    use crate::management::panel;
+    bounded(|| {
+        let mut scene = scene(61, 4);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let (near, away) = (first_of(&scene, 0), first_of(&scene, 1));
+        let [near, away] = [near.id, away.id].map(|id| {
+            let player = region_of_player(&mut scene.server.world, id)
+                .players
+                .get_mut(&id)
+                .expect("在线");
+            player.inventory.slots[36] = ItemStack::new(items::BAMBOO, 7);
+            player.uuid
+        });
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.stall_island(victim, 1, 3);
+        scene.server.tick();
+        assert!(!scene.server.world.islands.is_parked(victim));
+
+        let (send, answers) = std::sync::mpsc::channel();
+        let courier = scene.server.courier();
+        for uuid in [away, near, uuid::Uuid::from_u128(u128::MAX)] {
+            let send = send.clone();
+            courier.send(panel::carried(uuid, move |found| {
+                send.send((uuid, found.player)).unwrap();
+            }));
+        }
+        scene.server.tick();
+        let (who, found) = answers.try_recv().expect("他的岛在");
+        assert_eq!(who, near);
+        let slots = found.expect("在线").inventory;
+        assert_eq!((slots[0].slot, slots[0].stack.count), (0, 7));
+        let (who, nobody) = answers.try_recv().expect("不在线的当场答");
+        assert!(nobody.is_none(), "{who}");
+        assert!(answers.try_recv().is_err(), "他的岛还没回来");
+
+        for _ in 0..5 {
+            scene.server.tick();
+            Script::new().idle(&mut scene.server);
+        }
+        let (who, found) = answers.try_recv().expect("岛回来就答");
+        assert!(who == away && found.is_some());
     });
 }
 

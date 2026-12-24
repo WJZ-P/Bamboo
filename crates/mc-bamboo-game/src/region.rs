@@ -62,8 +62,12 @@ pub(crate) use column::take_pristine_cost;
 pub(crate) mod block_entity_cell;
 #[cfg(test)]
 mod column_tests;
+pub(crate) mod content_id;
 pub(crate) mod content_snapshot;
 pub(crate) mod dirty;
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod disk_check;
+mod island_hat;
 pub(crate) mod island_split;
 pub(crate) mod parking;
 pub(crate) mod partition;
@@ -138,14 +142,6 @@ pub(crate) fn abilities_for_player(game_mode: GameMode, flying: bool) -> PlayerA
         flying_speed: ABILITIES.flying_speed,
         walking_speed: ABILITIES.walking_speed,
     }
-}
-
-/// 官方 `ServerPlayer.onUpdateAbilities`：能力按当前游戏模式推（非旁观不飞）。
-///
-/// Official `ServerPlayer.onUpdateAbilities`: derive abilities from the game mode
-/// (not flying unless spectator).
-pub(crate) fn abilities_for(game_mode: GameMode) -> PlayerAbilities {
-    abilities_for_player(game_mode, false)
 }
 
 pub(crate) const ABILITIES: PlayerAbilities = PlayerAbilities {
@@ -297,8 +293,12 @@ pub(crate) struct Region {
     /// 拾取事件交给投掷者，跨岛奖励在全岛可借时交付。
     /// Route pickups to the thrower and reward functions to the first full-world borrow.
     pub(crate) remote_advancements: Vec<crate::advancement_rewards::Remote>,
-    /// 数据命令移到未在本岛加载区块的实体，等主控交给落点岛。
-    /// Entities moved by data commands to chunks this island lacks, awaiting handoff.
+    /// 命令放到本岛没加载的区块里的实体（`/tp`、`/data` 改 `Pos`、`/summon`……），等那个区块
+    /// 在哪个岛上，主控就交过去（`World::handoff_moved_entities`）。
+    ///
+    /// Entities a command put on a chunk this island lacks (`/tp`, `/data` changing `Pos`,
+    /// `/summon`, ...); the master hands them to whichever island has that chunk
+    /// (`World::handoff_moved_entities`).
     pub(crate) entity_data_moves: BTreeSet<i32>,
     /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
     ///
@@ -647,6 +647,7 @@ impl Region {
         if player.push_order == 0 {
             player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
+        self.mark_vanish(&mut player);
         player.publish_anger_target(&self.entities);
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
@@ -658,6 +659,7 @@ impl Region {
         // coming back within one tick is invisible to the pairing records).
         player.sync.invalidate_pairing();
         self.players.insert(player.id, Box::new(player));
+        self.refresh_cloak();
         self.sleep.mark_stale();
     }
 
@@ -916,6 +918,7 @@ impl Region {
         if let Some(local) = &mut self.plugins {
             local.bridge.set_tick(&self.global);
             local.count_tick(&mut self.profiler, self.dim);
+            crate::plugin::regions::refresh_regions(self);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
@@ -1014,8 +1017,10 @@ impl Region {
             == Some(crate::container::ContainerKind::Chest)
             && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
         {
-            self.block_entities.notify_cell(chest.first);
-            self.block_entities.notify_cell(chest.second);
+            for half in [chest.first, chest.second] {
+                self.dirty.mark(half.chunk());
+                self.block_entities.notify_cell(half);
+            }
         }
     }
 
@@ -1145,7 +1150,7 @@ impl Region {
             remote_poi_releases: &mut self.remote_poi_releases,
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,
-            lecterns: &self.lecterns,
+            lecterns: &mut self.lecterns,
             break_tool: mc_bamboo_protocol::item::ItemStack::empty(),
             players: crate::interaction::level::PlayerTable::new(
                 &mut self.players,
@@ -1231,7 +1236,9 @@ impl Region {
             peer_ip,
             address,
             transferred: _,
+            origin: _,
             online_at_login: _,
+            admitted: _,
             saves: _,
             sink,
             inbox,

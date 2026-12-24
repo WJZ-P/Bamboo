@@ -387,6 +387,38 @@ fn criteria_never_borrow_players() {
     });
 }
 
+/// 几个岛的写连着落地：每批只给落地的那个岛发一次快照，全部落完再给所有岛发一次。每批都给所有
+/// 岛发，花的时间就是岛数的平方。
+///
+/// Several islands' writes landing in a row: each batch publishes to the island it lands on,
+/// and every island gets one snapshot at the end. Publishing to all of them after each batch
+/// costs the square of their number.
+#[test]
+fn landings_in_a_row_publish_to_every_island_once() {
+    bounded(|| {
+        let mut scene = super::island_hybrid_tests::scene(31, 4);
+        prepare(&mut scene);
+        console(&scene, "scoreboard objectives add x dummy");
+        let islands = scene.server.world.islands.len() as u64;
+        assert_eq!(islands, 3);
+        let mut publishes = |tick: &str| {
+            load(&mut scene, tick);
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            let before = crate::global::full_publishes();
+            for _ in 0..10 {
+                scene.server.tick();
+            }
+            (crate::global::full_publishes() - before) / 10
+        };
+        let idle = publishes("");
+        let writing = publishes("execute as @a run scoreboard players add @s x 1");
+        assert_eq!(writing - idle, islands + islands);
+        scene.server.shut_down();
+    });
+}
+
 /// 哪些函数写不用借玩家，哪些照旧要借。
 ///
 /// Which function writes borrow nobody and which still do.

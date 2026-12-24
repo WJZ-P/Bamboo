@@ -133,12 +133,33 @@ fn half_built_chunk_bytes(with_marker: bool) -> &'static [u8] {
 /// Everything delivered for one chunk.
 struct Delivered {
     cells: ChunkCells,
-    /// 写盘 NBT，去掉随刻数变的 `LastUpdate` / `InhabitedTime`。
-    /// The saved NBT without the tick-dependent `LastUpdate` / `InhabitedTime`.
+    /// 写盘 NBT，去掉随刻数变的部分，见 [`drop_clock`]。
+    /// The saved NBT without its tick-dependent parts, see [`drop_clock`].
     nbt: Vec<u8>,
     /// 实体文件里这一格的实体个数。
     /// Number of entities in this chunk's entity file entry.
     entities: usize,
+}
+
+/// 去掉存盘内容里随刻数变的部分：`LastUpdate`、`InhabitedTime`，和计划刻的剩余时间
+/// （区块没到 tick 的档，生成期排下的刻一直等着，剩余时间就是负的等待刻数）。
+///
+/// Drop what depends on the clock: `LastUpdate`, `InhabitedTime` and the remaining delay of
+/// scheduled ticks (these chunks do not tick, so the ticks scheduled during generation wait
+/// and their delay is minus the ticks waited).
+fn drop_clock(entries: &mut Vec<(String, Tag)>) {
+    entries.retain(|(key, _)| key != "LastUpdate" && key != "InhabitedTime");
+    for (key, value) in entries {
+        if key != "block_ticks" && key != "fluid_ticks" {
+            continue;
+        }
+        let Tag::List(ticks) = value else { continue };
+        for tick in ticks {
+            if let Tag::Compound(fields) = tick {
+                fields.retain(|(field, _)| field != "t");
+            }
+        }
+    }
 }
 
 fn delivered(world: &mut World, pos: ChunkPos) -> Delivered {
@@ -170,7 +191,7 @@ fn delivered(world: &mut World, pos: ChunkPos) -> Delivered {
     else {
         panic!("chunk NBT is not a compound");
     };
-    entries.retain(|(key, _)| key != "LastUpdate" && key != "InhabitedTime");
+    drop_clock(&mut entries);
     let mut nbt = Vec::new();
     Tag::Compound(entries).write_named("", &mut nbt);
     Delivered {
@@ -927,7 +948,7 @@ fn a_cancelled_tasks_late_box_does_not_replace_the_delivered_chunk_on_disk() {
         .expect("the delivered chunk was saved");
     let (_, mut entries) =
         mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota()).unwrap();
-    entries.retain(|(key, _)| key != "LastUpdate" && key != "InhabitedTime");
+    drop_clock(&mut entries);
     let mut on_disk = Vec::new();
     Tag::Compound(entries).write_named("", &mut on_disk);
     let status = |bytes: &[u8]| {

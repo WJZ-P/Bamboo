@@ -149,7 +149,8 @@ fn blaster_player(creative: bool, spectator: bool) -> PlayerView {
         shoulder_left: None,
         shoulder_right: None,
         uuid: Some(((1_u128 << 64) | 2_u128).to_be_bytes()),
-        uid: (1 << 24) + 1024,
+        // 玩家的编号都小于 `FIRST_ENTITY_ID`。 / Player ids are below `FIRST_ENTITY_ID`.
+        uid: 1024,
         yaw: 0.0,
         pitch: 0.0,
         position: Vec3::new(20.5, 61.0, 20.5),

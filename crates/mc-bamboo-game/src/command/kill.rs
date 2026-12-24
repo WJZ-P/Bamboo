@@ -4,10 +4,10 @@
 //! selector it kills every selected entity.
 
 use mc_bamboo_blocks::{
-    World,
+    EntityPublic, World,
     entity::{
         KindPublic,
-        mob::{DamageKind, DamageSource},
+        mob::{DamageKind, DamageSource, MobType},
     },
 };
 use mc_bamboo_command::{ParsedCommand, Value};
@@ -54,10 +54,10 @@ pub(crate) fn kill(
         let Target::Player(player) = target else {
             continue;
         };
-        // 玩家死在他自己所在的维度（掉落物、经验球、死亡消息都在那里）。
-        // A player dies in their own dimension (drops, experience and the death message
-        // happen there).
-        let region = region.region_of(*target);
+        // 玩家死在他自己所在的维度、脚下的地上（掉落物、经验球、死亡消息都在那里）。
+        // A player dies in their own dimension on the ground under them (drops, experience
+        // and the death message happen there).
+        let region = region.region_around(*target);
         let random = region
             .players
             .get(player)
@@ -94,28 +94,19 @@ pub(crate) fn kill(
             ),
         })
         .collect();
-    // 实体在各自的维度里死（官方 `Entity.kill` 用实体自己的 `level()`），按维度各借一次方块世界。
+    // 实体在各自的维度里死（官方 `Entity.kill` 用实体自己的 `level()`）。
     // Entities die in their own dimension (official `Entity.kill` uses the entity's own
-    // `level()`): borrow the block world once per dimension.
+    // `level()`).
     for dim in mc_bamboo_core::DimId::ALL {
-        if !actions.iter().any(|(at, _)| *at == Some(dim)) {
-            continue;
+        let doomed: Vec<(Target, Option<bool>)> = targets
+            .iter()
+            .zip(&actions)
+            .filter(|(_, (at, _))| *at == Some(dim))
+            .map(|(target, (_, action))| (*target, *action))
+            .collect();
+        if !doomed.is_empty() {
+            kill_entities(port, region, id, dim, &doomed);
         }
-        let Some(region) = region.region_mut(dim) else {
-            continue;
-        };
-        let effects = {
-            let (mut level, ticks) = region.block_level();
-            let mut world = World::new(&mut level, ticks);
-            for (target, (at, action)) in targets.iter().zip(&actions) {
-                if *at == Some(dim) {
-                    kill_one(&mut world, *target, *action);
-                }
-            }
-            world.into_effects()
-        };
-        interaction::send_effects(region, Some(id), &effects);
-        crate::scoreboard::flush_entity_scores(port, region);
     }
     // 生物在死亡动画结束前不能从实体表里消失：`tick_death` 每刻推进 `death_time`，
     // 20 刻后才 `discard()`，届时实体同步层发移除包和冒烟事件。
@@ -169,6 +160,84 @@ pub(crate) fn display(
             Some(Component::translate(key, []).into())
         }
     }
+}
+
+/// 按先后杀掉一个维度里的这些实体，连着在同一块地上的借一次方块世界；全部杀完才依次发结果、
+/// 清分数，和它们都在一块地上时一样。
+///
+/// Kill these entities of one dimension in order, borrowing the block world once for each run
+/// on the same ground. The results go out and the scores are cleared only once all are dead,
+/// as when they share one ground.
+fn kill_entities(
+    port: &mut GlobalPort<'_>,
+    world: &mut CommandWorld<'_>,
+    id: PlayerId,
+    dim: DimId,
+    doomed: &[(Target, Option<bool>)],
+) {
+    if doomed
+        .iter()
+        .any(|(target, _)| fight_is_elsewhere(world, *target))
+    {
+        world.join_everything();
+    }
+    let mut results = Vec::new();
+    let mut destroyed = Vec::new();
+    let mut rest = doomed;
+    while let Some(&(first, _)) = rest.first() {
+        let ground = world.ground_of(first);
+        let run = rest
+            .iter()
+            .take_while(|(target, _)| world.ground_of(*target) == ground)
+            .count();
+        let (now, later) = rest.split_at(run);
+        rest = later;
+        let Some(region) = world.stand_ground(dim, ground) else {
+            continue;
+        };
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            for (target, action) in now {
+                kill_one(&mut world, *target, *action);
+            }
+            world.into_effects()
+        };
+        destroyed.append(&mut region.entities.take_destroyed_holders());
+        results.push((ground, effects));
+    }
+    for (ground, effects) in results {
+        if let Some(region) = world.stand_ground(dim, ground) {
+            interaction::send_effects(region, Some(id), &effects);
+            destroyed.append(&mut region.entities.take_destroyed_holders());
+        }
+    }
+    world.with_dim(dim, |world| {
+        crate::scoreboard::flush_scores_of(port, world, destroyed);
+    });
+}
+
+/// 龙和末影水晶受伤或者死掉要告诉龙战：它们那块地上没有，而这个维度别的岛上有。末地现在只有一个
+/// 岛，别的维度没有龙战，所以平常都不是。
+///
+/// A dragon or end crystal being hurt or dying is reported to the dragon fight: whether their
+/// ground lacks it while another island of the dimension has it. The end is a single island today
+/// and other dimensions have no fight, so normally not.
+pub(super) fn fight_is_elsewhere(world: &CommandWorld<'_>, target: Target) -> bool {
+    let Target::World(uid) = target else {
+        return false;
+    };
+    let ground = world.holder(target);
+    let reports = |public: &EntityPublic| match &public.kind {
+        KindPublic::EndCrystal(_) => true,
+        KindPublic::Mob(mob) => mob.mob_type == MobType::EnderDragon,
+        _ => false,
+    };
+    ground.dragon_fight.is_none()
+        && ground.entities.public_at(uid).is_some_and(reports)
+        && world
+            .grounds(ground.dim)
+            .any(|(_, other)| other.dragon_fight.is_some())
 }
 
 fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {

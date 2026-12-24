@@ -322,7 +322,7 @@ fn select_packs(
         .packs
         .request_reload(Selection::Explicit(selected), Bound::current(region, owner));
     let deadline = Instant::now() + Duration::from_secs(60);
-    while datapack::has_work(global) {
+    while global.packs.is_loading() || datapack::has_work(global) {
         datapack::tick(global, region);
         if Instant::now() >= deadline {
             return Err("pack reload timed out".into());
@@ -396,8 +396,10 @@ fn join(
         client: ClientInformation::default(),
         configuration_tags: Some(sent),
         transferred: false,
+        origin: Default::default(),
         permission_level: 0,
         is_op: false,
+        admitted: false,
         peer_ip: String::new(),
         address: String::new(),
         online_at_login: 0,

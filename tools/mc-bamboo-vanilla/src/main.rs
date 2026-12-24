@@ -216,6 +216,8 @@ mod function_oracle;
 #[cfg(feature = "oracle")]
 mod gen_light;
 #[cfg(feature = "oracle")]
+mod gen_ticks;
+#[cfg(feature = "oracle")]
 mod gen_world;
 mod generate;
 #[cfg(feature = "oracle")]

@@ -21,6 +21,7 @@ use crate::{
         placement::PlacementEnv,
         provider::WorldGenerationContext,
         registry::Registry,
+        ticks::GeneratedTick,
         world::{FeatureWorld, HeightmapKind},
     },
     random::{Random, WorldgenRandom, XoroshiroRandom},
@@ -1199,7 +1200,14 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
             self.world.mark_pos_for_post_processing(x, y, z);
         }
         if self.mark_shape_check {
-            self.world.set_block_with_heightmaps(x, y, z, state)
+            let placed = self.world.set_block_with_heightmaps(x, y, z, state);
+            // `placeBlock` 写完接着给这一格的流体排刻：要塞的岩浆柱、海底神殿的水、含水方块。
+            // `placeBlock` then schedules the fluid at the position: fortress lava, ocean
+            // monument water, waterlogged blocks.
+            if let Some(tick) = GeneratedTick::fluid((x, y, z), state) {
+                self.world.record_tick(tick);
+            }
+            placed
         } else {
             self.world.set_structure_block(x, y, z, state)
         }
@@ -1212,6 +1220,10 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
     /// `getPostProcessPos`.
     fn set_block_direct(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
         self.world.set_block_with_heightmaps(x, y, z, state)
+    }
+
+    fn schedule_generated(&mut self, tick: GeneratedTick) {
+        self.world.record_tick(tick);
     }
 
     fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {
@@ -1419,7 +1431,7 @@ mod tests {
         use mc_bamboo_data::blocks;
         use processor_apply::ProcessorLevel;
         let mut input = feature_chunks_stub(-1, 2);
-        input.blocks[0] = vec![vec![blocks::AIR; 256]];
+        input.blocks[0] = vec![vec![mc_bamboo_data::state_cell(blocks::AIR); 256]];
         input.heights[0].world_surface_wg[15] = 12;
         let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
         world.blocks[0].set(0, 15, blocks::STONE);
@@ -1437,7 +1449,7 @@ mod tests {
     }
 
     fn feature_chunks_stub(cx: i32, cz: i32) -> FeatureChunks {
-        let blocks: [Vec<Vec<u32>>; 9] = std::array::from_fn(|_| Vec::new());
+        let blocks: [Vec<Vec<u16>>; 9] = std::array::from_fn(|_| Vec::new());
         let biomes: [Vec<Vec<u32>>; 9] = std::array::from_fn(|_| Vec::new());
         let heights: [crate::feature::Heightmaps; 9] =
             std::array::from_fn(|_| crate::feature::Heightmaps::new(-64));

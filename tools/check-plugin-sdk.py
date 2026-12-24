@@ -34,10 +34,12 @@ def extract_sdk(archive, temp):
                 raise ValueError(f"unexpected SDK entry: {name}")
         bundle.extractall(temp)
     sdk = temp / archive.stem
-    version = tomllib.loads((sdk / "crates/bamboo-plugin/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    host = tomllib.loads((sdk / "plugins/wasm-host/Cargo.toml").read_text(encoding="utf-8"))
+    wit = host["workspace"]["package"]["version"]
     for name in ("crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h", "crates/bamboo-plugin-test/src/lib.rs",
-                 "tools/new-plugin.py", "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
-                 "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{version}/plugin.wit"):
+                 "tools/new-plugin.py", "tools/plugin-template/package.py", "tools/plugin-template/pack.py",
+                 "tools/plugin-template/ci/plugin.yml", "crates/mc-bamboo-plugin-abi/examples/c/ping.c", "plugins/wasm-host/Cargo.lock",
+                 "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{wit}/plugin.wit"):
         if not (sdk / name).is_file():
             raise ValueError(f"missing SDK file: {name}")
     workspace = tomllib.loads((sdk / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
@@ -66,7 +68,8 @@ def smoke_test(sdk, offline, with_wasm):
         # before the native starter updates the outer workspace's local members.
         run(sys.executable, "plugins/wasm-host/wit/generate.py", "--check")
         run("cargo", "test", "--locked", "--manifest-path", wasm_manifest,
-            "-p", "bamboo-wasm-host-tests", "--test", "examples", "--test", "claims", "--test", "parity")
+            "-p", "bamboo-wasm-host-tests", "--test", "examples", "--test", "claims", "--test", "parity",
+            "--test", "modern")
     run("cargo", "test", "--locked", "--lib", "-p", "bamboo-plugin-test", "-p", "bamboo-plugin-template")
 
     run("cargo", "test", "--locked", "-p", "bamboo-plugin-test", "--test", "combat",

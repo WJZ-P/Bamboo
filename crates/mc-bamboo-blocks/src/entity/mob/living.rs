@@ -15,7 +15,7 @@ use mc_bamboo_data::{
 };
 
 use super::{
-    DamageKind, DamageSource, FluidTracker, Mob, MobEvent, MobType,
+    DamageKind, DamageSource, FluidTracker, Mob, MobEvent, MobType, PostAttack,
     control::{
         self, MAX_HEAD_Y_ROT, Operation, clamp_x_rot, look_x_rot, look_y_rot, move_rotlerp,
         rotate_towards,
@@ -4767,9 +4767,10 @@ pub(crate) fn hurt_server_with_actor(
     use crate::entity::hooks::{self, EntityEvent, Subject};
     let amount = if hooks::active(hooks::HURT) {
         let edited = std::cell::Cell::new(amount);
-        if hooks::detached(
+        if hooks::detached_attack(
             Subject::of(me, mob.mob_type.entity_type()),
             EntityEvent::LivingHurt(&source, &edited),
+            &|| ctx.attacking_item(&source),
         ) {
             return false;
         }
@@ -4840,7 +4841,7 @@ pub(crate) fn hurt_server_with_actor(
         // falls, explosions...) deals nothing; it only knocks back through
         // `dealDefaultKnockback(source, amount, true)` (not for `#no_knockback`) and returns true.
         if super::sulfur_cube::immune_with_block(mob, &source) {
-            if !source.kind.no_knockback() {
+            if !source.kind.no_knockback() && source.post_attack != PostAttack::Still {
                 default_knockback(me, mob, ctx, &source, amount, actor);
             }
             return true;
@@ -5118,6 +5119,8 @@ fn hurt_living(
     if amount.is_nan() || amount.is_infinite() {
         amount = f32::MAX;
     }
+    let heard = crate::entity::hooks::active(crate::entity::hooks::DAMAGED)
+        .then_some((mob.health, mob.absorption));
     let full_hit = if mob.damage_cooldown as f32 > 10.0 {
         if amount <= mob.last_hurt {
             return false;
@@ -5145,15 +5148,21 @@ fn hurt_living(
         if !source.kind.no_impact() {
             mob.hurt_marked = true;
         }
-        if !source.kind.no_knockback() {
+        if !source.kind.no_knockback() && source.post_attack != PostAttack::Still {
             default_knockback(me, mob, ctx, &source, amount, actor);
         }
     }
-    if mob.is_dead_or_dying() {
-        // `checkTotemDeathProtection`：手里的不死图腾救下来时既不放死亡音也不死。
-        // `checkTotemDeathProtection`: a totem in hand saves the mob, with neither the
-        // death sound nor `die`.
-        if !check_totem_death_protection(me, mob, ctx, &source) {
+    let after = (mob.health, mob.absorption);
+    let dying = mob.is_dead_or_dying();
+    // `checkTotemDeathProtection`：手里的不死图腾救下来时既不放死亡音也不死。
+    // `checkTotemDeathProtection`: a totem in hand saves the mob, with neither the
+    // death sound nor `die`.
+    let killed = dying && !check_totem_death_protection(me, mob, ctx, &source);
+    if let Some(before) = heard {
+        notify_damaged(me, mob, ctx, &source, before, after, killed);
+    }
+    if dying {
+        if killed {
             if full_hit {
                 let pitch = voice_pitch(me, mob);
                 let sound = voice_of(mob, Voice::Death, me.in_water);
@@ -5213,6 +5222,29 @@ fn hurt_living(
         );
     }
     true
+}
+
+/// 扣完血、死亡流程之前告诉监听方。血和吸收都没少的那一下不算。
+/// Tell listeners after health was lost and before the death sequence. A hit that took neither
+/// health nor absorption does not count.
+#[cold]
+pub(super) fn notify_damaged(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+    source: &DamageSource,
+    before: (f32, f32),
+    after: (f32, f32),
+    killed: bool,
+) {
+    use crate::entity::hooks::{Damaged, EntityEvent, Subject, detached_attack};
+    if let Some(damaged) = Damaged::between(before, after, killed) {
+        detached_attack(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Damaged(source, damaged),
+            &|| ctx.attacking_item(source),
+        );
+    }
 }
 
 /// `LivingEntity.playSecondaryHurtSound`：荆棘伤害在受伤音 / 死亡音之后再放一声
@@ -5739,7 +5771,7 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         mob.knockback_sync = true;
         return;
     }
-    let velocity = Vec3::new(
+    let velocity = std::cell::Cell::new(Vec3::new(
         delta.x / 2.0 - push.x,
         if me.on_ground {
             mth::java_min(0.4, delta.y / 2.0 + strength)
@@ -5747,18 +5779,18 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
             delta.y
         },
         delta.z / 2.0 - push.z,
-    );
+    ));
     use crate::entity::hooks::{self, EntityEvent, Subject};
     if hooks::active(hooks::KNOCKBACK)
         && hooks::detached(
             Subject::of(me, mob.mob_type.entity_type()),
-            EntityEvent::Knockback(strength, velocity),
+            EntityEvent::Knockback(strength, &velocity),
         )
     {
         return;
     }
     mob.knockback_sync = true;
-    me.delta = velocity;
+    me.delta = velocity.get();
 }
 
 /// 对拍直接触发攻击，跳过选敌和寻路。
@@ -5912,6 +5944,8 @@ impl MeleeHit {
     pub(crate) fn land(mut self, me: &mut Entity, mob: &mut Mob, world: &mut crate::World) {
         use crate::entity::{ctx::PreciseCtx, post_attack::Victim};
         let target = self.victim.uid();
+        let lent =
+            crate::entity::hooks::lend_weapon(world, me.id, || crate::entity::mob_weapon(mob));
         let mut ctx = PreciseCtx::new(world, me.id);
         let hurt = match self.victim {
             Victim::Player(_) => {
@@ -5940,6 +5974,7 @@ impl MeleeHit {
                 world.hurt_mob_with_actor(target, self.source, self.amount, Some((me, mob)))
             }
         };
+        drop(lent);
         let mut ctx = PreciseCtx::new(world, me.id);
         if hurt {
             self.after_hit(me, mob, &mut ctx);
@@ -6234,9 +6269,10 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
     }
     use crate::entity::hooks::{self, EntityEvent, Subject};
     if hooks::active(hooks::DEATH) {
-        hooks::detached(
+        hooks::detached_attack(
             Subject::of(me, mob.mob_type.entity_type()),
             EntityEvent::Death(&source),
+            &|| ctx.attacking_item(&source),
         );
     }
     if let Some(owner) = mob.tame.owner
@@ -6251,7 +6287,13 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
     let rose_pos = me.block_position();
     award_kill_score(me, mob, ctx, &source);
     stop_using_on_death(me, mob, ctx);
-    let killed = die_impl(me, mob, ctx, source);
+    let killed = crate::entity::death_drops::around(
+        me,
+        mob.mob_type.entity_type(),
+        ctx,
+        &source,
+        |me, ctx| die_impl(me, mob, ctx, source),
+    );
     // `LivingEntity.createWitherRose(getKillCredit())`：`killedEntity` 为真、击杀者是凋灵
     // Boss 时，在掉落之后于脚下生成凋灵玫瑰。
     //

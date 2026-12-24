@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mc_bamboo_blocks::block_hooks::{Blame, Cause, Who};
 use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
@@ -47,8 +48,8 @@ use crate::{
     player::shows_hat,
     player_files::PlayerFile,
     player_save::{
-        fill_unread_for_join, game_mode_from_id, restore_all_but_recipes, restore_experience_seed,
-        snapshot_without_recipes,
+        fill_unread_for_join, game_mode_from_id, keep_outside_items, restore_all_but_recipes,
+        restore_experience_seed, snapshot_without_recipes,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
@@ -533,6 +534,9 @@ pub struct World {
     plugins: Option<Arc<crate::plugin::Session>>,
     plugin_suggestions: Option<crate::plugin::suggestions::Suggestions>,
     plugin_tickets: plugin::Tickets,
+    /// 名单里隐掉的人变了时告诉服务器列表。 / Tells the server list who is hidden from lists.
+    unlisted_listener: Option<Box<dyn Fn(std::collections::HashSet<uuid::Uuid>) + Send>>,
+    placings: plugin::placing::Placings,
     pub(crate) master: Master,
     /// 全部岛。`Deref` 到家岛：只有一个岛时（`islands = false`）它就是唯一的岛。
     ///
@@ -935,6 +939,7 @@ impl World {
         admin: crate::admin::AdminInit,
         plugins: Option<mc_bamboo_plugin::HookTable>,
     ) -> Self {
+        crate::diagnostics::native::log_last_crash();
         Self::build(config, inbox, keys, Some(admin), false, plugins)
     }
 
@@ -1184,6 +1189,8 @@ impl World {
             plugins: None,
             plugin_suggestions: None,
             plugin_tickets: Default::default(),
+            unlisted_listener: None,
+            placings: Default::default(),
             master: Master {
                 entity_ids,
                 editor_tickets: Default::default(),
@@ -2572,17 +2579,7 @@ impl World {
         let (mut players, mut entities, mut due, mut loaded) = (0, 0, 0, 0);
         for island in self.islands.parked() {
             let region = &island.region;
-            let next_time = region.tick.game_time() + 1;
-            due += region
-                .block_ticks
-                .pending()
-                .take_while(move |tick| tick.trigger_tick <= next_time)
-                .count()
-                + region
-                    .block_ticks
-                    .pending_fluids()
-                    .take_while(move |tick| tick.trigger_tick <= next_time)
-                    .count();
+            due += region.block_ticks.due_count(region.tick.game_time() + 1);
             players += region.players.len();
             entities += region.entities.len();
             loaded += region.chunks.loaded_count().unwrap_or(0);
@@ -2735,6 +2732,12 @@ impl World {
         // them here as before, command for command like the official server.
         let on_islands = self.islands.several();
         self.master.global.functions_on_islands = on_islands;
+        if self.plugins.is_some() {
+            let planned = self.master.hybrid.deadline;
+            let interval = self.master.global.tick_rate.interval;
+            self.master.global.tick_deadline =
+                Some(planned.unwrap_or_else(|| Instant::now() + interval));
+        }
         let global = &self.master.global;
         if crate::datapack::has_work(global)
             || (!on_islands && global.packs.schedule.has_due(global.time().0))
@@ -2745,7 +2748,9 @@ impl World {
         // Ticks home owed too many of under the hybrid drive and dropped whole: the master
         // makes up their context-free share of `#tick`.
         self.run_dropped_home_ticks();
-        let due = self.plugins.is_some().then(|| self.start_plugin_tasks());
+        if self.plugins.is_some() {
+            self.master.global.plugin_timers.due = self.start_plugin_tasks();
+        }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             let _scope = scope("tick.start_islands");
@@ -2766,9 +2771,13 @@ impl World {
         if self.plugin_suggestions.is_some() {
             self.poll_plugin_suggestions();
         }
-        if let Some(due) = due
-            && !due.is_empty()
-        {
+        // 它会放票、建岛，要赶在有事排到岛上以前。 / It issues tickets and may create islands, so it comes
+        // before anything is queued on islands.
+        if self.plugins.is_some() {
+            self.run_plugin_blocks();
+        }
+        let due = std::mem::take(&mut self.master.global.plugin_timers.due);
+        if !due.is_empty() {
             self.route_plugin_tasks(due);
         }
         if hybrid {
@@ -2919,6 +2928,9 @@ impl World {
                 }
             }));
         }
+        if self.plugins.is_some() {
+            self.take_plugin_requests();
+        }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
         // Publish this tick's global snapshot to the island (island plan, step 5a).
         self.publish_global();
@@ -2933,6 +2945,7 @@ impl World {
         self.consume_ticket_requests();
         if self.plugins.is_some() {
             self.consume_plugin_tickets(false);
+            self.advance_plugin_waits();
             self.purge_plugin_boss_bars(false);
         }
         self.sync_player_tickets();
@@ -3412,6 +3425,10 @@ impl World {
         {
             borrow = Borrow::World(*class);
         }
+        debug_assert!(
+            !matches!(borrow, Borrow::Seats(_)),
+            "坐着的世界走 on_master_world"
+        );
         #[cfg(test)]
         {
             if self.islands.always_borrow && matches!(borrow, Borrow::Nobody) {
@@ -3474,47 +3491,14 @@ impl World {
             self.islands.divide(into, unified);
             let divided = dividing.elapsed();
             let (borrowed, class, fallback) = match &borrow {
-                Borrow::World(class) => (self.islands.ids().len() as u64, *class, true),
-                Borrow::Islands(ids, class) => (ids.len() as u64, *class, false),
+                Borrow::World(class) => (self.islands.ids().len(), *class, true),
+                Borrow::Islands(ids, class) => (ids.len(), *class, false),
                 _ => (0, BorrowClass::Other, false),
             };
-            #[cfg(test)]
-            {
-                self.islands.last_borrowed = borrowed as usize;
-                self.islands.last_fallback = fallback;
-            }
-            let profiler = self.profiler();
-            profiler.record_duration(Metric::IslandUnify, joined);
-            profiler.record_duration(Metric::IslandWorldCommand, worked);
-            profiler.record_duration(Metric::IslandDivide, divided);
-            profiler.record(Metric::IslandBorrowedIslands, borrowed);
-            if fallback {
-                profiler.record(Metric::IslandWorldCommandFallbacks, 1);
-            }
-            // 每类命令各记一条「借了几个岛」/「兜底了一次」（计划 4.5.1 第 8 节）。
-            // One borrowed-island sample and one fallback sample per class
-            // (plan 4.5.1, section 8).
-            let borrowed_metric = match class {
-                BorrowClass::Other => None,
-                BorrowClass::Gamemode => Some(Metric::IslandBorrowedGamemode),
-                BorrowClass::Hurt => Some(Metric::IslandBorrowedHurt),
-                BorrowClass::Effect => Some(Metric::IslandBorrowedEffect),
-                BorrowClass::Execute => Some(Metric::IslandBorrowedExecute),
-            };
-            if let Some(metric) = borrowed_metric {
-                profiler.record(metric, borrowed);
-                if fallback {
-                    let metric = match class {
-                        BorrowClass::Gamemode => Metric::IslandFallbackGamemode,
-                        BorrowClass::Hurt => Metric::IslandFallbackHurt,
-                        BorrowClass::Effect => Metric::IslandFallbackEffect,
-                        _ => Metric::IslandFallbackExecute,
-                    };
-                    profiler.record(metric, 1);
-                }
-            }
+            let joins = (borrowed > 1).then_some((joined, divided));
+            self.record_borrow(class, borrowed, fallback, joins, worked);
             self.publish_global();
-            self.handoff_data_position_changes(into);
+            self.handoff_moved_entities(into);
             if has_credits {
                 self.master.dim_transits.credits.apply_fan_out(&fan_out);
             }
@@ -3526,7 +3510,7 @@ impl World {
         let (away, fan_out_credits) = match borrow {
             Borrow::All => (away, has_credits),
             Borrow::PlayersOf(_) => (Vec::new(), false),
-            Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
+            Borrow::Seats(_) | Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
                 unreachable!("上面已经返回")
             }
         };
@@ -3560,6 +3544,54 @@ impl World {
         out
     }
 
+    /// 一条借岛的命令记一次：碰了几个岛、是不是退回全部拼起来、拼和拆各多久（没拼就不记）、
+    /// 命令本身多久；每类命令另记一条「碰了几个岛」/「退回了一次」（计划 4.5.1 第 8 节）。
+    ///
+    /// Record one island-borrowing command: how many islands it touched, whether it fell back
+    /// to joining everything, how long joining and dividing took (nothing without a join) and
+    /// how long it ran, plus one touched-islands sample and one fallback sample per class
+    /// (plan 4.5.1, section 8).
+    fn record_borrow(
+        &mut self,
+        class: BorrowClass,
+        borrowed: usize,
+        fallback: bool,
+        joins: Option<(Duration, Duration)>,
+        worked: Duration,
+    ) {
+        #[cfg(test)]
+        {
+            self.islands.last_borrowed = borrowed;
+            self.islands.last_fallback = fallback;
+            self.islands.reached += usize::from(borrowed > 1);
+        }
+        let borrowed = borrowed as u64;
+        let profiler = self.profiler();
+        if let Some((joined, divided)) = joins {
+            profiler.record_duration(Metric::IslandUnify, joined);
+            profiler.record_duration(Metric::IslandDivide, divided);
+        }
+        profiler.record_duration(Metric::IslandWorldCommand, worked);
+        profiler.record(Metric::IslandBorrowedIslands, borrowed);
+        if fallback {
+            profiler.record(Metric::IslandWorldCommandFallbacks, 1);
+        }
+        let (borrows, fallbacks) = match class {
+            BorrowClass::Other => return,
+            BorrowClass::Gamemode => (
+                Metric::IslandBorrowedGamemode,
+                Metric::IslandFallbackGamemode,
+            ),
+            BorrowClass::Hurt => (Metric::IslandBorrowedHurt, Metric::IslandFallbackHurt),
+            BorrowClass::Effect => (Metric::IslandBorrowedEffect, Metric::IslandFallbackEffect),
+            BorrowClass::Execute => (Metric::IslandBorrowedExecute, Metric::IslandFallbackExecute),
+        };
+        profiler.record(borrows, borrowed);
+        if fallback {
+            profiler.record(fallbacks, 1);
+        }
+    }
+
     /// [`Self::on_master`] 的 [`Borrow::Nobody`]：别的岛一个玩家都不动，给他们的投递收集下来，
     /// 停放着的岛当场发，`away`（不在主控手里的岛）排进出站队列，片尾照旧。
     ///
@@ -3573,20 +3605,47 @@ impl World {
         work: impl FnOnce(&mut Global, &mut Region) -> R,
     ) -> R {
         let _scope = scope("on_master.alone");
+        let (out, items) = self.work_alone(into, work);
+        self.publish_global();
+        self.deliver_elsewhere(into, away, items);
+        out
+    }
+
+    /// 在岛 `into` 上做一件事，别的岛一个玩家都不动，返回给他们的投递。
+    ///
+    /// Run something on island `into` without moving any player of another island; returns what
+    /// is for them.
+    fn work_alone<R>(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        work: impl FnOnce(&mut Global, &mut Region) -> R,
+    ) -> (R, Vec<crate::links::FanOut>) {
         let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
         region.links.begin_fan_out_elsewhere();
         let out = work(&mut self.master.global, region);
-        let items = region.links.end_fan_out();
-        self.publish_global();
+        (out, region.links.end_fan_out())
+    }
+
+    /// 把 [`Self::work_alone`] 收集的投递发给别的岛。走这条路的只有分数、队伍、名单、命令存储和
+    /// 进出服消息，都不挪实体，所以不像 [`Self::on_master`] 那样把 `into` 的实体全看一遍找走散的。
+    ///
+    /// Hand what [`Self::work_alone`] collected to the other islands. Only scores, teams, the
+    /// player list, command storage and join and leave messages come this way. None of them
+    /// moves an entity, so unlike [`Self::on_master`] this does not go through every entity of
+    /// `into` looking for strays.
+    fn deliver_elsewhere(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        away: &[mc_bamboo_world::director::RegionId],
+        items: Vec<crate::links::FanOut>,
+    ) {
         if !items.is_empty() {
             for island in self.islands.parked_mut().filter(|island| island.id != into) {
                 crate::links::deliver(&mut island.region, &items);
             }
         }
-        self.move_stray_entities(into);
         self.master.dim_transits.credits.apply_fan_out(&items);
         self.post_fan_out(away, items);
-        out
     }
 
     /// 分离驱动的第 2 段：岛交给 tick 线程跑它的一刻，主控同时推进 Director，再等岛交回。
@@ -3867,7 +3926,7 @@ impl World {
             // the island's sync phase; detached sends it after the hand-back, in
             // the same flush as the island's frames; to every island with several.
             if let Some(frames) = self.master.global.tick_latency_broadcast() {
-                self.broadcast_all(&frames);
+                self.broadcast_list(frames);
             }
         }
         // 跨维度的在途表在全部岛交回之后、刷出之前处理（多维度设计稿 3.2 / 3.4：官方玩家换维度
@@ -4012,10 +4071,16 @@ impl World {
         if !global.admin.user_cache.take_dirty() {
             return;
         }
+        if global.plugin_session.is_none() && global.admin_messages.is_none() {
+            return;
+        }
+        let entries = global.admin.user_cache.saved_entries();
+        if let Some(session) = &global.plugin_session {
+            session.roster.learn(&entries);
+        }
         let Some(sender) = &global.admin_messages else {
             return;
         };
-        let entries = global.admin.user_cache.saved_entries();
         if sender
             .send(crate::admin::AdminMessage::SaveUserCache(entries))
             .is_err()
@@ -4154,7 +4219,7 @@ impl World {
         let view = self.master.global.view();
         // 连接层检查过一次，但封禁命令可能在两次检查之间改了名单。
         // 世界线程按自己的权威副本复查，理由和登录阶段完全一样。
-        let refusal = if self.master.authoritative_admin {
+        let refusal = if self.master.authoritative_admin && !request.admitted {
             self.master.global.admin.login_refusal(
                 request.uuid,
                 &request.peer_ip,
@@ -4205,6 +4270,7 @@ impl World {
         // yet from memory; whichever of the save, statistics and advancements was
         // written since it looked is replaced here.
         let uuid_string = player_uuid_string(request.uuid.as_bytes());
+        self.hand_back_player_file(request.uuid, &mut request.saves);
         self.master
             .host
             .refresh_player_saves(&uuid_string, &mut request.saves);
@@ -4404,12 +4470,30 @@ impl World {
             spawn_chunk,
         } = *pending;
         let id = request.id;
+        // 他进来之前说的话不该让他听到：各岛留着等交回的先发掉。
+        // What was said before they came is not for them: send what islands keep for hand-back.
+        let said: Vec<_> = self
+            .islands
+            .parked_mut()
+            .flat_map(|island| island.region.links.take_for_others())
+            .collect();
+        self.run_everywhere(said);
+        // 等着问插件的进服消息也是。 / And join messages still to be put to plugins.
+        self.drain_plugin_world_events();
         // 两份 JSON 在前一半里就定好了用哪份。 / Which copy of the two JSON files to use was
         // settled in the first half.
         let request_advancements = request.saves.advancements.take();
         let request_stats = request.saves.stats.take();
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
+        let profile = self.plugins.is_some().then(|| {
+            let mut profile = crate::plugin::players::Profile::named(&request.name);
+            profile.language.clone_from(&request.client.language);
+            profile.address.clone_from(&request.peer_ip);
+            profile.host = std::mem::take(&mut request.origin.host);
+            profile.brand = std::mem::take(&mut request.origin.brand);
+            profile
+        });
         let entry = RosterEntry {
             uuid,
             name: request.name.clone(),
@@ -4512,18 +4596,30 @@ impl World {
         // hybrid drive players on islands that are away get the list entry and
         // the join message later (deferred delivery).
         self.on_master(target, Borrow::Nobody, |global, region| {
-            if let Some(frames) = global.tab_list() {
+            if let Some(frames) = global.tab_list(uuid) {
                 region.links.send_frames(id, &frames);
             }
             let frames = global.add_player(id, entry);
-            region.links.broadcast(&frames);
+            let hidden = global
+                .hiding
+                .as_ref()
+                .map_or(0, |hiding| hiding.what(&uuid));
+            if let (Some(session), Some(profile)) = (&global.plugin_session, profile) {
+                session.roster.join(id, uuid, profile, hidden);
+            }
+            frames.broadcast(region);
+            if let Some(view) = global.permission_view() {
+                view.entered(id, region.dim);
+            }
 
             region.send_own_entity_data(id);
 
-            if let Some(frames) = global.joined_message(id) {
-                if let Some(name) = global.roster_name(id) {
-                    info!("{name} joined the game");
-                }
+            if let Some(name) = global.roster_name(id) {
+                info!("{name} joined the game");
+            }
+            if !global.screen_notice(id, mc_bamboo_plugin::abi::ANNOUNCE_JOIN)
+                && let Some(frames) = global.joined_message(id)
+            {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;
@@ -4613,6 +4709,11 @@ impl World {
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_JOIN) != 0 {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);
+        }
+        if let Some(session) = &self.plugins
+            && let Some(island) = self.islands.get_mut(target)
+        {
+            crate::plugin::status::remind(&mut island.region, id, &session.hooks);
         }
         self.restore_saved_pearls();
         Ok(())
@@ -5082,7 +5183,9 @@ impl World {
         let Some(player) = player else {
             return;
         };
-        let files = player_files_of(player, root_vehicle);
+        // 走之前窗口已经关了，菜单里没有要记的。
+        // The windows closed on the way out, so no menu holds anything to record.
+        let files = player_files_of(player, root_vehicle, Vec::new());
         self.submit_player_files(*player.uuid.as_bytes(), files, true);
     }
 
@@ -5145,7 +5248,7 @@ impl World {
         // Every island's players by id, the same order as with one island.
         // 骑乘的整棵树要在玩家所在的岛上取：和玩家一趟遍历取完。
         // The ridden tree is read on the player's own island, in the same pass.
-        let mut players: Vec<(&crate::player::Player, Option<mc_bamboo_nbt::Tag>)> = self
+        let mut players: Vec<(&crate::player::Player, _, _)> = self
             .islands
             .parked()
             .flat_map(|island| {
@@ -5157,18 +5260,19 @@ impl World {
                         (
                             player.as_ref(),
                             crate::riding::root_vehicle_save(&island.region, player.id),
+                            menu::window::outside_items(&island.region, player.id),
                         )
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        players.sort_unstable_by_key(|(player, _)| player.id);
+        players.sort_unstable_by_key(|(player, ..)| player.id);
         let files: Vec<_> = players
             .into_iter()
-            .map(|(player, root_vehicle)| {
+            .map(|(player, root_vehicle, outside)| {
                 (
                     *player.uuid.as_bytes(),
-                    player_files_of(player, root_vehicle),
+                    player_files_of(player, root_vehicle, outside),
                 )
             })
             .collect();
@@ -5181,6 +5285,47 @@ impl World {
         self.save_credits_players();
     }
 
+    /// 关服前插件先收到每名在线玩家的离服，这时还碰得到玩家，写进去的数据赶得上最后一次存盘。
+    /// 不然「进服时读、离服时写」的插件会丢掉关服那一刻在线的人。
+    /// Before shutdown, plugins see everyone online leave while the players are still
+    /// reachable and what is written reaches the final save. Plugins that load on join and
+    /// store on quit would otherwise lose whoever was online.
+    fn report_everyone_leaving(&mut self) {
+        let islands: Vec<_> = self
+            .islands
+            .parked_mut()
+            .map(|island| {
+                menu::window::leave_all(&mut island.region);
+                settle_everyone(&mut island.region);
+                island.id
+            })
+            .collect();
+        for island in islands {
+            self.finish_plugin_borrow(island);
+        }
+        let mut online: Vec<_> = self
+            .islands
+            .parked_mut()
+            .filter(|island| crate::plugin::hears_quits(&island.region))
+            .flat_map(|island| {
+                let id = island.id;
+                island
+                    .region
+                    .players
+                    .keys()
+                    .map(move |&player| (player, id))
+            })
+            .collect();
+        online.sort_unstable();
+        for (player, island) in online {
+            if let Some(host) = self.islands.get_mut(island) {
+                crate::plugin::quit(&mut host.region, player);
+                self.finish_plugin_borrow(island);
+            }
+        }
+        self.report_credits_leaving();
+    }
+
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
     /// 连接任务还没发 `Join` 就结束时走的就是这条路。
     fn on_leave(&mut self, id: PlayerId) {
@@ -5190,7 +5335,8 @@ impl World {
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
         self.master.transit.remove(&id);
-        self.master.cancel_player_transit(id);
+        self.master
+            .cancel_player_transit(id, mc_bamboo_plugin::RetireReason::Offline);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
@@ -5200,14 +5346,16 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
-            || region
-                .extended_hooks
-                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
-        {
+        // 插件的窗口先关，`WindowClose` 比 `PlayerQuit` 早到，东西还回得了背包；还回来的
+        // 东西触发的进度也赶得上这次结算。
+        // Plugin windows close first: `WindowClose` arrives before `PlayerQuit` and the items
+        // still fit back into the inventory, in time for the advancements settled here.
+        menu::window::leave(region, id);
+        crate::advancement_triggers::settle_before_leaving(region, id);
+        if crate::plugin::hears_quits(region) {
             crate::plugin::quit(region, id);
-            self.finish_plugin_borrow(island);
         }
+        self.finish_plugin_borrow(island);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 连接已经结束了，后面的包都不用写给它。
         region.links.remove(id);
@@ -5295,8 +5443,11 @@ impl World {
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(island);
                 }
+                let actor = self.region_of(island).player_blame(Cause::Player, player);
                 self.with_players_world(island, borrow, |port, world| {
-                    command::on_player_command(port, world, player, &command, signed.as_ref());
+                    world.done_by(actor, |world| {
+                        command::on_player_command(port, world, player, &command, signed.as_ref());
+                    });
                 });
                 if self.plugins.is_some() {
                     self.finish_plugin_borrow(island);
@@ -5305,17 +5456,26 @@ impl World {
             }
             PlayRequest::CommandSuggestion { id, command } => {
                 let (transaction, command) = (*id, command.clone());
-                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样）。
-                // Name completion must see every island's players, as on one island.
+                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样），补全标签、修饰符还要看得见
+                // 全部岛的实体。
+                // Name completion must see every island's players, as on one island; completing
+                // tags and modifiers must see every island's entities too.
+                let everywhere =
+                    self.islands.several() && self.completion_selects_entities(player, &command);
+                let borrow = if everywhere {
+                    Borrow::Seats(BorrowClass::Other)
+                } else {
+                    Borrow::All
+                };
                 // 数据包候选从主控的权威副本拷一份快照：补全在岛上处理，函数指针拿不到世界。
                 // Data pack candidates are a snapshot of the master's authoritative
                 // state: suggestions run on an island where the functions cannot reach it.
                 let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
                 if let Some(suggestions) = &mut self.plugin_suggestions {
                     suggestions.forget(player);
-                    let prepared = self.on_master(island, Borrow::All, |_, region| {
+                    let prepared = self.on_master_world(island, borrow, |_, world| {
                         command::prepare_suggestions(
-                            region,
+                            world,
                             player,
                             transaction,
                             &command,
@@ -5330,8 +5490,8 @@ impl World {
                             .submit(self.plugins.as_ref().unwrap(), prepared);
                     }
                 } else {
-                    self.with_players(island, Borrow::All, |_, region| {
-                        command::on_suggestion(region, player, transaction, &command, snapshot);
+                    self.with_players_world(island, borrow, |_, world| {
+                        command::on_suggestion(world, player, transaction, &command, snapshot);
                     });
                 }
                 return;
@@ -5414,6 +5574,7 @@ impl World {
             }
             _ => {}
         }
+        self.region_of(island).links.act_for(player);
         if island_inbound::needs_master(self.region_of(island), player, &request) {
             self.on_master_request(island, player, request);
         } else {
@@ -5431,6 +5592,9 @@ impl World {
                     |region| island_inbound::on_region_request(region, player, request),
                 );
             }
+        }
+        if let Some(island) = self.islands.get_mut(island) {
+            island.region.links.act_openly();
         }
     }
 
@@ -5707,6 +5871,10 @@ impl World {
             );
         }
         player.client = information;
+        if let Some(local) = &region.plugins {
+            let roster = &local.session.roster;
+            roster.set_language(id, &player.client.language);
+        }
 
         let show = player.shows_hat();
         self.with_players(island, Borrow::Nobody, |port, region| {
@@ -5841,6 +6009,28 @@ impl World {
         }
     }
 
+    /// 岛留给全服的投递：停放着的岛当场做，不在主控手里的进出站队列，片尾照旧。
+    ///
+    /// What an island left for the whole server: done at once on parked islands, queued for those
+    /// away, and the credits as before.
+    fn run_everywhere(&mut self, tasks: Vec<crate::links::IslandTask>) {
+        if tasks.is_empty() {
+            return;
+        }
+        for island in self.islands.parked_mut() {
+            for send in &tasks {
+                send(&mut island.region);
+            }
+        }
+        let deliveries = tasks
+            .into_iter()
+            .map(crate::links::FanOut::Run)
+            .collect::<Vec<_>>();
+        self.master.dim_transits.credits.apply_fan_out(&deliveries);
+        let away = self.islands.away_ids();
+        self.post_fan_out(&away, deliveries);
+    }
+
     /// 一个岛的交回（见 [`Self::hand_back`]）。多岛时全局改动的帧借全部玩家扇出。
     ///
     /// One island's hand-back (see [`Self::hand_back`]); with several islands
@@ -5857,21 +6047,9 @@ impl World {
             }
         }
         if let Some(island) = self.islands.get_mut(id) {
-            let sounds = std::mem::take(&mut island.region.pending_global_sounds);
-            if !sounds.is_empty() {
-                for island in self.islands.parked_mut() {
-                    for send in &sounds {
-                        send(&mut island.region);
-                    }
-                }
-                let deliveries = sounds
-                    .into_iter()
-                    .map(crate::links::FanOut::Run)
-                    .collect::<Vec<_>>();
-                self.master.dim_transits.credits.apply_fan_out(&deliveries);
-                let away = self.islands.away_ids();
-                self.post_fan_out(&away, deliveries);
-            }
+            let mut tasks = std::mem::take(&mut island.region.pending_global_sounds);
+            tasks.append(&mut island.region.links.take_for_others());
+            self.run_everywhere(tasks);
         }
         self.route_remote_advancements(id);
         let replies_scope = scope("hand_back.replies");
@@ -5905,8 +6083,17 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        let mut asked = Vec::new();
         if let Some(local) = &mut island.region.plugins {
-            island.effects.extend(local.bridge.take());
+            let mut effects = local.bridge.take();
+            // 隐身、公告这些要动整个世界，落地的端口做不了，下面由主控自己办。
+            // Hiding, announcements and the like need the whole world, which the landing port does
+            // not have; the master does them itself below.
+            let server = |effect: &mut _| {
+                matches!(effect, crate::global_port::GlobalEffect::PluginServer(_))
+            };
+            asked.extend(effects.extract_if(.., server));
+            island.effects.extend(effects);
         }
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
@@ -5924,6 +6111,9 @@ impl World {
         };
         if !effects.is_empty() {
             self.land_effects(id, effects);
+        }
+        if !asked.is_empty() {
+            self.apply_plugin_effects(asked);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -6083,18 +6273,28 @@ impl World {
             if dev_restart && let Err(error) = session.hooks.prepare_dev_restart() {
                 warn!(%error, "cannot prepare plugin dev state; plugins restart without it");
             }
+            self.report_everyone_leaving();
             crate::plugin::world_events::save(
                 &mut self.master.global,
                 mc_bamboo_plugin::abi::SAVE_SHUTDOWN,
                 true,
             );
             self.drain_plugin_world_events();
+            self.stop_placings();
+            self.retire_promised_tasks();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            self.write_all_player_files();
+            self.stop_placings();
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);
+                crate::plugin::players::sweep(&mut island.region, true);
             }
             self.consume_plugin_tickets(true);
             self.purge_plugin_boss_bars(true);
+        } else {
+            for island in self.islands.parked_mut() {
+                settle_everyone(&mut island.region);
+            }
         }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
@@ -6249,6 +6449,9 @@ impl World {
         self.stop_director();
         if self.plugins.is_some() {
             warn!("岛超时未归还，跳过插件停用回调");
+            // 离线的人的存档在主控手里，插件改过的照样存。
+            // The saves of offline players are here, so what plugins edited is still written.
+            self.write_all_player_files();
         }
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
@@ -6401,6 +6604,17 @@ fn run_island_simulation(
     run_island_players(island, master, entity_pool);
 }
 
+/// 关服：谁都等不到下一刻了，等着的进度事件、回岛再判的进度和欠着的战利品这时就算，存盘里才有。
+///
+/// Shutdown: nobody sees another tick, so settle everyone's waiting advancement events, criteria to
+/// be judged at home and owed loot now, for the save to have them.
+fn settle_everyone(region: &mut Region) {
+    let ids: Vec<_> = region.players.keys().copied().collect();
+    for id in ids {
+        crate::advancement_triggers::settle_before_leaving(region, id);
+    }
+}
+
 /// 对拍以完整岛刻为界，复用正式的世界段和玩家段。
 /// Keep both live simulation segments in the same measured island tick.
 #[cfg(any(test, feature = "oracle-samples"))]
@@ -6427,7 +6641,13 @@ fn run_island_world(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::World);
-    if island.region.hook_mask & crate::plugin::world_events::CHUNK_EVENTS != 0 {
+    island.region.refresh_cloak();
+    if island
+        .region
+        .plugins
+        .as_ref()
+        .is_some_and(|local| !local.chunk_events.is_empty())
+    {
         crate::plugin::world_events::run_chunk_events(&mut island.region);
     }
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
@@ -6541,6 +6761,10 @@ fn run_island_world(
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
     entity_sync::before_entity_ticks(region);
+    let outer = region.block_changes.blame(Blame {
+        cause: Cause::Entity,
+        actor: Who::Nobody,
+    });
     #[cfg(test)]
     let entity_start = Instant::now();
     let precise_entities = {
@@ -6563,6 +6787,7 @@ fn run_island_world(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
+    region.block_changes.blame(outer);
     // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
@@ -6666,7 +6891,14 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
     crate::plugin::combat::cleanup(region, false);
+    crate::plugin::players::sweep(region, false);
     crate::plugin::observe(region);
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::REGION_CROSS)
+    {
+        crate::plugin::regions::settle_regions(region);
+    }
     deferred_food
 }
 
@@ -6688,12 +6920,18 @@ fn run_island_players(
     };
     #[cfg(test)]
     dimensions::trace_segment(island.id, dimensions::Segment::Players);
+    crate::plugin::block_log::deliver(&mut island.region);
+    let outer = island.region.block_changes.blame(Blame {
+        cause: Cause::Player,
+        actor: Who::Nobody,
+    });
     let deferred_food = if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut())
     {
         crate::advancement_rewards::with_authority(global, &mut island.region, tick_player_state)
     } else {
         tick_player_state(&mut island.region)
     };
+    island.region.block_changes.blame(outer);
     // 官方 `ServerPlayer.doTick` 每刻加的五项时间统计。
     //
     // The five time stats official `ServerPlayer.doTick` awards every tick.
@@ -6776,7 +7014,7 @@ fn run_island_players(
     if let Some(global) = global
         && let Some(frames) = global.tick_latency_broadcast()
     {
-        region.links.broadcast(&frames);
+        frames.broadcast(region);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
@@ -6917,9 +7155,17 @@ fn island_access(drive: IslandDrive, islands: &mut Islands) -> IslandAccess<'_> 
 fn player_files_of(
     player: &crate::player::Player,
     root_vehicle: Option<mc_bamboo_nbt::Tag>,
+    outside: Vec<mc_bamboo_protocol::item::ItemStack>,
 ) -> [(PlayerFile, FileBytes); 3] {
     let mut data = snapshot_without_recipes(player);
     data.root_vehicle = root_vehicle;
+    let falling = player.pending_given_drops.iter().filter(|drop| !drop.fake);
+    keep_outside_items(
+        &mut data,
+        outside
+            .into_iter()
+            .chain(falling.map(|drop| drop.stack.clone())),
+    );
     encode_files_later(player, data)
 }
 
@@ -7053,13 +7299,15 @@ mod borrow_nobody_tests;
 mod command_dims;
 #[cfg(test)]
 #[path = "world/command_dims_tests.rs"]
-mod command_dims_tests;
+pub(crate) mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
 #[cfg(test)]
 #[path = "world/tests/container_reload.rs"]
 mod container_reload;
+#[cfg(test)]
+mod damaged_chunk_tests;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
@@ -7098,6 +7346,12 @@ mod game_event_listener_tests;
 #[cfg(test)]
 #[path = "world/gametest_tests.rs"]
 mod gametest_tests;
+#[cfg(test)]
+#[path = "world/generated_tick_tests.rs"]
+mod generated_tick_tests;
+#[cfg(test)]
+#[path = "world/growth_save_tests.rs"]
+mod growth_save_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]
@@ -7106,6 +7360,9 @@ mod island_alone_tests;
 #[cfg(test)]
 #[path = "world/island_borrow_tests.rs"]
 mod island_borrow_tests;
+#[cfg(test)]
+#[path = "world/island_clone_tests.rs"]
+mod island_clone_tests;
 #[cfg(test)]
 #[path = "world/island_command_tests.rs"]
 mod island_command_tests;
@@ -7131,14 +7388,26 @@ mod island_inbound;
 #[path = "world/island_inbound_tests.rs"]
 mod island_inbound_tests;
 #[cfg(test)]
+#[path = "world/island_mixed_tests.rs"]
+mod island_mixed_tests;
+#[cfg(test)]
+#[path = "world/island_names_tests.rs"]
+mod island_names_tests;
+#[cfg(test)]
 #[path = "world/island_partition_tests.rs"]
 mod island_partition_tests;
+#[cfg(test)]
+#[path = "world/island_plugin_tests.rs"]
+mod island_plugin_tests;
 #[cfg(test)]
 #[path = "world/tests/island_pool_tests.rs"]
 mod island_pool_tests;
 #[cfg(test)]
 #[path = "world/island_review_tests.rs"]
 mod island_review_tests;
+#[cfg(test)]
+#[path = "world/island_riding_tests.rs"]
+mod island_riding_tests;
 #[path = "world/island_runtime.rs"]
 mod island_runtime;
 #[cfg(test)]
@@ -7154,6 +7423,12 @@ mod island_split_bench;
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
 #[cfg(test)]
+#[path = "world/island_trigger_tests.rs"]
+mod island_trigger_tests;
+#[cfg(test)]
+#[path = "world/island_wide_tests.rs"]
+mod island_wide_tests;
+#[cfg(test)]
 #[path = "world/light_backlog_bench.rs"]
 mod light_backlog_bench;
 #[cfg(test)]
@@ -7166,6 +7441,7 @@ mod other_version_tests;
 mod panel;
 #[path = "world/plugin.rs"]
 mod plugin;
+pub(crate) use plugin::SAVED_PLUGIN_TICKETS;
 #[cfg(test)]
 mod registry_save_tests;
 #[cfg(test)]
@@ -7173,7 +7449,15 @@ mod reward_tests;
 #[cfg(test)]
 mod survival_bench;
 #[cfg(test)]
+#[path = "world/typical_day_bench.rs"]
+mod typical_day_bench;
+#[cfg(test)]
+#[path = "world/unload_save_tests.rs"]
+mod unload_save_tests;
+#[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
+#[path = "world/convoy.rs"]
+pub(crate) mod convoy;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;
 #[cfg(test)]
@@ -7233,6 +7517,9 @@ mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;
+#[cfg(test)]
+#[path = "world/wide_command_bench.rs"]
+mod wide_command_bench;
 
 #[path = "world/end_gateway_landing.rs"]
 mod end_gateway_landing;

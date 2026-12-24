@@ -207,6 +207,13 @@ pub(crate) struct HybridState {
 }
 
 impl HybridState {
+    /// 这个人的进服做到一半，存档已经选好了。
+    /// This person is halfway through joining, with their save already chosen.
+    pub(super) fn is_joining(&self, uuid: uuid::Uuid) -> bool {
+        let mut held = self.held.values().flatten();
+        held.any(|(_, held)| matches!(held, Held::Join(join) if join.request.uuid == uuid))
+    }
+
     /// 取出还没进来（在等目标岛，或者在等同一账号的上一次离开）的玩家的队列里已经到达的
     /// 消息。他们的队列还没挂到任何岛上，不取的话他的离开永远到不了，等着的进服也就撤不掉。
     ///
@@ -362,6 +369,21 @@ impl World {
                 }
                 return;
             }
+            // 看一个人身上的，和他自己的请求排一条队；他不在线就现在答，不等别的事。
+            // What someone carries is in line with their own requests. With them offline it is
+            // answered now, behind nothing.
+            Inbound::Panel(ask) if ask.of_player().is_some() => {
+                let uuid = ask.of_player().expect("刚看过");
+                match self.master.global.player_with_uuid(uuid) {
+                    Some(player) => Source::Player(player),
+                    None => {
+                        if let Err(held) = self.try_message(message) {
+                            self.hold(Source::Master, held);
+                        }
+                        return;
+                    }
+                }
+            }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
             | Inbound::ConsoleRequest(..)
@@ -501,7 +523,7 @@ impl World {
                     // 他自己的岛不在主控手里：等它停放。
                     // Their own island is away: wait for it.
                     Some(island) if !self.islands.is_parked(island) => true,
-                    Some(_) => self.needs_everyone(&request) && !self.islands.all_parked(),
+                    Some(_) => self.needs_everyone(player, &request) && !self.islands.all_parked(),
                     None => false,
                 };
                 if blocked {
@@ -608,6 +630,9 @@ impl World {
                 }
                 Ok(())
             }
+            Inbound::Panel(ask) if ask.of_player().is_some() => self
+                .answer_carried(*ask)
+                .or_else(|ask| wait(Inbound::Panel(Box::new(ask)))),
             Inbound::Panel(ask) => {
                 if !self.islands.all_parked() {
                     return wait(Inbound::Panel(ask));
@@ -631,8 +656,12 @@ impl World {
                 {
                     return Ok(());
                 }
-                let borrow =
-                    crate::command::borrow::plan_borrow(&self.islands, HOME_REGION, source, &line);
+                let borrow = crate::command::borrow::plan_borrow(
+                    &self.islands,
+                    HOME_REGION,
+                    source,
+                    line.strip_prefix('/').unwrap_or(&line),
+                );
                 if self.plugins.is_some() {
                     self.begin_plugin_borrow(HOME_REGION);
                 }
@@ -664,7 +693,7 @@ impl World {
     /// This request must see every island's players: commands (`@a` and names
     /// may point at anyone) and game-rule packets (feedback to every op). The
     /// rule is to wait, never to act on the parked islands only (plan 5.5.2).
-    fn needs_everyone(&self, request: &PlayRequest) -> bool {
+    fn needs_everyone(&self, player: PlayerId, request: &PlayRequest) -> bool {
         #[cfg(test)]
         if self.master.hybrid.breaks.commands_do_not_wait {
             return false;
@@ -679,7 +708,27 @@ impl World {
             request,
             PlayRequest::TestInstanceBlockAction(action)
                 if !crate::test_block_editor::is_query(action.action)
+        ) || matches!(
+            request,
+            PlayRequest::CommandSuggestion { command, .. }
+                if self.completion_selects_entities(player, command)
         )
+    }
+
+    /// 见 [`crate::command::completion_selects_entities`]。他自己的岛不在时先当不用：反正要等
+    /// 它停放，停放后会再问一次。
+    ///
+    /// See [`crate::command::completion_selects_entities`]. While the player's own island is
+    /// away the answer is no: the request waits for it anyway and asks again once it is parked.
+    pub(super) fn completion_selects_entities(&self, player: PlayerId, line: &str) -> bool {
+        let home = self.islands.island_of_player(player);
+        self.islands
+            .parked()
+            .find(|island| Some(island.id) == home)
+            .is_some_and(|home| {
+                let level = crate::command::source::level(&home.region, player);
+                crate::command::completion_selects_entities(&home.region, player, line, level)
+            })
     }
 
     /// 有没有一件排在队头、要等全部岛停放的事（有的话第 ④ 段先不派岛出去追赶，留到下一刻
@@ -697,14 +746,14 @@ impl World {
                     Inbound::ConsoleCommand(_)
                     | Inbound::ConsoleRequest(..)
                     | Inbound::Management(_)
-                    | Inbound::Panel(_)
                     | Inbound::RconCommand(..)
                     | Inbound::Backup(_)
                     | Inbound::WhitelistReload(_) => true,
+                    Inbound::Panel(ask) => ask.of_player().is_none(),
                     Inbound::Request {
                         player, request, ..
                     } => {
-                        self.needs_everyone(request)
+                        self.needs_everyone(*player, request)
                             && self
                                 .islands
                                 .island_of_player(*player)
@@ -1540,8 +1589,6 @@ impl World {
             metrics,
             drain,
             entities,
-            #[cfg(test)]
-            verify,
         } = plan;
         let parked: Vec<RegionId> = self.islands.parked_ids().into_iter().filter(mine).collect();
         let mut plans: BTreeMap<RegionId, SavePlan> = parked
@@ -1583,11 +1630,6 @@ impl World {
         for pos in encode {
             let id = owner(self, pos);
             plans.entry(id).or_default().encode.push(pos);
-        }
-        #[cfg(test)]
-        for (pos, revision) in verify {
-            let id = owner(self, pos);
-            plans.entry(id).or_default().verify.push((pos, revision));
         }
         plans.entry(fallback).or_default().metrics = metrics;
         for (id, plan) in plans {

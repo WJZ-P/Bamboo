@@ -1,4 +1,4 @@
-//! 地形缓存冷层用的调色板压缩：一条 CARVERS 地形 414 720 B → 约 20 KiB。
+//! 地形缓存冷层用的调色板压缩：一条 CARVERS 地形 218 112 B → 约 20 KiB。
 //!
 //! 和官方 `PalettedContainer` 同一个思路，但不受存档 / 协议格式约束（这份数据
 //! 只活在内存里）：方块按 16 层一段切成 24 段，每段一张调色板 + 每格
@@ -9,7 +9,7 @@
 //! 第 23 节）：压缩 20 倍，编码约 130 µs，解码约 57 µs。
 //!
 //! Palette compression for the terrain cache's cold tier: one CARVERS entry
-//! shrinks from 414 720 B to about 20 KiB. Same idea as vanilla's
+//! shrinks from 218 112 B to about 20 KiB. Same idea as vanilla's
 //! `PalettedContainer` without the save / wire format constraints (this data only
 //! lives in memory): 24 sections of 16 layers, each a palette plus tightly packed
 //! `ceil(log2(palette len))`-bit indices, 0 bits for a uniform section. Biomes,
@@ -28,7 +28,7 @@ const CELLS_PER_SECTION: usize = LAYERS_PER_SECTION * CELLS_PER_LAYER;
 /// 一段 16 层：调色板 + 紧排索引。
 /// One 16-layer section: a palette and packed indices.
 struct CompactSection {
-    palette: Vec<u32>,
+    palette: Vec<u16>,
     bits: u32,
     data: Vec<u64>,
 }
@@ -63,7 +63,7 @@ const LINEAR_PALETTE: usize = 16;
 /// 一行里是不是每一格都是 `state`。按位或起来再比，编译器能成批比较。
 /// Whether every cell of a row is `state`. Folding the differences lets the
 /// compiler compare in batches.
-fn row_is(row: &[u32], state: u32) -> bool {
+fn row_is(row: &[u16], state: u16) -> bool {
     row.iter()
         .fold(0, |difference, &cell| difference | (cell ^ state))
         == 0
@@ -71,14 +71,14 @@ fn row_is(row: &[u32], state: u32) -> bool {
 
 /// 给一段的每一格找调色板下标，顺手建出调色板（按第一次出现的先后）。
 /// Find every cell's palette index, building the palette in first-seen order.
-fn palette_indices(layers: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
-    let mut palette: Vec<u32> = Vec::new();
-    let mut lookup: Option<HashMap<u32, u32>> = None;
+fn palette_indices(layers: &[Vec<u16>]) -> (Vec<u16>, Vec<u32>) {
+    let mut palette: Vec<u16> = Vec::new();
+    let mut lookup: Option<HashMap<u16, u32>> = None;
     let mut indices = Vec::with_capacity(CELLS_PER_SECTION);
-    // 上一格的（状态, 下标）；用 `Option` 而不是哨兵值，任何 `u32` 状态都合法。
+    // 上一格的（状态, 下标）；用 `Option` 而不是哨兵值，任何 `u16` 状态都合法。
     // The previous cell's (state, index); an `Option` rather than a sentinel so
-    // every `u32` state is valid.
-    let mut last: Option<(u32, u32)> = None;
+    // every `u16` state is valid.
+    let mut last: Option<(u16, u32)> = None;
     for layer in layers {
         // 整层都是上一格那种方块：一次写满这一层。
         // A layer made of the previous cell's state is written in one go.
@@ -127,7 +127,7 @@ fn palette_indices(layers: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
     (palette, indices)
 }
 
-fn encode_section(layers: &[Vec<u32>]) -> CompactSection {
+fn encode_section(layers: &[Vec<u16>]) -> CompactSection {
     // 整段只有一种方块（地表以上的空气段、深处的实心段）：不建索引。
     // A section of one state (air above the surface, solid rock below) needs no
     // indices.
@@ -177,7 +177,7 @@ fn encode_section(layers: &[Vec<u32>]) -> CompactSection {
 
 /// 解出一段里的第 `layer` 层（256 格）。
 /// Decode layer `layer` (256 cells) of a section.
-fn decode_layer(section: &CompactSection, layer: usize) -> Vec<u32> {
+fn decode_layer(section: &CompactSection, layer: usize) -> Vec<u16> {
     let width = section.bits as usize;
     if width == 0 {
         return vec![section.palette[0]; CELLS_PER_LAYER];
@@ -229,6 +229,7 @@ impl CompactTerrain {
                 block_entities: chunk.block_entities.clone(),
                 entities: chunk.entities.clone(),
                 entity_tags: chunk.entity_tags.clone(),
+                ticks: chunk.ticks.clone(),
             },
         }
     }
@@ -250,6 +251,7 @@ impl CompactTerrain {
             block_entities: self.rest.block_entities.clone(),
             entities: self.rest.entities.clone(),
             entity_tags: self.rest.entity_tags.clone(),
+            ticks: self.rest.ticks.clone(),
         }
     }
 
@@ -260,7 +262,7 @@ impl CompactTerrain {
             .sections
             .iter()
             .map(|section| {
-                section.palette.capacity() * size_of::<u32>()
+                section.palette.capacity() * size_of::<u16>()
                     + section.data.capacity() * size_of::<u64>()
             })
             .sum();
@@ -291,9 +293,9 @@ mod tests {
     /// A section of all-different cells needs 12 bits, so indices straddle words.
     #[test]
     fn a_section_of_distinct_states_round_trips() {
-        let layers: Vec<Vec<u32>> = (0..LAYERS_PER_SECTION as u32)
+        let layers: Vec<Vec<u16>> = (0..LAYERS_PER_SECTION as u16)
             .map(|y| {
-                (0..CELLS_PER_LAYER as u32)
+                (0..CELLS_PER_LAYER as u16)
                     .map(|c| y * 1000 + c * 7 + 3)
                     .collect()
             })
@@ -305,14 +307,14 @@ mod tests {
         }
     }
 
-    /// 第一格就是 `u32::MAX` 的段也要拿到自己的调色板下标。
-    /// A section whose first cell is `u32::MAX` still gets its own palette entry.
+    /// 第一格就是 `u16::MAX` 的段也要拿到自己的调色板下标。
+    /// A section whose first cell is `u16::MAX` still gets its own palette entry.
     #[test]
     fn a_max_state_first_cell_round_trips() {
-        let mut layers = vec![vec![7_u32; CELLS_PER_LAYER]; LAYERS_PER_SECTION];
-        layers[0][0] = u32::MAX;
+        let mut layers = vec![vec![7_u16; CELLS_PER_LAYER]; LAYERS_PER_SECTION];
+        layers[0][0] = u16::MAX;
         let section = encode_section(&layers);
-        assert_eq!(section.palette, vec![u32::MAX, 7]);
+        assert_eq!(section.palette, vec![u16::MAX, 7]);
         for (y, layer) in layers.iter().enumerate() {
             assert_eq!(&decode_layer(&section, y), layer);
         }
@@ -323,8 +325,8 @@ mod tests {
     /// uniform layers and with palettes large enough to need the hash table.
     #[test]
     fn packed_words_match_the_per_cell_layout() {
-        for states in [1_u32, 2, 3, 5, 16, 17, 33, 300, 4096] {
-            let mut layers = vec![vec![0_u32; CELLS_PER_LAYER]; LAYERS_PER_SECTION];
+        for states in [1_u16, 2, 3, 5, 16, 17, 33, 300, 4096] {
+            let mut layers = vec![vec![0_u16; CELLS_PER_LAYER]; LAYERS_PER_SECTION];
             let mut seed = 0x2545_f491_4f6c_dd1d_u64 ^ u64::from(states);
             for (y, layer) in layers.iter_mut().enumerate() {
                 for (cell, state) in layer.iter_mut().enumerate() {
@@ -336,15 +338,15 @@ mod tests {
                     *state = if y == 3 || y == 4 {
                         7 % states
                     } else if states == 4096 {
-                        (y * CELLS_PER_LAYER + cell) as u32
+                        (y * CELLS_PER_LAYER + cell) as u16
                     } else {
-                        (seed % u64::from(states)) as u32
-                    } * 31
+                        (seed % u64::from(states)) as u16
+                    } * 13
                         + 5;
                 }
             }
             let section = encode_section(&layers);
-            let mut palette: Vec<u32> = Vec::new();
+            let mut palette: Vec<u16> = Vec::new();
             let mut expected =
                 vec![0_u64; (CELLS_PER_SECTION * section.bits as usize).div_ceil(64)];
             let width = section.bits as usize;

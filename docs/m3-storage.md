@@ -746,7 +746,7 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
    Director 的 `Task::Read` 是真正的读盘阶段：任意 `Status` 都解码，
    非 `full` 把盘上阶段交给 Director 续跑到 `Full`；盘上缺失或载荷读坏都从 EMPTY
    开始生成（flat 走模板），读坏另记 warn。实体文件与区块一起读齐才交付（D8）。
-   卸载时脏区块序列化后交给 IO 线程、pristine 直接丢；Parking 只留作写盘途中缓冲，
+   卸载时脏区块序列化后交给 IO 线程、pristine 和盘上已经有的直接丢（`docs/saves.md`「卸载和关服只写盘上还没有的」）；Parking 只留作写盘途中缓冲，
    写盘途中被请求回来拿最新内容；同区块新快照按 `(pos, seq)` 丢旧快照；运行中按官方字节码的节奏保存
    （6000 刻全量 + 每刻最多 20 个、单区块 10 秒冷却），已加载脏区块用 `BorrowedParts` 只读拍快照、
    不取出盒子也不算完光照。进程内「放方块、存盘、重启、读回」测试覆盖方块、方块实体、

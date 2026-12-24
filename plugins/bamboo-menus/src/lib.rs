@@ -1,13 +1,10 @@
 //! Menu layout and behavior live here. The host only owns the read-only window.
-use bamboo_plugin::{Api, Event, EventData, Logger, Plugin, Registrar, Status, abi, export_plugin};
+use bamboo_plugin::{
+    Api, Event, EventData, Logger, Plugin, Registrar, Status, abi, export_plugin, settings,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,17 +69,18 @@ fn command(s: &str) -> bool {
 }
 
 impl Config {
-    fn load(dir: &Path) -> io::Result<Self> {
+    /// 读配置，连同要写进日志给服主看的几句。 / Reads the settings, with what the owner's log should say.
+    fn load(dir: &Path) -> io::Result<(Self, Vec<String>)> {
         let path = dir.join("config.toml");
-        if !path.try_exists()? {
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(include_bytes!("../default.toml"))?;
-            file.persist_noclobber(&path)?;
-        }
-        let config: Self = toml::from_str(&fs::read_to_string(path)?)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        config.validate()?;
-        Ok(config)
+        let loaded = settings::load::<Self>(&path, include_str!("../default.toml"))?;
+        let notes = loaded.notes();
+        // 写错名字的选项被略过，往往正是检查不过的原因。
+        // A misspelt option is left out, which is often why the check fails.
+        loaded.value.validate().map_err(|e| {
+            let why = [vec![e.to_string()], notes.clone()].concat().join("; ");
+            io::Error::new(e.kind(), why)
+        })?;
+        Ok((loaded.value, notes))
     }
 
     fn validate(&self) -> io::Result<()> {
@@ -248,11 +246,14 @@ struct Menus {
 
 impl Plugin for Menus {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        let config = Config::load(reg.plugin_dir()).map_err(|e| {
-            reg.logger()
-                .log(abi::LOG_ERROR, &format!("config.toml: {e}"));
+        let log = reg.logger();
+        let (config, notes) = Config::load(reg.plugin_dir()).map_err(|e| {
+            log.log(abi::LOG_ERROR, &format!("配置读取失败 / settings: {e}"));
             Status::INVALID
         })?;
+        for note in notes {
+            log.log(abi::LOG_WARN, &note);
+        }
         for (node, &level) in &config.permissions {
             reg.permission_node(node, level)?;
         }
@@ -366,6 +367,7 @@ export_plugin!(Menus, static_when = test);
 mod tests {
     use super::*;
     use bamboo_plugin_test::{ContainerInput, Mode, Output, Player, World};
+    use std::fs;
     use std::sync::Mutex;
 
     static ONE_WORLD: Mutex<()> = Mutex::new(());
@@ -496,12 +498,9 @@ mod tests {
             assert_ne!(new_state, state);
             state = new_state;
         }
-        assert!(world.click_slot(a, first, state - 1, 14, 0, ContainerInput::Pickup));
-        world.tick(2);
-        let (window, state, _) = content(&mut world, a);
-        assert_eq!(window, first);
         assert!(world.click_slot(a, other, other_state, 14, 0, ContainerInput::Pickup));
-        assert!(world.click_slot(a, first, state, 14, 0, ContainerInput::Pickup));
+        // 连点时第二下带的是旧版本号，照样算。 / The second of two quick clicks carries an old state.
+        assert!(world.click_slot(a, first, state - 1, 14, 0, ContainerInput::Pickup));
         world.tick(3);
         let (next, state, icons) = content(&mut world, a);
         assert_ne!(next, first);
@@ -551,6 +550,14 @@ mod tests {
             fs::write(&path, &src).unwrap();
             assert!(Config::load(dir.path()).is_err(), "{src}");
         }
+        // 写错的名字指到行。 / A misspelt name is given with its line.
+        let src = "[menus.main]\ntitle='Hi'\ncolumns=2\nbuttons=[\n{label='Help',comand='/help'}]";
+        fs::write(&path, src).unwrap();
+        let why = Config::load(dir.path()).err().unwrap().to_string();
+        assert!(
+            why.contains("config.toml:5 ") && why.contains("command"),
+            "{why}"
+        );
     }
 
     mod policy {

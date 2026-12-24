@@ -920,6 +920,16 @@ impl crate::BlockEntity for VaultBlockEntity {
         self.vault.tick(self.pos, ominous, &mut ctx);
     }
 
+    /// 没人在附近时每秒只往后推下一次探测的时刻。官方也为它标脏，但读回旧时刻只是马上再探测
+    /// 一次，不值得让试炼密室的区块每 10 秒重写。
+    ///
+    /// With nobody near, the tick only postpones the next scan. Vanilla does mark the chunk for
+    /// that, but loading the older time merely scans at once, so it is not worth a save.
+    fn saved_stamp(&self) -> Option<u64> {
+        let near = self.vault.shared.has_connected_players();
+        (self.vault.state == VaultState::Inactive && !near).then_some(0)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

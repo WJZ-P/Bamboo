@@ -226,6 +226,8 @@ pub(crate) struct Beacon {
 enum Visibility {
     Normal,
     Spectator,
+    /// 插件把他的身体隐掉了，旁观者也看不见。 / A plugin hides his body, from spectators too.
+    Veiled,
     Passengers(Arc<[i32]>),
 }
 
@@ -580,6 +582,7 @@ pub(crate) struct Receiver {
     view: Option<ChunkView>,
     receive_range: f64,
     spectator: bool,
+    sees_hidden: bool,
 }
 
 impl Receiver {
@@ -598,6 +601,7 @@ impl Receiver {
             view: player.chunks.view(),
             receive_range,
             spectator: player.game_mode == GameMode::Spectator,
+            sees_hidden: player.sees_hidden(),
         }
     }
 
@@ -628,6 +632,7 @@ impl Receiver {
             position: self.position,
             view: self.view,
             receive_range: self.receive_range,
+            sees_hidden: self.sees_hidden,
         }
     }
 }
@@ -638,6 +643,7 @@ struct ReceiverKey {
     position: Vec3,
     view: Option<ChunkView>,
     receive_range: f64,
+    sees_hidden: bool,
 }
 
 /// 官方 `Entity.distanceTo`：三轴差先转 f32 再开方。
@@ -657,10 +663,11 @@ fn distance(source: Vec3, receiver: Vec3) -> f32 {
 /// player, so `hasIndirectPassenger` is always false.
 fn ignores(source: &Beacon, receiver: &Receiver) -> bool {
     if receiver.spectator {
-        return false;
+        return source.visibility == Visibility::Veiled && !receiver.sees_hidden;
     }
     if match &source.visibility {
         Visibility::Normal => false,
+        Visibility::Veiled => !receiver.sees_hidden,
         Visibility::Spectator => true,
         Visibility::Passengers(players) => players.contains(&receiver.id.0),
     } {
@@ -959,7 +966,9 @@ fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool, transmit_ran
         position: player.position(),
         transmit_range,
         transmitting: player.waypoints.registered,
-        visibility: if player.game_mode == GameMode::Spectator {
+        visibility: if player.quiet() {
+            Visibility::Veiled
+        } else if player.game_mode == GameMode::Spectator {
             Visibility::Spectator
         } else {
             Visibility::Normal
@@ -1915,6 +1924,7 @@ mod tests {
             }),
             receive_range: 6.0e7,
             spectator: false,
+            sees_hidden: false,
         }
     }
 
@@ -2232,6 +2242,7 @@ mod tests {
         assert_eq!(step(None, Some(&spectating), &receiver), Step::Keep);
         let watcher = Receiver {
             spectator: true,
+            sees_hidden: false,
             ..receiver
         };
         assert!(matches!(
@@ -2291,6 +2302,7 @@ mod tests {
         assert_eq!(step(None, Some(&source), &receiver), Step::Keep);
         let watcher = Receiver {
             spectator: true,
+            sees_hidden: false,
             ..receiver
         };
         assert!(matches!(

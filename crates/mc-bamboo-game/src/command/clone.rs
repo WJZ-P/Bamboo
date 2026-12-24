@@ -1,31 +1,31 @@
-//! `/clone`。放置顺序、失败条件和邻居更新跟官方 `CloneCommands` 一致。方块实体数据
-//! （容器、方块上的物品组件、命令方块内容）也一起复制。`from <维度>` / `to <维度>` 两头
-//! 各取那个维度的那一份 `Region`（多维度设计稿第 10 节）。
+//! `/clone`。放置顺序、失败条件和邻居更新跟官方 `CloneCommands` 一致。方块实体整份复制，
+//! 和 `/data block` 走同一套单格读写（[`block_entity_cell`]）。`from <维度>` / `to <维度>`
+//! 两头各取那个维度的那一份 `Region`（多维度设计稿第 10 节）。
 //!
 //! `/clone`. Placement order, failure conditions and neighbour updates follow official
-//! `CloneCommands`; block-entity data (containers, item components on blocks, command
-//! block contents) is copied too. `from <dimension>` / `to <dimension>` take each side
+//! `CloneCommands`; block entities are copied whole through the same single-cell access as
+//! `/data block` ([`block_entity_cell`]). `from <dimension>` / `to <dimension>` take each side
 //! from that dimension's `Region` (dimension design section 10).
 
 use std::collections::{HashSet, VecDeque};
 
+use mc_bamboo_blocks::block_hooks::Cause;
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
-use mc_bamboo_core::{BlockPos, DimId};
-use mc_bamboo_protocol::components::ComponentPatch;
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
     command::{
-        blocks::{block_position, loaded, required_block_pos, update_neighbours},
+        blocks::{block_position, loaded_block, required_block_pos, update_neighbours},
         feedback::{self, CommandFail, fail, fail_with},
     },
-    container::ContainerEntry,
     global_port::GlobalPort,
     inbound::PlayerId,
     interaction,
-    region::Region,
+    region::{Region, block_entity_cell},
 };
 
 /// 官方 `CloneCommands.Mode`。`Force` 和 `Move` 允许源和目标重叠。
@@ -50,118 +50,143 @@ struct Style {
     strict: bool,
 }
 
-/// 一格要复制的内容。官方 `CloneBlockInfo` 加上 Bamboo 的方块实体数据。
-#[derive(Clone)]
+/// 一格要复制的内容：目标位置、要放的状态和目标原来的状态。官方 `CloneBlockInfo` 里除了
+/// 方块实体的部分。
+///
+/// One cell to copy: the destination, the state to place and the state it had. Vanilla's
+/// `CloneBlockInfo` without the block entity.
+#[derive(Clone, Copy)]
 struct BlockInfo {
     pos: BlockPos,
     state: BlockState,
     previous: BlockState,
-    /// 源格子里有方块实体时，保存下来的数据。
-    entity: Option<EntityData>,
 }
 
-/// Bamboo 的方块实体状态分散在几张表里，复制时整份搬过去。
-#[derive(Clone)]
-struct EntityData {
-    container: Option<ContainerEntry>,
-    block_items: Option<ComponentPatch>,
-    command_block: Option<crate::command_block::CommandBlockData>,
-}
-
-/// 一边的方块世界和方块实体表（源或者目标）。
+/// 收集好的一次复制。
 ///
-/// One side's block world and block-entity tables (source or destination).
-struct Side<'a, 'w, 't> {
-    world: &'a mut World<'w>,
-    tables: &'a mut EntityTables<'t>,
-}
-
-/// 收集好的一次复制：按放置顺序排的格子、其中带方块实体的格子，以及 `Mode.MOVE` 要清空的
-/// 源格（官方的 `Deque`：没有方块实体也不实心的放前面）。
-///
-/// One collected clone: the cells in placing order, those of them with a block entity, and the
-/// source cells `Mode.MOVE` clears (vanilla's `Deque`: cells that are neither block entities
-/// nor solid go first).
+/// One collected clone.
 struct Plan {
+    area: Area,
+    /// 按放置顺序排：实心的、带方块实体的、其它的。
+    ///
+    /// In placing order: solid, with a block entity, other.
     blocks: Vec<BlockInfo>,
-    with_entity: Vec<BlockInfo>,
+    /// `blocks` 里从第几格开始是带方块实体的。
+    ///
+    /// Where the cells with a block entity start in `blocks`.
+    first_entity: usize,
+    /// 那些格子的源位置和读出来的方块实体（[`read_entities`] 之前是空的）。
+    ///
+    /// The source position and the block entity of those cells, empty before
+    /// [`read_entities`].
+    entities: Vec<(BlockPos, Option<Tag>)>,
+    /// `Mode.MOVE` 要清空的源格（官方的 `Deque`：没有方块实体也不实心的放前面）。
+    ///
+    /// The source cells `Mode.MOVE` clears (vanilla's `Deque`: cells that are neither block
+    /// entities nor solid go first).
     sources: VecDeque<BlockPos>,
 }
 
-/// 官方 `clone` 的第一段：检查范围和加载，再按 z、y、x 收集。`to` 是目标在别的维度时的那一边
+/// 检查过的范围：源区的两个角，和从源到目标的偏移。
+///
+/// A checked range: the source's corners and the offset from source to destination.
+#[derive(Clone, Copy)]
+struct Area {
+    min: BlockPos,
+    max: BlockPos,
+    offset: BlockPos,
+}
+
+impl Area {
+    /// 官方 `clone` 收集之前的检查，先后一样。`target` 是别的维度时的目标那一边。
+    ///
+    /// The checks vanilla `clone` makes before collecting, in the same order. `target` is the
+    /// destination side in another dimension.
+    fn check(
+        source: &Region,
+        target: Option<&Region>,
+        (begin, end, destination): (BlockPos, BlockPos, BlockPos),
+        mode: CloneMode,
+    ) -> Result<Self, CommandFail> {
+        let destination_side = target.unwrap_or(source);
+        // `getLoadedDimensionAndPosition` 在计算包围盒之前检查三个输入位置。
+        // `getLoadedDimensionAndPosition` checks all input positions before building the boxes.
+        loaded_block(source, begin)?;
+        loaded_block(source, end)?;
+        loaded_block(destination_side, destination)?;
+        let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
+        let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
+        let span = BlockPos::new(max.x - min.x, max.y - min.y, max.z - min.z);
+        let dest_max = destination.offset(span.x, span.y, span.z);
+        // 官方只在源和目标是同一个维度时查重叠。
+        // Vanilla checks the overlap only when both sides are the same dimension.
+        if mode == CloneMode::Normal
+            && target.is_none()
+            && intersects(min, max, destination, dest_max)
+        {
+            return Err(fail("commands.clone.overlap"));
+        }
+        let area = i64::from(span.x)
+            .saturating_add(1)
+            .saturating_mul(i64::from(span.y).saturating_add(1))
+            .saturating_mul(i64::from(span.z).saturating_add(1));
+        let limit = i64::from(source.global.block_rules.max_block_modifications);
+        if area > limit {
+            return Err(fail_with(
+                "commands.clone.toobig",
+                [TranslateArg::from(limit), area.into()],
+            ));
+        }
+        // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`：
+        // 范围里的每个区块都要加载着。目标伸出建筑高度不算没加载，那几格放不下而已。两个角
+        // 反着写时官方那个循环一圈不走，之后读方块时当场加载；这里不能当场加载，一样报没加载。
+        // Vanilla `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
+        // destEnd)`: every chunk of the range must be loaded. A destination past the build height
+        // is not unloaded; those cells just do not get placed. With reversed corners vanilla's
+        // loop never runs and reading the blocks loads the chunks on the spot, which cannot
+        // happen here, so that reports unloaded as well.
+        if !chunks_loaded(source, min, max)
+            || !chunks_loaded(destination_side, destination, dest_max)
+        {
+            return Err(fail("argument.pos.unloaded"));
+        }
+        let offset = BlockPos::new(
+            destination.x - min.x,
+            destination.y - min.y,
+            destination.z - min.z,
+        );
+        Ok(Self { min, max, offset })
+    }
+}
+
+/// 官方 `LevelReader.hasChunksAt`：从 `min` 到 `max` 经过的区块都加载着。
+///
+/// Vanilla `LevelReader.hasChunksAt`: every chunk from `min` to `max` is loaded.
+fn chunks_loaded(region: &Region, min: BlockPos, max: BlockPos) -> bool {
+    let (first, last) = (min.chunk(), max.chunk());
+    (first.x..=last.x)
+        .all(|x| (first.z..=last.z).all(|z| region.chunks.is_loaded(ChunkPos::new(x, z))))
+}
+
+/// 官方 `clone` 的第一段：按 z、y、x 收集。`to` 是目标在别的维度时的那一边
 /// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。
 ///
-/// Stage one of vanilla `clone`: check the bounds and loading, then collect in z, y, x order.
-/// `to` is the destination side when it is another dimension (`clone from … to …`); `None`
-/// within one dimension, where everything reads `from`.
-fn plan_clone<'w, 't>(
-    from: Side<'_, 'w, 't>,
-    mut to: Option<Side<'_, 'w, 't>>,
-    begin: BlockPos,
-    end: BlockPos,
-    destination: BlockPos,
+/// Stage one of vanilla `clone`: collect in z, y, x order. `to` is the destination side when it
+/// is another dimension (`clone from … to …`); `None` within one dimension, where everything
+/// reads `from`.
+fn plan_clone<'w>(
+    source: &mut World<'w>,
+    mut to: Option<&mut World<'w>>,
+    area: Area,
     filter: &SourceFilter,
     style: Style,
-) -> Result<Plan, CommandFail> {
-    let Side {
-        world: source,
-        tables: source_tables,
-    } = from;
-    // 目标那一边：别的维度时是 `to`，否则就是源那一边。
-    // The destination side: `to` in another dimension, otherwise the source side.
-    macro_rules! target {
-        () => {
-            match &mut to {
-                Some(side) => &mut *side.world,
-                None => &mut *source,
-            }
-        };
-    }
-    // getLoadedDimensionAndPosition 在计算包围盒之前检查三个输入位置。
-    // getLoadedDimensionAndPosition checks all input positions before building the boxes.
-    loaded(source, begin)?;
-    loaded(source, end)?;
-    loaded(target!(), destination)?;
-    let same = to.is_none();
-    let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
-    let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
-    let span = BlockPos::new(max.x - min.x, max.y - min.y, max.z - min.z);
-    let dest_max = destination.offset(span.x, span.y, span.z);
-    let dest_min = BlockPos::new(
-        destination.x.min(dest_max.x),
-        destination.y.min(dest_max.y),
-        destination.z.min(dest_max.z),
-    );
-    let dest_max = BlockPos::new(
-        destination.x.max(dest_max.x),
-        destination.y.max(dest_max.y),
-        destination.z.max(dest_max.z),
-    );
-    // 官方只在源和目标是同一个维度时查重叠。
-    // Vanilla checks the overlap only when both sides are the same dimension.
-    if style.mode == CloneMode::Normal && same && intersects(min, max, dest_min, dest_max) {
-        return Err(fail("commands.clone.overlap"));
-    }
-    let area = i64::from(span.x)
-        .saturating_add(1)
-        .saturating_mul(i64::from(span.y).saturating_add(1))
-        .saturating_mul(i64::from(span.z).saturating_add(1));
-    let limit = i64::from(source.block_game_rules().max_block_modifications);
-    if area > limit {
-        return Err(fail_with(
-            "commands.clone.toobig",
-            [TranslateArg::from(limit), area.into()],
-        ));
-    }
-    // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`。
-    // Official `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
-    // destEnd)`.
-    loaded(target!(), dest_max)?;
-
-    let offset = BlockPos::new(dest_min.x - min.x, dest_min.y - min.y, dest_min.z - min.z);
+) -> Plan {
+    let Area { min, max, offset } = area;
     // 官方按 z、y、x 三层循环收集，分成实心、有方块实体、其它三张表。
+    // Vanilla collects in z, y, x order into three lists: solid, block entities and other.
     let mut solid = Vec::new();
     let mut with_entity = Vec::new();
+    let mut entities = Vec::new();
     let mut other = Vec::new();
     let mut sources = VecDeque::new();
     for z in min.z..=max.z {
@@ -173,36 +198,51 @@ fn plan_clone<'w, 't>(
                     continue;
                 }
                 let target = pos.offset(offset.x, offset.y, offset.z);
-                let previous = target!().block_state(target);
-                let entity = read_entity(source_tables, pos);
                 let info = BlockInfo {
                     pos: target,
                     state,
-                    previous,
-                    entity: entity.clone(),
+                    previous: to.as_deref_mut().unwrap_or(source).block_state(target),
                 };
-                if entity.is_some() {
-                    with_entity.push(info.clone());
+                if state.has_block_entity() {
+                    with_entity.push(info);
+                    entities.push((pos, None));
                     sources.push_back(pos);
-                } else if source.block_state(pos).is_solid_render() {
-                    solid.push(info.clone());
+                } else if state.is_solid_render() || state.is_collision_shape_full_block() {
+                    solid.push(info);
                     sources.push_back(pos);
                 } else {
-                    other.push(info.clone());
+                    other.push(info);
                     sources.push_front(pos);
                 }
             }
         }
     }
 
+    let first_entity = solid.len();
     let mut blocks = solid;
-    blocks.extend(with_entity.iter().cloned());
-    blocks.extend(other);
-    Ok(Plan {
+    blocks.append(&mut with_entity);
+    blocks.append(&mut other);
+    Plan {
+        area,
         blocks,
-        with_entity,
+        first_entity,
+        entities,
         sources,
-    })
+    }
+}
+
+/// 读出源格的方块实体，官方收集时的 `saveCustomOnly` 加 `components()`。要在清空源区和放目标
+/// 区之前读：两边可能重叠。
+///
+/// Read the source block entities, vanilla's `saveCustomOnly` plus `components()` while
+/// collecting. This comes before the source is cleared and the destination placed, since the two
+/// may overlap.
+fn read_entities(source: &Region, plan: &mut Plan) {
+    for (pos, tag) in &mut plan.entities {
+        *tag = block_entity_cell::read(source, *pos)
+            .inspect_err(|error| tracing::warn!(?pos, ?error, "could not read a block entity"))
+            .ok();
+    }
 }
 
 /// 官方 `clone` 的标志：strict 时是 816 | 2，普通是 2（只通知客户端）。
@@ -213,150 +253,135 @@ fn place_flags(strict: bool) -> u32 {
 }
 
 /// 官方 `Mode.MOVE` 的清空，在放目标区之前：先把源格子换成屏障（不掉落、不更新邻居），再
-/// 写成空气（非 strict 时带邻居更新）。调用方先把源格的方块实体拿掉，并让方块实体表留在
-/// `Region` 里：空气引起的邻居更新会让旁边的命令方块、比较器读写它们自己的方块实体。源区和
-/// 目标区重叠时，重叠格子之后会被新方块盖掉。
+/// 写成空气（非 strict 时带邻居更新）。源区和目标区重叠时，重叠格子之后会被新方块盖掉。
 ///
 /// Vanilla `Mode.MOVE` clearing, before the destination: first swap the source cells for
 /// barriers (no drops, no neighbour updates), then write air (with neighbour updates when not
-/// strict). The caller removes the source block entities first and leaves the block entity
-/// tables in the `Region`: the neighbour updates from the air make nearby command blocks and
-/// comparators read and write their own block entities. Where source and destination
-/// overlap, the new blocks later cover the overlapping cells.
-fn clear_sources(world: &mut World, sources: &VecDeque<BlockPos>, strict: bool) {
-    let flags = place_flags(strict);
-    let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
-    let air = BlockState(mc_bamboo_data::blocks::AIR);
-    for pos in sources {
-        world.set_block(*pos, barrier, flags | 816);
-    }
-    let clear_flags = if strict { flags } else { 3 };
-    for pos in sources {
-        world.set_block(*pos, air, clear_flags);
-    }
+/// strict). Where source and destination overlap, the new blocks later cover the overlapping
+/// cells.
+fn clear_sources(source: &mut Region, id: PlayerId, plan: &Plan, strict: bool) {
+    in_world(source, id, |world| {
+        let flags = place_flags(strict);
+        let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
+        let air = BlockState(mc_bamboo_data::blocks::AIR);
+        for pos in &plan.sources {
+            world.set_block(*pos, barrier, flags | 816);
+        }
+        let clear_flags = if strict { flags } else { 3 };
+        for pos in &plan.sources {
+            world.set_block(*pos, air, clear_flags);
+        }
+    });
 }
 
-/// 官方 `clone` 的第三段：清空目标区，放方块和方块实体。返回放成功的格数和第四段（非 strict
-/// 时的邻居更新，`(位置, 原来的状态)`，按放的顺序）要更新的格子：邻居更新会让命令方块、
-/// 比较器读写方块实体，要等方块实体表放回 `Region` 以后由调用方做。
+/// 官方 `clone` 的后两段，都在目标那一边：清空目标区，放方块，再放方块实体；非 strict 时按放的
+/// 顺序反过来更新邻居。返回放成功的格数。
 ///
-/// Stage three of vanilla `clone`: clear the destination, place the blocks and block entities.
-/// Returns the number of placed cells and the cells stage four (the neighbour updates when not
-/// strict, `(position, previous state)` in placing order) must update: those updates make
-/// command blocks and comparators read and write block entities, so the caller runs them once
-/// the block entity tables are back in the `Region`.
-fn place_clone<'w, 't>(
-    from: Side<'_, 'w, 't>,
-    mut to: Option<Side<'_, 'w, 't>>,
-    plan: &Plan,
-    style: Style,
-) -> (i32, Vec<(BlockPos, BlockState)>) {
-    let Side {
-        world: source,
-        tables: source_tables,
-    } = from;
-    macro_rules! target {
-        () => {
-            match &mut to {
-                Some(side) => &mut *side.world,
-                None => &mut *source,
-            }
-        };
-    }
-    macro_rules! target_tables {
-        () => {
-            match &mut to {
-                Some(side) => &mut *side.tables,
-                None => &mut *source_tables,
-            }
-        };
-    }
+/// The last two stages of vanilla `clone`, both on the destination side: clear it, place the
+/// blocks, then the block entities; when not strict, update the neighbours in reverse placing
+/// order. Returns the number of placed cells.
+fn place_clone(target: &mut Region, id: PlayerId, plan: &Plan, style: Style) -> i32 {
     let flags = place_flags(style.strict);
     let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
     // 官方先用屏障清掉目标区（反序），再正序放新方块。
     // Vanilla clears the destination with barriers (in reverse), then places in order.
-    for info in plan.blocks.iter().rev() {
-        target!().set_block(info.pos, barrier, flags | 816);
-        remove_entity(target_tables!(), info.pos);
-    }
-    let mut count = 0;
-    for info in &plan.blocks {
-        if target!().set_block(info.pos, info.state, flags) {
-            count += 1;
+    let count = in_world(target, id, |world| {
+        for info in plan.blocks.iter().rev() {
+            world.set_block(info.pos, barrier, flags | 816);
         }
-    }
-    for info in &plan.with_entity {
-        if let Some(entity) = &info.entity {
-            write_entity(target_tables!(), info.pos, entity);
-            if entity.command_block.is_some() {
-                let (world, tables) = match &mut to {
-                    Some(side) => (&mut *side.world, &mut *side.tables),
-                    None => (&mut *source, &mut *source_tables),
-                };
-                crate::command_block::after_clone_load(world, tables.command_blocks, info.pos);
+        let mut count = 0;
+        for info in &plan.blocks {
+            if world.set_block(info.pos, info.state, flags) {
+                count += 1;
             }
         }
-        // 官方为带方块实体的格子再放一次状态，触发方块实体的刷新。
-        // Vanilla sets the state again on block-entity cells to refresh the block entity.
-        target!().set_block(info.pos, info.state, flags);
+        count
+    });
+    // 官方逐格 `loadCustomOnly` + `setComponents` + `setChanged`，再放一次状态。状态没变时
+    // 那次 `setBlock` 什么也不做；放旁边的方块时变过的（箱子的左右半边）这里改回来。
+    // Vanilla runs `loadCustomOnly`, `setComponents` and `setChanged` cell by cell, then sets the
+    // state again. That does nothing for an unchanged state; one that changed as its neighbours
+    // were placed (a chest half) is put back here.
+    for (info, (_, tag)) in plan.blocks[plan.first_entity..].iter().zip(&plan.entities) {
+        if let Some(tag) = tag
+            && let Err(error) = block_entity_cell::set_data(target, info.pos, tag)
+        {
+            tracing::warn!(pos = ?info.pos, ?error, "could not install a cloned block entity");
+        }
+        if target.chunks.block(info.pos) != Some(info.state.0) {
+            in_world(target, id, |world| {
+                world.set_block(info.pos, info.state, flags);
+            });
+        }
     }
-    let updates = if style.strict {
-        Vec::new()
-    } else {
-        plan.blocks
-            .iter()
-            .map(|info| (info.pos, info.previous))
-            .collect()
-    };
-    (count, updates)
+    if !style.strict {
+        in_world(target, id, |world| {
+            for info in plan.blocks.iter().rev() {
+                update_neighbours(world, info.pos, info.previous);
+            }
+        });
+    }
+    count
 }
 
-/// 把两边的方块实体表从 `Region` 里拿出来，各建一个方块世界交给 `work`，跑完把表放回去、
-/// 发出两边的效果。`target` 是别的维度时的目标那一边。
+/// 官方 `clone` 最后的 `toLevel.getBlockTicks().copyAreaFrom(fromLevel.getBlockTicks(), …)`：
+/// 源区排着的方块计划刻照抄到目标区，供电的循环命令方块、正在数时间的中继器和按钮因此接着走。
+/// 每种模式都做，不看过滤，搬走时源区的刻也留着；流体的计划刻官方不抄。
 ///
-/// Take both sides' block entity tables out of their `Region`s, build a block world for each
-/// and hand them to `work`; afterwards put the tables back and send both sides' effects.
+/// The `toLevel.getBlockTicks().copyAreaFrom(fromLevel.getBlockTicks(), …)` at the end of
+/// vanilla `clone`: the block ticks scheduled in the source are copied to the destination, so a
+/// powered repeating command block, a repeater or a button counting down carries on. Every mode
+/// does it regardless of the filter, and moving leaves the source's ticks in place. Vanilla does
+/// not copy fluid ticks.
+fn copy_block_ticks(source: &mut Region, target: Option<&mut Region>, area: Area) {
+    let ticks = source.block_ticks.copy_area(area.min, area.max);
+    // 官方全世界一个 `gameTime`；这里每个岛有自己的时钟，到期时刻换算成目标那边的。
+    // Vanilla has one `gameTime`; here each island has its own clock, so the trigger times are
+    // converted to the target's.
+    let from = source.tick.game_time();
+    let target = target.unwrap_or(source);
+    let shift = target.tick.game_time() - from;
+    target.block_ticks.paste_area(ticks, area.offset, shift);
+}
+
+/// 建一个方块世界跑 `work`，再发出它的效果。
+///
+/// Run `work` in a block world, then send its effects.
+fn in_world<R>(region: &mut Region, id: PlayerId, work: impl FnOnce(&mut World) -> R) -> R {
+    let (result, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let result = world.causing(Cause::Command, work);
+        (result, world.into_effects())
+    };
+    interaction::send_effects(region, Some(id), &effects);
+    result
+}
+
+/// 两边各建一个方块世界，收集这次复制，再读出源格的方块实体。`target` 是别的维度时的目标那
+/// 一边。
+///
+/// Build a block world for each side, collect the clone and read the source block entities.
 /// `target` is the destination side in another dimension.
-fn with_sides<R>(
+fn collect(
     source: &mut Region,
-    mut target: Option<&mut Region>,
-    id: PlayerId,
-    work: impl for<'a, 'w, 't> FnOnce(Side<'a, 'w, 't>, Option<Side<'a, 'w, 't>>) -> R,
-) -> R {
-    let mut source_tables = Tables::take(source);
-    let mut target_tables = target.as_deref_mut().map(Tables::take);
-    let (result, source_effects, target_effects) = {
-        let (mut source_level, source_ticks) = source.block_level();
-        let mut source_world = World::new(&mut source_level, source_ticks);
-        let mut target_parts = target.as_deref_mut().map(Region::block_level);
-        let mut target_world = target_parts
+    target: Option<&mut Region>,
+    area: (BlockPos, BlockPos, BlockPos),
+    filter: &SourceFilter,
+    style: Style,
+) -> Result<Plan, CommandFail> {
+    let area = Area::check(source, target.as_deref(), area, style.mode)?;
+    let mut plan = {
+        let (mut level, ticks) = source.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let mut parts = target.map(Region::block_level);
+        let mut other = parts
             .as_mut()
             .map(|(level, ticks)| World::new(level, ticks));
-        let mut source_borrow = source_tables.borrow();
-        let mut target_borrow = target_tables.as_mut().map(Tables::borrow);
-        let result = work(
-            Side {
-                world: &mut source_world,
-                tables: &mut source_borrow,
-            },
-            match (&mut target_world, &mut target_borrow) {
-                (Some(world), Some(tables)) => Some(Side { world, tables }),
-                _ => None,
-            },
-        );
-        let source_effects = source_world.into_effects();
-        let target_effects = target_world.map(World::into_effects);
-        (result, source_effects, target_effects)
+        plan_clone(&mut world, other.as_mut(), area, filter, style)
     };
-    source_tables.put(source);
-    if let (Some(tables), Some(target)) = (target_tables, target.as_deref_mut()) {
-        tables.put(target);
-    }
-    interaction::send_effects(source, Some(id), &source_effects);
-    if let (Some(effects), Some(target)) = (target_effects, target) {
-        interaction::send_effects(target, Some(id), &effects);
-    }
-    result
+    read_entities(source, &mut plan);
+    Ok(plan)
 }
 
 fn intersects(a: BlockPos, b: BlockPos, c: BlockPos, d: BlockPos) -> bool {
@@ -375,8 +400,8 @@ impl<'a> SourceFilter<'a> {
         end: BlockPos,
         predicate: Option<&'a BlockPredicateInput>,
     ) -> Self {
-        // 挪出活动方块实体表前记录匹配位置，且只遍历合法体积。
-        // Snapshot matching cells before taking the live entity tables, within the volume limit.
+        // 建方块世界前记录匹配位置，且只遍历合法体积。
+        // Snapshot matching cells before building the block worlds, within the volume limit.
         let matched = predicate.filter(|p| p.nbt().is_some()).map(|filter| {
             let mut cells = HashSet::new();
             let side = |a: i32, b: i32| i64::from(a.abs_diff(b)) + 1;
@@ -384,17 +409,15 @@ impl<'a> SourceFilter<'a> {
                 .saturating_mul(side(begin.y, end.y))
                 .saturating_mul(side(begin.z, end.z));
             if volume <= i64::from(region.global.block_rules.max_block_modifications)
-                && super::blocks::loaded_block(region, begin).is_ok()
-                && super::blocks::loaded_block(region, end).is_ok()
+                && loaded_block(region, begin).is_ok()
+                && loaded_block(region, end).is_ok()
             {
                 for z in begin.z.min(end.z)..=begin.z.max(end.z) {
                     for y in begin.y.min(end.y)..=begin.y.max(end.y) {
                         for x in begin.x.min(end.x)..=begin.x.max(end.x) {
                             let pos = BlockPos::new(x, y, z);
                             let state = BlockState(region.chunks.block(pos).unwrap_or(0));
-                            if filter.matches(state, || {
-                                crate::region::block_entity_cell::read(region, pos).ok()
-                            }) {
+                            if filter.matches(state, || block_entity_cell::read(region, pos).ok()) {
                                 cells.insert(pos);
                             }
                         }
@@ -418,63 +441,6 @@ impl<'a> SourceFilter<'a> {
             },
         }
     }
-}
-
-/// 一个世界里三张方块实体表借到同一个 `World` 生命周期之外。
-struct EntityTables<'a> {
-    containers: &'a mut crate::container::Containers,
-    block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
-    command_blocks: &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
-}
-
-fn read_entity(tables: &EntityTables<'_>, pos: BlockPos) -> Option<EntityData> {
-    let mut container = tables.containers.get(&pos).cloned();
-    if let Some(copy) = &mut container {
-        copy.close();
-    }
-    let block_items = tables.block_items.get(&pos).cloned();
-    let command_block = tables.command_blocks.get(&pos).cloned();
-    if container.is_none() && block_items.is_none() && command_block.is_none() {
-        return None;
-    }
-    Some(EntityData {
-        container,
-        block_items,
-        command_block,
-    })
-}
-
-fn write_entity(tables: &mut EntityTables<'_>, pos: BlockPos, data: &EntityData) {
-    match &data.container {
-        Some(container) => {
-            tables.containers.insert(pos, container.clone());
-        }
-        None => {
-            tables.containers.remove(&pos);
-        }
-    }
-    match &data.block_items {
-        Some(patch) => {
-            tables.block_items.insert(pos, patch.clone());
-        }
-        None => {
-            tables.block_items.remove(&pos);
-        }
-    }
-    match &data.command_block {
-        Some(block) => {
-            tables.command_blocks.insert(pos, block.clone());
-        }
-        None => {
-            tables.command_blocks.remove(&pos);
-        }
-    }
-}
-
-fn remove_entity(tables: &mut EntityTables<'_>, pos: BlockPos) {
-    tables.containers.remove(&pos);
-    tables.block_items.remove(&pos);
-    tables.command_blocks.remove(&pos);
 }
 
 /// 命令树里每个可执行节点的样式由 `Builder` 绑成单独的闭包；这里导出一组入口。
@@ -558,55 +524,40 @@ fn clone_command(
     let to = dimension("targetDimension")?;
     region.region_or_blank(from);
     region.region_or_blank(to);
+    let source_box = (begin, end);
+    let far = |corner: i32, a: i32, b: i32| {
+        corner.saturating_add(i32::try_from(a.abs_diff(b)).unwrap_or(i32::MAX))
+    };
+    let target_box = (
+        destination,
+        BlockPos::new(
+            far(destination.x, begin.x, end.x),
+            destination.y,
+            far(destination.z, begin.z, end.z),
+        ),
+    );
+    if from == to {
+        region.stand_among(from, &[], &[source_box, target_box]);
+    } else {
+        region.stand_among(from, &[], &[source_box]);
+        region.stand_among(to, &[], &[target_box]);
+    }
     let result = {
         let (source, mut target) = region.pair_mut(from, to);
         let filter = SourceFilter::new(source, begin, end, filter.as_ref());
-        let plan = with_sides(source, target.as_deref_mut(), id, |from, to| {
-            plan_clone(from, to, begin, end, destination, &filter, style)
-        });
-        // 第二段（`Mode.MOVE`）：方块实体表留在 `Region` 里清空源区，邻格的命令方块、比较器
-        // 收到的邻居更新读写得到它们自己的方块实体。
-        // Stage two (`Mode.MOVE`): clear the source with the block entity tables left in the
-        // `Region`, so neighbouring command blocks and comparators reach their own block
-        // entities from the neighbour updates.
-        let result = plan.map(|plan| {
+        collect(
+            source,
+            target.as_deref_mut(),
+            (begin, end, destination),
+            &filter,
+            style,
+        )
+        .map(|plan| {
             if style.mode == CloneMode::Move {
-                for pos in &plan.sources {
-                    source.containers.remove(pos);
-                    source.block_items.remove(pos);
-                    source.command_blocks.remove(pos);
-                }
-                let effects = {
-                    let (mut level, ticks) = source.block_level();
-                    let mut world = World::new(&mut level, ticks);
-                    clear_sources(&mut world, &plan.sources, style.strict);
-                    world.into_effects()
-                };
-                interaction::send_effects(source, Some(id), &effects);
+                clear_sources(source, id, &plan, style.strict);
             }
-            with_sides(source, target.as_deref_mut(), id, |from, to| {
-                place_clone(from, to, &plan, style)
-            })
-        });
-        // 第四段：方块实体表放回去以后，在目标那一边反序更新邻居。
-        // Stage four: with the block entity tables back, update neighbours on the destination
-        // side in reverse.
-        result.map(|(count, updates)| {
-            if !updates.is_empty() {
-                let side = match target {
-                    Some(target) => target,
-                    None => source,
-                };
-                let effects = {
-                    let (mut level, ticks) = side.block_level();
-                    let mut world = World::new(&mut level, ticks);
-                    for (pos, previous) in updates.iter().rev() {
-                        update_neighbours(&mut world, *pos, *previous);
-                    }
-                    world.into_effects()
-                };
-                interaction::send_effects(side, Some(id), &effects);
-            }
+            let count = place_clone(target.as_deref_mut().unwrap_or(source), id, &plan, style);
+            copy_block_ticks(source, target, plan.area);
             count
         })
     };
@@ -626,42 +577,14 @@ fn clone_command(
     Ok(())
 }
 
-/// 从一份 `Region` 里暂时拿出来的三张方块实体表（`block_level` 借走 `Region` 期间用）。
-///
-/// The three block-entity tables taken out of a `Region` for a while (used while
-/// `block_level` borrows the `Region`).
-struct Tables {
-    containers: crate::container::Containers,
-    block_items: crate::pos_map::PosMap<ComponentPatch>,
-    command_blocks: crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
-}
-
-impl Tables {
-    fn take(region: &mut Region) -> Self {
-        Self {
-            containers: std::mem::take(&mut region.containers),
-            block_items: std::mem::take(&mut region.block_items),
-            command_blocks: std::mem::take(&mut region.command_blocks),
-        }
-    }
-
-    fn borrow(&mut self) -> EntityTables<'_> {
-        EntityTables {
-            containers: &mut self.containers,
-            block_items: &mut self.block_items,
-            command_blocks: &mut self.command_blocks,
-        }
-    }
-
-    fn put(self, region: &mut Region) {
-        region.containers = self.containers;
-        region.block_items = self.block_items;
-        region.command_blocks = self.command_blocks;
-    }
-}
+#[cfg(test)]
+pub(crate) mod entity_tests;
 
 #[cfg(test)]
-mod tests {
+mod tick_tests;
+
+#[cfg(test)]
+pub(crate) mod tests {
     use mc_bamboo_core::BlockPos;
     use mc_bamboo_data::blocks;
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -675,7 +598,7 @@ mod tests {
         region::Region,
     };
 
-    fn world() -> (Global, Region, PlayerId) {
+    pub(crate) fn world() -> (Global, Region, PlayerId) {
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
         let mut player = Player::new(
@@ -692,7 +615,7 @@ mod tests {
         (Global::default(), region, id)
     }
 
-    fn run(global: &mut Global, region: &mut Region, id: PlayerId, command: &str) {
+    pub(crate) fn run(global: &mut Global, region: &mut Region, id: PlayerId, command: &str) {
         command::on_command(global, region, id, command, None);
     }
 
@@ -871,5 +794,69 @@ mod tests {
             &format!("clone 2 {y} 2 3 {y} 2 6 {y} 2"),
         );
         assert_eq!(at(&region, BlockPos::new(6, y, 2)), blocks::AIR);
+    }
+
+    /// 官方 `hasChunksAt`：源区和目标区中间的区块没加载也不行，两端加载着不够。
+    ///
+    /// Vanilla `hasChunksAt`: an unloaded chunk in the middle of either range fails too, not
+    /// only one at the ends.
+    #[test]
+    fn every_chunk_of_both_ranges_must_be_loaded() {
+        // 一格宽的长条，端点在 (0, 0)、(2, 0)；目标在 z 方向隔开。只有 (1, 0) 或 (1, 2) 缺着。
+        // A strip one block wide ending in (0, 0) and (2, 0), its copy further along z; only
+        // (1, 0) or (1, 2) is missing.
+        for (missing, copied) in [(None, true), (Some((1, 0)), false), (Some((1, 2)), false)] {
+            for line in [
+                "clone 4 -57 4 40 -57 4 4 -57 36",
+                "clone 40 -57 4 4 -57 4 4 -57 36",
+                "clone 4 -57 4 40 -57 4 4 -57 36 strict masked force",
+                "clone 4 -57 4 40 -57 4 4 -57 36 filtered stone move",
+            ] {
+                let (mut global, mut region, id) = world();
+                region.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+                for (x, z) in (0..3).flat_map(|x| (0..3).map(move |z| (x, z))) {
+                    if missing != Some((x, z)) {
+                        region.chunks.load(
+                            mc_bamboo_core::ChunkPos::new(x, z),
+                            Box::new(mc_bamboo_world::column::ChunkColumn::from_template()),
+                        );
+                    }
+                }
+                for x in [4, 40] {
+                    assert!(
+                        region
+                            .chunks
+                            .set_block(BlockPos::new(x, -57, 4), blocks::STONE)
+                    );
+                }
+                run(&mut global, &mut region, id, line);
+                for x in [4, 40] {
+                    let there = at(&region, BlockPos::new(x, -57, 36));
+                    assert_eq!(there == blocks::STONE, copied, "{line}, {missing:?}");
+                    let moved = copied && line.ends_with("move");
+                    let source = at(&region, BlockPos::new(x, -57, 4));
+                    assert_eq!(source == blocks::STONE, !moved, "{line}, {missing:?}");
+                }
+            }
+        }
+    }
+
+    /// 目标伸出建筑高度：官方只查 `destination` 这一角在不在世界里，放得下的照放。
+    ///
+    /// A destination past the build height: vanilla checks only the `destination` corner against
+    /// the world, and what fits is placed.
+    #[test]
+    fn a_copy_may_stick_out_of_the_build_height() {
+        let (mut global, mut region, id) = world();
+        run(&mut global, &mut region, id, "fill 2 -57 2 2 -54 2 stone");
+        run(
+            &mut global,
+            &mut region,
+            id,
+            "clone 2 -57 2 2 -54 2 6 318 6",
+        );
+        for y in [318, 319] {
+            assert_eq!(at(&region, BlockPos::new(6, y, 6)), blocks::STONE, "{y}");
+        }
     }
 }

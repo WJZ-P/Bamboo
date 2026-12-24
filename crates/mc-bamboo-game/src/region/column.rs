@@ -24,7 +24,10 @@ use mc_bamboo_world::{
     column::ChunkColumn, director::ChunkBundle, light::generate::GeneratedLight, poi::PoiColumn,
 };
 
-use super::content_snapshot::{BorrowedParts, TickSnapshot, UpperParts};
+use super::{
+    content_id::ContentId,
+    content_snapshot::{BorrowedParts, TickSnapshot, UpperParts},
+};
 use crate::{
     chunk_codec::PackedChunk, command_block::CommandBlockData, container::ContainerEntry,
     lectern::Book, profiler::SubPhase, region::Region,
@@ -141,6 +144,14 @@ pub struct RegionColumn {
     /// never pristine and its unload always writes, or the stale entities on
     /// disk would come back.
     entities_changed: bool,
+    /// 方块和上层内容（不含实体）现在是哪一份，见 `content_id.rs`；`None` 是说不准，要写盘。
+    /// The id of the blocks and upper content (entities apart), see `content_id.rs`; `None` is
+    /// unknown and must be written.
+    content: Option<ContentId>,
+    /// 盘上已经有这个盒子的全部内容，实体也在内：没人要了就丢掉，下次从盘上读。
+    /// The disk holds everything in this box, entities included: drop it when nobody wants it
+    /// and read it back next time.
+    on_disk: bool,
     pending_reads: Option<Box<PendingEntityReads>>,
     /// 计算池预编码好的网络区块包体（仅缓存提示，不进存档也不影响原样判定）。
     /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`，
@@ -171,6 +182,7 @@ struct Parts {
     /// 默认空；`take_columns` 和存盘解码各自填值。
     poi: PoiColumn,
     poi_version_changed: bool,
+    content: Option<ContentId>,
 }
 
 impl Parts {
@@ -189,6 +201,8 @@ impl Parts {
             poi_version_changed: self.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
+            content: None,
+            on_disk: false,
             pending_reads: None,
             preencoded_body: None,
         })
@@ -348,7 +362,13 @@ impl ChunkBundle for RegionColumn {
     /// 记下版本号，取出来时看版本号变没变），方块和光照的任何一次写都会换版本号：
     /// 邻居的光照进来、补建数据层、方块改了又改回去，都算写过。
     /// 上层这一层的内容本来就都是些空表，直接问空不空。
+    ///
+    /// 盘上已经有全部内容的盒子也一样能丢，下次从盘上读。
+    /// So can a box whose content is all on disk; it is read back next time.
     fn is_pristine(&self) -> bool {
+        if self.on_disk && !self.entities_changed {
+            return true;
+        }
         let upper_empty = self.ticks.is_none()
             && self.block_entities.is_empty()
             && self.redstone.is_empty()
@@ -424,11 +444,13 @@ impl RegionColumn {
     ) -> Self {
         debug_assert_ne!(dim, mc_bamboo_core::DimId::Overworld, "主世界用超平坦模板");
         let column = cache[dim.index().saturating_sub(1).min(1)].get_or_init(|| {
+            use mc_bamboo_data::state_cell;
             let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
             let height = mc_bamboo_world::LevelHeight::of(facts);
-            let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height.height() as usize];
+            let mut blocks =
+                vec![vec![state_cell(mc_bamboo_data::blocks::AIR); 256]; height.height() as usize];
             for (layer, &state) in blocks.iter_mut().zip(layers) {
-                layer.fill(state);
+                layer.fill(state_cell(state));
             }
             let chunk = crate::worldgen::GeneratedChunk {
                 dimension: dim,
@@ -442,6 +464,7 @@ impl RegionColumn {
                 block_entities: Vec::new(),
                 entities: Vec::new(),
                 entity_tags: Vec::new(),
+                ticks: Vec::new(),
             };
             let column = crate::worldgen::build_region_column(&chunk).expect("模板总能组装");
             (*column.column).clone()
@@ -474,6 +497,8 @@ impl RegionColumn {
             poi_version_changed: false,
             legacy_block_states: false,
             entities_changed: false,
+            content: None,
+            on_disk: false,
             pending_reads: None,
             preencoded_body: None,
         }
@@ -495,6 +520,8 @@ impl RegionColumn {
             poi_version_changed: parts.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
+            content: None,
+            on_disk: false,
             pending_reads: None,
             preencoded_body: None,
         })
@@ -529,8 +556,19 @@ impl RegionColumn {
     /// A disk chunk saved before `features` has no block entities, so the ones
     /// the resumed `features` just placed stay; when the disk has any, the disk's
     /// whole group is used.
+    ///
+    /// 计划刻两边都要：盘上的在前，续跑的 `features` 刚排下的接在后面，每格每种留先到的
+    /// 一条（官方续跑时往同一个 `ProtoChunkTicks` 里追加）。
+    /// Ticks are kept from both: the disk's first, then those the resumed `features` just
+    /// scheduled, one per position and kind (vanilla appends to the same `ProtoChunkTicks`).
     pub fn adopt_upper_content(&mut self, source: RegionColumn) {
-        self.ticks = source.ticks;
+        self.ticks = match (source.ticks, self.ticks.take()) {
+            (Some(mut disk), Some(generated)) => {
+                disk.append(generated);
+                Some(disk)
+            }
+            (disk, generated) => disk.or(generated),
+        };
         let source_has_block_entities = !source.block_entities.entities().is_empty()
             || !source.containers.is_empty()
             || !source.block_items.is_empty()
@@ -558,6 +596,47 @@ impl RegionColumn {
         self.poi_version_changed = source.poi_version_changed;
         self.legacy_block_states = source.legacy_block_states;
         self.entities_changed = source.entities_changed;
+        self.content = None;
+        self.on_disk = false;
+    }
+
+    /// 方块和上层内容现在是哪一份。 / The id of the blocks and upper content.
+    pub(crate) fn content(&self) -> Option<ContentId> {
+        self.content
+    }
+
+    /// 刚从盘上读出来，盘上就是这一份。旧写法、别的版本的 POI 要改写的不算。
+    /// Just read from the disk, which holds exactly this. Not so for old block keys or POI of
+    /// another version, which are due to be rewritten.
+    pub(crate) fn mark_read_from_disk(&mut self) {
+        if !self.legacy_block_states && !self.poi_version_changed {
+            self.content = Some(ContentId::ON_DISK);
+            self.on_disk = true;
+        }
+    }
+
+    /// 核实过方块和上层内容盘上已经有了；`all` 是实体也不用写。
+    /// The blocks and upper content were found to be on disk; `all` when entities need no write
+    /// either.
+    pub(crate) fn mark_on_disk(&mut self, all: bool) {
+        self.content = Some(ContentId::ON_DISK);
+        self.on_disk = all;
+    }
+
+    /// 实体那一份要不要写：官方有实体就写，空的只在上次不空时写一次（`EntityStorage.emptyChunks`）。
+    /// Whether the entity file must be written: vanilla always writes entities, and an empty
+    /// list only once after a non-empty one (`EntityStorage.emptyChunks`).
+    pub(crate) fn owes_entities(&self) -> bool {
+        self.entities_changed || !self.entities.is_empty()
+    }
+
+    /// 方块坏了、重新生成的区块接回 `entities/` 里完好的实体（官方两份分开读，方块坏了实体还在）。
+    ///
+    /// A chunk regenerated because its blocks were damaged takes back the intact entities of
+    /// `entities/`; vanilla reads the two separately, so they outlive the blocks.
+    pub(crate) fn adopt_saved_entities(&mut self, source: RegionColumn) {
+        self.entities.adopt_saved(source.entities);
+        self.pending_reads = source.pending_reads;
     }
 
     /// 生成期刷怪的结果放进这个盒子（官方 `ProtoChunk.addEntity`）。和读盘的行一样，
@@ -902,6 +981,9 @@ impl Region {
         let mut parts: BTreeMap<ChunkPos, Parts> = chunks
             .iter()
             .map(|&pos| {
+                // 各表还没搬空、版本号还没换新，先问现在是哪一份内容。
+                // Ask for the content id before the tables are emptied and the revision moves.
+                let content = self.unload_content(pos);
                 let column = self
                     .chunks
                     .take_column(pos)
@@ -910,6 +992,7 @@ impl Region {
                     pos,
                     Parts {
                         column: Some(column),
+                        content: Some(content),
                         ..Parts::default()
                     },
                 )
@@ -1030,8 +1113,21 @@ impl Region {
         Ok(parts
             .into_iter()
             .map(|(pos, part)| {
+                let content = part.content;
                 let mut column = part.finish();
-                column.entities_changed = self.dirty.forget_entities(pos);
+                column.content = content;
+                // 空的只在上次存下的不空时才欠一次：来过又走了的不算。
+                // An empty list is owed only if the last one saved held something, not when
+                // entities merely passed through.
+                let emptied = self.dirty.entity_file_holds_any(pos);
+                let marked = self.dirty.forget_unloaded(pos);
+                let owed = if column.entities.is_empty() {
+                    emptied
+                } else {
+                    marked
+                };
+                column.entities_changed =
+                    owed && !self.dirty.misses(super::content_id::miss::ENTITIES);
                 (pos, column)
             })
             .collect())
@@ -1078,6 +1174,8 @@ impl Region {
             poi_version_changed,
             legacy_block_states,
             entities_changed,
+            content,
+            on_disk: _,
             pending_reads: _,
             preencoded_body,
         } = *column;
@@ -1107,6 +1205,15 @@ impl Region {
         if entities_changed {
             self.dirty.mark_entities(pos);
         }
+        // 邻居促使它补建了光照段时内容已经不是盘上那一份，不记。
+        // If a neighbour made it allocate light sections it no longer matches the disk.
+        if rebind_untouched && let Some(content) = content {
+            self.dirty
+                .set_content(pos, self.chunks.revision(pos), content);
+        }
+        // 还欠着的，盘上那份里可能有。 / While a save is owed, the file may still hold some.
+        self.dirty
+            .note_entity_file(pos, entities_changed || !entities.is_empty());
         drop(poi_scope);
         self.profiler.end_sub();
 
@@ -1142,14 +1249,20 @@ impl Region {
         drop(block_entities_scope);
         let redstone_scope = scope("deliver.redstone");
         self.redstone.insert_chunk(redstone, now);
+        // 装进各表不算改过。 / Filling the tables is no change.
+        self.take_touched(pos);
         drop(redstone_scope);
         let entities_scope = scope("deliver.entities");
         // 读盘回来的袭击者按 `RaidId` 登记回自己的袭击（官方
         // `Raider.readAdditionalSaveData`）。
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
+        let with_data = entities.arrives_with_data();
         for raider in self.entities.insert_chunk(entities) {
             crate::raid::rejoin_loaded_raider(self, raider);
+        }
+        if with_data {
+            crate::plugin::entities::note_loaded(self, pos);
         }
         drop(entities_scope);
 
@@ -1169,6 +1282,7 @@ impl Region {
             let _ = self.chunk_cache.insert_body(pos, revision, body);
         }
         self.profiler.end_sub();
+        crate::plugin::regions::chunk_arrived(self, pos);
     }
 
     /// Director 交付一个完整的区块束到 `pos`（已加载模式）。

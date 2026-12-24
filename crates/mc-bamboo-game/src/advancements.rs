@@ -198,6 +198,20 @@ pub(crate) struct PlayerAdvancements {
     pub selected_tab: Option<usize>,
     /// 首个玩家 tick 的无条件进度是否已经处理过。
     pub automatic_done: bool,
+    /// 命令在别的岛上给他触发的、只差 `player` 谓词没判的判据：回到自己脚下的地再判
+    /// （[`crate::advancement_triggers::judge_at_home`]）。
+    ///
+    /// Criteria a command triggered from another island with only the `player` predicate left to
+    /// judge, which waits for the ground the player is on
+    /// ([`crate::advancement_triggers::judge_at_home`]).
+    pub(crate) unjudged: Vec<Listener>,
+    /// 在别的岛上做完的进度奖励的战利品表：表里的条件看他脚下的地，也等回去再抽
+    /// （[`crate::advancement_rewards::pay_loot`]）。
+    ///
+    /// Loot tables of advancements completed on another island: their conditions look at the
+    /// ground the player is on too, so they are rolled back there
+    /// ([`crate::advancement_rewards::pay_loot`]).
+    pub(crate) owed_loot: Vec<String>,
 }
 
 /// 判据完成时刻。官方用 `Instant.now()`（墙上时钟）；Bamboo 用同一个钟表，
@@ -229,6 +243,8 @@ impl Default for PlayerAdvancements {
             first_packet: true,
             selected_tab: None,
             automatic_done: false,
+            unjudged: Vec::new(),
+            owed_loot: Vec::new(),
         }
     }
 }
@@ -239,7 +255,9 @@ impl PlayerAdvancements {
     /// Carry the progress over to another advancement tree by id, dropping what it lacks.
     fn move_to(&mut self, source: &crate::datapack::advancements::AdvancementSource) {
         let file = progress_file(self.source.tree(), &self.progress);
+        let owed_loot = std::mem::take(&mut self.owed_loot);
         *self = Self::from_progress(source, file);
+        self.owed_loot = owed_loot;
     }
 
     /// 从解析好的进度档案构造。未知进度、未知判据照官方忽略 / 按定义补齐。
@@ -312,6 +330,11 @@ impl PlayerAdvancements {
 
     /// 官方 `revoke`。返回是否发生变化。
     pub(crate) fn revoke(&mut self, tree: &AdvancementTree, index: usize, criterion: &str) -> bool {
+        // 等着补判的算已经做完了，这时一起撤掉。
+        // One still waiting to be judged counts as done, and is revoked with the rest.
+        self.unjudged.retain(|listener| {
+            listener.advancement() != index || listener.criterion(tree).0 != criterion
+        });
         // 没有条目就没有完成的判据可撤。
         // Without an entry there is no done criterion to revoke.
         if !self.progress.contains_key(&index) {
@@ -703,6 +726,7 @@ pub(crate) fn tick(region: &mut Region) {
         crate::advancement_triggers::trigger_levitation(region, id);
         crate::advancement_triggers::track_start_falling(region, id);
         crate::advancement_triggers::track_lava_vehicle(region, id);
+        crate::advancement_triggers::judge_at_home(region, id);
         // 方块侧 / 实体侧这一刻攒下的事件，统一在玩家 tick 末尾 dispatch。
         crate::advancement_triggers::drain(region);
         if region
@@ -873,6 +897,18 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         display.frame.announcement_key(),
         [name.into(), name_component(tree, index).into()],
     );
+    if crate::plugin::screens_notices(region.plugins.as_deref(), &region.players[&player_id]) {
+        let notice = crate::plugin::Notice {
+            kind: mc_bamboo_plugin::abi::ANNOUNCE_ADVANCEMENT,
+            player: player_id,
+            uuid: region.players[&player_id].uuid,
+            name: region.players[&player_id].name.clone(),
+            killer: 0,
+            text: content,
+        };
+        crate::plugin::submit(region.plugins.as_deref(), notice.into_effect());
+        return;
+    }
     let frames = chat::system_frames(&content);
     chat::broadcast_system_message(region, &frames, None);
     let _ = Frame::Task;

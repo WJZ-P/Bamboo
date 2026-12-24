@@ -201,7 +201,7 @@ fn hit_entity(
             .entity_public(target)
             .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind))
     {
-        super::hanging::hurt_from_damage_source(world, target, &source);
+        super::hanging::hurt_from_damage_source(world, target, &source, HIT_DAMAGE);
         return;
     }
     // 载具不是活体：`doPostAttackEffects` 里被打者一侧没有效果。

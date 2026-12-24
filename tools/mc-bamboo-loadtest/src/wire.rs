@@ -239,11 +239,45 @@ pub fn chat_command_frame(command: &str) -> Vec<u8> {
 /// `player_action` with `START_DESTROY_BLOCK`: start digging `pos` from above;
 /// `block_changed_ack` answers `sequence`.
 pub fn start_destroy_block_frame(pos: BlockPos, sequence: i32) -> Vec<u8> {
+    destroy_block_frame(0, pos, sequence)
+}
+
+/// 同上，`STOP_DESTROY_BLOCK`：挖好了。
+///
+/// Same, `STOP_DESTROY_BLOCK`: the block is dug.
+pub fn stop_destroy_block_frame(pos: BlockPos, sequence: i32) -> Vec<u8> {
+    destroy_block_frame(2, pos, sequence)
+}
+
+fn destroy_block_frame(action: i32, pos: BlockPos, sequence: i32) -> Vec<u8> {
     let mut body = packet(play::serverbound::PLAYER_ACTION);
-    write_varint(&mut body, 0); // START_DESTROY_BLOCK
+    write_varint(&mut body, action);
     write_block_pos(&mut body, pos);
     body.push(1); // Direction.UP
     write_varint(&mut body, sequence);
+    frame(&body)
+}
+
+/// `use_item_on`：主手对着 `pos` 的顶面点一下（放方块、开箱子）。
+///
+/// `use_item_on`: main hand on the top face of `pos` (place a block, open a chest).
+pub fn use_item_on_frame(pos: BlockPos, sequence: i32) -> Vec<u8> {
+    let mut body = packet(play::serverbound::USE_ITEM_ON);
+    write_varint(&mut body, 0); // MAIN_HAND
+    write_block_pos(&mut body, pos);
+    write_varint(&mut body, 1); // Direction.UP
+    for cursor in [0.5_f32, 1.0, 0.5] {
+        body.extend_from_slice(&cursor.to_be_bytes());
+    }
+    body.extend_from_slice(&[0, 0]); // inside, world border
+    write_varint(&mut body, sequence);
+    frame(&body)
+}
+
+/// `container_close`。
+pub fn container_close_frame(container_id: i32) -> Vec<u8> {
+    let mut body = packet(play::serverbound::CONTAINER_CLOSE);
+    write_varint(&mut body, container_id);
     frame(&body)
 }
 

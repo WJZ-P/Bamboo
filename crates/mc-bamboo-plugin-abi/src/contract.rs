@@ -3,8 +3,8 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 3);
-        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
+            ABI_MINOR: u16 = 4);
+        status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8, TOO_SMALL = 9, BUSY = 10, GONE = 11);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
         record!(/// 借用的 UTF-8 字符串 / Borrowed UTF-8 string.
@@ -148,6 +148,22 @@ macro_rules! records {
                 /// 纵坐标 / Z.
                 z: f64,
             });
+        record!(/// 玩家 UUID，按网络字节序拆成两个数。 / Player UUID as two big-endian words.
+            Uuid {
+                /// 高位 / High word.
+                high: u64,
+                /// 低位 / Low word.
+                low: u64,
+            });
+        record!(/// 数据归属。位置对象使用维度句柄和坐标；区块使用区块 X/Z。 / Owner or dimension with block or chunk coordinates.
+            DataTarget {
+                /// 对象或维度句柄 / Object or dimension handle.
+                owner: Handle,
+                /// 区块或方块坐标 / Chunk or block position.
+                pos: BlockPos,
+                /// 对象种类 / Target kind.
+                kind: u8,
+            });
         number!(/// 装桶 / BucketFill.
             BUCKET_FILL: u16 = 6);
         record!(/// 装桶 / Bucket Fill.
@@ -244,6 +260,8 @@ macro_rules! records {
                 hand: u8,
                 /// 物品编号 / Item.
                 item: i32,
+                /// 点的是玩家还是实体；老字段 entity 对玩家也是网络编号 / Whether a player or an entity was clicked.
+                target: DataTarget,
             });
         number!(/// 修改告示牌 / SignEdit.
             SIGN_EDIT: u16 = 11);
@@ -306,6 +324,10 @@ macro_rules! records {
                 from: Location,
                 /// 目标位置 / To.
                 to: Location,
+                /// TELEPORT_BY_* / TELEPORT_BY_*.
+                cause: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
             });
         number!(/// 换维度 / ChangeDimension.
             CHANGE_DIMENSION: u16 = 15);
@@ -354,6 +376,10 @@ macro_rules! records {
                 player: Handle,
                 /// 伤害类型编号 / Damage type.
                 damage_type: i32,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 造成者的 UUID，未知为零 / Causing UUID or zero.
+                attacker_uuid: Uuid,
             });
         number!(/// 玩家受伤 / PlayerHurt.
             PLAYER_HURT: u16 = 19);
@@ -433,6 +459,14 @@ macro_rules! records {
                 player: Handle,
                 /// 菜单类型 / Menu type.
                 menu_type: i32,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 方块容器的位置 / Position of a block container.
+                pos: BlockPos,
+                /// 窗口编号 / Container.
+                container: i32,
+                /// 实体容器或零 / Entity container or zero.
+                entity: Handle,
             });
         number!(/// 关闭容器 / ContainerClose.
             CONTAINER_CLOSE: u16 = 24);
@@ -444,6 +478,14 @@ macro_rules! records {
                 player: Handle,
                 /// 窗口编号 / Container.
                 container: i32,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 方块容器的位置 / Position of a block container.
+                pos: BlockPos,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 实体容器或零 / Entity container or zero.
+                entity: Handle,
             });
         number!(/// 丢物品 / ItemDrop.
             ITEM_DROP: u16 = 25);
@@ -479,13 +521,6 @@ macro_rules! records {
             LogFn(level: u8, text: Str) -> Status);
         callback!(/// 只能从 on_load 登记 / Register during on_load only.
             ListenFn(kind: u16, priority: u8, flags: u8, call: Option<ListenerFn>, user: u64) -> Status);
-        record!(/// 玩家 UUID，按网络字节序拆成两个数。 / Player UUID as two big-endian words.
-            Uuid {
-                /// 高位 / High word.
-                high: u64,
-                /// 低位 / Low word.
-                low: u64,
-            });
         record!(/// 当前事件的实体身份和位置。 / Subject at the event boundary.
             EntitySubject {
                 /// 运行时句柄 / Runtime handle.
@@ -798,15 +833,6 @@ macro_rules! records {
             DATA_BLOCK_ENTITY: u8 = 4);
         number!(/// 数据对象种类 / Persistent target kind.
             DATA_ITEM: u8 = 5);
-        record!(/// 数据归属。位置对象使用维度句柄和坐标；区块使用区块 X/Z。 / Owner or dimension with block or chunk coordinates.
-            DataTarget {
-                /// 对象或维度句柄 / Object or dimension handle.
-                owner: Handle,
-                /// 区块或方块坐标 / Chunk or block position.
-                pos: BlockPos,
-                /// 对象种类 / Target kind.
-                kind: u8,
-            });
         callback!(/// 复制玩家背包格、方块容器格或生物装备槽 / Copy an inventory, container or mob equipment slot.
             ItemFromSlotFn(target: DataTarget, slot: i32, out: *mut Handle) -> Status);
         callback!(/// 用副本覆盖玩家背包格、方块容器格或生物装备槽 / Overwrite an inventory, container or mob equipment slot.
@@ -1186,8 +1212,10 @@ macro_rules! records {
                 name: Str,
                 /// OP 权限等级。 / OP permission level.
                 level: u8,
+                /// 玩家所在的维度，1.4 起 / Player's dimension, since 1.4.
+                dimension: Handle,
             });
-        callback!(/// 检查节点并输出 0 或 1。 / Check a node and return 0 or 1.
+        callback!(/// 检查节点并输出 0 或 1，1.4 起还能输出 PERMISSION_DEFAULT / Check a node and return 0, 1 or, since 1.4, PERMISSION_DEFAULT.
             PermissionProviderFn(subject: *const PermissionSubject, node: Str, user: u64, out: *mut u8) -> Status);
         callback!(/// 登记节点的缺省最低权限。 / Register a node's default minimum level.
             PermissionNodeFn(node: Str, level: u8) -> Status);
@@ -1744,6 +1772,888 @@ macro_rules! records {
             CurrencyAccountsFn(name: Str, out: *mut u32) -> Status);
         callback!(/// 读取流通总额 / Currency supply.
             CurrencySupplyFn(name: Str, out: *mut i64) -> Status);
+        // ---- 1.4 ----
+        number!(/// 这一格不动，或恢复成真的；`snapshot_blocks` 里「读不到」也是它。0 是空气 / Leave this cell alone or restore the real one; the same value marks missing cells in `snapshot_blocks`. Zero is air.
+            BLOCK_UNCHANGED: u64 = u64::MAX);
+        number!(/// 潜行 / Sneaking.
+            VIEW_SNEAKING: u32 = 1);
+        number!(/// 疾跑 / Sprinting.
+            VIEW_SPRINTING: u32 = 2);
+        number!(/// 鞘翅滑翔 / Gliding.
+            VIEW_GLIDING: u32 = 4);
+        number!(/// 飞行 / Flying.
+            VIEW_FLYING: u32 = 8);
+        number!(/// 游泳 / Swimming.
+            VIEW_SWIMMING: u32 = 16);
+        number!(/// 着地 / On the ground.
+            VIEW_ON_GROUND: u32 = 32);
+        number!(/// 正在用物品 / Using an item.
+            VIEW_USING_ITEM: u32 = 64);
+        number!(/// 睡觉 / Sleeping.
+            VIEW_SLEEPING: u32 = 128);
+        record!(/// 玩家此刻的样子 / What a player is doing right now.
+            PlayerView {
+                /// 朝向 / Yaw.
+                yaw: f32,
+                /// 俯仰 / Pitch.
+                pitch: f32,
+                /// 快捷栏选中的格，0–8 / Selected hotbar slot, 0-8.
+                selected_slot: i32,
+                /// VIEW_* 位 / VIEW_* bits.
+                flags: u32,
+                /// 每刻位移 / Motion per tick.
+                velocity: Velocity,
+                /// 往返延迟，毫秒 / Round trip in milliseconds.
+                latency_ms: i32,
+                /// 眼睛离脚的高度 / Eye height above the feet.
+                eye_height: f32,
+            });
+        number!(/// 客户端语言，如 zh_cn / Client language such as zh_cn.
+            PLAYER_TEXT_LANGUAGE: u8 = 1);
+        number!(/// 网络地址 / Network address.
+            PLAYER_TEXT_ADDRESS: u8 = 2);
+        number!(/// 连接时填的域名 / Host name the client connected to.
+            PLAYER_TEXT_HOST: u8 = 3);
+        number!(/// 客户端品牌 / Client brand.
+            PLAYER_TEXT_BRAND: u8 = 4);
+        record!(/// 名单里的一个人 / One player in the roster.
+            PlayerRef {
+                /// 持久身份 / Persistent identity.
+                uuid: Uuid,
+                /// 在线句柄，不在线是零 / Online handle or zero when offline.
+                player: Handle,
+                /// HIDE_* 位，显示不显示由插件定 / HIDE_* bits; whether to show them is up to you.
+                hidden: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        record!(/// 重生点 / A spawn point.
+            SpawnPoint {
+                /// 位置 / Where.
+                at: Location,
+                /// 朝向 / Yaw.
+                yaw: f32,
+                /// 俯仰 / Pitch.
+                pitch: f32,
+            });
+        number!(/// 身体和他发出的声音、粒子、方块动画 / The body with its sounds, particles and block animations.
+            HIDE_BODY: u32 = 1);
+        number!(/// 名单、选择器、补全、/list、服务器列表 / Tab list, selectors, suggestions, /list and the server list.
+            HIDE_LISTED: u32 = 2);
+        number!(/// 选敌、碰撞、压力板、捡东西、放方块遮挡、睡觉人数 / Targeting, collision, pressure plates, pickups, placement and the sleep count.
+            HIDE_PHYSICAL: u32 = 4);
+        number!(/// 进出、死亡、进度广播 / Join, quit, death and advancement messages.
+            HIDE_ANNOUNCED: u32 = 8);
+        number!(/// 背包 / Inventory.
+            PART_INVENTORY: u32 = 1);
+        number!(/// 末影箱 / Ender chest.
+            PART_ENDER_CHEST: u32 = 2);
+        number!(/// 经验 / Experience.
+            PART_EXPERIENCE: u32 = 4);
+        number!(/// 生命和饥饿 / Health and food.
+            PART_HEALTH: u32 = 8);
+        number!(/// 状态效果 / Status effects.
+            PART_EFFECTS: u32 = 16);
+        number!(/// 游戏模式 / Game mode.
+            PART_GAME_MODE: u32 = 32);
+        number!(/// 属性 / Attributes.
+            PART_ATTRIBUTES: u32 = 64);
+        number!(/// 位置和朝向 / Position and rotation.
+            PART_LOCATION: u32 = 128);
+        number!(/// 全部 / Everything.
+            PART_ALL: u32 = 255);
+        number!(/// 离线玩家的存档，owner 是 open_player 给的句柄 / An offline player's save; owner is the handle from open_player.
+            DATA_PLAYER_FILE: u8 = 6);
+        number!(/// 只知道 UUID 的玩家或实体：owner 是高位，pos.x、pos.y 是低位的高、低 32 位 / A player or entity known by UUID only: owner is the high word, pos.x and pos.y the halves of the low word.
+            DATA_UUID: u8 = 7);
+        number!(/// 设置队伍碰撞规则 / Set the team collision rule.
+            TEAM_COLLISION: u8 = 16);
+        number!(/// 设置能否看见隐身队友 / Set whether invisible teammates are visible.
+            TEAM_SEE_INVISIBLE: u8 = 17);
+        number!(/// 总是 / Always.
+            NAME_TAG_ALWAYS: u8 = 0);
+        number!(/// 从不 / Never.
+            NAME_TAG_NEVER: u8 = 1);
+        number!(/// 名牌：对别的队伍隐藏；碰撞：只推别的队伍 / Name tags hide from other teams; collision pushes other teams only.
+            NAME_TAG_OTHER_TEAMS: u8 = 2);
+        number!(/// 名牌：对本队隐藏；碰撞：只推本队 / Name tags hide from the own team; collision pushes the own team only.
+            NAME_TAG_OWN_TEAM: u8 = 3);
+        number!(/// 这一项不管 / Leave this rule alone.
+            NAME_TAG_KEEP: u8 = 255);
+        record!(/// 一个插件给玩家名牌加的一层 / One plugin's layer on a player's name tag.
+            NameTag {
+                /// 结构字节数 / Structure size.
+                size: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 前缀 JSON，空串没有 / Prefix component or empty for none.
+                prefix: Str,
+                /// 后缀 JSON，空串没有 / Suffix component or empty for none.
+                suffix: Str,
+                /// 颜色 0–15，-1 不管 / Color 0-15, or -1 to leave it alone.
+                color: i32,
+                /// NAME_TAG_* / NAME_TAG_*.
+                visibility: u8,
+                /// NAME_TAG_* / NAME_TAG_*.
+                collision: u8,
+                /// 0、1 或 NAME_TAG_KEEP / 0, 1 or NAME_TAG_KEEP.
+                see_invisible: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u8,
+            });
+        callback!(/// 读取朝向、姿态、速度和延迟 / Read rotation, posture, motion and latency.
+            PlayerViewFn(player: Handle, out: *mut PlayerView, size: u32) -> Status);
+        callback!(/// 读取语言、地址、域名或品牌，任何线程 / Read the language, address, host or brand on any thread.
+            PlayerTextFn(player: Handle, what: u8, out: *mut TextBuffer) -> Status);
+        callback!(/// 列出在线玩家，任何线程 / List online players on any thread.
+            OnlinePlayersFn(out: *mut PlayerRef, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 按名字找人，先在线再查来过的，任何线程 / Find a player by name, online first, then known ones, on any thread.
+            FindPlayerFn(name: Str, out: *mut PlayerRef) -> Status);
+        callback!(/// 按 UUID 找人，任何线程 / Find a player by UUID on any thread.
+            PlayerByUuidFn(uuid: Uuid, out: *mut PlayerRef) -> Status);
+        callback!(/// 查来过的人最近的名字，任何线程 / Read the last known name on any thread.
+            KnownNameFn(uuid: Uuid, out: *mut TextBuffer) -> Status);
+        callback!(/// 切换快捷栏 / Change the selected hotbar slot.
+            SetHeldSlotFn(player: Handle, slot: i32) -> Status);
+        callback!(/// 允许或禁止飞行，speed 为 NaN 时不改 / Grant or revoke flight; a NaN speed leaves it unchanged.
+            SetFlightFn(player: Handle, allowed: u8, flying: u8, speed: f32) -> Status);
+        callback!(/// 让正死着的人重生，at 为空按官方规则找地方 / Respawn a dead player; null at uses the vanilla rules.
+            RespawnFn(player: Handle, at: *const Location) -> Status);
+        callback!(/// 列出全部状态效果 / List every active effect.
+            EffectsFn(target: DataTarget, out: *mut MobEffect, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 把玩家的几部分存成带数据版本的 NBT，restore_player 读不回来的返回 REFUSED / Save parts of a player as versioned NBT, or REFUSED when restore_player could not read it back.
+            CapturePlayerFn(player: Handle, parts: u32, data: *mut TextBuffer) -> Status);
+        callback!(/// 把存下的几部分写回玩家 / Write saved parts back to a player.
+            RestorePlayerFn(player: Handle, data: Bytes, parts: u32, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 读取床或重生锚记的点 / Read the bed or anchor spawn.
+            PlayerSpawnFn(player: Handle, out: *mut SpawnPoint) -> Status);
+        callback!(/// 设置或清除个人重生点 / Set or clear the personal spawn.
+            SetPlayerSpawnFn(player: Handle, at: *const SpawnPoint, forced: u8) -> Status);
+        callback!(/// 按 HIDE_* 隐身，0 是现身 / Hide a player by HIDE_* bits, zero to show.
+            SetHiddenFn(player: Handle, what: u32) -> Status);
+        callback!(/// 设置能否看见隐身的人 / Set whether a player sees hidden ones.
+            SetSeesHiddenFn(viewer: Handle, sees: u8) -> Status);
+        callback!(/// 设置自己这一层名牌，空指针撤掉 / Set your name tag layer, null to remove it.
+            SetNameTagFn(player: Handle, tag: *const NameTag) -> Status);
+        callback!(/// 设置列表里的次序，大的在前，缺省是 0 / Set the order in the tab list, higher first, zero by default.
+            SetTabOrderFn(player: Handle, order: i32) -> Status);
+        callback!(/// 打开离线玩家的存档 / Open an offline player's save.
+            OpenPlayerFn(uuid: Uuid, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 关掉离线存档，可选存盘 / Close an offline save, optionally writing it.
+            ClosePlayerFn(data: Handle, save: u8) -> Status);
+        number!(/// 强制显示，不看距离和粒子设置 / Show regardless of distance and particle settings.
+            PARTICLE_FORCE: u32 = 1);
+        number!(/// 主音量 / Master.
+            SOURCE_MASTER: u8 = 0);
+        number!(/// 音乐 / Music.
+            SOURCE_MUSIC: u8 = 1);
+        number!(/// 唱片 / Records.
+            SOURCE_RECORDS: u8 = 2);
+        number!(/// 天气 / Weather.
+            SOURCE_WEATHER: u8 = 3);
+        number!(/// 方块 / Blocks.
+            SOURCE_BLOCKS: u8 = 4);
+        number!(/// 敌对生物 / Hostile creatures.
+            SOURCE_HOSTILE: u8 = 5);
+        number!(/// 友好生物 / Friendly creatures.
+            SOURCE_NEUTRAL: u8 = 6);
+        number!(/// 玩家 / Players.
+            SOURCE_PLAYERS: u8 = 7);
+        number!(/// 环境 / Ambient.
+            SOURCE_AMBIENT: u8 = 8);
+        number!(/// 语音 / Voice.
+            SOURCE_VOICE: u8 = 9);
+        number!(/// 界面 / Interface.
+            SOURCE_UI: u8 = 10);
+        record!(/// 一处粒子 / One particle burst.
+            ParticlePoint {
+                /// X / X.
+                x: f64,
+                /// Y / Y.
+                y: f64,
+                /// Z / Z.
+                z: f64,
+                /// X 散布 / X spread.
+                dx: f32,
+                /// Y 散布 / Y spread.
+                dy: f32,
+                /// Z 散布 / Z spread.
+                dz: f32,
+                /// 速度 / Speed.
+                speed: f32,
+                /// 个数 / Count.
+                count: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved: i32,
+            });
+        record!(/// 一格和要写的状态 / One cell and the state to write.
+            BlockWrite {
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 方块状态或 BLOCK_UNCHANGED / Block state or BLOCK_UNCHANGED.
+                state: Handle,
+            });
+        callback!(/// 发送标题、副标题和时间，-1 不改 / Send a title, subtitle and times, -1 to keep a time.
+            TitleJsonFn(player: Handle, title: Str, subtitle: Str, fade_in: i32, stay: i32, fade_out: i32) -> Status);
+        callback!(/// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
+            ClearTitleFn(player: Handle, reset: u8) -> Status);
+        callback!(/// 发送动作栏组件 / Send an action bar component.
+            ActionBarJsonFn(player: Handle, text: Str) -> Status);
+        callback!(/// 用组件写原因踢人 / Disconnect with a component reason.
+            KickJsonFn(player: Handle, reason: Str) -> Status);
+        callback!(/// 设置只给一个人看的侧栏，空标题撤掉 / Set one player's sidebar, empty title to remove it.
+            SetSidebarFn(player: Handle, title: Str, lines: *const Str, count: u32) -> Status);
+        callback!(/// 只改经验条的显示，-1 恢复 / Change only the displayed experience, -1 to restore.
+            ShowExperienceFn(player: Handle, level: i32, progress: f32) -> Status);
+        callback!(/// 给一个人看假方块 / Show blocks only one player sees.
+            ShowBlocksFn(player: Handle, dim: Handle, cells: *const BlockWrite, count: u32) -> Status);
+        callback!(/// 在一组点上显示粒子 / Show particles at a set of points.
+            ParticlesAtFn(dim: Handle, options: Str, points: *const ParticlePoint, count: u32, viewers: *const Handle, viewer_count: u32, flags: u32) -> Status);
+        callback!(/// 在一个位置播放声音 / Play a sound at a location.
+            SoundAtFn(at: Location, sound: Str, source: u8, volume: f32, pitch: f32, viewers: *const Handle, viewer_count: u32) -> Status);
+        callback!(/// 推送资源包 / Push a resource pack.
+            SendResourcePackFn(player: Handle, id: Uuid, url: Str, sha1: Str, required: u8, prompt: Str) -> Status);
+        callback!(/// 撤掉资源包，零 UUID 撤掉全部 / Remove a pack, a zero UUID removes all.
+            RemoveResourcePackFn(player: Handle, id: Uuid) -> Status);
+        number!(/// 按 xyz 算击退方向 / Knock back away from xyz.
+            DAMAGE_FROM: u32 = 1);
+        number!(/// 不击退 / No knockback.
+            DAMAGE_NO_KNOCKBACK: u32 = 2);
+        number!(/// 无视受伤冷却 / Ignore the damage cooldown.
+            DAMAGE_IGNORE_COOLDOWN: u32 = 4);
+        record!(/// 一次伤害的来源 / Where damage comes from.
+            DamageSpec {
+                /// 结构字节数 / Structure size.
+                size: u32,
+                /// 伤害类型编号 / Damage type ID.
+                damage_type: i32,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 直接命中者或零 / Direct entity or zero.
+                direct: Handle,
+                /// 来源 X / Source X.
+                x: f64,
+                /// 来源 Y / Source Y.
+                y: f64,
+                /// 来源 Z / Source Z.
+                z: f64,
+                /// DAMAGE_* 位 / DAMAGE_* bits.
+                flags: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        number!(/// 按碰撞箱 / Use collision shapes.
+            RAY_COLLIDER: u32 = 0);
+        number!(/// 按轮廓 / Use outline shapes.
+            RAY_OUTLINE: u32 = 1);
+        number!(/// 液体也算 / Stop at fluids too.
+            RAY_FLUIDS: u32 = 2);
+        record!(/// 射线打中的方块 / A block hit by a ray.
+            BlockHit {
+                /// 方块 / Block.
+                pos: BlockPos,
+                /// 面，没打中是 -1 / Face, or -1 on a miss.
+                face: i32,
+                /// 交点 X / Hit X.
+                x: f64,
+                /// 交点 Y / Hit Y.
+                y: f64,
+                /// 交点 Z / Hit Z.
+                z: f64,
+                /// 方块状态 / Block state.
+                state: Handle,
+                /// 离起点多远 / Distance from the origin.
+                distance: f64,
+            });
+        number!(/// 连坐骑整棵树一起 / Bring the whole vehicle tree.
+            TELEPORT_VEHICLE: u32 = 1);
+        number!(/// 连牵着的（10 格内）一起 / Bring leashed mobs within 10 blocks.
+            TELEPORT_LEASHED: u32 = 2);
+        number!(/// 在目标附近找能站的地方 / Find a standable spot near the target.
+            TELEPORT_SAFE: u32 = 4);
+        callback!(/// 按 NBT 生成实体，乘客也行 / Spawn an entity from NBT, passengers included.
+            SpawnEntityDataFn(kind: i32, at: Location, yaw: f32, pitch: f32, nbt: Bytes, out: *mut Handle) -> Status);
+        callback!(/// 读取实体的完整 NBT / Read an entity's full NBT.
+            EntityDataFn(entity: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 合并实体 NBT，不许改 UUID、位置和乘客 / Merge entity NBT except UUID, position and passengers.
+            MergeEntityDataFn(entity: Handle, nbt: Bytes) -> Status);
+        callback!(/// 设置朝向，NaN 不改 / Set rotation, NaN keeps a value.
+            SetEntityRotationFn(entity: Handle, yaw: f32, pitch: f32, head_yaw: f32) -> Status);
+        callback!(/// 造成伤害，和 /damage 同一条路 / Deal damage the way /damage does.
+            DamageFn(target: DataTarget, amount: f32, spec: *const DamageSpec, dealt: *mut f32) -> Status);
+        callback!(/// 在现有速度上加 / Add to the current motion.
+            PushFn(target: DataTarget, by: Velocity) -> Status);
+        callback!(/// 找线段上第一个方块 / Find the first block on a segment.
+            RaycastBlockFn(from: Location, to: Location, flags: u32, out: *mut BlockHit) -> Status);
+        callback!(/// 这个身位在那里站不站得下 / Whether this body fits at a location.
+            IsFreeFn(body: DataTarget, at: Location, out: *mut u8) -> Status);
+        callback!(/// 传送玩家或实体，跨岛跨维度 / Teleport a player or entity across islands and dimensions.
+            TeleportFn(who: DataTarget, to: Location, yaw: f32, pitch: f32, flags: u32, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 骑上去，零是下来 / Mount a vehicle, zero to dismount.
+            MountFn(rider: DataTarget, vehicle: Handle) -> Status);
+        callback!(/// 骑着什么 / What it is riding.
+            VehicleOfFn(rider: DataTarget, out: *mut Handle) -> Status);
+        callback!(/// 列出乘客 / List passengers.
+            PassengersOfFn(vehicle: Handle, out: *mut DataTarget, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 列出牵着的生物 / List leashed mobs.
+            LeashedByFn(holder: DataTarget, out: *mut Handle, capacity: u32, count: *mut u32) -> Status);
+        number!(/// 要么全放要么不动 / Place everything or nothing.
+            GIVE_ALL_OR_NOTHING: u8 = 1);
+        number!(/// 放不下的掉在脚边 / Drop what does not fit.
+            GIVE_DROP_REST: u8 = 2);
+        number!(/// 不够就一件不拿 / Take nothing unless there is enough.
+            TAKE_ALL_OR_NOTHING: u8 = 1);
+        callback!(/// 往玩家或容器里放东西 / Put items into a player or container.
+            GiveItemFn(target: DataTarget, item: Handle, count: i32, flags: u8, left: *mut i32) -> Status);
+        callback!(/// 按样品拿走东西 / Take items matching a sample.
+            TakeItemsFn(target: DataTarget, sample: Handle, count: i32, flags: u8, taken: *mut i32) -> Status);
+        callback!(/// 数有多少、还放得下多少 / Count matching items and free room.
+            CountItemsFn(target: DataTarget, sample: Handle, count: *mut i32, room: *mut i32) -> Status);
+        callback!(/// 掉一件物品，可以只许一个人捡 / Drop an item, optionally for one owner.
+            DropItemFn(at: Location, item: Handle, velocity: *const Velocity, owner: *const Uuid, out: *mut Handle) -> Status);
+        callback!(/// 设置冷却，0 清掉 / Set a cooldown, zero clears it.
+            SetCooldownFn(player: Handle, group: Str, ticks: i32) -> Status);
+        callback!(/// 读取剩余冷却 / Read the remaining cooldown.
+            CooldownFn(player: Handle, group: Str, left: *mut i32) -> Status);
+        callback!(/// 按官方公式给经验点 / Give experience points by the vanilla rules.
+            GiveExperienceFn(player: Handle, points: i32) -> Status);
+        callback!(/// 磨损一格里的物品 / Wear the item in a slot.
+            DamageItemFn(player: Handle, slot: i32, amount: i32) -> Status);
+        callback!(/// 抽一次战利品表 / Roll a loot table.
+            RollLootFn(table: Str, at: Location, killer: Handle, tool: Handle, seed: u64, items: *mut Handle, capacity: u32, count: *mut u32) -> Status);
+        number!(/// 保留物品 / Keep items.
+            DEATH_KEEP_ITEMS: u32 = 1);
+        number!(/// 保留经验 / Keep experience.
+            DEATH_KEEP_EXPERIENCE: u32 = 2);
+        number!(/// 物品直接消失 / Items vanish.
+            DEATH_VANISH_ITEMS: u32 = 4);
+        number!(/// 立刻重生 / Respawn immediately.
+            DEATH_RESPAWN_NOW: u32 = 8);
+        callback!(/// 复制攻击用的物品 / Copy the weapon of this attack.
+            EventWeaponFn(item: *mut Handle) -> Status);
+        callback!(/// 复制事件里的一件物品，带组件 / Copy one item of the event with its components.
+            EventItemCopyFn(index: u32, item: *mut Handle) -> Status);
+        callback!(/// 换掉事件的物品，最多 64 件 / Replace the event's items, at most 64.
+            SetEventItemCopiesFn(items: *const Handle, count: u32) -> Status);
+        callback!(/// 复制合成材料格 / Copy one ingredient cell.
+            EventGridFn(index: u32, item: *mut Handle) -> Status);
+        callback!(/// 换掉成品，0 清空 / Replace the result, zero clears it.
+            SetEventResultFn(item: Handle) -> Status);
+        callback!(/// 换掉告示牌的四行 / Replace the four sign lines.
+            SetEventSignLinesFn(lines: *const Str, count: u32) -> Status);
+        callback!(/// 换掉击退或速度，每轴 ±10 / Replace knockback or velocity, within 10 per axis.
+            SetEventVectorFn(x: f64, y: f64, z: f64) -> Status);
+        callback!(/// 决定死亡以后怎么办 / Choose what happens after death.
+            SetDeathOutcomeFn(flags: u32) -> Status);
+        callback!(/// 这句话只发给这些人 / Send this chat to these players only.
+            ChatRecipientsFn(players: *const Handle, count: u32) -> Status);
+        callback!(/// 只换显示的正文，签名照走 / Replace the displayed body and keep the signature.
+            ChatContentFn(json: Str) -> Status);
+        callback!(/// 把广播换成别的话 / Replace the announcement text.
+            SetEventTextFn(json: Str) -> Status);
+        callback!(/// 用组件写拒绝登录的原因 / Set the login refusal as a component.
+            DenyLoginJsonFn(json: Str) -> Status);
+        number!(/// 只读 / Read only.
+            SLOT_LOCKED: u8 = 0);
+        number!(/// 可以拿走 / May be taken.
+            SLOT_TAKE: u8 = 1);
+        number!(/// 可以放进来 / May be filled.
+            SLOT_PLACE: u8 = 2);
+        number!(/// 拿和放都行 / May be taken and filled.
+            SLOT_FREE: u8 = 3);
+        record!(/// 窗口里的一格 / One window slot.
+            WindowSlot {
+                /// 物品副本，零为空 / Stack copy or zero.
+                item: Handle,
+                /// SLOT_* / SLOT_*.
+                rule: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u16,
+                /// 保留，零 / Reserved, zero.
+                reserved3: u32,
+            });
+        record!(/// 改窗口里的一格 / A change to one window slot.
+            WindowEdit {
+                /// 格号 / Slot.
+                slot: i32,
+                /// SLOT_* / SLOT_*.
+                rule: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u16,
+                /// 物品副本，零为空 / Stack copy or zero.
+                item: Handle,
+            });
+        number!(/// 箱子，9–54 格 / Chest with 9-54 slots.
+            WINDOW_CHEST: u8 = 0);
+        number!(/// 漏斗，5 格 / Hopper with 5 slots.
+            WINDOW_HOPPER: u8 = 1);
+        number!(/// 发射器，9 格 / Dispenser with 9 slots.
+            WINDOW_DISPENSER: u8 = 2);
+        number!(/// 铁砧，3 格，能读改名框 / Anvil with 3 slots and a text field.
+            WINDOW_ANVIL: u8 = 3);
+        number!(/// 锁住自己的背包 / Lock the player's own inventory.
+            WINDOW_LOCK_INVENTORY: u8 = 1);
+        number!(/// 点自己背包也上报 / Report clicks in the own inventory.
+            WINDOW_REPORT_INVENTORY: u8 = 2);
+        number!(/// 关窗前读格子只是看，崩服后仍还给玩家 / Reading a slot before the close records nothing, so a crash still returns it.
+            WINDOW_SETTLE_ON_CLOSE: u8 = 4);
+        record!(/// 要打开的窗口 / A window to open.
+            WindowSpec {
+                /// 结构字节数 / Structure size.
+                size: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 标题 JSON / Title component.
+                title: Str,
+                /// WINDOW_* 种类 / WINDOW_* kind.
+                kind: u8,
+                /// WINDOW_LOCK_INVENTORY、WINDOW_REPORT_INVENTORY、WINDOW_SETTLE_ON_CLOSE 相加 / Sum of WINDOW_LOCK_INVENTORY, WINDOW_REPORT_INVENTORY and WINDOW_SETTLE_ON_CLOSE.
+                flags: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u16,
+                /// 格数 / Slot count.
+                count: u32,
+                /// 各格 / Slots.
+                slots: *const WindowSlot,
+                /// 插件自有值 / Plugin cookie.
+                user: u64,
+            });
+        record!(/// 商人的一笔交易 / One merchant offer.
+            Offer {
+                /// 第一种付款 / First payment.
+                first: Handle,
+                /// 第二种付款，零为没有 / Second payment or zero.
+                second: Handle,
+                /// 卖出的物品 / Item sold.
+                result: Handle,
+                /// 最多成交次数 / Trades before it locks.
+                max_uses: i32,
+                /// 每笔给玩家的经验 / Experience per trade.
+                experience: i32,
+            });
+        callback!(/// 打开自定义窗口 / Open a custom window.
+            OpenWindowFn(player: Handle, spec: *const WindowSpec, window: *mut i32) -> Status);
+        callback!(/// 复制窗口里的一格 / Copy one window slot.
+            WindowItemFn(player: Handle, window: i32, slot: i32, item: *mut Handle) -> Status);
+        callback!(/// 改窗口里的几格 / Change window slots.
+            SetWindowSlotsFn(player: Handle, window: i32, edits: *const WindowEdit, count: u32) -> Status);
+        callback!(/// 读铁砧窗口改名框的字 / Read the text typed in an anvil window.
+            WindowTextFn(player: Handle, window: i32, out: *mut TextBuffer) -> Status);
+        callback!(/// 关窗口，0 是不管开着什么 / Close a window, zero closes any.
+            CloseWindowFn(player: Handle, window: i32) -> Status);
+        callback!(/// 打开商人窗口 / Open a merchant window.
+            OpenMerchantFn(player: Handle, title: Str, offers: *const Offer, count: u32, user: u64, window: *mut i32) -> Status);
+        number!(/// 只写、记光照、发给客户端、标记存盘 / Write, light, send and save only.
+            EDIT_QUIET: u32 = 0);
+        number!(/// 通知邻居 / Notify neighbors.
+            EDIT_NEIGHBORS: u32 = 1);
+        number!(/// 重算自己和邻居的形状 / Update own and neighbor shapes.
+            EDIT_SHAPES: u32 = 2);
+        number!(/// 放置和移除回调 / Run placement and removal callbacks.
+            EDIT_CALLBACKS: u32 = 4);
+        number!(/// 和 write_block 一样 / Same as write_block.
+            EDIT_ALL: u32 = 7);
+        record!(/// 维度的固定资料 / Fixed facts about a dimension.
+            DimensionInfo {
+                /// 最低 Y / Lowest Y.
+                min_y: i32,
+                /// 高度 / Height.
+                height: i32,
+                /// 海平面 / Sea level.
+                sea_level: i32,
+                /// 有没有顶 / Has a ceiling.
+                has_ceiling: u8,
+                /// 有没有天光 / Has skylight.
+                has_skylight: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved: u16,
+                /// 坐标比例 / Coordinate scale.
+                coordinate_scale: f64,
+                /// 难度 0–3 / Difficulty 0-3.
+                difficulty: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+                /// 世界种子 / World seed.
+                seed: i64,
+            });
+        number!(/// 空气 / Air.
+            BLOCK_IS_AIR: u32 = 1);
+        number!(/// 实心 / Solid.
+            BLOCK_IS_SOLID: u32 = 2);
+        number!(/// 整格碰撞 / Full collision cube.
+            BLOCK_IS_FULL: u32 = 4);
+        number!(/// 可替换 / Replaceable.
+            BLOCK_IS_REPLACEABLE: u32 = 8);
+        number!(/// 流体 / Fluid.
+            BLOCK_IS_FLUID: u32 = 16);
+        number!(/// 含水 / Waterlogged.
+            BLOCK_IS_WATERLOGGED: u32 = 32);
+        number!(/// 有方块实体 / Has a block entity.
+            BLOCK_HAS_ENTITY: u32 = 64);
+        number!(/// 要支撑 / Needs support.
+            BLOCK_NEEDS_SUPPORT: u32 = 128);
+        number!(/// 受重力 / Falls.
+            BLOCK_FALLS: u32 = 256);
+        number!(/// 会伤人 / Hurts entities.
+            BLOCK_HURTS: u32 = 512);
+        record!(/// 一个方块状态的固定资料 / Fixed facts about a block state.
+            BlockInfo {
+                /// BLOCK_* 位 / BLOCK_* bits.
+                flags: u32,
+                /// 方块注册号 / Block registry ID.
+                block: i32,
+                /// 这种方块的第一个状态 / First state of this block.
+                first_state: Handle,
+                /// 这种方块有几个状态 / Number of states.
+                state_count: u32,
+                /// 地图颜色编号 / Map color ID.
+                map_color: i32,
+                /// 发光亮度 / Light emission.
+                light: i32,
+                /// 硬度，-1 挖不动 / Hardness, -1 is unbreakable.
+                hardness: f32,
+                /// 抗爆 / Blast resistance.
+                blast_resistance: f32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        record!(/// 结构模板的概要 / Summary of a structure template.
+            StructureInfo {
+                /// 尺寸 / Dimensions.
+                extent: BlockPos,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 格数 / Cells.
+                blocks: u64,
+                /// 方块实体数 / Block entities.
+                block_entities: u32,
+                /// 实体数 / Entities.
+                entities: u32,
+                /// 数据版本 / Data version.
+                data_version: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+            });
+        number!(/// 连实体一起 / Include entities.
+            CAPTURE_ENTITIES: u32 = 1);
+        number!(/// 先清掉那片原有的实体，玩家除外 / Remove existing entities there first, except players.
+            PLACE_CLEAR_ENTITIES: u32 = 1);
+        number!(/// 带模板里的实体 / Place the template's entities.
+            PLACE_ENTITIES: u32 = 2);
+        number!(/// 模板里的空气不写 / Skip the template's air.
+            PLACE_SKIP_AIR: u32 = 4);
+        number!(/// 就地写完，整片都要在本岛 / Finish now; the whole area must be on this island.
+            PLACE_NOW: u32 = 8);
+        number!(/// 只写裁剪范围内的 / Write only inside the clip box.
+            PLACE_CLIP: u32 = 16);
+        record!(/// 怎么放一个结构 / How to place a structure.
+            PlaceSpec {
+                /// 结构字节数 / Structure size.
+                size: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 模板最低角放在哪 / Where the template's lowest corner goes.
+                at: BlockPos,
+                /// 顺时针几个 90°，0–3 / Clockwise quarter turns, 0-3.
+                rotation: u8,
+                /// 0 不、1 左右、2 前后 / 0 none, 1 left-right, 2 front-back.
+                mirror: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u16,
+                /// EDIT_* 位 / EDIT_* bits.
+                edit: u32,
+                /// PLACE_* 位 / PLACE_* bits.
+                flags: u32,
+                /// 世界坐标，含 / Inclusive world corner.
+                clip_min: BlockPos,
+                /// 世界坐标，不含 / Exclusive world corner.
+                clip_max: BlockPos,
+            });
+        record!(/// 本插件的一张区块票 / One of your chunk tickets.
+            ChunkTicket {
+                /// 票句柄 / Ticket handle.
+                ticket: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 区块 X / Chunk X.
+                x: i32,
+                /// 区块 Z / Chunk Z.
+                z: i32,
+                /// 半径，区块 / Radius in chunks.
+                radius: i32,
+                /// TICKET_* / TICKET_*.
+                level: u8,
+                /// 写进存档 / Saved with the world.
+                persist: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved: u16,
+            });
+        number!(/// 只加载 / Load only.
+            TICKET_LOAD: u8 = 0);
+        number!(/// 方块照走 / Tick blocks.
+            TICKET_BLOCKS: u8 = 1);
+        number!(/// 实体也走 / Tick entities too.
+            TICKET_ENTITIES: u8 = 2);
+        number!(/// 报告玩家进出 / Report players crossing.
+            WATCH_CROSSING: u32 = 1);
+        number!(/// 进出之前问，可以拒绝 / Ask before crossing and allow a veto.
+            WATCH_ASK: u32 = 2);
+        number!(/// 只给 listen_in 圈范围 / Only bounds listen_in.
+            WATCH_LISTEN_ONLY: u32 = 4);
+        record!(/// 已发布的运行状况 / Published server health.
+            ServerMetrics {
+                /// 实际 TPS / Actual TPS.
+                tps: f64,
+                /// 平均每刻毫秒 / Mean milliseconds per tick.
+                mean_mspt: f64,
+                /// 最长每刻毫秒 / Peak milliseconds per tick.
+                peak_mspt: f64,
+                /// 目标 TPS / Target TPS.
+                target_tps: f64,
+                /// 在线人数 / Online players.
+                players: u32,
+                /// 人数上限 / Player limit.
+                max_players: u32,
+                /// 岛数 / Islands.
+                islands: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 开服以来的刻数 / Ticks since start.
+                uptime_ticks: i64,
+                /// 1 是很久没更新 / 1 when not updated for a while.
+                stale: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+            });
+        record!(/// 一段 16³ 的方块。值从低位起排，不跨 64 位，顺序是 y、z、x / One 16-cube of blocks. Values fill each word from the low bit without straddling, in y, z, x order.
+            SectionView {
+                /// 调色板 / Palette.
+                palette: *const Handle,
+                /// 调色板项数 / Palette length.
+                palette_count: u32,
+                /// 每格几位，0 表示整段都是第一项 / Bits per cell, zero when the whole section is entry 0.
+                bits: u32,
+                /// 打包数据 / Packed data.
+                data: *const u64,
+                /// 打包数据有几个 64 位 / Number of 64-bit words.
+                data_count: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        record!(/// 一个方块实体 / One block entity.
+            BlockEntityView {
+                /// 世界坐标 / World position.
+                pos: BlockPos,
+                /// 种类编号 / Block entity type ID.
+                kind: i32,
+                /// 无名 NBT 复合标签 / Unnamed NBT compound.
+                nbt: Bytes,
+            });
+        record!(/// 一块区块的只读副本，只在回调内有效 / A read-only chunk copy valid for one callback.
+            ChunkView {
+                /// 结构字节数 / Structure size.
+                size: u32,
+                /// 区块 X / Chunk X.
+                x: i32,
+                /// 区块 Z / Chunk Z.
+                z: i32,
+                /// 最低段的 Y / Lowest section Y.
+                min_section: i32,
+                /// 从低到高各段 / Sections from the bottom.
+                sections: *const SectionView,
+                /// 段数 / Number of sections.
+                section_count: u32,
+                /// 方块实体数 / Number of block entities.
+                block_entity_count: u32,
+                /// 四张高度图连着放，按 HEIGHT_* 的顺序，每张 z、x 共 256 项 / Four heightmaps in HEIGHT_* order, 256 z, x entries each.
+                heightmaps: *const i32,
+                /// 方块实体 / Block entities.
+                block_entities: *const BlockEntityView,
+                /// 实体数 / Number of entities.
+                entity_count: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        callback!(/// 后台线程上收到一块副本，没有这块时 view 为空 / Receive a chunk copy on a background thread; null view when there is none.
+            ChunkViewFn(view: *const ChunkView, user: u64) -> Status);
+        callback!(/// 两座岛合并时把一个槽两边的值并成一个 / Combine one slot's two values when islands merge.
+            MergeFn(slot: u64, kept: Str, dropped: Str, out: *mut TextBuffer, user: u64) -> Status);
+        number!(/// 没加载就读盘，不放进世界 / Read unloaded chunks from disk without loading them.
+            READ_FROM_DISK: u32 = 1);
+        number!(/// 盘上没有就生成 / Generate chunks missing from disk.
+            READ_GENERATE: u32 = 2);
+        callback!(/// 读取维度名，任何线程 / Read a dimension key on any thread.
+            DimensionKeyFn(dim: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 按名字找维度，任何线程 / Find a dimension by key on any thread.
+            FindDimensionFn(key: Str, out: *mut Handle) -> Status);
+        callback!(/// 列出维度，任何线程 / List dimensions on any thread.
+            DimensionsFn(out: *mut Handle, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 读取维度资料，任何线程 / Read dimension facts on any thread.
+            DimensionInfoFn(dim: Handle, out: *mut DimensionInfo, size: u32) -> Status);
+        callback!(/// 读取游戏规则 / Read a game rule.
+            GameRuleFn(dim: Handle, name: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 修改游戏规则 / Change a game rule.
+            SetGameRuleFn(dim: Handle, name: Str, value: Str) -> Status);
+        callback!(/// 读取世界出生点 / Read the world spawn.
+            WorldSpawnFn(out: *mut SpawnPoint) -> Status);
+        callback!(/// 设置世界出生点 / Set the world spawn.
+            SetWorldSpawnFn(at: SpawnPoint) -> Status);
+        callback!(/// 读取方块状态的固定资料，任何线程 / Read block state facts on any thread.
+            BlockInfoFn(state: Handle, out: *mut BlockInfo, size: u32) -> Status);
+        callback!(/// 旋转或镜像方块状态，任何线程 / Rotate or mirror a block state on any thread.
+            TurnStateFn(state: Handle, rotation: u8, mirror: u8, out: *mut Handle) -> Status);
+        callback!(/// 列出一片里的方块实体 / List block entities in a box.
+            BlockEntitiesInFn(area: Area, out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 用一种状态填满 / Fill a box with one state.
+            FillBlocksFn(area: Area, state: Handle, only: *const Handle, only_count: u32, edit: u32, changed: *mut u32) -> Status);
+        callback!(/// 按快照的顺序写一片 / Write a box in snapshot order.
+            WriteAreaFn(area: Area, states: *const Handle, count: u32, edit: u32, changed: *mut u32) -> Status);
+        callback!(/// 写零散的格 / Write scattered cells.
+            WriteBlocksFn(dim: Handle, cells: *const BlockWrite, count: u32, edit: u32, written: *mut u32) -> Status);
+        callback!(/// 把一片抓成模板 / Capture a box as a template.
+            CaptureStructureFn(area: Area, flags: u32, out: *mut Handle) -> Status);
+        callback!(/// 解码官方结构文件，任何线程 / Decode a vanilla structure file on any thread.
+            DecodeStructureFn(nbt: Bytes, out: *mut Handle) -> Status);
+        callback!(/// 编码成官方结构文件，任何线程 / Encode a vanilla structure file on any thread.
+            EncodeStructureFn(structure: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 读取模板概要，任何线程 / Read a template summary on any thread.
+            StructureInfoFn(structure: Handle, out: *mut StructureInfo, size: u32) -> Status);
+        callback!(/// 释放模板，任何线程 / Free a template on any thread.
+            FreeStructureFn(structure: Handle) -> Status);
+        callback!(/// 放置模板，缺省分多刻写 / Place a template, spread over ticks by default.
+            PlaceStructureFn(structure: Handle, spec: *const PlaceSpec, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 设置群系，按 4×4×4 对齐 / Set biomes on the 4-block grid.
+            SetBiomeFn(area: Area, biome: u32, changed: *mut u32) -> Status);
+        callback!(/// 等一片区块到齐 / Wait until chunks are loaded.
+            WhenLoadedFn(dim: Handle, x: i32, z: i32, radius: i32, timeout: u32, ticket: *mut Handle, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 申请带半径和档位的区块票 / Acquire a ticket with a radius and level.
+            AcquireChunkTicketAtFn(dim: Handle, x: i32, z: i32, radius: i32, level: u8, persist: u8, out: *mut Handle) -> Status);
+        callback!(/// 列出自己的区块票 / List your chunk tickets.
+            ChunkTicketsFn(out: *mut ChunkTicket, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 登记一片区域 / Watch a region.
+            WatchRegionFn(area: Area, flags: u32, user: u64, out: *mut Handle) -> Status);
+        callback!(/// 撤掉区域 / Stop watching a region.
+            UnwatchRegionFn(region: Handle) -> Status);
+        callback!(/// 只听自己区域里的事件，只在 on_load / Listen inside your regions only, during on_load.
+            ListenInFn(kind: u16, priority: u8, flags: u8, call: Option<ListenerFn>, user: u64) -> Status);
+        callback!(/// 要哪些原因的方块变化，只在 on_load / Choose the causes of reported block changes, during on_load.
+            WatchBlocksFn(causes: u32) -> Status);
+        callback!(/// 新建一张地图 / Create a map.
+            CreateMapFn(id: *mut i32) -> Status);
+        callback!(/// 画地图 / Paint a map.
+            PaintMapFn(id: i32, x: u8, y: u8, w: u8, h: u8, colors: Bytes) -> Status);
+        callback!(/// 只给一个人看的地图画面 / Send map pixels to one player.
+            SendMapFn(player: Handle, id: i32, x: u8, y: u8, w: u8, h: u8, colors: Bytes) -> Status);
+        callback!(/// 这一刻还剩多少微秒 / Microseconds left in this island's tick.
+            IslandTimeLeftFn(micros: *mut u32) -> Status);
+        callback!(/// 读取运行状况，任何线程 / Read server health on any thread.
+            ServerMetricsFn(out: *mut ServerMetrics, size: u32) -> Status);
+        callback!(/// 后台读一块区块 / Read a chunk in the background.
+            ReadChunkFn(dim: Handle, x: i32, z: i32, flags: u32, call: Option<ChunkViewFn>, user: u64) -> Status);
+        callback!(/// 丢掉一块，下次重新生成 / Drop a chunk so it generates again.
+            RegenerateChunkFn(dim: Handle, x: i32, z: i32, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        number!(/// 玩家 / Player.
+            SENDER_PLAYER: u32 = 1);
+        number!(/// 控制台 / Console.
+            SENDER_CONSOLE: u32 = 2);
+        number!(/// RCON / RCON.
+            SENDER_RCON: u32 = 3);
+        number!(/// 命令方块 / Command block.
+            SENDER_COMMAND_BLOCK: u32 = 4);
+        number!(/// 函数 / Function.
+            SENDER_FUNCTION: u32 = 5);
+        number!(/// 实体 / Entity.
+            SENDER_ENTITY: u32 = 6);
+        record!(/// 谁在执行命令 / Who runs the command.
+            SenderInfo {
+                /// SENDER_* / SENDER_*.
+                kind: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 玩家或零 / Player or zero.
+                player: Handle,
+                /// 实体或零 / Entity or zero.
+                entity: Handle,
+                /// 权限等级 / Permission level.
+                level: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+                /// 执行位置 / Where it runs.
+                location: Location,
+            });
+        number!(/// 权限提供者没有意见，按登记的缺省等级算 / The provider has no opinion; use the registered default level.
+            PERMISSION_DEFAULT: u8 = 2);
+        callback!(/// 回给执行命令的人 / Answer whoever ran the command.
+            ReplyFn(text: Str) -> Status);
+        callback!(/// 读取执行命令的来源 / Read the command sender.
+            SenderInfoFn(out: *mut SenderInfo, size: u32) -> Status);
+        callback!(/// 排一条命令，结果值作为 done 的第一个参数 / Queue a command; done gets the result value as its first argument.
+            RunCommandFn(as_player: Handle, level: u8, line: Str, user: u64, done: Option<TaskFn>) -> Status);
+        callback!(/// 列出权限节点，任何线程 / List permission nodes on any thread.
+            PermissionNodeAtFn(index: u32, name: *mut TextBuffer, level: *mut u8) -> Status);
+        callback!(/// 重发命令树，0 是所有人 / Resend the command tree, zero for everyone.
+            RefreshCommandsFn(player: Handle) -> Status);
+        callback!(/// 短名归插件，只在 on_load / Take over a vanilla command name during on_load.
+            OverrideCommandFn(root: Str) -> Status);
+        record!(/// 一个账户和余额 / One account and its balance.
+            AccountRow {
+                /// 账户所有者 / Account owner.
+                player: Uuid,
+                /// 余额 / Balance.
+                balance: i64,
+            });
+        callback!(/// 在回调里写回信 / Write the answer inside the callback.
+            ServiceAnswerFn(output: *mut u8, text: Str) -> Status);
+        callback!(/// 答复别的插件的同步调用 / Answer another plugin's synchronous call.
+            ServiceCallFn(caller: Str, request: Str, answer: ServiceAnswerFn, output: *mut u8, user: u64) -> Status);
+        callback!(/// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
+            ShareCurrencyFn(name: Str, plugin: Str) -> Status);
+        callback!(/// 按余额排名，写最多 capacity 行，count 是写了几行 / Rank accounts by balance, writing up to capacity rows with count set to the rows written.
+            CurrencyTopFn(name: Str, offset: u32, out: *mut AccountRow, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 等账本落盘，只在后台任务里 / Wait for the ledger to reach disk, in background tasks only.
+            SyncCurrencyFn(name: Str) -> Status);
+        callback!(/// 发布可同步调用的服务 / Offer a synchronous service.
+            ProvideCallFn(name: Str, version: u32, call: Option<ServiceCallFn>, user: u64) -> Status);
+        callback!(/// 同步调用别的插件 / Call another plugin synchronously.
+            CallServiceFn(name: Str, version: u32, request: Str, reply: *mut TextBuffer) -> Status);
+        number!(/// 没加载 / Not loaded.
+            RETIRED_NOT_LOADED: u8 = 1);
+        number!(/// 不在线 / Offline.
+            RETIRED_OFFLINE: u8 = 2);
+        number!(/// 被拒绝 / Refused.
+            RETIRED_REFUSED: u8 = 3);
+        number!(/// 被后来的一次替换 / Replaced by a later one.
+            RETIRED_REPLACED: u8 = 4);
+        number!(/// 超时 / Timed out.
+            RETIRED_TIMEOUT: u8 = 5);
+        number!(/// 目标没了 / Target gone.
+            RETIRED_GONE: u8 = 6);
+        number!(/// 关服或插件停用 / Server stopping or plugin disabled.
+            RETIRED_STOPPING: u8 = 7);
+        callback!(/// 取一个能从别的线程用的句柄 / Get a handle usable from other threads.
+            RemoteFn(out: *mut Handle) -> Status);
+        callback!(/// 从任何线程排任务 / Schedule a task from any thread.
+            RemoteScheduleFn(remote: Handle, plan: TaskPlan, task: Task) -> Status);
+        callback!(/// 从任何线程写日志 / Log from any thread.
+            RemoteLogFn(remote: Handle, level: u8, text: Str) -> Status);
+        callback!(/// 把几名玩家的岛合在一起借一次 / Borrow the islands of several players together.
+            RunTogetherFn(players: *const Uuid, count: u32, delay: u32, user: u64, call: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
+        callback!(/// 为什么没办成，只在 retired 里 / Why it did not happen, inside retired only.
+            RetireReasonFn(out: *mut u8) -> Status);
+        callback!(/// 这条线程上最近一次失败的原因 / Why the last call on this thread failed.
+            LastErrorFn(out: *mut TextBuffer) -> Status);
+        callback!(/// 合岛时怎么并一个槽，只在 on_load / How to combine a slot when islands merge, during on_load.
+            OnIslandsMergedFn(slot: u64, call: Option<MergeFn>, user: u64) -> Status);
+        callback!(/// 跟着世界走的数据目录，on_load 里只能读 / Your data directory inside the world, read-only during on_load.
+            WorldDirectoryFn(out: *mut TextBuffer) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -2198,6 +3108,256 @@ macro_rules! records {
                 currency_accounts: Option<CurrencyAccountsFn>,
                 /// 读取流通总额 / Currency supply.
                 currency_supply: Option<CurrencySupplyFn>,
+                /// 读取朝向、姿态、速度和延迟 / Read rotation, posture, motion and latency.
+                player_view: Option<PlayerViewFn>,
+                /// 读取语言、地址、域名或品牌，任何线程 / Read the language, address, host or brand on any thread.
+                player_text: Option<PlayerTextFn>,
+                /// 列出在线玩家，任何线程 / List online players on any thread.
+                online_players: Option<OnlinePlayersFn>,
+                /// 按名字找人，先在线再查来过的，任何线程 / Find a player by name, online first, then known ones, on any thread.
+                find_player: Option<FindPlayerFn>,
+                /// 按 UUID 找人，任何线程 / Find a player by UUID on any thread.
+                player_by_uuid: Option<PlayerByUuidFn>,
+                /// 查来过的人最近的名字，任何线程 / Read the last known name on any thread.
+                known_name: Option<KnownNameFn>,
+                /// 切换快捷栏 / Change the selected hotbar slot.
+                set_held_slot: Option<SetHeldSlotFn>,
+                /// 允许或禁止飞行，speed 为 NaN 时不改 / Grant or revoke flight; a NaN speed leaves it unchanged.
+                set_flight: Option<SetFlightFn>,
+                /// 让正死着的人重生，at 为空按官方规则找地方 / Respawn a dead player; null at uses the vanilla rules.
+                respawn: Option<RespawnFn>,
+                /// 列出全部状态效果 / List every active effect.
+                effects: Option<EffectsFn>,
+                /// 把玩家的几部分存成带数据版本的 NBT / Save parts of a player as versioned NBT.
+                capture_player: Option<CapturePlayerFn>,
+                /// 把存下的几部分写回玩家 / Write saved parts back to a player.
+                restore_player: Option<RestorePlayerFn>,
+                /// 读取床或重生锚记的点 / Read the bed or anchor spawn.
+                player_spawn: Option<PlayerSpawnFn>,
+                /// 设置或清除个人重生点 / Set or clear the personal spawn.
+                set_player_spawn: Option<SetPlayerSpawnFn>,
+                /// 按 HIDE_* 隐身，0 是现身 / Hide a player by HIDE_* bits, zero to show.
+                set_hidden: Option<SetHiddenFn>,
+                /// 设置能否看见隐身的人 / Set whether a player sees hidden ones.
+                set_sees_hidden: Option<SetSeesHiddenFn>,
+                /// 设置自己这一层名牌，空指针撤掉 / Set your name tag layer, null to remove it.
+                set_name_tag: Option<SetNameTagFn>,
+                /// 设置列表里的次序 / Set the order in the tab list.
+                set_tab_order: Option<SetTabOrderFn>,
+                /// 打开离线玩家的存档 / Open an offline player's save.
+                open_player: Option<OpenPlayerFn>,
+                /// 关掉离线存档，可选存盘 / Close an offline save, optionally writing it.
+                close_player: Option<ClosePlayerFn>,
+                /// 发送标题、副标题和时间，-1 不改 / Send a title, subtitle and times, -1 to keep a time.
+                title_json: Option<TitleJsonFn>,
+                /// 清掉标题，可连时间一起还原 / Clear the title and optionally its times.
+                clear_title: Option<ClearTitleFn>,
+                /// 发送动作栏组件 / Send an action bar component.
+                action_bar_json: Option<ActionBarJsonFn>,
+                /// 用组件写原因踢人 / Disconnect with a component reason.
+                kick_json: Option<KickJsonFn>,
+                /// 设置只给一个人看的侧栏，空标题撤掉 / Set one player's sidebar, empty title to remove it.
+                set_sidebar: Option<SetSidebarFn>,
+                /// 只改经验条的显示，-1 恢复 / Change only the displayed experience, -1 to restore.
+                show_experience: Option<ShowExperienceFn>,
+                /// 给一个人看假方块 / Show blocks only one player sees.
+                show_blocks: Option<ShowBlocksFn>,
+                /// 在一组点上显示粒子 / Show particles at a set of points.
+                particles_at: Option<ParticlesAtFn>,
+                /// 在一个位置播放声音 / Play a sound at a location.
+                sound_at: Option<SoundAtFn>,
+                /// 推送资源包 / Push a resource pack.
+                send_resource_pack: Option<SendResourcePackFn>,
+                /// 撤掉资源包，零 UUID 撤掉全部 / Remove a pack, a zero UUID removes all.
+                remove_resource_pack: Option<RemoveResourcePackFn>,
+                /// 按 NBT 生成实体，乘客也行 / Spawn an entity from NBT, passengers included.
+                spawn_entity_data: Option<SpawnEntityDataFn>,
+                /// 读取实体的完整 NBT / Read an entity's full NBT.
+                entity_data: Option<EntityDataFn>,
+                /// 合并实体 NBT，不许改 UUID、位置和乘客 / Merge entity NBT except UUID, position and passengers.
+                merge_entity_data: Option<MergeEntityDataFn>,
+                /// 设置朝向，NaN 不改 / Set rotation, NaN keeps a value.
+                set_entity_rotation: Option<SetEntityRotationFn>,
+                /// 造成伤害，和 /damage 同一条路 / Deal damage the way /damage does.
+                damage: Option<DamageFn>,
+                /// 在现有速度上加 / Add to the current motion.
+                push: Option<PushFn>,
+                /// 找线段上第一个方块 / Find the first block on a segment.
+                raycast_block: Option<RaycastBlockFn>,
+                /// 这个身位在那里站不站得下 / Whether this body fits at a location.
+                is_free: Option<IsFreeFn>,
+                /// 传送玩家或实体，跨岛跨维度 / Teleport a player or entity across islands and dimensions.
+                teleport: Option<TeleportFn>,
+                /// 骑上去，零是下来 / Mount a vehicle, zero to dismount.
+                mount: Option<MountFn>,
+                /// 骑着什么 / What it is riding.
+                vehicle_of: Option<VehicleOfFn>,
+                /// 列出乘客 / List passengers.
+                passengers_of: Option<PassengersOfFn>,
+                /// 列出牵着的生物 / List leashed mobs.
+                leashed_by: Option<LeashedByFn>,
+                /// 往玩家或容器里放东西 / Put items into a player or container.
+                give_item: Option<GiveItemFn>,
+                /// 按样品拿走东西 / Take items matching a sample.
+                take_items: Option<TakeItemsFn>,
+                /// 数有多少、还放得下多少 / Count matching items and free room.
+                count_items: Option<CountItemsFn>,
+                /// 掉一件物品，可以只许一个人捡 / Drop an item, optionally for one owner.
+                drop_item: Option<DropItemFn>,
+                /// 设置冷却，0 清掉 / Set a cooldown, zero clears it.
+                set_cooldown: Option<SetCooldownFn>,
+                /// 读取剩余冷却 / Read the remaining cooldown.
+                cooldown: Option<CooldownFn>,
+                /// 按官方公式给经验点 / Give experience points by the vanilla rules.
+                give_experience: Option<GiveExperienceFn>,
+                /// 磨损一格里的物品 / Wear the item in a slot.
+                damage_item: Option<DamageItemFn>,
+                /// 抽一次战利品表 / Roll a loot table.
+                roll_loot: Option<RollLootFn>,
+                /// 复制攻击用的物品 / Copy the weapon of this attack.
+                event_weapon: Option<EventWeaponFn>,
+                /// 复制事件里的一件物品，带组件 / Copy one item of the event with its components.
+                event_item_copy: Option<EventItemCopyFn>,
+                /// 换掉事件的物品，最多 64 件 / Replace the event's items, at most 64.
+                set_event_item_copies: Option<SetEventItemCopiesFn>,
+                /// 复制合成材料格 / Copy one ingredient cell.
+                event_grid: Option<EventGridFn>,
+                /// 换掉成品，0 清空 / Replace the result, zero clears it.
+                set_event_result: Option<SetEventResultFn>,
+                /// 换掉告示牌的四行 / Replace the four sign lines.
+                set_event_sign_lines: Option<SetEventSignLinesFn>,
+                /// 换掉击退或速度，每轴 ±10 / Replace knockback or velocity, within 10 per axis.
+                set_event_vector: Option<SetEventVectorFn>,
+                /// 决定死亡以后怎么办 / Choose what happens after death.
+                set_death_outcome: Option<SetDeathOutcomeFn>,
+                /// 这句话只发给这些人 / Send this chat to these players only.
+                chat_recipients: Option<ChatRecipientsFn>,
+                /// 只换显示的正文，签名照走 / Replace the displayed body and keep the signature.
+                chat_content: Option<ChatContentFn>,
+                /// 把广播换成别的话 / Replace the announcement text.
+                set_event_text: Option<SetEventTextFn>,
+                /// 用组件写拒绝登录的原因 / Set the login refusal as a component.
+                deny_login_json: Option<DenyLoginJsonFn>,
+                /// 打开自定义窗口 / Open a custom window.
+                open_window: Option<OpenWindowFn>,
+                /// 复制窗口里的一格 / Copy one window slot.
+                window_item: Option<WindowItemFn>,
+                /// 改窗口里的几格 / Change window slots.
+                set_window_slots: Option<SetWindowSlotsFn>,
+                /// 读铁砧窗口改名框的字 / Read the text typed in an anvil window.
+                window_text: Option<WindowTextFn>,
+                /// 关窗口，0 是不管开着什么 / Close a window, zero closes any.
+                close_window: Option<CloseWindowFn>,
+                /// 打开商人窗口 / Open a merchant window.
+                open_merchant: Option<OpenMerchantFn>,
+                /// 读取维度名，任何线程 / Read a dimension key on any thread.
+                dimension_key: Option<DimensionKeyFn>,
+                /// 按名字找维度，任何线程 / Find a dimension by key on any thread.
+                find_dimension: Option<FindDimensionFn>,
+                /// 列出维度，任何线程 / List dimensions on any thread.
+                dimensions: Option<DimensionsFn>,
+                /// 读取维度资料，任何线程 / Read dimension facts on any thread.
+                dimension_info: Option<DimensionInfoFn>,
+                /// 读取游戏规则 / Read a game rule.
+                game_rule: Option<GameRuleFn>,
+                /// 修改游戏规则 / Change a game rule.
+                set_game_rule: Option<SetGameRuleFn>,
+                /// 读取世界出生点 / Read the world spawn.
+                world_spawn: Option<WorldSpawnFn>,
+                /// 设置世界出生点 / Set the world spawn.
+                set_world_spawn: Option<SetWorldSpawnFn>,
+                /// 读取方块状态的固定资料，任何线程 / Read block state facts on any thread.
+                block_info: Option<BlockInfoFn>,
+                /// 旋转或镜像方块状态，任何线程 / Rotate or mirror a block state on any thread.
+                turn_state: Option<TurnStateFn>,
+                /// 列出一片里的方块实体 / List block entities in a box.
+                block_entities_in: Option<BlockEntitiesInFn>,
+                /// 用一种状态填满 / Fill a box with one state.
+                fill_blocks: Option<FillBlocksFn>,
+                /// 按快照的顺序写一片 / Write a box in snapshot order.
+                write_area: Option<WriteAreaFn>,
+                /// 写零散的格 / Write scattered cells.
+                write_blocks: Option<WriteBlocksFn>,
+                /// 把一片抓成模板 / Capture a box as a template.
+                capture_structure: Option<CaptureStructureFn>,
+                /// 解码官方结构文件，任何线程 / Decode a vanilla structure file on any thread.
+                decode_structure: Option<DecodeStructureFn>,
+                /// 编码成官方结构文件，任何线程 / Encode a vanilla structure file on any thread.
+                encode_structure: Option<EncodeStructureFn>,
+                /// 读取模板概要，任何线程 / Read a template summary on any thread.
+                structure_info: Option<StructureInfoFn>,
+                /// 释放模板，任何线程 / Free a template on any thread.
+                free_structure: Option<FreeStructureFn>,
+                /// 放置模板，缺省分多刻写 / Place a template, spread over ticks by default.
+                place_structure: Option<PlaceStructureFn>,
+                /// 设置群系，按 4×4×4 对齐 / Set biomes on the 4-block grid.
+                set_biome: Option<SetBiomeFn>,
+                /// 等一片区块到齐 / Wait until chunks are loaded.
+                when_loaded: Option<WhenLoadedFn>,
+                /// 申请带半径和档位的区块票 / Acquire a ticket with a radius and level.
+                acquire_chunk_ticket_at: Option<AcquireChunkTicketAtFn>,
+                /// 列出自己的区块票 / List your chunk tickets.
+                chunk_tickets: Option<ChunkTicketsFn>,
+                /// 登记一片区域 / Watch a region.
+                watch_region: Option<WatchRegionFn>,
+                /// 撤掉区域 / Stop watching a region.
+                unwatch_region: Option<UnwatchRegionFn>,
+                /// 只听自己区域里的事件，只在 on_load / Listen inside your regions only, during on_load.
+                listen_in: Option<ListenInFn>,
+                /// 要哪些原因的方块变化，只在 on_load / Choose the causes of reported block changes, during on_load.
+                watch_blocks: Option<WatchBlocksFn>,
+                /// 新建一张地图 / Create a map.
+                create_map: Option<CreateMapFn>,
+                /// 画地图 / Paint a map.
+                paint_map: Option<PaintMapFn>,
+                /// 只给一个人看的地图画面 / Send map pixels to one player.
+                send_map: Option<SendMapFn>,
+                /// 这一刻还剩多少微秒 / Microseconds left in this island's tick.
+                island_time_left: Option<IslandTimeLeftFn>,
+                /// 读取运行状况，任何线程 / Read server health on any thread.
+                server_metrics: Option<ServerMetricsFn>,
+                /// 后台读一块区块 / Read a chunk in the background.
+                read_chunk: Option<ReadChunkFn>,
+                /// 丢掉一块，下次重新生成 / Drop a chunk so it generates again.
+                regenerate_chunk: Option<RegenerateChunkFn>,
+                /// 回给执行命令的人 / Answer whoever ran the command.
+                reply: Option<ReplyFn>,
+                /// 读取执行命令的来源 / Read the command sender.
+                sender_info: Option<SenderInfoFn>,
+                /// 排一条命令，结果值作为 done 的第一个参数 / Queue a command; done gets the result value as its first argument.
+                run_command: Option<RunCommandFn>,
+                /// 列出权限节点，任何线程 / List permission nodes on any thread.
+                permission_node_at: Option<PermissionNodeAtFn>,
+                /// 重发命令树，0 是所有人 / Resend the command tree, zero for everyone.
+                refresh_commands: Option<RefreshCommandsFn>,
+                /// 短名归插件，只在 on_load / Take over a vanilla command name during on_load.
+                override_command: Option<OverrideCommandFn>,
+                /// 授权别的插件记账，* 是全部 / Let another plugin post entries, * for all.
+                share_currency: Option<ShareCurrencyFn>,
+                /// 按余额排名 / Rank accounts by balance.
+                currency_top: Option<CurrencyTopFn>,
+                /// 等账本落盘，只在后台任务里 / Wait for the ledger to reach disk, in background tasks only.
+                sync_currency: Option<SyncCurrencyFn>,
+                /// 发布可同步调用的服务 / Offer a synchronous service.
+                provide_call: Option<ProvideCallFn>,
+                /// 同步调用别的插件 / Call another plugin synchronously.
+                call_service: Option<CallServiceFn>,
+                /// 取一个能从别的线程用的句柄 / Get a handle usable from other threads.
+                remote: Option<RemoteFn>,
+                /// 从任何线程排任务 / Schedule a task from any thread.
+                remote_schedule: Option<RemoteScheduleFn>,
+                /// 从任何线程写日志 / Log from any thread.
+                remote_log: Option<RemoteLogFn>,
+                /// 把几名玩家的岛合在一起借一次 / Borrow the islands of several players together.
+                run_together: Option<RunTogetherFn>,
+                /// 为什么没办成，只在 retired 里 / Why it did not happen, inside retired only.
+                retire_reason: Option<RetireReasonFn>,
+                /// 这条线程上最近一次失败的原因 / Why the last call on this thread failed.
+                last_error: Option<LastErrorFn>,
+                /// 合岛时怎么并一个槽，只在 on_load / How to combine a slot when islands merge, during on_load.
+                on_islands_merged: Option<OnIslandsMergedFn>,
+                /// 跟着世界走的数据目录，on_load 里只能读 / Your data directory inside the world, read-only during on_load.
+                world_directory: Option<WorldDirectoryFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -2222,7 +3382,7 @@ macro_rules! records {
                 on_load: Option<LoadFn>,
                 /// 第一刻前 / Before the first tick.
                 on_enable: Option<LifecycleFn>,
-                /// 最后一次存盘前 / Before the final save.
+                /// 最后一次存盘前，没有别的回调在跑 / Before the final save, with no other callback running.
                 on_disable: Option<LifecycleFn>,
             });
         number!(/// 切换手持格 / HeldSlotChange.
@@ -2414,7 +3574,7 @@ macro_rules! records {
             ServerListPing {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
-                /// 含 motd、online、sample 的 JSON / JSON with motd, online and sample.
+                /// 列表各项的 JSON，见 docs/plugin-api.md / JSON of every listing field, see docs/plugin-api.md.
                 listing: Str,
                 /// 写回列表字段 / Replace listing fields.
                 reply: Option<NetworkReplyFn>,
@@ -3756,6 +4916,8 @@ macro_rules! records {
                 count_b: i32,
                 /// 成交前已使用次数 / Uses before this trade.
                 uses: i32,
+                /// 自己用 open_merchant 开的商人给的值，别人开的是 0，1.4 起 / The value you gave open_merchant, zero for a window another plugin opened, since 1.4.
+                user: u64,
             });
         number!(/// 选择切石配方 / Select a stonecutting recipe.
             STONECUTTER_SELECT: u16 = 121);
@@ -5016,6 +6178,347 @@ macro_rules! records {
                 previous: f64,
                 /// 当前生效值 / Current effective value.
                 current: f64,
+            });
+        number!(/// 其他 / Other.
+            TELEPORT_BY_OTHER: u32 = 0);
+        number!(/// 插件 / Plugin.
+            TELEPORT_BY_PLUGIN: u32 = 1);
+        number!(/// 命令 / Command.
+            TELEPORT_BY_COMMAND: u32 = 2);
+        number!(/// 末影珍珠 / Ender pearl.
+            TELEPORT_BY_ENDER_PEARL: u32 = 3);
+        number!(/// 紫颂果 / Chorus fruit.
+            TELEPORT_BY_CHORUS_FRUIT: u32 = 4);
+        number!(/// 传送门 / Portal.
+            TELEPORT_BY_PORTAL: u32 = 5);
+        number!(/// 旁观者菜单 / Spectator menu.
+            TELEPORT_BY_SPECTATOR: u32 = 6);
+        number!(/// 床和重生锚 / Bed or respawn anchor.
+            TELEPORT_BY_RESPAWN_POINT: u32 = 7);
+        number!(/// 死亡掉落物生成前 / Drops before they spawn.
+            ENTITY_DROPS: u16 = 205);
+        record!(/// 玩家和生物的掉落算好、生成之前。物品和经验可改，不能取消 / Drops of a player or mob, computed but not spawned. Items and experience are editable; no veto.
+            EntityDrops {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 造成者的 UUID，未知为零 / Causing UUID or zero.
+                attacker_uuid: Uuid,
+            });
+        number!(/// 扣完血之后，只读 / After damage was applied.
+            ENTITY_DAMAGED: u16 = 206);
+        record!(/// 玩家和生物扣完血之后，只读 / After a player or mob lost health, read only.
+            EntityDamaged {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 受伤的 / Who was hurt.
+                target: DataTarget,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 造成者的 UUID，未知为零 / Causing UUID or zero.
+                attacker_uuid: Uuid,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 扣掉的血 / Health lost.
+                dealt: f32,
+                /// 吸收掉的 / Damage absorbed.
+                absorbed: f32,
+                /// 1 是这一下打死了 / 1 when this hit killed.
+                killed: u32,
+            });
+        number!(/// 带本插件数据的实体随区块载入，只读 / An entity with your data loaded.
+            ENTITY_LOADED: u16 = 207);
+        record!(/// 随区块载入、带着本插件持久键的实体，只读 / An entity carrying your persistent keys arrived with its chunk, read only.
+            EntityLoaded {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 主体 / Subject.
+                subject: EntitySubject,
+            });
+        number!(/// 对话框或聊天的自定义点击，只读 / A custom click from a dialog or chat.
+            CUSTOM_CLICK: u16 = 208);
+        record!(/// 只发给命名空间等于插件 ID 的插件，只读 / Sent only to the plugin whose ID is the namespace, read only.
+            CustomClick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 点击 ID / Click ID.
+                id: Str,
+                /// 附带的 NBT，可以为空 / Attached NBT, may be empty.
+                payload: Bytes,
+            });
+        number!(/// 窗口里 / In the window.
+            CLICK_WINDOW: u32 = 0);
+        number!(/// 自己背包 / In the own inventory.
+            CLICK_INVENTORY: u32 = 1);
+        number!(/// 窗外 / Outside.
+            CLICK_OUTSIDE: u32 = 2);
+        number!(/// 点插件窗口 / A click in your window.
+            WINDOW_CLICK: u16 = 209);
+        record!(/// 应用之前，可取消 / Before it applies, cancellable.
+            WindowClick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 窗口编号 / Window.
+                window: i32,
+                /// 格号，窗外是 -1 / Slot, or -1 outside.
+                slot: i32,
+                /// 点击类型 / Click type.
+                input: i32,
+                /// 按钮 / Button.
+                button: i32,
+                /// CLICK_* / CLICK_*.
+                region: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 打开时给的值 / Cookie from opening.
+                user: u64,
+            });
+        number!(/// 玩家自己关的 / Closed by the player.
+            CLOSED_BY_PLAYER: u32 = 1);
+        number!(/// 插件关的 / Closed by a plugin.
+            CLOSED_BY_PLUGIN: u32 = 2);
+        number!(/// 被另一个窗口顶掉 / Replaced by another window.
+            CLOSED_REPLACED: u32 = 3);
+        number!(/// 人走了、死了或换了维度 / Player left, died or changed dimension.
+            CLOSED_GONE: u32 = 4);
+        number!(/// 其他 / Other.
+            CLOSED_OTHER: u32 = 0);
+        number!(/// 插件窗口关掉了，只读 / Your window closed.
+            WINDOW_CLOSE: u16 = 210);
+        record!(/// 只读，回调里还能 window_item / Read only; window_item still works inside.
+            WindowClose {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 窗口编号 / Window.
+                window: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 打开时给的值 / Cookie from opening.
+                user: u64,
+                /// CLOSED_* / CLOSED_*.
+                reason: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+            });
+        number!(/// 玩家快死了 / A player is about to die.
+            PLAYER_DYING: u16 = 211);
+        record!(/// 进入死亡流程之前，可取消，取消后停在 1 点血 / Before the death sequence; cancelling leaves one health point.
+            PlayerDying {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 伤害类型 / Damage type.
+                damage_type: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 造成者的 UUID，未知为零 / Causing UUID or zero.
+                attacker_uuid: Uuid,
+                /// 直接命中者或零 / Direct entity or zero.
+                direct: Handle,
+                /// 1 是玩家造成的 / 1 when a player caused it.
+                attacker_is_player: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+            });
+        number!(/// 进服 / Join.
+            ANNOUNCE_JOIN: u32 = 1);
+        number!(/// 离服 / Quit.
+            ANNOUNCE_QUIT: u32 = 2);
+        number!(/// 死亡 / Death.
+            ANNOUNCE_DEATH: u32 = 3);
+        number!(/// 进度 / Advancement.
+            ANNOUNCE_ADVANCEMENT: u32 = 4);
+        number!(/// 进出、死亡、进度的广播 / A join, quit, death or advancement message.
+            ANNOUNCEMENT: u16 = 212);
+        record!(/// 广播之前，可取消，可换文字 / Before it is broadcast; cancellable and the text is editable.
+            Announcement {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 玩家 UUID / Player UUID.
+                uuid: Uuid,
+                /// ANNOUNCE_* / ANNOUNCE_*.
+                kind: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 凶手或零 / Killer or zero.
+                killer: Handle,
+                /// JSON 组件 / JSON component.
+                text: Str,
+            });
+        number!(/// 放行 / Allowed.
+            VERDICT_ALLOWED: u32 = 0);
+        number!(/// 封禁 / Banned.
+            VERDICT_BANNED: u32 = 1);
+        number!(/// 不在白名单 / Not whitelisted.
+            VERDICT_WHITELIST: u32 = 2);
+        number!(/// IP 被封 / Address banned.
+            VERDICT_IP_BANNED: u32 = 3);
+        number!(/// 满员 / Server full.
+            VERDICT_FULL: u32 = 4);
+        number!(/// 原版检查完的登录结论 / The vanilla login verdict.
+            LOGIN_VERDICT: u16 = 213);
+        record!(/// 取消位先按原版结论置好，清掉就放行 / The veto starts as the vanilla verdict; clear it to let the player in.
+            LoginVerdict {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 认证身份 / Authenticated identity.
+                uuid: Uuid,
+                /// 名字 / Name.
+                name: Str,
+                /// 地址 / Address.
+                address: Str,
+                /// VERDICT_* / VERDICT_*.
+                verdict: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 拒绝原因 JSON / Refusal component.
+                reason: Str,
+                /// 换掉原因，JSON / Replace the reason, as JSON.
+                reply: Option<NetworkReplyFn>,
+            });
+        number!(/// 容器里一格变了，只读 / A container slot changed.
+            CONTAINER_CHANGE: u16 = 214);
+        record!(/// 点完之后按真正变了的格报，只读 / Reported per slot that really changed after a click, read only.
+            ContainerChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 窗口编号 / Window.
+                container: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 方块位置 / Block position.
+                pos: BlockPos,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u32,
+                /// 实体容器或零 / Entity container or zero.
+                entity: Handle,
+                /// 容器格 / Container slot.
+                slot: i32,
+                /// 原物品 / Previous item.
+                before: Item,
+                /// 现物品 / Current item.
+                after: Item,
+                /// 保留，零 / Reserved, zero.
+                reserved3: u32,
+            });
+        number!(/// 玩家 / Player.
+            CAUSE_PLAYER: u8 = 1);
+        number!(/// 连带掉落 / Lost its support.
+            CAUSE_DROP: u8 = 2);
+        number!(/// 流体 / Fluid.
+            CAUSE_FLUID: u8 = 3);
+        number!(/// 火 / Fire.
+            CAUSE_FIRE: u8 = 4);
+        number!(/// 爆炸 / Explosion.
+            CAUSE_EXPLOSION: u8 = 5);
+        number!(/// 生物 / Mob.
+            CAUSE_MOB: u8 = 6);
+        number!(/// 活塞 / Piston.
+            CAUSE_PISTON: u8 = 7);
+        number!(/// 生长 / Growth.
+            CAUSE_GROWTH: u8 = 8);
+        number!(/// 红石 / Redstone.
+            CAUSE_REDSTONE: u8 = 9);
+        number!(/// 插件 / Plugin.
+            CAUSE_PLUGIN: u8 = 10);
+        number!(/// 命令 / Command.
+            CAUSE_COMMAND: u8 = 11);
+        record!(/// 一格的变化 / One changed cell.
+            BlockChange {
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// CAUSE_* / CAUSE_*.
+                cause: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved: u8,
+                /// 保留，零 / Reserved, zero.
+                reserved2: u16,
+                /// 原状态 / Previous state.
+                before: Handle,
+                /// 现状态 / Current state.
+                after: Handle,
+                /// 是谁干的，未知为零 / Who did it or zero.
+                actor: Handle,
+                /// UUID，未知为零 / UUID or zero.
+                actor_uuid: Uuid,
+                /// 实体种类，未知为 -1 / Entity type or -1.
+                actor_type: i32,
+                /// 保留，零 / Reserved, zero.
+                reserved3: u32,
+            });
+        number!(/// 一批方块变化，只读 / A batch of block changes.
+            BLOCK_CHANGES: u16 = 215);
+        record!(/// 方块阶段之后交，最多 4096 条一批，只读 / Handed over after the block phase, at most 4096 per batch, read only.
+            BlockChanges {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化 / Changes.
+                changes: *const BlockChange,
+                /// 条数 / Number of changes.
+                count: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+            });
+        number!(/// 走 / Walking.
+            CROSS_WALK: u32 = 1);
+        number!(/// 坐骑 / Riding.
+            CROSS_RIDE: u32 = 2);
+        number!(/// 传送 / Teleport.
+            CROSS_TELEPORT: u32 = 3);
+        number!(/// 重生 / Respawn.
+            CROSS_RESPAWN: u32 = 4);
+        number!(/// 换维度 / Dimension change.
+            CROSS_DIMENSION: u32 = 5);
+        number!(/// 进服 / Join.
+            CROSS_JOIN: u32 = 6);
+        number!(/// 离服 / Quit.
+            CROSS_QUIT: u32 = 7);
+        number!(/// 区域增删 / The region was added or removed.
+            CROSS_REGION: u32 = 8);
+        number!(/// 玩家进出区域 / A player crosses a region.
+            REGION_CROSS: u16 = 216);
+        record!(/// 登记时说了之前问、而且是走、坐骑或传送时可取消 / Cancellable when the region asks first and the player walks, rides or teleports.
+            RegionCross {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 区域 / Region.
+                region: Handle,
+                /// 登记时给的值 / Cookie from watching.
+                user: u64,
+                /// 1 是进，0 是出 / 1 entering, 0 leaving.
+                entered: u32,
+                /// CROSS_* / CROSS_*.
+                cause: u32,
+                /// 1 是这一次可以拒绝 / 1 when this crossing accepts a veto.
+                can_cancel: u32,
+                /// 保留，零 / Reserved, zero.
+                reserved: u32,
+                /// 从哪 / From.
+                from: Location,
+                /// 到哪 / To.
+                to: Location,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

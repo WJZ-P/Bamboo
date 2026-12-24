@@ -3,51 +3,46 @@
 //! Pack a verified message into `player_chat`, once per recipient.
 
 use mc_bamboo_protocol::{
-    packet::play::{ChatVisibility, InlineChatType, InlinePlayerChat, PlayerChat},
+    packet::play::{
+        ChatVisibility, DisguisedChat, InlineChatType, InlinePlayerChat, PlayerChat, SystemChat,
+    },
     text::Component,
 };
 
-use crate::{inbound::PlayerId, links::Links, region::Region};
+use crate::{inbound::PlayerId, links::Links, plugin::hiding::Listing, region::Region};
 use std::sync::Arc;
 
 use super::chain::{MAX_TRACKED, SignedMessage};
 
 const TOO_MANY: &str = "multiplayer.disconnect.too_many_pending_chats";
 
-/// 发给所有聊天设成“全部”、链路还开着的玩家，包括发送者自己。
-/// 官方断开时立刻把玩家移出名单，Bamboo 要等 `Leave`，所以这里还要查 `is_open`。
-///
-/// Sends to every player whose chat visibility is full and whose link is still open,
-/// including the sender. Official servers remove a player from the list as soon as it
-/// disconnects; Bamboo waits for `Leave`, so `is_open` is checked here too.
-pub(crate) fn broadcast_signed(
-    region: &mut Region,
-    message: &SignedMessage,
-    chat_type: i32,
-    name: &Component,
-    target_name: Option<&Component>,
-    unsigned: Option<&Component>,
-) {
-    broadcast(region, message, chat_type, name, target_name, unsigned);
+/// 只有这些人收得到。 / Only these players receive it.
+pub(crate) type Recipients = Arc<std::collections::BTreeSet<PlayerId>>;
+
+/// 显示成什么、给谁看，缺省是原文、所有人。 / What is shown and to whom; by default the text to everyone.
+#[derive(Clone, Default)]
+pub(crate) struct Shown {
+    /// 协议的 `unsigned_content`，签名照旧签的是原文。
+    /// The protocol's `unsigned_content`; the signature still covers the original text.
+    pub unsigned: Option<Component>,
+    pub only: Option<Recipients>,
 }
 
-/// 按接收者使用内联聊天类型发送。 / Send signed chat with an inline bound type.
-pub(crate) fn broadcast_inline(
-    region: &mut Region,
-    message: &SignedMessage,
-    chat_type: Arc<InlineChatType>,
-    name: &Component,
-    target_name: Option<&Component>,
-) {
-    broadcast(region, message, chat_type, name, target_name, None);
-}
-
-trait Binding: Clone + Send + Sync + 'static {
+pub(crate) trait Binding: Clone + Send + Sync + 'static {
     fn send(&self, links: &mut Links, to: PlayerId, packet: PlayerChat<'_>);
+    /// 同一句话，不说是谁签的：客户端名单上没有说话的人时，签名聊天会让它断开。
+    /// The same line without its signer: a signed message from someone missing in the client's
+    /// player list makes the client disconnect.
+    fn disguise(&self, links: &mut Links, to: PlayerId, packet: DisguisedChat<'_>);
 }
 
 impl Binding for i32 {
     fn send(&self, links: &mut Links, to: PlayerId, mut packet: PlayerChat<'_>) {
+        packet.chat_type = *self;
+        links.send(to, &packet);
+    }
+
+    fn disguise(&self, links: &mut Links, to: PlayerId, mut packet: DisguisedChat<'_>) {
         packet.chat_type = *self;
         links.send(to, &packet);
     }
@@ -63,25 +58,65 @@ impl Binding for Arc<InlineChatType> {
             },
         );
     }
+
+    fn disguise(&self, links: &mut Links, to: PlayerId, packet: DisguisedChat<'_>) {
+        use mc_bamboo_data::world_registries::ChatParameter;
+        use mc_bamboo_nbt::Tag;
+        let empty = Component::text("");
+        let part = |parameter: &ChatParameter| match parameter {
+            ChatParameter::Sender => packet.name,
+            ChatParameter::Target => packet.target_name.unwrap_or(&empty),
+            ChatParameter::Content => packet.message,
+        };
+        let parts = self.chat.parameters.iter().map(part);
+        let parts = parts.map(|part| part.tag().clone()).collect();
+        let mut line = vec![
+            (
+                "translate".to_owned(),
+                Tag::String(self.chat.translation_key.clone()),
+            ),
+            ("with".to_owned(), Tag::List(parts)),
+        ];
+        if let Tag::Compound(style) = &self.chat.style {
+            line.extend(style.iter().cloned());
+        }
+        let content = Component::trusted(Tag::Compound(line));
+        links.send(
+            to,
+            &SystemChat {
+                content: &content,
+                overlay: false,
+            },
+        );
+    }
 }
 
-fn broadcast<T: Binding>(
+/// 发给聊天设成“全部”、链路还开着、也没被插件排除的玩家，包括发送者自己。
+/// 官方断开时立刻把玩家移出名单，Bamboo 要等 `Leave`，所以这里还要查 `is_open`。
+///
+/// Sends to every player whose chat visibility is full, whose link is still open and whom no
+/// plugin left out, including the sender. Official servers remove a player from the list as soon
+/// as it disconnects; Bamboo waits for `Leave`, so `is_open` is checked here too.
+pub(crate) fn broadcast<T: Binding>(
     region: &mut Region,
     message: &SignedMessage,
     chat_type: T,
     name: &Component,
     target_name: Option<&Component>,
-    unsigned: Option<&Component>,
+    shown: Shown,
 ) {
     let links = &region.links;
     let ids: Vec<PlayerId> = region
         .players
         .iter()
         .filter(|(id, player)| {
-            player.client.chat_visibility == ChatVisibility::Full && links.is_open(**id)
+            player.client.chat_visibility == ChatVisibility::Full
+                && links.is_open(**id)
+                && shown.only.as_ref().is_none_or(|only| only.contains(id))
         })
         .map(|(id, _)| *id)
         .collect();
+    let unsigned = shown.unsigned.as_ref();
     for id in ids {
         send_one(region, id, message, &chat_type, name, target_name, unsigned);
     }
@@ -96,7 +131,6 @@ fn broadcast<T: Binding>(
         let message = message.clone();
         let name = name.clone();
         let target_name = target_name.cloned();
-        let unsigned = unsigned.cloned();
         std::sync::Arc::new(move |region: &mut Region| {
             broadcast(
                 region,
@@ -104,7 +138,7 @@ fn broadcast<T: Binding>(
                 chat_type.clone(),
                 &name,
                 target_name.as_ref(),
-                unsigned.as_ref(),
+                shown.clone(),
             );
         })
     });
@@ -141,6 +175,24 @@ fn send_one<T: Binding>(
     target_name: Option<&Component>,
     unsigned: Option<&Component>,
 ) {
+    // 名单上没有他的人只看到一句没有签名的话。 / Those who cannot see him listed get an unsigned line.
+    if let Some(hiding) = &region.global.hiding
+        && let Some(viewer) = region.players.get(&to)
+        && hiding.listing(&message.sender, &viewer.uuid) == Listing::Unknown
+    {
+        let content = Component::text(message.content.clone());
+        chat_type.disguise(
+            &mut region.links,
+            to,
+            DisguisedChat {
+                message: unsigned.unwrap_or(&content),
+                chat_type: 0,
+                name,
+                target_name,
+            },
+        );
+        return;
+    }
     let (global_index, packed) = {
         let Some(player) = region.players.get_mut(&to) else {
             return;

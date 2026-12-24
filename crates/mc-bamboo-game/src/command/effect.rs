@@ -11,15 +11,20 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::mob::effects::{EffectInstance, INFINITE, is_instantaneous},
+    entity::{
+        hooks,
+        mob::effects::{EffectInstance, INFINITE, is_instantaneous},
+    },
 };
 use mc_bamboo_command::{ParsedCommand, Value};
+use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::registries::mob_effect;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
     command::{
+        command_world::Dims,
         feedback::{self, CommandFail, fail},
         select::{self, Target},
         source,
@@ -102,6 +107,33 @@ fn report(
     Ok(())
 }
 
+/// 目标所在的那一份。玩家脚下的岛上有插件听效果事件时站到那个岛上，事件算它的；没有就在家做，
+/// 效果本身不看他脚下的地。
+///
+/// The share holding the target. When a plugin listens to effect events on the island under a
+/// player, this stands there, for the event is that island's. Otherwise it stays at home: the
+/// effect itself does not look at the ground.
+fn ground_of<'a>(world: &'a mut CommandWorld<'_>, target: Target) -> &'a mut Region {
+    if world.plugins.is_some() && heard_under(world, target) {
+        world.region_around(target)
+    } else {
+        world.region_of(target)
+    }
+}
+
+/// 目标是玩家，而且他脚下的岛上有插件听效果事件。
+/// Whether the target is a player with a plugin listening to effect events on the island below.
+fn heard_under(world: &CommandWorld<'_>, target: Target) -> bool {
+    let Target::Player(id) = target else {
+        return false;
+    };
+    let holder = world.holder(target);
+    holder.players.get(&id).is_some_and(|player| {
+        let feet = BlockPos::containing(player.position());
+        world.ground(holder.dim, feet).entities.hooks.mask & hooks::POTION != 0
+    })
+}
+
 /// `effect give <targets> <effect> [seconds 1..1000000] [amplifier] [hideParticles]`。
 pub(crate) fn give(
     port: &mut GlobalPort<'_>,
@@ -154,7 +186,7 @@ fn run_give(
         // 在目标自己所在的维度里加效果（粒子、给旁观者的包都在那里）。
         // Apply the effect in the target's own dimension (particles and packets to
         // onlookers happen there).
-        let region = region.region_of(*target);
+        let region = ground_of(region, *target);
         let ok = match *target {
             Target::Player(id) => crate::player_effects::give(
                 region,
@@ -221,7 +253,7 @@ pub(crate) fn clear(
     let mut successes = 0;
     let mut only_name = None;
     for target in &targets {
-        let region = region.region_of(*target);
+        let region = ground_of(region, *target);
         let ok = match *target {
             Target::Player(id) => crate::player_effects::clear(region, id, effect),
             Target::World(uid) => {

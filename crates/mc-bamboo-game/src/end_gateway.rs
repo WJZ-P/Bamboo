@@ -117,8 +117,14 @@ pub(crate) fn teleport_riding_tree(region: &mut Region, root: EntityUid, destina
     if let Some(public) = region.entities.public_at(root) {
         let shift = destination.subtract(public.position);
         let on_ground = public.on_ground;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
-            && crate::plugin::refuses_passenger_teleport(region, root, shift, 0)
+        if crate::plugin::hears_teleports(region)
+            && crate::plugin::refuses_passenger_teleport(
+                region,
+                root,
+                shift,
+                mc_bamboo_plugin::abi::TELEPORT_BY_PORTAL,
+                0,
+            )
         {
             return;
         }

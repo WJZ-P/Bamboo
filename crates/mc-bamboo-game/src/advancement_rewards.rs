@@ -87,11 +87,30 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
     // + `get_random_items_with_seed` 求值，产物走
     // `inventory::give_or_drop`。内置 26.3 定义里没有 loot 奖励，这条路径
     // 由命令 / 自定义数据包触发。
-    for name in &rewards.loot {
+    if !rewards.loot.is_empty() {
+        if crate::advancement_triggers::on_own_ground(region, player) {
+            hand_out(region, player, &rewards.loot);
+        } else if let Some(player) = region.players.get_mut(&player) {
+            player.advancements.owed_loot.extend(rewards.loot);
+        }
+    }
+    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`：进配方书。
+    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`: into the recipe book.
+    if !rewards.recipes.is_empty() {
+        crate::recipe_book::award_by_key(region, player, &rewards.recipes);
+    }
+    rewards.function
+}
+
+/// 抽这些奖励战利品表，东西给玩家。 / Roll these reward loot tables for the player.
+fn hand_out(region: &mut Region, player: PlayerId, tables: &[String]) {
+    for name in tables {
         let Ok(table) = region.global.data.loot.table(name) else {
             continue;
         };
-        let origin = region.players.get(&player)?.position();
+        let Some(origin) = region.players.get(&player).map(|player| player.position()) else {
+            return;
+        };
         let mut params = mc_bamboo_loot::LootParams::new(0.0)
             .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
         params.this_entity =
@@ -114,12 +133,28 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
             }
         }
     }
-    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`：进配方书。
-    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`: into the recipe book.
-    if !rewards.recipes.is_empty() {
-        crate::recipe_book::award_by_key(region, player, &rewards.recipes);
+}
+
+/// 补发在别的岛上欠下的战利品（[`crate::advancements::PlayerAdvancements::owed_loot`]）：他脚下的
+/// 地在这里才发，死着的等重生；`leaving` 时不等了。
+///
+/// Hand out the loot owed from another island
+/// ([`crate::advancements::PlayerAdvancements::owed_loot`]) once the ground under the player is
+/// here and they are alive; `leaving` waits for neither.
+pub(crate) fn pay_loot(region: &mut Region, id: PlayerId, leaving: bool) {
+    let waits = region
+        .players
+        .get(&id)
+        .is_none_or(|player| player.advancements.owed_loot.is_empty() || player.dead && !leaving);
+    if waits || !(leaving || crate::advancement_triggers::on_own_ground(region, id)) {
+        return;
     }
-    rewards.function
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let owed = std::mem::take(&mut player.advancements.owed_loot);
+    let data = region.global.data.clone();
+    data.loot.scope(|| hand_out(region, id, &owed));
 }
 
 /// 命令奖励沿用外层执行队列；独立调用把队列跑完再返回。
@@ -188,6 +223,7 @@ impl Reward {
                 silent: true,
                 traced: false,
                 permission: Some(datapack::DEFAULT_FUNCTION_PERMISSION),
+                function: false,
             },
         })
     }

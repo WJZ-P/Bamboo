@@ -1149,13 +1149,13 @@ fn kicked_players_are_left_out_of_the_signed_chat_list() {
         last_seen: vec![],
     };
     let name = mc_bamboo_protocol::text::Component::text("Alice");
-    crate::secure_chat::broadcast_signed(
+    crate::secure_chat::broadcast(
         server.region(),
         &signed,
         mc_bamboo_data::registries::chat_type::CHAT,
         &name,
         None,
-        None,
+        Default::default(),
     );
     server.tick();
 

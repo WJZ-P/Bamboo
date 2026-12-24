@@ -1,4 +1,5 @@
 //! Offline preflight of exactly the plugin directory used by the CLI.
+use mc_bamboo_server::plugin_words::{self as words, Words};
 use mc_bamboo_server::{PluginSource, PluginState, SkipReason, try_scan_plugins};
 use std::{io, path::Path};
 
@@ -8,6 +9,12 @@ fn printable(value: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
+}
+
+/// 给服主看的说法，中英各一行。 / The owner's wording, one line per language.
+fn say(words: &Words) {
+    println!("  {}", printable(&words.zh));
+    println!("  {}", printable(&words.en));
 }
 
 pub(super) fn run(root: &Path) -> io::Result<()> {
@@ -58,10 +65,18 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
         if let PluginState::Skipped { detail, .. } = &plugin.state {
             println!("  {}", printable(detail));
         }
+        if let Some(trouble) = words::trouble(plugin, &plugins) {
+            say(&trouble.whole());
+        }
         for dep in &plugin.dependencies {
             let kind = if dep.optional { "optional" } else { "requires" };
             println!("  {kind} {} {}", printable(&dep.id), dep.requirement);
         }
+    }
+    // 放错的文件只提醒，不算检查没过。 / Misplaced files get a remark; the check still passes.
+    for stray in words::strays(&directory) {
+        println!("[not a plugin] {}", printable(&stray.file));
+        say(&stray.trouble.whole());
     }
     let turned_off = match off {
         0 => String::new(),

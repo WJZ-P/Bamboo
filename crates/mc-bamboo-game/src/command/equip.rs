@@ -143,6 +143,7 @@ pub(super) fn set(
                 return false;
             }
             let position = player.position();
+            let spectator = player.absent();
             let Some(worn) = player.inventory.equipment_mut(slot) else {
                 return false;
             };
@@ -157,6 +158,7 @@ pub(super) fn set(
                         source_entity: Some(id.0),
                         source_player: Some(id.0),
                         sneaking: player.sync.shift_key_down,
+                        spectator,
                         ..Default::default()
                     },
                 }

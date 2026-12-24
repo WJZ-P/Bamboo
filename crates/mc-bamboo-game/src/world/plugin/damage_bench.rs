@@ -23,7 +23,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 30] = [
+const KINDS: [u16; 32] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -54,6 +54,8 @@ const KINDS: [u16; 30] = [
     abi::AREA_EFFECT_CLOUD_APPLY,
     abi::TARGET_CHANGE,
     abi::ENTITY_TELEPORT,
+    abi::ENTITY_DROPS,
+    abi::ENTITY_DAMAGED,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -69,6 +71,7 @@ impl Plugin for Listen {
             10 => 21..24,
             11 => 24..28,
             12 => 28..30,
+            13 => 30..32,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -665,7 +668,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
             | "brew"
             | "roam"
     );
-    assert!((1..=12).contains(&mode));
+    assert!((1..=13).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -870,6 +873,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 10 if scene == "litter" => 21..24,
                 11 if scene == "brew" => 24..28,
                 12 if scene == "roam" => 28..30,
+                13 => 30..32,
                 _ => 0..0,
             };
             for i in required {

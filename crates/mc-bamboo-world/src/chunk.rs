@@ -22,6 +22,8 @@ use crate::{
 
 use super::column::ColumnPartsError;
 
+pub mod bulk;
+
 /// `isAir`：空气、洞穴空气和虚空空气。
 fn is_air(state: u32) -> bool {
     state_facts(state) & facts::AIR != 0
@@ -727,17 +729,18 @@ impl Chunk {
     /// sections use the empty section. Heightmaps, block entities and biomes are
     /// left empty (the light engine does not read them), so this chunk must
     /// never reach the world or disk.
-    pub(crate) fn for_light(height: LevelHeight, layers: &[Vec<u32>]) -> Result<Self, String> {
+    pub(crate) fn for_light(height: LevelHeight, layers: &[Vec<u16>]) -> Result<Self, String> {
         if layers.len() != height.height() as usize || layers.iter().any(|layer| layer.len() != 256)
         {
             return Err("generated chunk has the wrong number of layers or cells".to_owned());
         }
+        const AIR_CELL: u16 = mc_bamboo_data::state_cell(blocks::AIR);
         let mut sections = Vec::with_capacity(height.section_count());
         let mut values = [blocks::AIR; 4096];
         for section_layers in layers.as_chunks::<{ SECTION_SIZE as usize }>().0 {
             if section_layers
                 .iter()
-                .all(|layer| layer.iter().all(|&state| state == blocks::AIR))
+                .all(|layer| layer.iter().all(|&state| state == AIR_CELL))
             {
                 sections.push(Section::empty(0));
                 continue;
@@ -745,7 +748,7 @@ impl Chunk {
             for (y, layer) in section_layers.iter().enumerate() {
                 for x in 0..16 {
                     for z in 0..16 {
-                        values[Section::block_index(x, y, z)] = layer[x * 16 + z];
+                        values[Section::block_index(x, y, z)] = u32::from(layer[x * 16 + z]);
                     }
                 }
             }
@@ -828,6 +831,47 @@ impl Chunk {
         }
         self.update_tags.insert((y, z, x), tag);
         Ok(())
+    }
+
+    /// 抄出这个区块里一块长方体的方块状态。`x`、`z` 是区块内坐标，`y` 是世界高度，都含起点
+    /// 不含终点；`out[0]` 是起点那一格，往 z 走一格隔 `row` 个位置，往 y 走一格隔 `layer` 个。
+    /// 世界高度以外的格子写 `outside`。
+    ///
+    /// Copies the block states of a box in this chunk. `x` and `z` are local and `y` is a world
+    /// height, all half-open. `out[0]` is the first cell, one step along z is `row` places on and
+    /// one step along y is `layer` places on. Cells outside the build height become `outside`.
+    pub fn copy_blocks(
+        &self,
+        [x, z]: [std::ops::Range<usize>; 2],
+        y: std::ops::Range<i32>,
+        out: &mut [std::mem::MaybeUninit<u64>],
+        [row, layer]: [usize; 2],
+        outside: u64,
+    ) {
+        assert!(x.end <= 16 && z.end <= 16 && x.start < x.end && z.start < z.end);
+        // 首尾相接的行并成一段抄。 / Rows that touch end to end are copied as one run.
+        let (width, rows) = if x.len() == 16 && row == 16 {
+            (16 * z.len(), 1)
+        } else {
+            (x.len(), z.len())
+        };
+        for (step, y) in y.enumerate() {
+            let section = self
+                .height
+                .section_index(y >> 4)
+                .and_then(|index| self.sections.get(index));
+            for line in 0..rows {
+                let at = step * layer + line * row;
+                let cells = &mut out[at..at + width];
+                match section {
+                    Some(section) => section.blocks.copy_run(
+                        Section::block_index(x.start, (y & 15) as usize, z.start + line),
+                        cells,
+                    ),
+                    None => cells.fill(std::mem::MaybeUninit::new(outside)),
+                }
+            }
+        }
     }
 
     pub fn sections(&self) -> &[Section] {
@@ -958,6 +1002,20 @@ impl Chunk {
     pub fn preserved_block_entity(&self, x: usize, y: i32, z: usize) -> Option<&Tag> {
         self.preserved_block_entities
             .get(&(y, z, x))
+            .map(|(_, tag)| tag)
+    }
+
+    /// 取走这一格原样保留的方块实体条目。
+    ///
+    /// Take this cell's preserved block entity entry.
+    pub(crate) fn take_preserved_block_entity(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+    ) -> Option<Tag> {
+        self.preserved_block_entities
+            .remove(&(y, z, x))
             .map(|(_, tag)| tag)
     }
 
@@ -1584,12 +1642,13 @@ mod tests {
             );
         }
         // 一整段全是危险方块，另一整段全是安全方块，覆盖两种调色板形式。
-        let mut layers = vec![vec![blocks::AIR; 256]; WORLD_HEIGHT as usize];
+        let mut layers =
+            vec![vec![mc_bamboo_data::state_cell(blocks::AIR); 256]; WORLD_HEIGHT as usize];
         for layer in layers.iter_mut().take(16) {
-            layer.fill(blocks::CACTUS);
+            layer.fill(mc_bamboo_data::state_cell(blocks::CACTUS));
         }
         for layer in layers.iter_mut().skip(16).take(16) {
-            layer.fill(blocks::STONE);
+            layer.fill(mc_bamboo_data::state_cell(blocks::STONE));
         }
         let light = Chunk::for_light(LevelHeight::OVERWORLD, &layers).expect("生成期光照区块");
         assert_eq!(light.sections()[0].dangerous_path_neighbor_count(), 4096);
@@ -1707,5 +1766,64 @@ mod tests {
             cloned.sections()[0].block_hash.get(),
             rebuilt.sections()[0].block_hash.get()
         );
+    }
+
+    /// 批量抄出来的每一格都和逐格读的一样：几种位数、跨段、超出世界高度、各种宽窄。
+    /// Every copied cell equals a single read: several widths of palette, across sections, past
+    /// the build height and for boxes of any shape.
+    #[test]
+    fn copied_blocks_equal_single_reads() {
+        const OUT: u64 = u64::MAX;
+        let mut chunk = Chunk::empty(0);
+        // 每一段放的状态种数不同：1 种、几种、几十种、几百种（不用调色板）。
+        // Sections hold one, a few, dozens and hundreds (no palette) of distinct states.
+        for (section, kinds) in [(0, 1), (1, 3), (2, 20), (3, 40), (4, 200), (5, 700)] {
+            for cell in 0..4096u32 {
+                let y = MIN_Y + section * 16 + (cell >> 8) as i32;
+                let state = cell.wrapping_mul(2_654_435_761) % kinds + 1;
+                chunk.set_block(cell as usize & 15, y, cell as usize >> 4 & 15, state);
+            }
+        }
+        for (x, z, y) in [
+            (0..16, 0..16, MIN_Y - 3..MIN_Y + 120),
+            (3..4, 7..8, MIN_Y..MIN_Y + 100),
+            (5..14, 2..16, MIN_Y + 10..MIN_Y + 40),
+            (0..16, 4..9, MIN_Y + 60..MIN_Y + 97),
+            (
+                15..16,
+                0..16,
+                MIN_Y + WORLD_HEIGHT - 2..MIN_Y + WORLD_HEIGHT + 2,
+            ),
+        ] {
+            // 紧挨着放和隔开放都试。 / Both packed tightly and with gaps between rows.
+            for gap in [0, 5] {
+                let row = x.len() + gap;
+                let layer = row * z.len() + gap;
+                let mut cells = vec![std::mem::MaybeUninit::new(7u64); layer * y.len()];
+                chunk.copy_blocks(
+                    [x.clone(), z.clone()],
+                    y.clone(),
+                    &mut cells,
+                    [row, layer],
+                    OUT,
+                );
+                for (at, cell) in cells.iter().enumerate() {
+                    let value = unsafe { cell.assume_init() };
+                    let (up, left) = (at / layer, at % layer);
+                    let (south, east) = (left / row, left % row);
+                    if south >= z.len() || east >= x.len() {
+                        assert_eq!(value, 7, "a gap was written");
+                        continue;
+                    }
+                    let world_y = y.start + up as i32;
+                    let expected = if (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&world_y) {
+                        u64::from(chunk.block(x.start + east, world_y, z.start + south))
+                    } else {
+                        OUT
+                    };
+                    assert_eq!(value, expected, "{east} {world_y} {south}");
+                }
+            }
+        }
     }
 }

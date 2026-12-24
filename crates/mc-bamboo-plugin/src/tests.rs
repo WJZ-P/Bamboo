@@ -145,6 +145,76 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
 }
 
 #[test]
+fn returned_errors_are_counted_and_only_panics_disable() {
+    unsafe extern "C" fn listener(header: *mut abi::EventHeader, _: u64) -> Status {
+        CALLS.with_borrow_mut(|calls| calls.push(current_callback().unwrap()));
+        // 卡在这里时，报告里要写得出是谁。 / A report must name it if it hung right here.
+        let running = running_callbacks();
+        assert!(
+            running.contains(&("clumsy".into(), "BlockPlace", 1)),
+            "{running:?}"
+        );
+        let header = unsafe { &mut *header };
+        header.flags |= abi::CANCELLED;
+        if CALLS.with_borrow(Vec::len) < 3 {
+            Status::NOT_OWNED
+        } else {
+            Status::PANICKED
+        }
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*host).listen.unwrap()(abi::BLOCK_PLACE, abi::NORMAL, 0, Some(listener), 0) }
+    }
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        on_enable: Some(event_free),
+        on_disable: Some(disable),
+        ..DESCRIPTOR
+    };
+    extern "C" fn event_free() -> Status {
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    unsafe { loader.register("clumsy", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    table.enable();
+    let plugin = table.plugins()[0].clone();
+    let place = || {
+        let mut event = abi::BlockPlace::default();
+        assert_eq!(
+            unsafe { table.dispatch(&mut event, &mut (), None) },
+            Status::OK
+        );
+        event.header.flags & abi::CANCELLED != 0
+    };
+    assert!(
+        place() && place(),
+        "a veto stands although the listener failed afterwards"
+    );
+    assert!(!plugin.disabled());
+    assert_eq!(plugin.errors(), 2);
+    assert_eq!(plugin.last_error(), "BlockPlace: NOT_OWNED");
+    assert!(!place(), "a panicked listener decides nothing");
+    assert!(plugin.disabled());
+    assert_eq!(plugin.failure().unwrap(), "BlockPlace panicked");
+    assert_eq!(plugin.errors(), 2);
+    place();
+    assert!(
+        running_callbacks()
+            .iter()
+            .all(|(plugin, ..)| plugin != "clumsy")
+    );
+    table.disable();
+    CALLS.with_borrow_mut(|calls| {
+        let calls: Vec<_> = calls.drain(..).map(|(_, callback)| callback).collect();
+        assert_eq!(
+            calls,
+            ["BlockPlace", "BlockPlace", "BlockPlace", "on_disable"]
+        );
+    });
+}
+
+#[test]
 fn extended_hook_bits_are_disjoint_and_bounded() {
     let mut bits = ExtendedHooks::default();
     for k in [128, 191, 193, 255] {
@@ -217,15 +287,6 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
     let mut loader = Loader::default();
     unsafe { loader.register("guard", root.path(), guard::bamboo_plugin_v1()) }.unwrap();
     let table = loader.freeze().unwrap();
-    struct Registry;
-    impl Context for Registry {
-        fn find_block(&self, name: &str) -> Result<abi::Handle, Status> {
-            match name {
-                "minecraft:gold_block" => Ok(17),
-                _ => Err(Status::NOT_FOUND),
-            }
-        }
-    }
     assert_eq!(
         table
             .commands()
@@ -234,7 +295,7 @@ fn static_example_uses_the_same_descriptor_and_registrar() {
             .collect::<Vec<_>>(),
         ["hello", "guard"]
     );
-    table.enable_with(&mut Registry);
+    table.enable_with(&mut ());
     table.disable();
     assert!(!table.plugins()[0].disabled());
 }
@@ -627,6 +688,7 @@ fn explosion_edits_commit_per_accepted_listener() {
         cells: Vec<abi::BlockPos>,
         pending: Option<Vec<abi::BlockPos>>,
     }
+    crate::plain_context!(Blast);
     impl Context for Blast {
         fn event_block_count(&self) -> Result<usize, Status> {
             Ok(self.pending.as_ref().unwrap_or(&self.cells).len())
@@ -699,6 +761,7 @@ fn explosion_edits_commit_per_accepted_listener() {
 #[test]
 fn sampled_callbacks_charge_the_island_context() {
     struct Charges(Vec<(usize, u64)>);
+    crate::plain_context!(Charges);
     impl Context for Charges {
         fn charge(&mut self, plugin: usize, nanos: u64) {
             self.0.push((plugin, nanos));
@@ -738,4 +801,254 @@ fn sampled_callbacks_charge_the_island_context() {
         estimate,
         charges.0.iter().map(|&(_, n)| n).sum::<u64>() * TIMING_SAMPLE
     );
+}
+
+/// 1.4 能改内容的事件：每个监听器返回以后问一次采不采纳，出错的和旁观的都不采纳。
+/// Editable 1.4 events: after each listener the context is asked once whether to keep its edits;
+/// a failed or monitoring listener keeps none.
+#[test]
+fn staged_edits_are_settled_after_every_listener() {
+    #[derive(Default)]
+    struct Settled(Vec<(&'static str, u16, bool)>);
+    impl crate::PlayersContext for Settled {}
+    impl crate::BlocksContext for Settled {}
+    impl crate::RegionsContext for Settled {}
+    impl crate::EntitiesContext for Settled {
+        fn finish_entity_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("entity", kind, accept));
+        }
+    }
+    impl crate::StacksContext for Settled {
+        fn finish_item_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("item", kind, accept));
+        }
+    }
+    impl crate::ServerContext for Settled {
+        fn finish_server_edits(&mut self, kind: u16, accept: bool) {
+            self.0.push(("server", kind, accept));
+        }
+    }
+    impl Context for Settled {}
+    extern "C" fn listener(_: *mut abi::EventHeader, fails: u64) -> Status {
+        if fails == 1 {
+            Status::INVALID
+        } else {
+            Status::OK
+        }
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let listen = unsafe { (*host).listen.unwrap() };
+        for kind in [
+            abi::PLAYER_DEATH,
+            abi::ENTITY_DROPS,
+            abi::ANNOUNCEMENT,
+            abi::PLAYER_JOIN,
+        ] {
+            for (priority, fails) in [(abi::LOW, 1), (abi::NORMAL, 0), (abi::MONITOR, 0)] {
+                let status = unsafe { listen(kind, priority, 0, Some(listener), fails) };
+                assert_eq!(status, Status::OK);
+            }
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("edits", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    let mut seen = Settled::default();
+    unsafe {
+        table.dispatch(&mut abi::PlayerDeath::default(), &mut seen, None);
+        table.dispatch(&mut abi::EntityDrops::default(), &mut seen, None);
+        table.dispatch(&mut abi::Announcement::default(), &mut seen, None);
+        table.dispatch(&mut abi::PlayerJoin::default(), &mut seen, None);
+    }
+    let each = |group, kind| [false, true, false].map(|accept| (group, kind, accept));
+    let expected: Vec<_> = [
+        each("entity", abi::PLAYER_DEATH),
+        each("item", abi::ENTITY_DROPS),
+        each("server", abi::ANNOUNCEMENT),
+    ]
+    .concat();
+    assert_eq!(seen.0, expected);
+}
+
+#[test]
+fn a_crossing_is_only_refused_when_it_may_be() {
+    extern "C" fn refuse(header: *mut abi::EventHeader, _: u64) -> Status {
+        let event = unsafe { &mut *header.cast::<abi::RegionCross>() };
+        event.can_cancel = 1;
+        event.header.flags |= abi::CANCELLED;
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*host).listen.unwrap()(abi::REGION_CROSS, abi::NORMAL, 0, Some(refuse), 0) }
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("gate", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    for can_cancel in [0, 1] {
+        let mut event = abi::RegionCross {
+            can_cancel,
+            ..Default::default()
+        };
+        unsafe { table.dispatch_to(|_, _| true, &mut event, &mut (), None) };
+        assert_eq!(event.header.flags & abi::CANCELLED != 0, can_cancel == 1);
+        assert_eq!(event.can_cancel, can_cancel);
+    }
+}
+
+#[test]
+fn an_addressed_event_reaches_only_its_plugin_and_each_sees_its_own_copy() {
+    thread_local! { static SEEN: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) }; }
+    fn saw(user: u64) {
+        let plugin = current_callback().unwrap().0;
+        SEEN.with_borrow_mut(|seen| seen.push((plugin, user)));
+    }
+    extern "C" fn click(header: *mut abi::EventHeader, _: u64) -> Status {
+        let event = unsafe { &mut *header.cast::<abi::WindowClick>() };
+        saw(event.user);
+        event.header.flags |= abi::CANCELLED;
+        Status::OK
+    }
+    extern "C" fn trade(header: *mut abi::EventHeader, _: u64) -> Status {
+        saw(unsafe { &*header.cast::<abi::PlayerTrade>() }.user);
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let listen = unsafe { (*host).listen.unwrap() };
+        for (kind, call) in [
+            (abi::WINDOW_CLICK, click as abi::ListenerFn),
+            (abi::PLAYER_TRADE, trade),
+        ] {
+            let status = unsafe { listen(kind, abi::NORMAL, 0, Some(call), 0) };
+            assert_eq!(status, Status::OK);
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    for id in ["alpha", "beta"] {
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    let seen = || SEEN.with_borrow_mut(std::mem::take);
+
+    for (owner, id) in [(0, "alpha"), (1, "beta")] {
+        let mut event = abi::WindowClick {
+            user: 1,
+            ..Default::default()
+        };
+        unsafe { table.dispatch_to(|plugin, _| plugin == owner, &mut event, &mut (), None) };
+        assert_eq!(seen(), [(id.to_owned(), 1)]);
+        assert_eq!(event.header.flags, abi::CANCELLED);
+    }
+    let mut event = abi::WindowClick::default();
+    unsafe { table.dispatch_to(|_, _| false, &mut event, &mut (), None) };
+    assert_eq!((seen(), event.header.flags), (vec![], 0));
+
+    // 大家都收得到，但 `user` 只给开窗的那个。 / Everyone hears of it, only the owner sees `user`.
+    let mut event = abi::PlayerTrade {
+        user: 7,
+        ..Default::default()
+    };
+    let own = |plugin, copy: &mut abi::PlayerTrade| {
+        if plugin != 1 {
+            copy.user = 0;
+        }
+        true
+    };
+    unsafe { table.dispatch_to(own, &mut event, &mut (), None) };
+    assert_eq!(seen(), [("alpha".to_owned(), 0), ("beta".to_owned(), 7)]);
+    assert_eq!(event.user, 7);
+}
+
+#[test]
+fn the_default_level_decides_when_the_provider_abstains_fails_or_is_disabled() {
+    unsafe extern "C" fn provider(
+        _: *const abi::PermissionSubject,
+        node: abi::Str,
+        _: u64,
+        out: *mut u8,
+    ) -> Status {
+        let (answer, status) = match unsafe { node.as_str() }.unwrap() {
+            "yes.admin" => (1, Status::OK),
+            "no.open" => (0, Status::OK),
+            // 出错时写了什么都不算。 / Whatever a failing call wrote does not count.
+            "fails.open" => (0, Status::INVALID),
+            "fails.admin" => (1, Status::INVALID),
+            "panics.open" => (0, Status::PANICKED),
+            _ => (abi::PERMISSION_DEFAULT, Status::OK),
+        };
+        unsafe { out.write(answer) };
+        status
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let host = unsafe { &*host };
+        for (node, level) in [
+            ("yes.admin", 4),
+            ("no.open", 0),
+            ("fails.open", 0),
+            ("fails.admin", 4),
+            ("panics.open", 0),
+            ("maybe.open", 0),
+            ("maybe.admin", 3),
+        ] {
+            let node = abi::Str::borrowed(node);
+            assert_eq!(
+                unsafe { host.permission_node.unwrap()(node, level) },
+                Status::OK
+            );
+        }
+        unsafe { host.permission_provider.unwrap()(Some(provider), 0) }
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("ranks", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    let allows = |level, node| table.allows(1, abi::Uuid::default(), "Alex", level, 0, node);
+    // 答了就听它的，和等级无关。 / A plain answer wins over the level.
+    assert!(allows(0, "yes.admin"));
+    assert!(!allows(4, "no.open"));
+    for node in ["maybe.open", "fails.open"] {
+        assert!(allows(0, node), "{node}");
+    }
+    assert!(!allows(2, "maybe.admin"));
+    assert!(allows(3, "maybe.admin"));
+    assert!(!allows(3, "fails.admin"));
+    assert!(!allows(4, "maybe.unregistered"));
+    assert!(!table.plugins()[0].disabled());
+    // 停用以后不再问它，全按缺省等级。 / Once disabled it is not asked again.
+    assert!(allows(0, "panics.open"));
+    assert!(table.plugins()[0].disabled());
+    assert!(!allows(0, "yes.admin"));
+    assert!(allows(0, "no.open"));
+}
+
+#[test]
+fn callback_names_follow_the_event_numbers() {
+    let name = |kind: u16| runtime::NAMES[usize::from(kind)];
+    for (kind, expected) in [
+        (abi::ENTITY_ATTRIBUTE_CHANGE, "EntityAttributeChange"),
+        (abi::ENTITY_DROPS, "EntityDrops"),
+        (abi::PLAYER_DYING, "PlayerDying"),
+        (abi::LOGIN_VERDICT, "LoginVerdict"),
+        (abi::REGION_CROSS, "RegionCross"),
+    ] {
+        assert_eq!(name(kind), expected);
+    }
+    assert_eq!(runtime::NAMES[abi::EVENT_COUNT], "command");
+    assert_eq!(runtime::NAMES[runtime::ASYNC], "async task");
 }
