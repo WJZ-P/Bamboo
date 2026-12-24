@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
 import { type GameModeName, playerDetail, type PlayerDetail, playerInventory, type PlayerInfo } from "../../api";
@@ -25,6 +25,8 @@ import { coordinates, dimensionName, islandState, modeChoices, modeName, levelTe
 
 /** 背包隔这么久看一眼。 */
 const BAG_MS = 5000;
+/** 走了以后，这么久存档一定写好了。 */
+const SAVED_MS = 2000;
 
 const Body = styled.div`
   display: grid;
@@ -139,6 +141,8 @@ function AreaNote({ player }: { player: PlayerInfo }) {
 type View = "bag" | "ender" | "past";
 
 function Past({ detail, player }: { detail: PlayerDetail; player: PlayerInfo | undefined }) {
+  // 统计存盘时才写，在线的人从问到的那一刻接着往下数。 / Statistics are only written on a save.
+  const playing = useMemo(() => Date.now() - detail.playedMs, [detail]);
   const lines = detail.recent.flatMap((event) => {
     const text = eventText(event);
     return text ? [{ id: event.id, at: event.atMs, text }] : [];
@@ -148,7 +152,7 @@ function Past({ detail, player }: { detail: PlayerDetail; player: PlayerInfo | u
       <Facts
         items={[
           player && [t("这次进来", "This visit"), <Since key="since" at={player.joinedAtMs} />],
-          [t("一共玩了", "Played in all"), formatSpan(detail.playedMs)],
+          [t("一共玩了", "Played in all"), player ? <Since key="all" at={Math.min(player.joinedAtMs, playing)} /> : formatSpan(detail.playedMs)],
           detail.firstSeenMs !== null && [t("第一次来", "First here"), <When key="first" at={detail.firstSeenMs} />],
           [t("死过", "Deaths"), t(`${formatNumber(detail.deaths)} 次`, formatNumber(detail.deaths))],
           [t("打死怪物", "Mobs killed"), t(`${formatNumber(detail.mobKills)} 只`, formatNumber(detail.mobKills))],
@@ -186,9 +190,10 @@ export function PersonPanel({ uuid, onDo }: { uuid: string; onDo: (doing: Doing)
   const running = usePhase() === "running";
   const phone = usePhone();
   const [view, setView] = useState<View>("bag");
-  const bag = useAsk(() => playerInventory(uuid), { turn: online, every: online ? BAG_MS : undefined });
+  const left = useLeft(online);
+  const bag = useAsk(() => playerInventory(uuid), { turn: `${online} ${left}`, every: online ? BAG_MS : undefined });
   // 名单改了、进来了、走了，都再问一次。 / Asked again when they come, go or a list changes.
-  const about = useAsk(() => playerDetail(uuid), { turn: `${online} ${useTurns(lists)}` });
+  const about = useAsk(() => playerDetail(uuid), { turn: `${online} ${left} ${useTurns(lists)}` });
   const detail = about.value;
 
   const ban = lists ? lists.bans.find(({ id }) => id === uuid) : detail?.ban ? { ...detail.ban, id: uuid, name: detail.name } : undefined;
@@ -299,6 +304,23 @@ const Hand = styled.div`
   flex: none;
   width: 44px;
 `;
+
+/**
+ * 走了几次，走后过一会儿才数：名单先到，存档后写好，马上去读可能还是上一次存的样子。
+ * How many times they left, counted a little late: the list changes before the save is written.
+ */
+function useLeft(online: boolean) {
+  const [left, setLeft] = useState(0);
+  const was = useRef(online);
+  useEffect(() => {
+    const gone = was.current && !online;
+    was.current = online;
+    if (!gone) return;
+    const timer = window.setTimeout(() => setLeft((old) => old + 1), SAVED_MS);
+    return () => window.clearTimeout(timer);
+  }, [online]);
+  return left;
+}
 
 /** `value` 换过几次。 */
 function useTurns(value: unknown) {
