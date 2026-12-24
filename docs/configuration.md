@@ -523,9 +523,9 @@ Disconnecting /203.0.113.7:51234: Incompatible client! Please use 26.3 (client p
 Disconnecting Alex (/203.0.113.7:51234): You are not white-listed on this server!
 Alex (/203.0.113.7:51234) lost connection: Disconnected
 Steve[/203.0.113.8:50112] logged in with entity id 12 at (8.5, 65.0, 8.5)
-Steve joined the game
+System chat: Steve joined the game
 Steve lost connection: Timed out
-Steve left the game
+System chat: Steve left the game
 ```
 
 服务器列表的 ping 和连上就走的端口探测不记。公网端口天天有扫描器来敲门，所以进游戏之前的这些行

@@ -900,7 +900,12 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::LeaveMessage { player } => {
-            if let Some(frames) = global.left_message(player) {
+            if let Some(content) = global.left_message(player) {
+                // 日志里的那一行由连接层在 `lost connection` 之后写：关服时世界不再处理离开。
+                //
+                // The connection layer logs this one after `lost connection`: at shutdown the
+                // world no longer handles leaves.
+                let frames = crate::chat::system_frames(&content);
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player.

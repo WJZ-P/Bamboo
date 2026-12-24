@@ -1931,6 +1931,9 @@
   `/stop` 走同一条关服流程，所以控制台 `stop` 和客户端 `/stop` 都能正常关服并存盘。
   控制台反馈和 `log_admin_commands` 那一行照官方 `MinecraftServer.sendSystemMessage` 记成
   `System chat: <纯文本>`，翻译键按专用服务端自带的英语语言表展开（如 `System chat: [Kitten: Set the time to 1000]`）。
+  说给全服听的（官方 `PlayerList.broadcastSystemMessage`：进服离服、死亡消息、进度公告、`/random roll`，还有插件的
+  全服消息）也各记一行 `System chat: …`，几个岛都只记一次；规则关掉的，或者队伍规则让只有一部分人看到的死亡消息不记，
+  和官方一样。文字里的换行等控制字符写成转义，一条只占一行。
   已知限制：控制台来源不是世界里的实体，无参 `/kill` 这类要实体的命令按官方报
   `permissions.requires.entity`，只收玩家的 `@s` 等报 `permissions.requires.player`；坐标类命令以世界出生点方块的左下角为执行位置（官方
   `MinecraftServer.createCommandSourceStack`），绝对坐标照用、`~` / `^` 也从这个位置算；

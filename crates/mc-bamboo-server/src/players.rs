@@ -156,7 +156,11 @@ impl Drop for PlayerSession {
         if let Some(player) = self.shared.remove_player(self.uuid) {
             self.shared.publish(ServerEvent::PlayerLeft(player.info));
             if self.entered {
-                info!("{} left the game", self.name);
+                // 官方 `removePlayerFromWorld` 广播离开消息时 `MinecraftServer.sendSystemMessage`
+                // 写的那一行。
+                // The line `MinecraftServer.sendSystemMessage` writes when official
+                // `removePlayerFromWorld` broadcasts the leave message.
+                info!("System chat: {} left the game", self.name);
             }
         }
         self.signals.gone.cancel();

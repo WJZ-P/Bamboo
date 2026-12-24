@@ -4530,15 +4530,12 @@ impl World {
 
             region.send_own_entity_data(id);
 
-            if let Some(frames) = global.joined_message(id) {
-                if let Some(name) = global.roster_name(id) {
-                    info!("{name} joined the game");
-                }
+            if let Some(content) = global.joined_message(id) {
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;
                 // the join message skips the joining player.
-                crate::chat::broadcast_system_message(region, &frames, Some(id));
+                crate::chat::tell_everyone(region, &content, Some(id));
             }
 
             // 官方 `ServerScoreboard.getStartTrackingPackets` 和 `CustomBossEvents.onPlayerConnect`

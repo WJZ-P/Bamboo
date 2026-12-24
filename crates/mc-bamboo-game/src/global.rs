@@ -1325,19 +1325,18 @@ impl Global {
     }
 
     /// 这名玩家的加入消息。
-    pub(crate) fn joined_message(&self, id: PlayerId) -> Option<Vec<u8>> {
+    pub(crate) fn joined_message(&self, id: PlayerId) -> Option<Component> {
         self.player_message(id, "multiplayer.player.joined")
     }
 
     /// 这名玩家的离开消息。
-    pub(crate) fn left_message(&self, id: PlayerId) -> Option<Vec<u8>> {
+    pub(crate) fn left_message(&self, id: PlayerId) -> Option<Component> {
         self.player_message(id, "multiplayer.player.left")
     }
 
-    fn player_message(&self, id: PlayerId, key: &str) -> Option<Vec<u8>> {
+    fn player_message(&self, id: PlayerId, key: &str) -> Option<Component> {
         let entry = self.roster.get(&id)?;
-        let content = Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow);
-        Some(crate::chat::system_frames(&content))
+        Some(Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow))
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1701,16 +1700,12 @@ mod tests {
     fn messages_are_yellow_translations() {
         let global = roster_with_steve();
 
-        for (frames, key) in [
+        for (message, key) in [
             (global.joined_message(STEVE), "multiplayer.player.joined"),
             (global.left_message(STEVE), "multiplayer.player.left"),
         ] {
             let content = Component::translate(key, ["Steve".into()]).color(Color::Yellow);
-            let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
-                content: &content,
-                overlay: false,
-            });
-            assert_eq!(frames, Some(expected));
+            assert_eq!(message, Some(content));
         }
         assert_eq!(global.joined_message(PlayerId(8)), None);
     }

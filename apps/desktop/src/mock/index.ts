@@ -240,7 +240,7 @@ function join(name?: string) {
   const player = { name: chosen, uuid: uuidFor(chosen) };
   players = [...players, player];
   log("INFO", "mc_bamboo_server::login", `UUID of player ${player.name} is ${player.uuid}`);
-  log("INFO", "mc_bamboo_server::players", `${player.name} joined the game`);
+  log("INFO", "mc_bamboo_game::chat", `System chat: ${player.name} joined the game`);
   void emit("bamboo://players", players);
 }
 
@@ -250,7 +250,7 @@ function leave(name?: string) {
     return;
   }
   players = players.filter((candidate) => candidate !== player);
-  log("INFO", "mc_bamboo_server::players", `${player.name} left the game`);
+  log("INFO", "mc_bamboo_server::players", `System chat: ${player.name} left the game`);
   void emit("bamboo://players", players);
 }
 
@@ -636,7 +636,7 @@ export function installMock() {
     log("INFO", "mc_bamboo_world", 'Preparing level "world"');
     log("INFO", "mc_bamboo_server", `Bamboo is listening on 127.0.0.1:25565 for Minecraft ${GAME_VERSION}`);
     for (const player of players) {
-      log("INFO", "mc_bamboo_server::players", `${player.name} joined the game`);
+      log("INFO", "mc_bamboo_game::chat", `System chat: ${player.name} joined the game`);
     }
     for (let index = 0; index < 30; index += 1) {
       chatter();

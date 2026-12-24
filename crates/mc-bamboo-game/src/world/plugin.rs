@@ -146,6 +146,7 @@ impl World {
                             crate::chat::send_system_message(r, id, &content, false);
                         }),
                         None => {
+                            crate::chat::log_told(&content);
                             let frames = crate::chat::system_frames(&content);
                             Arc::new(move |r| {
                                 let Region { players, links, .. } = r;

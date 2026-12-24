@@ -460,7 +460,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
         .color(Color::Gray)
         .italic();
     if source != console::SOURCE && region.global.log_admin_commands {
-        info!("System chat: {}", plain_text(&admin));
+        info!("System chat: {}", crate::chat::log_text(&admin));
     }
     // `broadcastToAdmins`：其他 OP 的 `chat.type.admin` 也看 `send_command_feedback`。
     // `broadcastToAdmins`: other ops' `chat.type.admin` also checks `send_command_feedback`.

@@ -64,6 +64,19 @@ fn lines_with(part: &str) -> Vec<String> {
         .collect()
 }
 
+/// 说给全服听的话在控制台里的样子，按写下的次序。命令自己的反馈是另一个模块写的，不算。
+///
+/// What the console shows of the things said to the whole server, in the order written. A
+/// command's own feedback comes from another module and is left out.
+fn news_with(part: &str) -> Vec<String> {
+    let text = String::from_utf8(log().lock().unwrap().clone()).unwrap();
+    text.lines()
+        .filter(|line| line.contains(part))
+        .filter_map(|line| line.split_once(" INFO mc_bamboo_game::chat: "))
+        .map(|(_, line)| line.to_owned())
+        .collect()
+}
+
 /// 等 `part` 出现够 `count` 行。 / Wait until `count` lines hold `part`.
 async fn wait_for(part: &str, count: usize) -> Vec<String> {
     timeout(TEST_DEADLINE, async {
@@ -350,7 +363,9 @@ async fn joining_and_leaving_read_like_vanilla() {
     let story = |name: &'static str, address: String, reason: &'static str| async move {
         wait_for(&format!("{name} left the game"), 1).await;
         let mut lines = lines_with(name);
-        lines.retain(|line| line.starts_with(name));
+        lines.retain(|line| {
+            line.starts_with(name) || line.starts_with(&format!("System chat: {name}"))
+        });
         assert_eq!(lines.len(), 4, "{lines:?}");
         let id = lines[0]
             .strip_prefix(&format!("{name}[{address}] logged in with entity id "))
@@ -360,9 +375,9 @@ async fn joining_and_leaving_read_like_vanilla() {
             id.0.parse::<i32>().is_ok() && id.1.contains(".5, "),
             "{lines:?}"
         );
-        assert_eq!(lines[1], format!("{name} joined the game"));
+        assert_eq!(lines[1], format!("System chat: {name} joined the game"));
         assert_eq!(lines[2], format!("{name} lost connection: {reason}"));
-        assert_eq!(lines[3], format!("{name} left the game"));
+        assert_eq!(lines[3], format!("System chat: {name} left the game"));
     };
 
     let mut client = server.join("Leaver").await;
@@ -521,4 +536,93 @@ async fn a_configuration_disconnect_is_logged() {
             "Odd ({address}) lost connection: Unexpected custom data from client"
         )]
     );
+}
+
+/// 官方 `PlayerList.broadcastSystemMessage` 先写一行日志再逐个玩家发：死亡消息、进度公告、
+/// `/random roll` 都在控制台里各有一行，玩家分在几个岛上也一样。规则关掉的、只给一部分人看的
+/// （`broadcastSystemToTeam` / `broadcastSystemToAllExceptTeam`）没有。
+///
+/// Vanilla `PlayerList.broadcastSystemMessage` logs one line before telling the players: death
+/// messages, advancement announcements and `/random roll` each show once on the console, however
+/// many islands the players are on. What a rule turns off or only some players see
+/// (`broadcastSystemToTeam` / `broadcastSystemToAllExceptTeam`) does not.
+#[tokio::test]
+async fn the_console_reads_what_the_whole_server_is_told() {
+    for (tag, islands, island_threads) in [("Sn", false, 0), ("Lk", true, 0), ("Hy", true, 2)] {
+        let server = TestServer::start(ServerConfig {
+            islands,
+            island_threads,
+            ..small_world()
+        })
+        .await;
+        let console = |line: String| assert!(server.handle.console_command(&line), "{line}");
+        let names: Vec<String> = (0..6).map(|n| format!("{tag}Player{n}")).collect();
+        let mut players = Vec::new();
+        for (n, name) in names.iter().enumerate() {
+            players.push(server.enter(name).await);
+            // 离得够远，开着多岛时各在各的岛上。 / Far apart: one island each when they are on.
+            console(format!("tp {name} {} 100 0", n * 4000));
+        }
+        console("gamemode creative @a".to_owned());
+        sleep(Duration::from_secs(1)).await;
+
+        for (n, rule) in ["always", "hideForOtherTeams", "hideForOwnTeam", "never"]
+            .into_iter()
+            .enumerate()
+        {
+            console(format!("team add t{n}"));
+            console(format!("team modify t{n} deathMessageVisibility {rule}"));
+            console(format!("team join t{n} {}", names[n]));
+        }
+        // 前缀里的换行不能在日志里另起一行。 / A line break in the prefix must not break the line.
+        console(r#"team modify t0 prefix "[a\nb] ""#.to_owned());
+        console(format!(
+            "advancement grant {} only minecraft:story/mine_stone",
+            names[5]
+        ));
+        for name in &names[..5] {
+            console(format!("kill {name}"));
+        }
+        console(format!("execute as {} run random roll 1..6", names[5]));
+        console(format!("execute as {} run say hi", names[5]));
+        console("gamerule show_death_messages false".to_owned());
+        console("gamerule show_advancement_messages false".to_owned());
+        console(format!(
+            "advancement grant {} only minecraft:story/upgrade_tools",
+            names[5]
+        ));
+        console(format!("kill {}", names[5]));
+        console(format!("execute as {} run me waves", names[5]));
+        wait_for(&format!("* {} waves", names[5]), 1).await;
+
+        let mut wanted: Vec<String> = names
+            .iter()
+            .map(|name| format!("System chat: {name} joined the game"))
+            .collect();
+        wanted.extend([
+            format!(
+                "System chat: {} has made the advancement [Stone Age]",
+                names[5]
+            ),
+            format!("System chat: [a\\nb] {} was killed", names[0]),
+            format!("System chat: {} was killed", names[4]),
+            format!("System chat: {} rolled", names[5]),
+            format!("[Not Secure] [{}] hi", names[5]),
+            format!("[Not Secure] * {} waves", names[5]),
+        ]);
+        let mut told = news_with(tag);
+        // 点数是随机的。 / The roll is random.
+        for line in &mut told {
+            if let Some(at) = line.find(" rolled ") {
+                line.truncate(at + " rolled".len());
+            }
+        }
+        assert_eq!(told, wanted);
+        console(format!("kick {}", names[4]));
+        wait_for(&format!("{} left the game", names[4]), 1).await;
+        assert_eq!(
+            lines_with(&format!("{} left the game", names[4])),
+            [format!("System chat: {} left the game", names[4])]
+        );
+    }
 }

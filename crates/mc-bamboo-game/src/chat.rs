@@ -201,7 +201,7 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
                     Outcome::Original => {}
                     Outcome::Cancelled => return false,
                     Outcome::Replace(content) => {
-                        info!("{}", component_text(&content));
+                        info!("{}", log_text(&content));
                         broadcast_chat_replacement(region, &content);
                         return true;
                     }
@@ -241,8 +241,13 @@ pub(crate) fn on_chat(region: &mut Region, id: PlayerId, message: ChatMessage<'_
                 }
             }
             let trusted = signed.is_trusted(region.now_millis());
-            log_player_broadcast(trusted, chat_type_id(ChatKey::Chat), &name, &message);
             let display = region.global.scoreboard.format_player_name(&name);
+            log_player_broadcast(
+                trusted,
+                chat_type_id(ChatKey::Chat),
+                &component_text(&display),
+                &message,
+            );
             secure_chat::broadcast_signed(
                 region,
                 &signed,
@@ -354,7 +359,33 @@ fn component_text(component: &Component) -> String {
     text
 }
 
+/// 日志里一条消息只占一行：队伍前缀、物品名这些里的换行和别的控制字符写成转义。
+///
+/// One message is one log line: line breaks and other control characters from team prefixes,
+/// item names and the like are written as escapes.
+fn one_line(text: String) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !text.contains(breaks) {
+        return text;
+    }
+    let mut line = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if breaks(c) {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
+/// 组件在日志里的样子：英文，一行。 / A component as logged: English, on one line.
+pub(crate) fn log_text(content: &Component) -> String {
+    one_line(component_text(content))
+}
+
 fn log_trust(trusted: bool, line: &str) {
+    let line = one_line(line.to_owned());
     if trusted {
         info!("{line}");
     } else {
@@ -543,14 +574,49 @@ pub fn system_message_failure(payload: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 官方 `PlayerList.broadcastSystemMessage`：先记一行日志（`MinecraftServer.sendSystemMessage`），
+/// 再发给全服收系统消息的玩家，`except` 除外。
+///
+/// Official `PlayerList.broadcastSystemMessage`: log one line
+/// (`MinecraftServer.sendSystemMessage`), then send to every player on the server who takes
+/// system messages, except `except`.
+pub(crate) fn tell_everyone(region: &mut Region, content: &Component, except: Option<PlayerId>) {
+    tell_everyone_in(&region.players, &mut region.links, content, except);
+}
+
+/// [`tell_everyone`] 只用玩家表和连接的那一半：实体循环里区域已经拆开时用。
+/// [`tell_everyone`] with just the players and links, for when the region is split up.
+pub(crate) fn tell_everyone_in(
+    players: &crate::player::PlayerMap,
+    links: &mut Links,
+    content: &Component,
+    except: Option<PlayerId>,
+) {
+    // 预演的命令稍后还要真的执行一遍，日志到那时再写。
+    // A command being previewed runs for real later and is logged then.
+    if !links.muted() {
+        log_told(content);
+    }
+    broadcast_system_frames(players, links, &system_frames(content), except);
+}
+
+/// 官方 `MinecraftServer.sendSystemMessage`。说给全服听的一条只记一次，与有几个岛无关。
+///
+/// Official `MinecraftServer.sendSystemMessage`. Something said to the whole server is logged
+/// once, however many islands there are.
+pub(crate) fn log_told(content: &Component) {
+    info!("System chat: {}", log_text(content));
+}
+
 /// 官方 `PlayerList.broadcastSystemMessage` 的逐玩家可见性过滤：把编好的非 overlay
 /// `SystemChat` 帧发给所有没把聊天设成「隐藏」的玩家，`except` 是要跳过的人
-/// （进服消息跳过刚进来的玩家）。链路已关的玩家由 `Links::send_frames` 自己丢掉。
+/// （进服消息跳过刚进来的玩家）。链路已关的玩家由 `Links::send_frames` 自己丢掉。不写日志，
+/// 见 [`tell_everyone`]。
 ///
 /// Per-recipient visibility filter of official `PlayerList.broadcastSystemMessage`: sends
 /// encoded non-overlay `SystemChat` frames to every player who has not hidden chat; `except`
 /// is skipped (join messages skip the joining player). Players with a closed link are dropped
-/// by `Links::send_frames` itself.
+/// by `Links::send_frames` itself. Logs nothing; see [`tell_everyone`].
 pub(crate) fn broadcast_system_message(
     region: &mut Region,
     frames: &[u8],

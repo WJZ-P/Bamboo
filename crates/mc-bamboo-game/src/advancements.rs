@@ -897,8 +897,7 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         display.frame.announcement_key(),
         [name.into(), name_component(tree, index).into()],
     );
-    let frames = chat::system_frames(&content);
-    chat::broadcast_system_message(region, &frames, None);
+    chat::tell_everyone(region, &content, None);
     let _ = Frame::Task;
 }
 

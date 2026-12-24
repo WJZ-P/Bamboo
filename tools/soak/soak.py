@@ -646,7 +646,7 @@ class Soak:
         for command in commands:
             mark = self.server.mark()
             self.server.command(command)
-            found = self.server.wait(r"(?:System chat: |chat: \[)(.*)", mark, 3, required=False)
+            found = self.server.wait(r"(?:feedback: System chat: |::chat: \[)(.*)", mark, 3, required=False)
             reply = found[1][1] if found else "3 秒没有回话"
             name = re.sub(r"\d+", "N", command)
             if (not found or BAD_REPLY.search(reply)) and name not in self.bad_commands:

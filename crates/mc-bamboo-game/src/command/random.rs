@@ -61,8 +61,7 @@ pub(crate) fn sample(
         //
         // Official `RandomCommand` uses `PlayerList.broadcastSystemMessage`, which checks
         // visibility per player.
-        let frames = crate::chat::system_frames(&content);
-        crate::chat::broadcast_system_message(region, &frames, None);
+        crate::chat::tell_everyone(region, &content, None);
     } else {
         feedback::success(
             region,
