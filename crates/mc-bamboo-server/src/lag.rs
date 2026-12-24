@@ -465,14 +465,21 @@ fn judge(evidence: &LagEvidence, machine: Option<&MachineLoad>) -> Vec<LagCause>
     if idle {
         return vec![machine.unwrap_or(LagCause::Starved)];
     }
+    let cost_of = |kind: LagCost| {
+        let found = evidence.costs.iter().find(|(cost, _)| *cost == kind);
+        found.map_or(0.0, |(_, ms)| *ms)
+    };
+    let queue = cost_of(LagCost::Queue);
 
     let share = |ms: f64| ms / evidence.tick_ms.max(1e-3);
     let plugins: f64 = evidence.plugins.iter().map(|plugin| plugin.ms).sum();
-    let functions = evidence
-        .costs
-        .iter()
-        .find(|(cost, _)| *cost == LagCost::Functions)
-        .map_or(0.0, |(_, ms)| *ms);
+    let functions = cost_of(LagCost::Functions);
+    // 插件在回调里等数据库、等文件时也不占 CPU。没在跑的时间都在插件里，就是它，不是机器。
+    // A plugin that waits for a database or a file in its callback is off the CPU as well. When the
+    // time off it was spent inside plugins, they are the cause and not the machine.
+    let off_cpu = (evidence.tick_ms - queue) * (1.0 - on_cpu);
+    let blocked = plugins.max(cost_of(LagCost::Plugins)) >= 0.8 * off_cpu;
+    let machine = machine.filter(|cause| *cause != LagCause::Starved || !blocked);
     let work = if let Some(plugin) = evidence.plugins.first()
         && share(plugins) >= NAMED_SHARE
         && plugins >= functions
@@ -498,11 +505,6 @@ fn judge(evidence: &LagEvidence, machine: Option<&MachineLoad>) -> Vec<LagCause>
     };
     // 真正算的时间一刻装得下，没人抢 CPU 就不会卡。
     // The real work fits into one tick: without the contention there would be no lag.
-    let queue = evidence
-        .costs
-        .iter()
-        .find(|(cost, _)| *cost == LagCost::Queue)
-        .map_or(0.0, |(_, ms)| *ms);
     if (evidence.tick_ms - queue) * on_cpu <= interval {
         vec![machine]
     } else {

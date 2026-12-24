@@ -110,6 +110,33 @@ fn work_that_would_fit_is_blamed_on_what_keeps_it_from_running() {
     assert_eq!(disk, [LagCause::DiskSlow]);
 }
 
+/// 插件在回调里等数据库：线程没在跑，机器却没有错。
+/// A plugin waiting for a database in its callback: the thread is idle, but not the machine's fault.
+#[test]
+fn a_plugin_that_waits_is_blamed_instead_of_the_machine() {
+    let mut evidence = crowded();
+    evidence.on_cpu = Some(0.1);
+    evidence.costs = vec![(LagCost::Plugins, 110.0), (LagCost::Entities, 8.0)];
+    let quiet = load(20.0, 12.0, None);
+    let some = LagCause::Work {
+        cost: LagCost::Plugins,
+    };
+    assert_eq!(judge(&evidence, Some(&quiet)), [some]);
+    evidence.plugins = vec![Named {
+        name: "shop".to_owned(),
+        ms: 110.0,
+    }];
+    let shop = LagCause::Plugin {
+        name: "shop".to_owned(),
+    };
+    assert_eq!(judge(&evidence, Some(&quiet)), [shop]);
+
+    // 插件只占一小块，别的活也跑不动：还是机器。 / A small part of it: still the machine.
+    evidence.costs = vec![(LagCost::Entities, 90.0), (LagCost::Plugins, 20.0)];
+    evidence.plugins[0].ms = 20.0;
+    assert_eq!(judge(&evidence, Some(&quiet)), [LagCause::Starved]);
+}
+
 #[test]
 fn an_idle_server_that_runs_late_never_blames_its_work() {
     let mut evidence = crowded();

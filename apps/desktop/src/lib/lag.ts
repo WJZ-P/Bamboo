@@ -58,6 +58,8 @@ export function explain(cause: LagCause): { title: string; advice: string } {
         ? { title: "同时忙的地方太多，CPU 不够用", advice: COSTS.queue.advice }
         : cause.cost === "other"
           ? { title: "这一刻要做的事太多", advice: COSTS.other.advice }
+        : cause.cost === "plugins"
+          ? { title: "有插件太花时间", advice: "在「插件」页看看哪个占用多，更新或先停用它。" }
           : { title: `${costName(cause.cost)}太多了`, advice: COSTS[cause.cost].advice };
   }
 }

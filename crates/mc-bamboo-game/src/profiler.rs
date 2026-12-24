@@ -1090,7 +1090,7 @@ pub(crate) struct Profiler {
     ///
     /// Per plugin in load order, one sample per slow callback window: the window's sampled
     /// exclusive callback time, the estimated mean per tick. Empty without plugins.
-    plugin_windows: Vec<(Box<str>, Histogram, u64)>,
+    plugin_windows: Vec<(Box<str>, Histogram, [u64; 2])>,
 }
 
 /// 慢刻明细里一刻的记录。
@@ -1732,14 +1732,14 @@ impl Profiler {
     pub(crate) fn record_plugin_window(&mut self, index: usize, id: &str, nanos: u64) {
         if self.plugin_windows.len() <= index {
             self.plugin_windows
-                .resize_with(index + 1, || (Box::from(""), Histogram::default(), 0));
+                .resize_with(index + 1, || (Box::from(""), Histogram::default(), [0; 2]));
         }
         let (name, histogram, last) = &mut self.plugin_windows[index];
         if name.is_empty() {
             *name = Box::from(id);
         }
         histogram.record(nanos);
-        *last = nanos;
+        *last = [last[1], nanos];
     }
 
     #[cfg(test)]
@@ -1749,17 +1749,21 @@ impl Profiler {
             .map(|(_, histogram, _)| histogram)
     }
 
-    /// 最近一个统计窗里各插件每刻大约花多久，多的在前。
-    /// Roughly what each plugin takes per tick, from the latest window, largest first.
+    /// 最近两个统计窗里各插件每刻大约花多久，多的在前。每刻只调一次的，一个窗里可能一次都没抽中，
+    /// 两个窗平均才不会时有时无。
+    ///
+    /// Roughly what each plugin takes per tick over the latest two windows, largest first. With one
+    /// call per tick a window may hold no sampled call at all; two of them keep the name from
+    /// coming and going.
     pub(crate) fn plugin_estimates(&self) -> Vec<Named> {
         let mut list: Vec<Named> = self
             .plugin_windows
             .iter()
-            .filter(|(_, _, last)| *last >= 1_000_000)
             .map(|(name, _, last)| Named {
                 name: name.to_string(),
-                ms: *last as f64 * 1e-6,
+                ms: (last[0] + last[1]) as f64 * 0.5e-6,
             })
+            .filter(|plugin| plugin.ms >= 1.0)
             .collect();
         list.sort_by(|a, b| b.ms.total_cmp(&a.ms));
         list
@@ -2101,7 +2105,7 @@ impl Profiler {
             }
             if self.plugin_windows.len() <= index {
                 self.plugin_windows
-                    .resize_with(index + 1, || (Box::from(""), Histogram::default(), 0));
+                    .resize_with(index + 1, || (Box::from(""), Histogram::default(), [0; 2]));
             }
             let (mine, sum, _) = &mut self.plugin_windows[index];
             if mine.is_empty() {
@@ -2502,6 +2506,10 @@ mod tests {
         let mut island = Profiler::default();
         island.record_plugin_window(1, "guard", 3_000_000);
         island.record_plugin_window(1, "guard", 1_000_000);
+        let [guard] = &island.plugin_estimates()[..] else {
+            panic!("只有 guard 花了时间");
+        };
+        assert_eq!((guard.name.as_str(), guard.ms), ("guard", 2.0));
         let mut master = Profiler::default();
         master.record_plugin_window(0, "warp", 0);
         master.merge(&island);
