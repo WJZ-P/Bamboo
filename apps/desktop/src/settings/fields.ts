@@ -27,7 +27,7 @@ export type GroupId = (typeof GROUPS)[number]["id"];
 /** 一类里再分的小节。`rare` 是平常不用动的，先收起来。 / `rare` ones start folded. */
 export const PARTS = {
   fresh: { title: L("只对新世界", "For new worlds only"), note: L("现在的世界不受影响。想用上，先在上面换一个没用过的世界名字。", "The current world stays as it is. To use these, first give the world a name that is not taken yet."), rare: false },
-  proxy: { title: L("代理转发", "Proxy forwarding"), note: L("前面架了 Velocity、BungeeCord 才用。开之前先用防火墙挡住外面直接连进来的，不然谁都能冒充别人。", "Only behind Velocity or BungeeCord. Block direct connections with a firewall first, or anyone can pose as anyone."), rare: false },
+  proxy: { title: L("放在代理后面", "Behind a proxy"), note: L("前面架了 Velocity、BungeeCord 才用。开之前先用防火墙挡住外面直接连进来的，不然谁都能冒充别人。", "Only behind Velocity or BungeeCord. Block direct connections with a firewall first, or anyone can pose as anyone."), rare: false },
   guard: { title: L("连接限制，平常不用动", "Connection limits, best left alone"), note: null, rare: true },
   far: { title: L("远处的生物", "Mobs far away"), note: L("离所有玩家都远的生物少动一点，省下来的给近处的。填 0 就和官方一样，不省。", "Mobs far from every player do less, which leaves more for those nearby. 0 behaves like the official server."), rare: false },
   threads: { title: L("线程，平常不用动", "Threads, best left alone"), note: null, rare: true },
