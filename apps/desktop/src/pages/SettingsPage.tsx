@@ -37,7 +37,7 @@ import {
 import { useServer } from "../state/ServerContext";
 import { useSettingsDraft } from "../state/SettingsDraft";
 import { errorText, toastStore } from "../state/toastStore";
-import { appear, enter, focusRing, selection, textShadow, truncate } from "../theme/mixins";
+import { appear, enter, focusRing, selection, springy, textShadow, truncate } from "../theme/mixins";
 
 // ---------------------------------------------------------------- 布局
 
@@ -104,6 +104,7 @@ const ChangesOnly = styled.button`
   border: 2px solid ${({ theme }) => theme.color.rule};
   background: none;
   color: ${({ theme }) => theme.color.textDim};
+  ${springy}
 
   &:hover { background: ${({ theme }) => theme.color.hover}; }
   &[aria-pressed="true"] {

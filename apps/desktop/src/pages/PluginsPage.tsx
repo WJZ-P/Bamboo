@@ -17,7 +17,7 @@ import {
 import { attention } from "../state/attention";
 import { useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
-import { appear, enter, focusRing, selection, textShadow, truncate, wellSurface } from "../theme/mixins";
+import { appear, enter, focusRing, selection, springy, textShadow, truncate, wellSurface } from "../theme/mixins";
 
 const LIVE_FILTERS: PluginFilter[] = ["all", "enabled", "disabled", "skipped", "troubled"];
 const SCAN_FILTERS: PluginFilter[] = ["all", "ready", "skipped"];
@@ -79,9 +79,10 @@ const StateButton = styled.button`
   background: none;
   color: ${({ theme }) => theme.color.textDim};
   ${focusRing}
+  ${springy}
   &:hover { background: ${({ theme }) => theme.color.hover}; }
   &[aria-pressed="true"] {
-    background: ${({ theme }) => theme.color.bamboo.face};
+    background: linear-gradient(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.14)) ${({ theme }) => theme.color.bamboo.face};
     box-shadow: inset 2px 2px #ffffff4d, inset -2px -3px #0005;
     color: ${({ theme }) => theme.color.bamboo.text};
   }
@@ -264,6 +265,7 @@ const CopyValue = styled.button`
   span { min-width: 0; overflow-wrap: anywhere; }
   svg { color: ${({ theme }) => theme.color.textDim}; }
   ${focusRing}
+  ${springy}
   &:hover {
     border-color: ${({ theme }) => theme.color.green};
     color: ${({ theme }) => theme.color.green};

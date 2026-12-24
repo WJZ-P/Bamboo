@@ -16,7 +16,7 @@ import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { toastStore } from "../state/toastStore";
-import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
+import { enter, focusRing, springy, textShadow, wellSurface } from "../theme/mixins";
 
 
 type LevelFilter = "ALL" | "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR";
@@ -320,6 +320,7 @@ const Filter = styled.button`
   background: none;
   color: ${({ theme }) => theme.color.textDim};
   ${focusRing}
+  ${springy}
 
   &:hover {
     background: ${({ theme }) => theme.color.hover};
@@ -328,7 +329,7 @@ const Filter = styled.button`
 
   &[aria-pressed="true"] {
     background-color: ${({ theme }) => theme.color.bamboo.face};
-    background-image: var(--tex-bamboo);
+    background-image: linear-gradient(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.14)), var(--tex-bamboo);
     background-size: 32px 32px;
     box-shadow: inset 0 2px rgba(255, 255, 255, 0.3), inset 0 -4px rgba(0, 0, 0, 0.32);
     color: white;

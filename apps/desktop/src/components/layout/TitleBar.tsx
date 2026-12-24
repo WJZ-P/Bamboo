@@ -9,7 +9,7 @@ import { shownAddress } from "../../lib/address";
 import { useNav } from "../../state/nav";
 import { useColorMode, usePref } from "../../state/prefs";
 import { type ServerPhase, useServer } from "../../state/ServerContext";
-import { appear, textShadow, truncate } from "../../theme/mixins";
+import { appear, springy, textShadow, truncate } from "../../theme/mixins";
 import { StatusLamp } from "../ui";
 import { useExitGuard } from "./useExitGuard";
 
@@ -114,6 +114,7 @@ const BackdropButton = styled.button`
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.12),
     inset -2px -2px 0 0 rgba(0, 0, 0, 0.5);
   color: ${({ theme }) => theme.color.textDim};
+  ${springy}
 
   &:hover {
     border-color: ${({ theme }) => theme.color.edge};

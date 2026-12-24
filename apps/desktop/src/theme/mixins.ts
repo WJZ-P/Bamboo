@@ -85,11 +85,28 @@ export const appear = css`
   }
 `;
 
+/** 列表行、筛选标签和小图标按钮的手感：指着时里面的图标跳一下，按下去整个沉 1px。 / Icons hop, presses sink. */
+export const springy = css`
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring};
+    & > svg { transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring}; }
+    @media (hover: hover) {
+      &:hover:not(:disabled) > svg { transform: scale(1.15); }
+    }
+    &:active:not(:disabled) {
+      transform: translateY(1px);
+      transition-duration: 40ms;
+    }
+    &:active:not(:disabled) > svg { transform: scale(0.94); }
+  }
+`;
+
 /** 分类和列表共用的当前行。 / Current item in a category or list. */
 export const selection = css`
   border: 2px solid transparent;
   background: none;
   ${focusRing}
+  ${springy}
 
   &:hover {
     background: ${({ theme }) => theme.color.hover};
