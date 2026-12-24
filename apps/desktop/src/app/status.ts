@@ -46,8 +46,8 @@ export function useStatus(): Status {
   if (phase === "stopped") {
     if (!problem) return { text: t("没开服，现在进不来", "Stopped, nobody can join"), tone: "off", href: home };
     const text = {
-      failed: t("上次出错停了", "It stopped with an error"),
-      unsaved: t("上次没存完就停了", "It stopped before saving everything"),
+      failed: t("上次出错停了", "It crashed last time"),
+      unsaved: t("上次没存完就停了", "Not all was saved"),
       killed: t("上次被强行关掉了", "It was killed last time"),
     }[problem.kind];
     return { text, tone: "bad", href: home };

@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { logReader, logText, protectLog } from "../src/components/console/logSelection.ts";
 import { bootstrapLogs, logBuffer } from "../src/state/logBootstrap.ts";
+import { setLanguage } from "../src/i18n/language.ts";
+
+setLanguage("zh");
 
 const line = (id, message = "loaded", level = "INFO") => ({ id, timestampMs: 1000, level, target: "internal", message });
 
