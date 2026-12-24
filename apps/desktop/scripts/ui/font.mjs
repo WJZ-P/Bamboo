@@ -1,18 +1,17 @@
-// 像素字体只留界面写得到的字。整份 701 KB、三万七千多个字形，界面用像素字写的句子却只要一百多个字，全在
-// `src/i18n/pixel.ts` 里；开发和构建时照那个文件现切，切完 5 KB。只用 Node 自带的东西，不用装字体工具。
-// 只认这一份字体的构造，换了别的会直接报错，不会悄悄切坏。
+// 像素字体只留界面写得到的字。整份 701 KB、三万七千多个字形，界面上写的只有一千多个；开发和构建时扫一遍源码
+// 现切，几十 KB。玩家打的字、服主起的名字里有别的字时，浏览器才去取整份的（theme/base.css）。只用 Node 自带的
+// 东西，不用装字体工具。只认这一份字体的构造，换了别的会直接报错，不会悄悄切坏。
 //
-// Cuts the pixel font down to the characters the UI can write: 5 KB instead of 701 KB. The sentences set
-// in it live in `src/i18n/pixel.ts`. Runs on every build with nothing but Node, and knows just this one
-// font, so a different one fails loudly.
+// Cuts the pixel font down to the characters the sources write: tens of KB instead of 701. Anything people
+// type beyond that makes the browser fetch the full file. Runs on every build with nothing but Node, and
+// knows just this one font, so a different one fails loudly.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 
 const FULL = "src/assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2";
 const CUT = "src/assets/fonts/pixel.woff2";
-const SENTENCES = "src/i18n/pixel.ts";
 
 /** WOFF2 里常见表的编号，只列这份字体用得到的。 / Table numbers from the WOFF2 spec. */
 const TAGS = {
@@ -346,26 +345,45 @@ export function describe(file) {
 }
 
 /**
- * 要留哪些字：看得见的 ASCII 全留（玩家名只能是这些，官方登录时就拦掉别的），加上写句子那个文件里注释
- * 以外的每一个字。
+ * 要留哪些字：看得见的 ASCII 全留，加上源码里注释以外的每一个字。
  *
- * All printable ASCII, since that is all a player name may hold, plus every character outside the
- * comments of the file with the sentences.
+ * All printable ASCII plus every other character in the sources outside comments.
  */
-export function pixelText(source) {
+export function pixelText(sources) {
   const ascii = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index)).join("");
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-  return ascii + code.replace(/[\x00-\x1f]/g, "");
+  // Intl 自己写出来的字，源码里没有。 / Written by Intl, not by us.
+  const found = new Set("年月日");
+  for (const source of sources) {
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(?<!:)\/\/.*$/gm, "");
+    for (const char of code) if (char > "\x7f") found.add(char);
+  }
+  return ascii + [...found].sort().join("");
 }
 
-/** 放进 `vite.config.ts`：开始构建、句子改了的时候重新切一份。 */
+/** 会写到界面上的源码：前端（假数据除外），和桌面后端里给人看的句子。 */
+export function pixelSources(root) {
+  const read = (folder, kind) =>
+    readdirSync(join(root, folder), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && kind.test(entry.name))
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => !path.includes(join("src", "mock")))
+      .map((path) => readFileSync(path, "utf8"));
+  return [...read("src", /\.tsx?$/), ...read("src-tauri/src", /\.rs$/)];
+}
+
+/** 放进 `vite.config.ts`：开始构建、界面上多了新字的时候重新切一份。 */
 export function pixelFont() {
   let root = process.cwd();
+  let text = "";
   const cut = () => {
-    const { font, missing } = cutFont(readFileSync(join(root, FULL)), pixelText(readFileSync(join(root, SENTENCES), "utf8")));
-    if (missing.length) throw new Error(`像素字体里没有这些字，换个说法：${missing.join(" ")}（${SENTENCES}）`);
+    const next = pixelText(pixelSources(root));
+    if (next === text) return false;
+    text = next;
+    const { font } = cutFont(readFileSync(join(root, FULL)), text);
     const file = join(root, CUT);
-    if (!existsSync(file) || !readFileSync(file).equals(font)) writeFileSync(file, font);
+    if (existsSync(file) && readFileSync(file).equals(font)) return false;
+    writeFileSync(file, font);
+    return true;
   };
   return {
     name: "pixel-font",
@@ -374,14 +392,17 @@ export function pixelFont() {
       cut();
     },
     configureServer(server) {
+      let timer;
       server.watcher.on("change", (file) => {
-        if (!file.replaceAll("\\", "/").endsWith(SENTENCES)) return;
-        try {
-          cut();
-          server.ws.send({ type: "full-reload" });
-        } catch (reason) {
-          server.config.logger.error(String(reason));
-        }
+        if (!/\.(tsx?|rs)$/.test(file)) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          try {
+            if (cut()) server.ws.send({ type: "full-reload" });
+          } catch (reason) {
+            server.config.logger.error(String(reason));
+          }
+        }, 200);
       });
     },
   };

@@ -4,9 +4,10 @@ import styled from "styled-components";
 
 import { usePhone } from "../theme";
 import { Button, type ButtonProps } from "./Button";
+import { clickSound } from "./effects";
 import { type IconName, Icon } from "./Icon";
 import { useLayer, useOutside } from "./layers";
-import { media } from "./styles";
+import { media, nudge, onDark, scroll, unroll, windowFace } from "./styles";
 
 const Sheet = styled.div`
   position: fixed;
@@ -15,14 +16,24 @@ const Sheet = styled.div`
   gap: 12px;
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 24px);
-  padding: 16px var(--edge) var(--edge);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--panel);
-  outline: 2px solid var(--line);
+  padding: 14px 16px 18px;
+  ${scroll}
+  ${windowFace}
+  transform-origin: 50% 0;
+  animation: ${unroll} 140ms steps(6);
+
+  &[data-up] {
+    transform-origin: 50% 100%;
+  }
+
+  &[data-look="menu"] {
+    gap: 0;
+    padding: 6px;
+    background: #0c0c12;
+  }
 
   &:focus-visible {
-    outline-color: var(--line);
+    outline: none;
   }
 
   ${media.phone} {
@@ -30,7 +41,12 @@ const Sheet = styled.div`
     bottom: 0;
     left: 0;
     max-width: none;
-    padding-bottom: max(var(--edge), env(safe-area-inset-bottom));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    transform-origin: 50% 100%;
+
+    &[data-look="menu"] {
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+    }
   }
 `;
 
@@ -38,7 +54,7 @@ const Veil = styled.div`
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: var(--veil);
+  background: rgb(0 0 0 / 0.6);
 `;
 
 export interface PopoverProps {
@@ -53,6 +69,8 @@ export interface PopoverProps {
   width?: number | "anchor";
   /** 里面是一串选项、一份菜单时换成别的角色。 */
   role?: "dialog" | "menu" | "none";
+  /** `menu` 是一串选项：更黑、贴边。缺省是小窗口。 */
+  look?: "window" | "menu";
   /** 焦点留在按钮上，由它管键盘。下拉用。 / Leave focus on the button, which handles the keys. */
   keepFocus?: boolean;
   children: ReactNode;
@@ -71,6 +89,7 @@ export function Popover({
   align = "end",
   width = 360,
   role = "dialog",
+  look = "window",
   keepFocus,
   children,
   className,
@@ -95,6 +114,7 @@ export function Popover({
       const above = at.top - 20;
       const up = below < Math.min(want, 240) && above > below;
       const high = Math.min(want, Math.max(120, up ? above : below));
+      sheet.toggleAttribute("data-up", up);
       const left = align === "end" ? at.right - wide : at.left;
       sheet.style.maxHeight = `${high}px`;
       sheet.style.left = `${Math.max(12, Math.min(innerWidth - wide - 12, left))}px`;
@@ -111,7 +131,8 @@ export function Popover({
       <Sheet
         ref={box}
         role={role === "none" ? undefined : role}
-        aria-label={label}
+        aria-label={role === "none" ? undefined : label}
+        data-look={look}
         tabIndex={-1}
         className={className}
       >
@@ -160,31 +181,66 @@ export function PopoverButton({ children, panel, panelLabel, align, panelWidth, 
 
 // ---------------------------------------------------------------- 一串动作
 
-const Items = styled.div`
-  display: grid;
-  margin: -8px -12px;
-`;
-
-const Action = styled.button`
+/** 菜单、下拉里的一行。 */
+export const MenuRow = styled.div`
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  width: 100%;
   min-height: 40px;
-  padding: 0 12px;
-  text-align: left;
+  padding: 2px 10px;
+  border: 2px solid transparent;
+  ${onDark}
+  text-align: start;
+  cursor: pointer;
 
-  &:focus-visible {
-    outline-offset: -2px;
+  & > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
-  ${media.mouse} {
-    &:hover:not(:disabled) {
-      background: var(--raise);
+  small {
+    display: block;
+    color: var(--dim);
+    font-size: inherit;
+  }
+
+  &[data-active],
+  &:focus-visible {
+    border-color: #ffffff;
+    outline: none;
+    background: rgb(255 255 255 / 0.14);
+    & > svg:first-child,
+    & > img:first-child {
+      animation: ${nudge} 300ms var(--back);
     }
   }
 
+  ${media.mouse} {
+    &:hover:not([aria-disabled="true"], :disabled) {
+      border-color: #ffffff;
+      background: rgb(255 255 255 / 0.14);
+    }
+  }
+
+  &:active:not([aria-disabled="true"], :disabled) {
+    background: rgb(255 255 255 / 0.06);
+    transform: translateY(2px);
+  }
+
+  &[aria-selected="true"] {
+    color: #80ff20;
+  }
+
+  &[data-danger] {
+    color: #ff8a7a;
+  }
+
+  &[aria-disabled="true"],
   &:disabled {
-    color: var(--dim);
+    color: #8c8f99;
+    cursor: not-allowed;
   }
 
   ${media.touch} {
@@ -195,6 +251,10 @@ const Action = styled.button`
 export interface MenuItem {
   label: string;
   icon?: IconName;
+  /** 底下一行灰字：为什么点不了、点了会怎样。 */
+  note?: ReactNode;
+  /** 写成红字。收不回来的事点了以后要再让人按住确认。 */
+  danger?: boolean;
   disabled?: boolean;
   onClick: () => void;
 }
@@ -233,30 +293,36 @@ export function MenuButton({ children, items, menuLabel, align, ...rest }: MenuB
           label={menuLabel ?? button.current?.textContent ?? ""}
           role="menu"
           align={align}
-          width={220}
+          width={240}
+          look="menu"
           onClose={close}
         >
-          <Items onKeyDown={keys}>
+          <div onKeyDown={keys}>
             {items.map(
               (item) =>
                 item && (
-                  <Action
+                  <MenuRow
+                    as="button"
                     key={item.label}
-                    type="button"
                     role="menuitem"
                     tabIndex={-1}
-                    disabled={item.disabled}
+                    {...{ type: "button", disabled: item.disabled }}
+                    data-danger={item.danger ? "" : undefined}
                     onClick={() => {
+                      clickSound(1.2);
                       close();
                       item.onClick();
                     }}
                   >
                     {item.icon && <Icon name={item.icon} />}
-                    {item.label}
-                  </Action>
+                    <span>
+                      {item.label}
+                      {item.note && <small>{item.note}</small>}
+                    </span>
+                  </MenuRow>
                 ),
             )}
-          </Items>
+          </div>
         </Popover>
       )}
     </>

@@ -22,6 +22,6 @@ export async function writeClipboard(text: string): Promise<boolean> {
 
 /** 复制，然后说一声：`copyText(address, t("地址复制好了", "Address copied"))`。 */
 export async function copyText(text: string, said: string) {
-  if (await writeClipboard(text)) toast(said);
-  else toast.bad(t(`这里不让复制，请自己选中：${text}`, `Copying is blocked here. Select it yourself: ${text}`));
+  if (await writeClipboard(text)) toast({ title: said, icon: "sign" });
+  else toast.bad({ title: t("这里不让复制，请自己选中", "Copying is blocked here. Select it yourself"), text });
 }

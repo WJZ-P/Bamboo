@@ -1,88 +1,50 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { fieldLook, useField } from "./Field";
-import { Icon } from "./Icon";
-import { Popover } from "./Popover";
-import { cut, media } from "./styles";
+import { blockLook } from "./Button";
+import { clickSound, pressed } from "./effects";
+import { useField } from "./Field";
+import { Icon, type IconName } from "./Icon";
+import { MenuRow, Popover } from "./Popover";
+import { cut } from "./styles";
 
 const Trigger = styled.button`
-  ${fieldLook}
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  text-align: left;
+  ${blockLook}
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  text-align: start;
 
   & > span {
     ${cut}
+    flex: 1;
   }
 
-  & > svg {
-    color: var(--dim);
+  & > svg:last-child {
+    transition: transform 160ms steps(4);
   }
 
-  ${media.touch} {
-    height: 44px;
-  }
-`;
-
-const Floating = styled(Popover)`
-  gap: 0;
-  padding: 0;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-`;
-
-const Row = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
-  padding: 4px 12px;
-  cursor: pointer;
-
-  &[data-active] {
-    background: var(--raise);
+  &[aria-expanded="true"] > svg:last-child {
+    transform: rotate(180deg);
   }
 
-  &[aria-disabled="true"] {
-    color: var(--dim);
-    cursor: default;
-  }
-
-  & > span {
-    display: grid;
-    min-width: 0;
-  }
-
-  small {
-    color: var(--dim);
-    font-size: 13px;
-    line-height: 20px;
-  }
-
-  & > svg {
-    color: var(--sand);
-  }
-
-  ${media.touch} {
-    min-height: 48px;
+  &[aria-invalid="true"] {
+    border-color: #ff5a4a;
   }
 `;
 
-export interface SelectProps<T extends string> {
+export interface PickOption<T extends string> {
   value: T;
-  options: readonly {
-    value: T;
-    label: string;
-    /** 底下小一号的说明。 */
-    note?: ReactNode;
-    disabled?: boolean;
-  }[];
+  label: string;
+  icon?: IconName;
+  /** 底下一行灰字说明。 */
+  note?: ReactNode;
+  disabled?: boolean;
+}
+
+export interface PickProps<T extends string> {
+  value: T;
+  options: readonly PickOption<T>[];
   onChange: (value: T) => void;
   /** 选的是什么。放在 `Field` 里时用它的名字，不用给。 */
   label?: string;
@@ -96,7 +58,7 @@ export interface SelectProps<T extends string> {
  *
  * For choices too many to sit in a row. Arrows move, Enter picks, typing jumps to a match.
  */
-export function Select<T extends string>({
+export function Pick<T extends string>({
   value,
   options,
   onChange,
@@ -104,7 +66,7 @@ export function Select<T extends string>({
   disabled,
   invalid,
   className,
-}: SelectProps<T>) {
+}: PickProps<T>) {
   const list = useId();
   const field = useField({ invalid });
   const button = useRef<HTMLButtonElement>(null);
@@ -183,17 +145,23 @@ export function Select<T extends string>({
         aria-activedescendant={open ? `${list}-${active}` : undefined}
         disabled={disabled}
         className={className}
-        onClick={() => (open ? setOpen(false) : show())}
+        onClick={(event) => {
+          pressed(event, "stone");
+          if (open) setOpen(false);
+          else show();
+        }}
         onKeyDown={keys}
       >
+        {options[selected]?.icon && <Icon name={options[selected].icon} />}
         <span>{options[selected]?.label ?? value}</span>
         <Icon name="chevronDown" />
       </Trigger>
       {open && (
-        <Floating
+        <Popover
           anchor={button.current}
           label={label ?? ""}
           role="none"
+          look="menu"
           align="start"
           width="anchor"
           keepFocus
@@ -201,7 +169,7 @@ export function Select<T extends string>({
         >
           <div id={list} role="listbox" aria-label={label}>
             {options.map((option, index) => (
-              <Row
+              <MenuRow
                 key={option.value}
                 id={`${list}-${index}`}
                 role="option"
@@ -209,17 +177,21 @@ export function Select<T extends string>({
                 aria-disabled={option.disabled || undefined}
                 data-active={index === active ? "" : undefined}
                 onPointerMove={() => index !== active && !option.disabled && setActive(index)}
-                onClick={() => choose(index)}
+                onClick={() => {
+                  clickSound(1.2);
+                  choose(index);
+                }}
               >
+                {option.icon && <Icon name={option.icon} />}
                 <span>
                   {option.label}
                   {option.note && <small>{option.note}</small>}
                 </span>
                 {index === selected && <Icon name="check" />}
-              </Row>
+              </MenuRow>
             ))}
           </div>
-        </Floating>
+        </Popover>
       )}
     </>
   );

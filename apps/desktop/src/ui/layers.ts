@@ -33,15 +33,14 @@ window.addEventListener(
   "keydown",
   (event) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
-    // 输入法选字时的 Esc 是取消选字，不是关窗。 / Escape inside an IME cancels the composition.
-    if (event.isComposing) return;
+    // 输入法选字时的 Esc 是取消选字，不是关窗；Safari 那时只给得出 229。 / Escape inside an IME.
+    if (event.isComposing || event.keyCode === 229) return;
     const layer = stack.at(-1);
     if (layer) {
       event.preventDefault();
       layer.close();
     }
   },
-  false,
 );
 
 interface LayerOptions {

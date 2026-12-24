@@ -1,243 +1,232 @@
-import type { InputHTMLAttributes, KeyboardEvent, ReactNode } from "react";
-import { useId } from "react";
-import styled from "styled-components";
+import { type KeyboardEvent, type ReactNode, useId } from "react";
+import styled, { css } from "styled-components";
 
-import { Face } from "./Icon";
+import { LAMP_OFF, LAMP_ON, LEVER } from "../art/things";
+import { pictureOf } from "../art/Pix";
+import { type Dust, clickSound, pressed } from "./effects";
+import { blockLook } from "./Button";
 import { useField } from "./Field";
-import { media } from "./styles";
+import { Head, Icon, type IconName } from "./Icon";
+import { bob, cut, media, nudge, onDark, refuse, scroll, wellFace } from "./styles";
+import { tip } from "./Tip";
 
-// ---------------------------------------------------------------- 几选一
+// ---------------------------------------------------------------- 拉杆
 
-export interface Option<T extends string> {
-  value: T;
-  label: ReactNode;
-  disabled?: boolean;
-}
-
-const Bar = styled.div`
+const Pull = styled.button`
   display: inline-flex;
   flex: none;
-  max-width: 100%;
-  background: var(--field);
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 6px 0 2px;
+  ${wellFace}
 
-  &[data-fill] {
-    display: flex;
-    flex: 1 1 auto;
-    & > button {
-      flex: 1;
-      padding: 0 4px;
-    }
+  /* 三帧排成一条，只露一帧。 */
+  & > span {
+    width: 40px;
+    height: 36px;
+    overflow: hidden;
   }
 
-  &[data-wrap] {
-    flex-wrap: wrap;
+  & > span > img {
+    width: 120px;
+    height: 36px;
+    transition: transform 140ms steps(2);
   }
 
-  &[aria-invalid="true"] {
-    box-shadow: 0 0 0 2px var(--coral);
+  &[aria-checked="true"] > span > img {
+    transform: translateX(-80px);
   }
-`;
 
-const Segment = styled.button`
-  height: 32px;
-  padding: 0 14px;
-  color: var(--dim);
-  white-space: nowrap;
+  /* 亮的灯叠在灭的上面，只换透明度。 */
+  & > i {
+    position: relative;
+    width: 24px;
+    height: 24px;
+  }
+
+  & > i > img {
+    position: absolute;
+    inset: 0;
+    width: 24px;
+    height: 24px;
+  }
+
+  & > i > img + img {
+    opacity: 0;
+    box-shadow: 0 0 0 2px #7a3b10, 0 0 0 4px rgb(255 190 80 / 0.35);
+    transition: opacity 160ms steps(2);
+  }
+
+  &[aria-checked="true"] > i > img + img {
+    opacity: 1;
+  }
 
   ${media.mouse} {
-    &:hover:not(:disabled) {
-      color: var(--text);
+    &:hover:not(:disabled, [aria-disabled="true"]) {
+      border-color: var(--edge);
+      & > span {
+        filter: brightness(1.3);
+      }
     }
   }
 
-  &[aria-checked="true"] {
-    background: var(--raise);
-    box-shadow: inset 0 calc(var(--dot) * -1) 0 var(--sand);
-    color: var(--text);
-    font-weight: 500;
+  &:active:not(:disabled, [aria-disabled="true"]) > span {
+    transform: translateY(2px);
   }
 
   &:disabled {
-    opacity: 0.55;
+    filter: saturate(0.2) brightness(0.7);
   }
 
-  ${media.touch} {
-    height: 44px;
-  }
-`;
-
-export interface SegmentedProps<T extends string> {
-  /** 读屏念的名字，例如「难度」。 */
-  label: string;
-  value: T;
-  options: readonly Option<T>[];
-  onChange: (value: T) => void;
-  disabled?: boolean;
-  /** 撑满一行，每格一样宽。 */
-  fill?: boolean;
-  /** 放不下时换行；不给就是一行。 */
-  wrap?: boolean;
-  className?: string;
-}
-
-/**
- * 几个选项并排，选中的底下一道沙色。和原生单选一样：Tab 只停一次，方向键换。
- *
- * A row of options. Like native radios, it is one Tab stop and the arrows choose.
- */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-  disabled,
-  fill,
-  wrap,
-  className,
-}: SegmentedProps<T>) {
-  const field = useField({});
-  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
-    const way = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-    if (!way) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const count = options.length;
-    let next = options.findIndex((option) => option.value === value);
-    do next = (next + way + count) % count;
-    while (options[next].disabled && options[next].value !== value);
-    (event.currentTarget.children[next] as HTMLElement).focus();
-    if (options[next].value !== value) onChange(options[next].value);
-  };
-  const chosen = options.some((option) => option.value === value);
-  return (
-    <Bar
-      {...field}
-      role="radiogroup"
-      aria-label={label}
-      data-fill={fill ? "" : undefined}
-      data-wrap={wrap ? "" : undefined}
-      className={className}
-      onKeyDown={keys}
-    >
-      {options.map((option, index) => {
-        const on = option.value === value;
-        return (
-          <Segment
-            key={option.value}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            tabIndex={on || (!chosen && index === 0) ? 0 : -1}
-            disabled={disabled || option.disabled}
-            onClick={() => !on && onChange(option.value)}
-          >
-            {option.label}
-          </Segment>
-        );
-      })}
-    </Bar>
-  );
-}
-
-// ---------------------------------------------------------------- 开关
-
-const Rail = styled.button`
-  position: relative;
-  flex: none;
-  width: 40px;
-  height: 22px;
-  padding: 3px;
-  background: var(--field);
-  box-shadow: inset 0 0 0 1px var(--rim);
-
-  & > i {
-    display: block;
-    width: 16px;
-    height: 16px;
-    background: var(--rim);
-    transition: transform 90ms steps(4);
-  }
-
-  &[aria-checked="true"] {
-    background: var(--wave);
-    box-shadow: none;
+  &[aria-busy="true"] {
+    cursor: progress;
     & > i {
-      background: var(--panel);
-      transform: translateX(18px);
+      animation: ${bob} 300ms steps(2) infinite alternate;
     }
-  }
-
-  &:disabled,
-  &[aria-disabled="true"] {
-    opacity: 0.55;
-    cursor: default;
   }
 
   &[aria-invalid="true"] {
-    box-shadow: 0 0 0 2px var(--coral);
-  }
-
-  /* 看着小，能点的地方有 44 像素高。 */
-  ${media.touch} {
-    &::after {
-      content: "";
-      position: absolute;
-      inset: -11px -8px;
-    }
+    border-color: #ff5a4a;
+    animation: ${refuse} 300ms steps(6);
   }
 `;
 
-export interface SwitchProps {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  /** 开的是什么。放在 `Field` 里时用它的名字，不用给。 */
+const Pulled = styled.label`
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  cursor: pointer;
+
+  & > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  & small {
+    display: block;
+    color: var(--dim);
+    font-size: inherit;
+  }
+
+  &:has(:disabled) {
+    color: var(--dim);
+    cursor: not-allowed;
+  }
+`;
+
+export interface LeverProps {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  /** 开的是什么，写在右边，点它也算。放在 `Field` 里时不给，用 `Field` 的名字。 */
+  children?: ReactNode;
+  /** 底下一行灰字。 */
+  note?: ReactNode;
+  /** 右边不写字时读屏念的名字。 */
   label?: string;
   disabled?: boolean;
-  /** 已经按了，正在等结果：先不让再按。 */
+  /** 已经扳了，正在等结果：先不让再扳。 */
   busy?: boolean;
+  invalid?: boolean;
   className?: string;
 }
 
-export function Switch({ checked, onChange, label, disabled, busy, className }: SwitchProps) {
-  const field = useField({});
-  return (
-    <Rail
+/** 开关：拉杆一扳，红石灯就亮。 / A switch: pull the lever and the lamp lights. */
+export function Lever({ on, onChange, children, note, label, disabled, busy, invalid, className }: LeverProps) {
+  const id = useId();
+  const field = useField({ label, invalid });
+  const lever = (
+    <Pull
       {...field}
+      aria-labelledby={children ? `${id}-name` : field["aria-labelledby"]}
       type="button"
       role="switch"
-      aria-checked={checked}
-      aria-label={label}
+      aria-checked={on}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
       disabled={disabled}
-      className={className}
-      onClick={() => !busy && onChange(!checked)}
+      className={children ? undefined : className}
+      onClick={(event) => {
+        if (busy) return;
+        clickSound(on ? 0.7 : 1.1);
+        if (!on) pressed(event, "gold", { count: 6, force: 0.6, pitch: 1.1, from: event.currentTarget.lastElementChild });
+        onChange(!on);
+      }}
     >
-      <i />
-    </Rail>
+      <span>
+        <img src={pictureOf("lever", () => LEVER)} alt="" draggable={false} />
+      </span>
+      <i>
+        <img src={pictureOf("lamp-off", () => LAMP_OFF)} alt="" draggable={false} />
+        <img src={pictureOf("lamp-on", () => LAMP_ON)} alt="" draggable={false} />
+      </i>
+    </Pull>
+  );
+  if (!children) return lever;
+  return (
+    <Pulled className={className}>
+      {lever}
+      <span>
+        <span id={`${id}-name`}>{children}</span>
+        {note && <small>{note}</small>}
+      </span>
+    </Pulled>
   );
 }
 
 // ---------------------------------------------------------------- 勾选
 
-const Tick = styled.label`
-  display: flex;
+const Ticked = styled.button`
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  cursor: pointer;
+  gap: 10px;
+  min-height: 36px;
+  padding: 4px 0;
+  text-align: start;
 
-  & > input {
+  & > i {
+    display: grid;
     flex: none;
-    width: 18px;
-    height: 18px;
-    accent-color: var(--wave);
-    cursor: inherit;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 2px solid #a0a0a0;
+    background: #000000;
+    color: #80ff20;
+    transition: border-color 100ms;
   }
 
-  &:has(:disabled) {
+  & > i > svg {
+    transform: scale(0);
+    transition: transform 200ms var(--back);
+  }
+
+  &[aria-checked="true"] > i > svg,
+  &[aria-checked="mixed"] > i > svg {
+    transform: none;
+  }
+
+  ${media.mouse} {
+    &:hover:not(:disabled) > i {
+      border-color: var(--edge);
+    }
+  }
+
+  &:active:not(:disabled) > i {
+    transform: scale(0.86);
+  }
+
+  &:disabled {
     color: var(--dim);
-    cursor: default;
+    & > i {
+      border-color: #5a5a62;
+      color: #8d8d8d;
+    }
+  }
+
+  &[aria-invalid="true"] > i {
+    border-color: #ff5a4a;
   }
 
   ${media.touch} {
@@ -245,90 +234,324 @@ const Tick = styled.label`
   }
 `;
 
-export interface CheckboxProps
-  extends Omit<InputHTMLAttributes<HTMLInputElement>, "onChange" | "checked" | "type" | "children"> {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
+export interface TickProps {
+  on: boolean;
+  onChange: (on: boolean) => void;
   /** 选了一部分。 */
   mixed?: boolean;
+  disabled?: boolean;
+  invalid?: boolean;
   children: ReactNode;
+  className?: string;
 }
 
-export function Checkbox({ checked, onChange, mixed = false, children, className, ...rest }: CheckboxProps) {
+/** 打勾。一次选几个人、「连 IP 一起封」这种顺带的用它；自己就是一件事的用 `Lever`。 */
+export function Tick({ on, onChange, mixed, disabled, invalid, children, className }: TickProps) {
   return (
-    <Tick className={className}>
-      <input
-        {...rest}
-        type="checkbox"
-        ref={(input) => {
-          if (input) input.indeterminate = mixed;
-        }}
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
+    <Ticked
+      type="button"
+      role="checkbox"
+      aria-checked={mixed ? "mixed" : on}
+      aria-invalid={invalid || undefined}
+      disabled={disabled}
+      className={className}
+      onClick={() => {
+        clickSound(on ? 0.8 : 1.2);
+        onChange(!on);
+      }}
+    >
+      <i>
+        <Icon name={mixed ? "minimize" : "check"} />
+      </i>
       <span>{children}</span>
-    </Tick>
+    </Ticked>
   );
 }
 
-// ---------------------------------------------------------------- 从一串里挑一个
+// ---------------------------------------------------------------- 并排几选一
+
+export interface Choice<T extends string> {
+  value: T;
+  label: string;
+  /** `block` 和 `icon` 两种样子要有。 */
+  icon?: IconName;
+  /** 悬停时的一句说明。 */
+  note?: ReactNode;
+  disabled?: boolean;
+}
+
+export interface ChoicesProps<T extends string> {
+  /** 选的是什么，读屏会念，例如「难度」。放在 `Field` 里时用它的名字，不用给。 */
+  label?: string;
+  value: T | null;
+  options: readonly Choice<T>[];
+  onChange: (value: T) => void;
+  /**
+   * `button`（缺省）一排小按钮，选中的是竹子：主世界、下界、末地；`block` 大格子，图在上字在下：天气、难度；
+   * `icon` 只有图，字在提示里：游戏模式。
+   */
+  look?: "button" | "block" | "icon";
+  disabled?: boolean;
+  /** 正在改哪一个：那一格在忙。 */
+  busy?: T | null;
+  invalid?: boolean;
+  className?: string;
+}
+
+const Row = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  &[data-look="icon"] {
+    gap: 4px;
+  }
+`;
+
+const waiting = css`
+  &[aria-busy="true"] > svg,
+  &[aria-busy="true"] > img {
+    animation: ${bob} 300ms steps(2) infinite alternate;
+  }
+`;
+
+const Plain = styled.button`
+  ${blockLook}
+  min-height: 34px;
+  padding: 0 10px 4px;
+  box-shadow:
+    inset 2px 2px 0 rgb(255 255 255 / 0.45),
+    inset -2px -4px 0 rgb(0 0 0 / 0.45),
+    0 2px 0 rgb(0 0 0 / 0.4);
+
+  &[aria-checked="true"] {
+    background-color: #3f8f27;
+    background-image: var(--tex-bamboo);
+  }
+
+  &[aria-invalid="true"] {
+    border-color: #ff5a4a;
+  }
+
+  ${media.touch} {
+    min-height: 44px;
+  }
+`;
+
+const Tile = styled.button`
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  place-items: center;
+  min-width: 92px;
+  height: 84px;
+  padding: 8px 8px 4px;
+  ${wellFace}
+  ${onDark}
+  transition: transform 120ms var(--out);
+
+  &[data-look="icon"] {
+    display: grid;
+    grid-template-rows: none;
+    width: 44px;
+    min-width: 0;
+    height: 44px;
+    padding: 0;
+    background-color: rgb(0 0 0 / 0.62);
+  }
+
+  & > svg,
+  & > img {
+    pointer-events: none;
+  }
+
+  ${media.mouse} {
+    &:hover:not(:disabled) {
+      background-color: rgb(80 80 92 / 0.8);
+      & > svg,
+      & > img {
+        animation: ${nudge} 300ms var(--back);
+      }
+    }
+  }
+
+  &:active:not(:disabled) {
+    transform: translateY(2px);
+    & > svg,
+    & > img {
+      transform: scale(0.84);
+    }
+  }
+
+  &[aria-checked="true"] {
+    border-color: #80ff20;
+    background-color: #2f5420;
+  }
+
+  /* 只有图的那种，选中的是快捷栏的白框。 */
+  &[data-look="icon"][aria-checked="true"] {
+    border-color: #000000;
+    background-color: #55555f;
+    box-shadow: 0 0 0 2px #ffffff;
+  }
+
+  &:focus-visible {
+    outline-offset: 4px;
+  }
+
+  &:disabled {
+    color: #b9bcc8;
+    filter: saturate(0.2) brightness(0.7);
+  }
+
+  &[aria-invalid="true"] {
+    border-color: #ff5a4a;
+  }
+
+  ${waiting}
+
+  ${media.phone} {
+    min-width: 72px;
+  }
+`;
+
+/**
+ * 几个选项并排，一眼全看得到。和原生单选一样：Tab 只停一次，方向键换。放不下就用 `Pick`。
+ *
+ * All options in sight. Like native radios, it is one Tab stop and the arrows choose.
+ */
+export function Choices<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  look = "button",
+  disabled,
+  busy = null,
+  invalid,
+  className,
+}: ChoicesProps<T>) {
+  const field = useField({ label, invalid });
+  const { "aria-invalid": bad, ...group } = field;
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const way = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!way || disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const count = options.length;
+    const from = Math.max(0, options.findIndex((option) => option.value === value));
+    let next = from;
+    do next = (next + way + count) % count;
+    while (options[next].disabled && next !== from);
+    (event.currentTarget.children[next] as HTMLElement).focus();
+    if (options[next].value !== value) onChange(options[next].value);
+  };
+  const chosen = options.some((option) => option.value === value);
+  const Cell = look === "button" ? Plain : Tile;
+  const dust: Dust = look === "button" ? "bamboo" : "gold";
+  return (
+    <Row {...group} role="radiogroup" data-look={look} className={className} onKeyDown={keys}>
+      {options.map((option, index) => {
+        const on = option.value === value;
+        return (
+          <Cell
+            key={option.value}
+            {...(option.note || look === "icon" ? tip({ title: option.label, lore: option.note }) : null)}
+            type="button"
+            role="radio"
+            data-look={look}
+            aria-label={look === "icon" ? option.label : undefined}
+            aria-checked={on}
+            aria-invalid={bad}
+            aria-busy={busy === option.value || undefined}
+            tabIndex={on || (!chosen && index === 0) ? 0 : -1}
+            disabled={disabled || option.disabled}
+            onClick={(event) => {
+              pressed(event, dust, { count: 7, force: 0.7, pitch: 1.1, from: event.currentTarget });
+              if (!on) onChange(option.value);
+            }}
+          >
+            {option.icon && <Icon name={option.icon} />}
+            {look !== "icon" && <span>{option.label}</span>}
+          </Cell>
+        );
+      })}
+    </Row>
+  );
+}
+
+// ---------------------------------------------------------------- 从一串人里挑一个
 
 const List = styled.div`
   display: grid;
-  max-height: 300px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
+  max-height: 312px;
+  ${scroll}
 `;
 
 const Line = styled.label`
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 44px;
-  padding: 0 4px;
+  min-height: 48px;
+  padding: 0 10px;
+  border: 2px solid transparent;
   cursor: pointer;
 
   ${media.mouse} {
     &:hover {
-      background: var(--raise);
+      border-color: var(--edge);
     }
   }
 
+  &:active {
+    background: rgb(0 0 0 / 0.2);
+  }
+
+  &:has(:checked) {
+    border-color: #80ff20;
+    background: rgb(70 130 40 / 0.45);
+  }
+
+  /* 焦点画在整行上，人在哪一行一眼看得到。 */
+  &:has(:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: -4px;
+  }
+
   & > input {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    margin: 0 2px;
-    accent-color: var(--wave);
-    cursor: inherit;
+    position: absolute;
+    opacity: 0;
   }
 
-  & > span:nth-of-type(1) {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  & > span:nth-of-type(2) {
+  &:has(:disabled) {
     color: var(--dim);
-    font-size: 13px;
-    white-space: nowrap;
+    cursor: not-allowed;
   }
 `;
 
+const What = styled.span`
+  ${cut}
+  flex: 1;
+`;
+
+const Where = styled.span`
+  color: var(--dim);
+  white-space: nowrap;
+`;
+
 export interface PickListProps<T extends string> {
-  /** 读屏念的名字，例如「到谁身边」。 */
+  /** 挑的是什么，读屏会念，例如「到谁身边」。 */
   label: string;
   value: T | null;
-  options: readonly (Option<T> & {
-    /** 前面画谁的头像。 */
-    face?: string;
+  options: readonly {
+    value: T;
+    label: ReactNode;
+    disabled?: boolean;
+    /** 前面画谁的头像：玩家的 UUID。 */
+    head?: string;
     /** 靠右的一小句，例如人在哪。 */
     note?: ReactNode;
-  })[];
+  }[];
   onChange: (value: T) => void;
   className?: string;
 }
@@ -345,11 +568,14 @@ export function PickList<T extends string>({ label, value, options, onChange, cl
             name={name}
             checked={option.value === value}
             disabled={option.disabled}
-            onChange={() => onChange(option.value)}
+            onChange={() => {
+              clickSound(1.1);
+              onChange(option.value);
+            }}
           />
-          {option.face !== undefined && <Face id={option.face} />}
-          <span>{option.label}</span>
-          {option.note !== undefined && <span>{option.note}</span>}
+          {option.head !== undefined && <Head id={option.head} size={32} />}
+          <What>{option.label}</What>
+          {option.note !== undefined && <Where>{option.note}</Where>}
         </Line>
       ))}
     </List>

@@ -1,75 +1,48 @@
-import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
+import { type CSSProperties, Fragment, type HTMLAttributes, type ReactNode } from "react";
 import styled, { keyframes } from "styled-components";
 
 import { t } from "../i18n";
-import { media, unseen } from "./styles";
+import { clickSound } from "./effects";
+import { Icon, type IconName } from "./Icon";
+import { cut, media, nudge, unseen, windowFace } from "./styles";
 
 /** 只给读屏听的字。 / For screen readers only. */
 export const Unseen = styled.span`
   ${unseen}
 `;
 
-// ---------------------------------------------------------------- 像素字
-
-const Dots = styled.span`
-  font-family: var(--pixel);
-  font-size: calc(var(--dot) * 12);
-  font-weight: 400;
-  line-height: 32px;
-  -webkit-font-smoothing: none;
-
-  &[data-small] {
-    font-size: calc(var(--dot) * 6);
-    line-height: 16px;
-  }
-`;
-
-interface PixelProps extends HTMLAttributes<HTMLElement> {
-  as?: "span" | "p" | "b" | "h1" | "div";
-  /** 地图图框、刻度这种小的，12 像素；缺省 24。 */
-  small?: boolean;
-}
-
-/**
- * 像素字，只有 12 和 24 两档：顶栏那一句状态，和画在地图上的东西。字体里只有 `i18n/pixel.ts` 用到的字，
- * 句子要写在那里。
- *
- * The pixel face, for the status line and what is drawn on the map. The font only carries the
- * characters of `i18n/pixel.ts`, so its sentences live there.
- */
-export function Pixel({ small, ...rest }: PixelProps) {
-  return <Dots data-pixel data-small={small ? "" : undefined} {...rest} />;
-}
-
 // ---------------------------------------------------------------- 标签和提示条
 
 const Label = styled.span`
   display: inline-block;
-  padding: 1px 8px;
-  background: var(--raise);
-  font-size: 13px;
-  line-height: 20px;
+  padding: 0 8px 2px;
+  border: 2px solid #000000;
+  background: #3a3e4c;
+  box-shadow: inset 2px 2px 0 rgb(255 255 255 / 0.2);
+  color: #ffffff;
+  text-shadow: 2px 2px 0 rgb(0 0 0 / 0.75);
   white-space: nowrap;
 
-  &[data-tone="bad"] {
-    background: var(--coral);
-    color: var(--on-coral);
-    font-weight: 600;
+  &[data-tone="good"] {
+    background: #2a5c14;
   }
 
-  &[data-tone="quiet"] {
-    padding: 1px 0;
-    background: none;
-    color: var(--dim);
+  &[data-tone="wait"] {
+    background: #5c4508;
+    color: #ffe98a;
+  }
+
+  &[data-tone="bad"] {
+    background: #8f1f16;
   }
 `;
 
-interface TagProps extends HTMLAttributes<HTMLSpanElement> {
-  /** `bad` 是出了事，平时一处都不该有；`quiet` 只是小一号的次要字。 */
-  tone?: "plain" | "bad" | "quiet";
+export interface TagProps extends HTMLAttributes<HTMLSpanElement> {
+  /** `good` 好着；`wait` 要重启才生效这类等着的；`bad` 出了事。 */
+  tone?: "plain" | "good" | "wait" | "bad";
 }
 
-/** 状态标签：慢、已停用、管理员。颜色之外一定有字。 */
+/** 名字旁边的小木牌：慢、停用着、管理员。颜色之外一定有字。 */
 export function Tag({ tone = "plain", ...rest }: TagProps) {
   return <Label data-tone={tone} {...rest} />;
 }
@@ -78,9 +51,9 @@ const Strip = styled.div`
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  padding: 10px var(--edge);
-  background: var(--raise);
+  gap: 8px 14px;
+  padding: 8px 14px 10px;
+  ${windowFace}
 
   & > div {
     flex: 1 1 200px;
@@ -89,139 +62,177 @@ const Strip = styled.div`
   }
 
   &[data-tone="bad"] {
-    box-shadow: inset 4px 0 0 var(--coral);
-    & b {
-      color: var(--coral);
-    }
+    background-color: rgb(74 18 14 / 0.95);
+  }
+
+  &[data-tone="wait"] {
+    background-color: rgb(66 50 8 / 0.95);
   }
 `;
 
-interface NoticeProps extends HTMLAttributes<HTMLDivElement> {
-  tone?: "plain" | "bad";
+export interface NoticeProps extends HTMLAttributes<HTMLDivElement> {
+  tone?: "plain" | "wait" | "bad";
+  icon?: IconName;
   /** 靠右的按钮。 */
   action?: ReactNode;
 }
 
-/** 提示条：横在一块的顶上，一直在，直到事情变了。断线、有几项等重启。 */
-export function Notice({ tone = "plain", action, children, ...rest }: NoticeProps) {
+/** 横着的一条提示，一直在，直到事情变了：断线、有几项等重启。 */
+export function Notice({ tone = "plain", icon = tone === "bad" ? "warning" : undefined, action, children, ...rest }: NoticeProps) {
   return (
     <Strip role={tone === "bad" ? "alert" : "status"} data-tone={tone} {...rest}>
+      {icon && <Icon name={icon} />}
       <div>{children}</div>
       {action}
     </Strip>
   );
 }
 
-// ---------------------------------------------------------------- 计量
+// ---------------------------------------------------------------- 名字和值
 
-const Rod = styled.span`
-  position: relative;
-  display: block;
-  flex: 1;
-  min-width: 24px;
-  height: var(--thick, 6px);
-  background: color-mix(in srgb, var(--tone), transparent 76%);
-  --tone: var(--wave);
+const Pairs = styled.dl`
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 20px;
 
-  &[data-bad] {
-    --tone: var(--coral);
+  & > dt {
+    color: var(--dim);
   }
 
-  & > i {
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: max(2px, calc(var(--value) * 100%));
-    background: var(--tone);
-  }
-
-  & > b {
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    left: calc(var(--at) * 100% - 1px);
-    width: 2px;
-    background: var(--text);
+  & > dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 `;
 
-interface MeterProps {
-  value: number;
-  max: number;
-  /** 上限在哪，画一道竖线。 */
-  limit?: number;
-  /** 超了，换成警示色。 */
-  bad?: boolean;
-  /** 一句话说清，读屏念它：「最忙的岛一刻 11.6 毫秒，上限 50」。旁边已经写了就给空的。 */
-  label: string;
-  /** 多粗，缺省 6。 */
-  thick?: number;
+export interface FactsProps {
+  /** 是假的就跳过，方便按情况列。 */
+  items: readonly (readonly [name: ReactNode, value: ReactNode] | false | null | undefined)[];
   className?: string;
-  style?: CSSProperties;
 }
 
-const part = (value: number, max: number) => (max > 0 ? Math.min(1, Math.max(0, value / max)) : 0);
-
-/** 一根细条：用了多少、上限在哪。 */
-export function Meter({ value, max, limit, bad, label, thick, className, style }: MeterProps) {
-  const vars = {
-    "--value": part(value, max),
-    "--at": limit === undefined ? undefined : part(limit, max),
-    "--thick": thick && `${thick}px`,
-    ...style,
-  };
+/** 一列「名字　值」：在哪、坐标、玩了多久。 */
+export function Facts({ items, className }: FactsProps) {
   return (
-    <Rod
-      role={label ? "img" : undefined}
-      aria-hidden={label ? undefined : true}
-      aria-label={label || undefined}
-      data-bad={bad ? "" : undefined}
-      className={className}
-      style={vars as CSSProperties}
-    >
-      <i />
-      {limit !== undefined && limit < max && <b />}
-    </Rod>
+    <Pairs className={className}>
+      {items.map(
+        (item, index) =>
+          item && (
+            <Fragment key={index}>
+              <dt>{item[0]}</dt>
+              <dd>{item[1]}</dd>
+            </Fragment>
+          ),
+      )}
+    </Pairs>
   );
 }
 
-const Cells = styled.span`
-  display: inline-flex;
-  gap: 2px;
+// ---------------------------------------------------------------- 点开看详情的一行
 
-  & > i {
-    width: 8px;
-    height: 10px;
-    background: linear-gradient(
-      90deg,
-      var(--wave) calc(var(--full) * 100%),
-      color-mix(in srgb, var(--wave), transparent 76%) 0
-    );
+const Folded = styled.div`
+  border: 2px solid transparent;
+  background: rgb(0 0 0 / 0.34);
+
+  & + & {
+    margin-top: 4px;
+  }
+
+  &[data-open] {
+    border-color: rgb(255 255 255 / 0.3);
+  }
+
+  ${media.mouse} {
+    &:hover {
+      border-color: var(--edge);
+      background: rgb(255 255 255 / 0.12);
+      & > button > svg:first-child {
+        animation: ${nudge} 300ms var(--back);
+      }
+    }
+  }
+
+  & > button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 48px;
+    padding: 4px 10px;
+    text-align: start;
+  }
+
+  & > button:active {
+    transform: translateY(2px);
+  }
+
+  & > button > span {
+    ${cut}
+    flex: 1;
+  }
+
+  & > button > small {
+    flex: none;
+    color: var(--dim);
+    font-size: inherit;
+  }
+
+  & > button > svg:last-child {
+    transition: transform 160ms steps(4);
+  }
+
+  &[data-open] > button > svg:last-child {
+    transform: rotate(180deg);
+  }
+
+  &[data-open] > button > span {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  &[data-tone="bad"] > button > span {
+    color: var(--bad);
+  }
+
+  & > div {
+    display: grid;
+    gap: 12px;
+    padding: 4px 10px 14px;
+    overflow-wrap: anywhere;
   }
 `;
 
-interface PipsProps {
-  value: number;
-  max: number;
-  /** 读屏念的名字：血量、饥饿。 */
-  label: string;
-  /** 几格，缺省 10。 */
-  cells?: number;
-  className?: string;
+export interface FoldProps {
+  title: ReactNode;
+  icon?: IconName;
+  /** 靠右的灰字：多久、多大、几点。 */
+  end?: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  tone?: "bad";
+  children: ReactNode;
 }
 
-/** 血量、饥饿那样的一排小格。 */
-export function Pips({ value, max, label, cells = 10, className }: PipsProps) {
-  const full = part(value, max) * cells;
+/** 点一下在原地展开的一行：卡过的几次、一份备份。 */
+export function Fold({ title, icon, end, open, onToggle, tone, children }: FoldProps) {
   return (
-    <Cells
-      role="img"
-      aria-label={t(`${label} ${value}，满 ${max}`, `${label} ${value} of ${max}`)}
-      className={className}
-    >
-      {Array.from({ length: cells }, (_, index) => (
-        <i key={index} style={{ "--full": Math.min(1, Math.max(0, full - index)) } as CSSProperties} />
-      ))}
-    </Cells>
+    <Folded data-open={open ? "" : undefined} data-tone={tone}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          clickSound(open ? 0.8 : 1.1);
+          onToggle();
+        }}
+      >
+        {icon && <Icon name={icon} />}
+        <span>{title}</span>
+        {end !== undefined && <small>{end}</small>}
+        <Icon name="chevronDown" />
+      </button>
+      {open && <div>{children}</div>}
+    </Folded>
   );
 }
 
@@ -229,24 +240,31 @@ export function Pips({ value, max, label, cells = 10, className }: PipsProps) {
 
 const Blank = styled.div`
   display: grid;
-  justify-items: start;
+  justify-items: center;
   gap: 12px;
-  padding: 48px var(--edge);
-  color: var(--dim);
+  padding: 32px 16px;
+  text-align: center;
   overflow-wrap: anywhere;
+
+  & > p + p {
+    color: var(--dim);
+  }
 
   & > div {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    justify-content: center;
+    gap: 10px;
   }
 
-  &[data-tone="bad"] > p:first-child {
-    color: var(--coral);
+  &[data-tone="bad"] > p:first-of-type {
+    color: var(--bad);
   }
 `;
 
-interface EmptyProps {
+export interface EmptyProps {
+  /** 画什么，缺省不画；没读到时是警告牌。 */
+  icon?: IconName;
   /** 一句话：这里为什么是空的。 */
   title: ReactNode;
   /** 再补一句怎么办。 */
@@ -259,9 +277,11 @@ interface EmptyProps {
 }
 
 /** 空状态：为什么空、接下来点哪。读不到数据时也用它。 */
-export function Empty({ title, note, children, bad, className }: EmptyProps) {
+export function Empty({ icon, title, note, children, bad, className }: EmptyProps) {
+  const drawn = icon ?? (bad ? "warning" : undefined);
   return (
     <Blank role={bad ? "alert" : undefined} data-tone={bad ? "bad" : undefined} className={className}>
+      {drawn && <Icon name={drawn} dots={2} />}
       <p>{title}</p>
       {note && <p>{note}</p>}
       {children && <div>{children}</div>}
@@ -271,48 +291,38 @@ export function Empty({ title, note, children, bad, className }: EmptyProps) {
 
 const show = keyframes`
   from { opacity: 0; }
-  to { opacity: 1; }
 `;
 
 /* 一眨眼就到的数据不闪这一下，等 200 毫秒还没到才出来。 / Data that arrives at once never flashes it. */
 const Ghost = styled.div`
-  display: grid;
   animation: ${show} 1ms 200ms backwards;
-
-  & > i {
-    display: block;
-    width: var(--wide);
-    height: 14px;
-    background: color-mix(in srgb, var(--line), transparent 55%);
-  }
 
   & > div {
     display: flex;
     align-items: center;
+    gap: 12px;
     height: var(--row);
-    padding: 0 var(--edge);
-    border-top: 1px solid color-mix(in srgb, var(--line), transparent 70%);
-  }
-
-  & > div:first-child {
-    border-top: 0;
+    margin-bottom: 4px;
+    padding: 0 10px;
+    background: rgb(0 0 0 / 0.34);
   }
 
   & > div > i {
-    width: var(--wide);
     height: 14px;
-    background: color-mix(in srgb, var(--line), transparent 55%);
+    background: rgb(255 255 255 / 0.12);
   }
 
-  ${media.phone} {
-    min-width: 0;
+  & > div > i[data-face] {
+    flex: none;
+    width: 40px;
+    height: 40px;
   }
 `;
 
-interface SkeletonProps {
+export interface SkeletonProps {
   /** 几行。 */
   rows?: number;
-  /** 一行多高，和要来的内容一样，数据到了不会跳。 */
+  /** 一行多高，和要来的内容一样，数据到了不会跳。缺省和 `Rows` 一样。 */
   rowHeight?: number;
   className?: string;
 }
@@ -320,12 +330,18 @@ interface SkeletonProps {
 const WIDTHS = [38, 52, 30, 46, 34, 58, 42, 28];
 
 /** 内容还没到时占着位置。 */
-export function Skeleton({ rows = 6, rowHeight = 44, className }: SkeletonProps) {
+export function Skeleton({ rows = 6, rowHeight = 60, className }: SkeletonProps) {
   return (
-    <Ghost className={className} role="status" aria-label={t("正在读取", "Loading")} style={{ "--row": `${rowHeight}px` } as CSSProperties}>
+    <Ghost
+      className={className}
+      role="status"
+      aria-label={t("正在读取", "Loading")}
+      style={{ "--row": `${rowHeight - 4}px` } as CSSProperties}
+    >
       {Array.from({ length: rows }, (_, index) => (
         <div key={index}>
-          <i style={{ "--wide": `${WIDTHS[index % WIDTHS.length]}%` } as CSSProperties} />
+          {rowHeight >= 52 && <i data-face />}
+          <i style={{ width: `${WIDTHS[index % WIDTHS.length]}%`, height: 14 }} />
         </div>
       ))}
     </Ghost>

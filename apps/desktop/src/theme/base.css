@@ -1,101 +1,60 @@
 /*
- * 整个界面的颜色、尺寸和底子。颜色只有这里写具体的值，别处一律用变量；切明暗只换 <html data-theme>，
- * 不重画页面。
+ * 整个界面的底子：颜色、尺寸、字。只有这一套颜色，不分明暗；跟着世界白天黑夜走的只有背景。
+ * 一个美术像素 = 2 个 CSS 像素，描边、斜面、间距都是 2 的倍数。
  *
- * Every colour and measure of the UI. Components only use the variables, so switching between dark and
- * light changes one attribute and repaints nothing else.
+ * The ground everything stands on. There is one set of colours, no light or dark mode. One art pixel is
+ * 2 CSS pixels, so borders, bevels and gaps are multiples of 2.
  */
-/* 只有 i18n/pixel.ts 里写到的字，构建时从整份字体里切出来（scripts/ui/font.mjs）。 */
+/* 界面上写得到的字，构建时从整份字体里切出来（scripts/ui/font.mjs）。 */
 @font-face {
   font-family: Pixel;
   src: url("../assets/fonts/pixel.woff2") format("woff2");
   font-display: block;
 }
 
+/* 整份字体。只有玩家打的字、服主起的名字里有上面没带的字时，浏览器才会去取它。 / Fetched on demand. */
+@font-face {
+  font-family: "Fusion Pixel";
+  src: url("../assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2") format("woff2");
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
 
-  /* 一个美术像素。浏览器缩放和高分屏时由 mode.ts 改成正好整数个屏幕像素。 */
+  /* 图标的一格。浏览器缩放和高分屏时由 mode.ts 改成正好整数个屏幕像素。 */
   --dot: 2px;
-  --ui: "PingFang SC", "Microsoft YaHei UI", "HarmonyOS Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+
+  /* 像素字的点阵是 12 像素：12 和 24 最清楚，正文要大一点，高分屏上 18 也正好对齐。 */
+  --pixel: Pixel, "Fusion Pixel", "PingFang SC", "Microsoft YaHei UI", monospace;
+  /* 长段文字、日志可以用系统字，读起来不累。 */
+  --plain: "PingFang SC", "Microsoft YaHei UI", "HarmonyOS Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
-  --pixel: Pixel, var(--ui);
+  --body: 16px;
+  --tiny: 12px;
+  --big: 24px;
 
-  /* 右栏、导航、顶栏的宽高，和每块面板左边那条线。间距只用 4 / 8 / 12 / 20 / 32。 */
-  --side: 360px;
-  --nav: 76px;
-  --top: 56px;
-  --edge: 20px;
+  /* 颜色有含义：金 = 标题和选中，经验绿 = 数字和成功，红 = 坏了。 */
+  --text: #ffffff;
+  --dim: #b9bcc8;
+  --gold: #ffd83d;
+  --green: #80ff20;
+  --bad: #ff8a7a;
+  --shadow: 2px 2px 0 rgb(0 0 0 / 0.75);
+  /* 悬停、正在填的边；焦点那一圈；选中的一行。 */
+  --edge: #ffffff;
+  --focus: #ffd83d;
+  --chosen: rgb(70 130 40 / 0.36);
 
-  /* 深水：顶栏、导航、面板之间的缝。图纸：右栏、表格、弹窗。 */
-  --deep: #0c212c;
-  --panel: #14303d;
-  /* 面板上能按的、选中的，和它悬停时。 */
-  --raise: #1f4352;
-  --lift: #2a5364;
-  /* 往里填东西的地方。 */
-  --field: #0a1a23;
-  --cell: #0a1a23;
-
-  --line: #34596a;
-  --rim: #5c8496;
-  --tick: #5c8496;
-
-  --text: #eaf3f2;
-  --dim: #a9c2c8;
-  /* 直接写在地图上的字，外面那一圈。 */
-  --halo: #0b1e28;
-
-  /* 浪：曲线、进度、血量格，只画不写字。沙：焦点、选中、文字链接。珊瑚：唯一的警示色。竹：唯一的主按钮。 */
-  --wave: #6fb6c6;
-  --sand: #f0d37a;
-  --coral: #f79485;
-  --on-coral: #2b0c07;
-  --leaf: #427c2e;
-  --on-leaf: #ffffff;
-  --red: #a8362a;
-  --on-red: #ffffff;
-
-  /* 按钮底下压着的那一道，和弹窗后面的遮罩。 */
-  --shade: rgb(0 0 0 / 0.22);
-  --veil: rgb(4 12 17 / 0.55);
+  /* 弹过头一点再回来；出去快、收得柔。 */
+  --back: cubic-bezier(0.3, 1.7, 0.5, 1);
+  --out: cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-  --deep: #cbdde2;
-  --panel: #f6fafa;
-  --raise: #dce9ed;
-  --lift: #cadde3;
-  --field: #e4eef1;
-  --cell: #afc8cf;
-  --line: #a9c3ca;
-  --rim: #648791;
-  --tick: #4e7886;
-  --text: #13303b;
-  --dim: #3a5560;
-  --halo: #f6fafa;
-  --wave: #1b6e86;
-  --sand: #6e5309;
-  --coral: #a32d21;
-  --on-coral: #ffffff;
-  --leaf: #3f7a2a;
-  --red: #a32d21;
-  --shade: rgb(19 48 59 / 0.16);
-  --veil: rgb(19 48 59 / 0.38);
-}
-
-@media (min-width: 1600px) {
+/* 18 像素乘 2 正好是点阵的三倍，字最清楚。 */
+@media (min-resolution: 2dppx) {
   :root {
-    --side: 420px;
-  }
-}
-
-@media (max-width: 1099px) {
-  :root {
-    --side: 288px;
-    --nav: 72px;
-    --edge: 16px;
+    --body: 18px;
   }
 }
 
@@ -115,11 +74,13 @@ body,
 
 body {
   overflow: hidden;
-  background: var(--deep);
+  background: #07080d;
   color: var(--text);
-  font: 400 14px/22px var(--ui);
+  font: 400 var(--body) / 24px var(--pixel);
   font-variant-numeric: tabular-nums;
-  -webkit-font-smoothing: antialiased;
+  text-shadow: var(--shadow);
+  image-rendering: pixelated;
+  -webkit-font-smoothing: none;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -134,15 +95,18 @@ select {
   font: inherit;
   font-variant-numeric: inherit;
   letter-spacing: inherit;
+  text-shadow: inherit;
 }
 
 button {
   cursor: pointer;
+  user-select: none;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button:disabled {
-  cursor: default;
+  cursor: not-allowed;
 }
 
 a {
@@ -164,12 +128,22 @@ img,
 canvas,
 svg {
   display: block;
+  image-rendering: pixelated;
+}
+
+b,
+strong {
+  font-weight: 400;
 }
 
 h1,
-h2,
+h2 {
+  font: 400 var(--big) / 32px var(--pixel);
+}
+
 h3 {
-  font: 600 15px/24px var(--ui);
+  color: var(--gold);
+  font: 400 var(--body) / 24px var(--pixel);
 }
 
 p {
@@ -181,20 +155,45 @@ p {
 }
 
 :focus-visible {
-  outline: 2px solid var(--sand);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 ::selection {
-  background: var(--wave);
-  color: var(--deep);
+  background: #3f8f27;
+  color: #ffffff;
 }
 
 ::placeholder {
-  color: var(--dim);
+  color: #a0a0aa;
   opacity: 1;
 }
 
+/* 滚动条也是一块石头。 */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgb(0 0 0 / 0.5);
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid #000000;
+  background: #8b8b8b;
+  box-shadow: inset 2px 2px 0 rgb(255 255 255 / 0.5), inset -2px -2px 0 rgb(0 0 0 / 0.4);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a5a5b4;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 系统设了减少动态效果：东西不动，只剩颜色在变。 */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -202,5 +201,35 @@ p {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+
+  button:hover,
+  button:active {
+    transform: none !important;
+  }
+}
+
+/*
+ * Windows 的高对比模式会拿掉所有底色和内阴影，只剩边框和系统给的几种颜色：选中的反过来写。
+ *
+ * High contrast strips backgrounds and shadows, so whatever is chosen is inverted.
+ */
+@media (forced-colors: active) {
+  button,
+  input,
+  textarea,
+  [role="dialog"],
+  [role="menu"],
+  [role="listbox"] {
+    border: 2px solid;
+  }
+
+  [aria-checked="true"],
+  [aria-selected="true"],
+  [aria-pressed="true"],
+  [aria-current="page"] {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
   }
 }

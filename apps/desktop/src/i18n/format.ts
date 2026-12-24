@@ -93,17 +93,20 @@ export const formatPercent = (part: number) => `${Math.round(part * 100)}%`;
 export const formatMs = (value: number, whole = value >= 100) =>
   t(`${whole ? formatNumber(value) : formatTenth(value)} 毫秒`, `${whole ? formatNumber(value) : formatTenth(value)} ms`);
 
-/** 文件、内存有多大：318 KB、12 MB、1.2 GB。 */
+const UNITS = ["KB", "MB", "GB", "TB"];
+
+/** 文件、内存有多大：318 KB、12 MB、1.2 GB。不是空的至少写 1 KB。 */
 export function formatBytes(bytes: number) {
-  if (bytes >= 2 ** 40) return `${formatTenth(bytes / 2 ** 40)} TB`;
-  if (bytes >= 2 ** 30) return `${formatTenth(bytes / 2 ** 30)} GB`;
-  if (bytes >= 2 ** 20) return `${formatNumber(bytes / 2 ** 20)} MB`;
-  return `${formatNumber(Math.ceil(bytes / 2 ** 10))} KB`;
+  let value = bytes / 1024;
+  let unit = 0;
+  for (; Math.round(value) >= 1024 && unit < UNITS.length - 1; unit += 1) value /= 1024;
+  return `${unit >= 2 ? formatTenth(value) : formatNumber(unit ? value : Math.ceil(value))} ${UNITS[unit]}`;
 }
 
 /** 几样东西连起来：甲、乙、丙 / A, B, and C。 */
 export function formatList(names: readonly string[]) {
-  return language() === "zh" ? names.join("、") : new Intl.ListFormat("en").format(names);
+  if (language() === "zh") return names.join("、"); // verbatim
+  return new Intl.ListFormat("en").format(names);
 }
 
 /** 几个人：两个以内全写，再多写「Steve 等 5 人」。名单只给了前几个时，`total` 是一共几个。 */

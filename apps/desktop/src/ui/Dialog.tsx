@@ -1,11 +1,20 @@
 import { type FormEvent, type ReactNode, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import styled from "styled-components";
+import styled, { keyframes } from "styled-components";
 
 import { errorText, t } from "../i18n";
 import { Button } from "./Button";
+import { HoldButton } from "./HoldButton";
 import { useLayer } from "./layers";
-import { media } from "./styles";
+import { chestFace, scroll } from "./styles";
+
+const fade = keyframes`
+  from { opacity: 0; }
+`;
+
+const lid = keyframes`
+  from { opacity: 0; transform: translateY(30px) scaleY(0.4); }
+`;
 
 const Veil = styled.div`
   position: fixed;
@@ -13,36 +22,39 @@ const Veil = styled.div`
   z-index: 40;
   display: grid;
   place-items: center;
-  padding: 16px;
-  background: var(--veil);
+  padding: 12px;
+  background: rgb(0 0 0 / 0.6);
+  animation: ${fade} 150ms;
 `;
 
-const Paper = styled.div<{ $width: number }>`
+const Chest = styled.div<{ $width: number }>`
   display: flex;
   flex-direction: column;
   width: min(${({ $width }) => $width}px, 100%);
   max-height: 100%;
-  background: var(--panel);
-  outline: 2px solid var(--line);
+  ${chestFace}
+  transform-origin: 50% 100%;
+  animation: ${lid} 240ms var(--back);
 
   &:focus-visible {
-    outline-color: var(--line);
+    outline: none;
   }
 
   & > header {
+    display: flex;
     flex: none;
-    padding: var(--edge) var(--edge) 0;
+    gap: 14px;
+    align-items: center;
+    padding: 18px 20px 0;
   }
 
-  & > header > h2 {
+  & > header h2 {
     overflow-wrap: anywhere;
-    font-size: 20px;
-    line-height: 28px;
   }
 
-  & > header > p {
-    margin-top: 12px;
+  & > header p {
     color: var(--dim);
+    overflow-wrap: anywhere;
   }
 
   & > footer {
@@ -51,8 +63,8 @@ const Paper = styled.div<{ $width: number }>`
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-    padding: 20px var(--edge) var(--edge);
+    gap: 10px;
+    padding: 18px 20px 24px;
   }
 `;
 
@@ -60,14 +72,12 @@ const Paper = styled.div<{ $width: number }>`
 const Body = styled.div`
   display: grid;
   flex: 0 1 auto;
-  gap: 12px;
+  gap: 14px;
   min-height: 0;
-  padding: 4px var(--edge);
-  margin-top: 8px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
+  margin: 8px 4px 0;
+  padding: 6px 16px 8px;
+  overflow-wrap: anywhere;
+  ${scroll}
 
   &:empty {
     display: none;
@@ -76,13 +86,15 @@ const Body = styled.div`
 
 const Trouble = styled.p`
   flex: none;
-  padding: 12px var(--edge) 0;
-  color: var(--coral);
+  padding: 12px 20px 0;
+  color: var(--bad);
   overflow-wrap: anywhere;
 `;
 
 export interface DialogProps {
   title: ReactNode;
+  /** 标题左边放什么：谁的头像、一个图标。 */
+  icon?: ReactNode;
   /** 标题底下的说明，读屏打开时会一起念。 */
   note?: ReactNode;
   onClose: () => void;
@@ -106,7 +118,7 @@ export interface DialogProps {
  * For confirming, or filling in a field or two. With nothing to fill in, focus lands on the first
  * button, which is always the harmless one.
  */
-export function Dialog({ title, note, onClose, children, actions, error, onSubmit, busy, width = 480 }: DialogProps) {
+export function Dialog({ title, icon, note, onClose, children, actions, error, onSubmit, busy, width = 480 }: DialogProps) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const pressed = useRef(false);
@@ -131,7 +143,7 @@ export function Dialog({ title, note, onClose, children, actions, error, onSubmi
         if (pressed.current && event.target === event.currentTarget) close();
       }}
     >
-      <Paper
+      <Chest
         ref={box}
         as={onSubmit ? "form" : "div"}
         {...(onSubmit && { onSubmit: submit, noValidate: true })}
@@ -143,13 +155,16 @@ export function Dialog({ title, note, onClose, children, actions, error, onSubmi
         $width={width}
       >
         <header>
-          <h2 id={`${id}-title`}>{title}</h2>
-          {note && <p id={`${id}-note`}>{note}</p>}
+          {icon}
+          <div>
+            <h2 id={`${id}-title`}>{title}</h2>
+            {note && <p id={`${id}-note`}>{note}</p>}
+          </div>
         </header>
         <Body>{children}</Body>
         {error && <Trouble role="alert">{error}</Trouble>}
         {actions && <footer>{actions}</footer>}
-      </Paper>
+      </Chest>
     </Veil>,
     document.body,
   );
@@ -157,11 +172,12 @@ export function Dialog({ title, note, onClose, children, actions, error, onSubmi
 
 export interface ConfirmProps {
   title: ReactNode;
+  icon?: ReactNode;
   note?: ReactNode;
-  /** 做那件事的按钮写什么：动词，和标题里的一样。 */
+  /** 做那件事的按钮写什么：动词，和标题里的一样；`danger` 的写上「按住」。 */
   confirm: ReactNode;
   cancel?: ReactNode;
-  /** 做了收不回来的，按钮是红的。 */
+  /** 做了收不回来的：按钮是红石，要按住裂满才算，回车提交也不行。 / Needs holding; Enter will not do. */
   danger?: boolean;
   /** 还没填好，先不能按。 */
   blocked?: boolean;
@@ -181,6 +197,7 @@ export interface ConfirmProps {
 /** 要人点头的弹窗：取消在左，做在右，焦点先在取消上（有要填的就在那上面）。 */
 export function ConfirmDialog({
   title,
+  icon,
   note,
   confirm,
   cancel = t("取消", "Cancel"),
@@ -212,21 +229,28 @@ export function ConfirmDialog({
   return (
     <Dialog
       title={title}
+      icon={icon}
       note={note}
       width={width}
       busy={busy}
       error={error}
       onClose={onClose}
-      onSubmit={() => void act()}
+      onSubmit={danger ? undefined : () => void act()}
       actions={
         <>
-          <Button height={36} disabled={busy} onClick={onClose}>
+          <Button disabled={busy} onClick={onClose}>
             {cancel}
           </Button>
           {extra}
-          <Button type="submit" height={36} kind={danger ? "danger" : "go"} busy={busy} disabled={blocked}>
-            {confirm}
-          </Button>
+          {danger ? (
+            <HoldButton busy={busy} disabled={blocked} onDone={act}>
+              {confirm}
+            </HoldButton>
+          ) : (
+            <Button type="submit" tone="bamboo" busy={busy} disabled={blocked}>
+              {confirm}
+            </Button>
+          )}
         </>
       }
     >
@@ -257,9 +281,9 @@ const put = (next: readonly Asked[]) => {
 
 /**
  * 问一句，等人点了再往下走：`if (await ask({ title, confirm })) …`。要填东西的自己写 `ConfirmDialog`。
- * 页面最外面要放一个 `<Asks />`。
+ * 页面最外面要放一个 `<Overlays />`。
  *
- * Ask one question and wait for the answer. Needs one `<Asks />` near the root.
+ * Ask one question and wait for the answer. Needs one `<Overlays />` near the root.
  */
 export const ask = (question: Question) =>
   new Promise<boolean>((resolve) => {
@@ -305,11 +329,3 @@ export function Asks() {
   );
   return list.map((item) => <Asking key={item.id} {...item} />);
 }
-
-/** 弹窗里正文的几段话之间隔开一点。 */
-export const DialogText = styled.p`
-  overflow-wrap: anywhere;
-  ${media.phone} {
-    line-height: 24px;
-  }
-`;

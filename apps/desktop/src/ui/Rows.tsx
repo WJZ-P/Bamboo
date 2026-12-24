@@ -12,11 +12,13 @@ import {
   useRef,
   useState,
 } from "react";
-import styled from "styled-components";
+import styled, { keyframes } from "styled-components";
 
 import { t } from "../i18n";
 import { usePhone } from "../theme";
-import { cut, media, scroll } from "./styles";
+import { Button, type ButtonTone } from "./Button";
+import { clickSound } from "./effects";
+import { cut, media, scroll, unseen } from "./styles";
 
 /**
  * 一张表，行一样高，只画看得见的那几行，上千人也一样快。
@@ -50,6 +52,7 @@ export interface RowAction {
   label: string;
   /** 读屏念的，带上是哪一行：「解封 Steve」。 */
   name: string;
+  tone?: ButtonTone;
   run: () => void;
 }
 
@@ -78,7 +81,7 @@ export interface RowsProps<T> {
   follow?: boolean;
   sort?: Sort;
   onSort?: (sort: Sort) => void;
-  /** 一行多高，缺省 44；手机上有第二行时 60。 */
+  /** 一行多高（连着底下 4 像素的缝），缺省 60：放得下头像，或者名字加一排心。 */
   rowHeight?: number;
   /** 一行都没有时放什么。 */
   empty?: ReactNode;
@@ -88,9 +91,12 @@ export interface RowsProps<T> {
   flow?: boolean;
   ref?: Ref<RowsHandle>;
   className?: string;
+  style?: CSSProperties;
 }
 
 const HEAD = 36;
+/** 行和行之间露出一条缝，一行一张卡片。 */
+const SEAM = 4;
 /** 上下各多画几行，滚得快也不露白。 */
 const SPARE = 8;
 
@@ -101,6 +107,7 @@ const Table = styled.div`
   min-height: 0;
 
   &:not([data-flow]) {
+    height: 100%;
     ${scroll}
   }
 
@@ -119,13 +126,17 @@ const Head = styled.div`
   z-index: 1;
   display: grid;
   grid-template-columns: var(--columns);
-  gap: 0 24px;
+  gap: 0 16px;
   align-items: center;
   height: ${HEAD}px;
-  padding: 0 var(--edge);
-  background: var(--panel);
+  padding: 0 12px;
+  background: #1a1d26;
+  box-shadow: inset 0 -2px 0 #000000;
   color: var(--dim);
-  font-size: 13px;
+
+  &[data-unseen] {
+    ${unseen}
+  }
 
   & > div {
     ${cut}
@@ -136,21 +147,34 @@ const Head = styled.div`
   }
 
   & > [aria-sort] {
-    color: var(--text);
+    color: var(--gold);
   }
 
   & > div > button {
-    height: 32px;
+    height: ${HEAD}px;
+
     ${media.mouse} {
       &:hover {
-        color: var(--text);
+        color: #ffffff;
       }
+    }
+
+    &:active {
+      transform: translateY(2px);
     }
   }
 
   ${Table}:focus-visible & [data-active] > button {
-    outline: 2px solid var(--sand);
+    color: #ffffff;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
   }
+`;
+
+const nod = keyframes`
+  25% { transform: rotate(-6deg) translateY(-2px); }
+  75% { transform: rotate(6deg) translateY(-2px); }
 `;
 
 const Row = styled.div`
@@ -159,29 +183,40 @@ const Row = styled.div`
   left: 0;
   display: grid;
   grid-template-columns: var(--columns);
-  gap: 0 24px;
+  gap: 0 16px;
   align-items: center;
-  height: var(--row);
-  padding: 0 var(--edge);
-  border-top: 1px solid color-mix(in srgb, var(--line), transparent 55%);
+  height: calc(var(--row) - ${SEAM}px);
+  padding: 0 10px;
+  border: 2px solid transparent;
+  background: rgb(0 0 0 / 0.34);
+  contain: layout paint style;
 
   &[data-open] {
     cursor: pointer;
-    ${media.mouse} {
-      &:hover {
-        background: color-mix(in srgb, var(--raise), transparent 50%);
+  }
+
+  ${media.mouse} {
+    &:hover {
+      border-color: #ffffff;
+      background: rgb(255 255 255 / 0.12);
+      & [data-head] {
+        animation: ${nod} 320ms steps(4) 2;
       }
     }
   }
 
+  &[data-open]:active {
+    background: rgb(0 0 0 / 0.6);
+  }
+
   &[aria-selected="true"] {
-    background: var(--raise);
-    box-shadow: inset 4px 0 0 var(--sand);
+    border-color: #80ff20;
+    background: var(--chosen);
   }
 
   ${Table}:focus-visible &[data-active]:not([data-on-action]) {
-    outline: 2px solid var(--sand);
-    outline-offset: -2px;
+    border-color: var(--focus);
+    box-shadow: inset 0 0 0 2px var(--focus);
   }
 
   & > div {
@@ -192,9 +227,10 @@ const Row = styled.div`
     display: flex;
     align-items: center;
     gap: 12px;
-    font-weight: 500;
+    overflow: visible;
     & > span {
       display: grid;
+      flex: 1;
       min-width: 0;
     }
     & > span > span {
@@ -209,9 +245,6 @@ const Row = styled.div`
 
 const Under = styled.span`
   color: var(--dim);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
 
   /* 哪一格是空的就跳过，不留下多余的逗号。 */
   & > span:not(:empty) ~ span:not(:empty)::before {
@@ -219,24 +252,10 @@ const Under = styled.span`
   }
 `;
 
-const Act = styled.button`
-  height: 32px;
-  color: var(--sand);
-
-  ${media.mouse} {
-    &:hover {
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-  }
-
+const Act = styled(Button)`
   ${Table}:focus-visible &[data-active] {
-    outline: 2px solid var(--sand);
-    outline-offset: 2px;
-  }
-
-  ${media.touch} {
-    height: 44px;
+    border-color: var(--focus);
+    box-shadow: inset 0 0 0 2px var(--focus);
   }
 `;
 
@@ -298,7 +317,8 @@ function RowView<T>({ item, index, base, columns, lead, action, phone, selected,
           {act && (
             <Act
               id={`${base}-${index}-action`}
-              type="button"
+              size="small"
+              tone={act.tone}
               tabIndex={-1}
               aria-label={act.name}
               data-active={active === "action" ? "" : undefined}
@@ -348,6 +368,7 @@ export function Rows<T>({
   flow,
   ref,
   className,
+  style,
 }: RowsProps<T>) {
   const base = useId();
   const phone = usePhone();
@@ -357,7 +378,9 @@ export function Rows<T>({
   /** 键盘停在哪：-1 是标题那一行。`part` 是标题的第几列，或者行上（0）、行尾的动作（1）。 */
   const [at, setAt] = useState<{ row: number; part: number }>({ row: 0, part: 0 });
   const two = phone && columns.some((column) => column.phone === "under");
-  const height = two ? 60 : (rowHeight ?? (phone ? 48 : 44));
+  const height = two ? 64 : Math.max(rowHeight ?? 60, phone ? 48 : 0);
+  /** 没有能排序的列就不画标题那一行，读屏还是念得到。 */
+  const head = onSort && columns.some((column) => column.sortable) ? HEAD : 0;
   const shown = phone ? visible(columns) : columns;
   const sortable = shown.filter((column) => column.sortable && onSort);
   const chosen = selected === null ? -1 : items.findIndex((item) => id(item) === selected);
@@ -400,7 +423,7 @@ export function Rows<T>({
     const scroller = scrollerOf(list);
     const top = index * height + list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     const room = scroller.clientHeight;
-    if (top < HEAD) scroller.scrollTop += top - HEAD;
+    if (top < head) scroller.scrollTop += top - head;
     else if (top + height > room) scroller.scrollTop += top + height - room;
     look();
   };
@@ -416,6 +439,7 @@ export function Rows<T>({
 
   const press = useRef<(index: number, item: T) => void>(() => {});
   press.current = (index, item) => {
+    if (onOpen) clickSound(1.1);
     setAt({ row: index, part: 0 });
     onOpen?.(item);
   };
@@ -434,7 +458,7 @@ export function Rows<T>({
 
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
-    const page = Math.max(1, Math.floor((scrollerOf(event.currentTarget).clientHeight - HEAD) / height) - 1);
+    const page = Math.max(1, Math.floor((scrollerOf(event.currentTarget).clientHeight - head) / height) - 1);
     const heading = row < 0;
     const has = !heading && items.length > 0 && Boolean(action?.(items[row]));
     const move = {
@@ -461,7 +485,7 @@ export function Rows<T>({
     const parts = shown.map((column, index) =>
       phone ? (index === 0 ? "minmax(0, 1fr)" : solid(column.width)) : fluid(column.width ?? "1fr"),
     );
-    if (action) parts.push(phone ? "auto" : "72px");
+    if (action) parts.push("auto");
     return parts.join(" ");
     // `shown` 每次都是新的，内容只看 columns 和 phone。
   }, [columns, phone, Boolean(action)]);
@@ -501,10 +525,10 @@ export function Rows<T>({
       tabIndex={0}
       data-flow={flow ? "" : undefined}
       className={className}
-      style={{ "--columns": tracks, "--row": `${height}px` } as CSSProperties}
+      style={{ "--columns": tracks, "--row": `${height}px`, ...style } as CSSProperties}
       onKeyDown={keys}
     >
-      <Head role="row" aria-rowindex={1}>
+      <Head role="row" aria-rowindex={1} data-unseen={head ? undefined : ""}>
         {shown.map((column) => {
           const sorted = sort?.by === column.id;
           return (

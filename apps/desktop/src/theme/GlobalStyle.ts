@@ -7,7 +7,6 @@ import { createGlobalStyle } from "styled-components";
  */
 export const GlobalStyle = createGlobalStyle`
   :root {
-    --shadow: none;
     --gap: ${({ theme }) => theme.layout.gap}px;
     --inset: ${({ theme }) => theme.layout.inset}px;
     --row: ${({ theme }) => theme.layout.row}px;

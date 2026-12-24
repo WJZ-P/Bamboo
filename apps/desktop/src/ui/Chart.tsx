@@ -13,18 +13,19 @@ import {
 import styled from "styled-components";
 
 import { formatClock, formatDay, formatWhen, t } from "../i18n";
-import { cssColor, useColorMode, usePhone } from "../theme";
-import { Pixel, Tag, Unseen } from "./Display";
+import { usePhone } from "../theme";
+import { Tag, Unseen } from "./Display";
+import { onDark } from "./styles";
 
 /**
  * 一根时间轴，几条线对齐挂在下面。画布上画形状，字都是真的字；没有动画循环，来了新数据才画一次。
  *
- * - 每条线是一级一级的台阶，第 i 格是 `from + i * step` 起的那一段；`null` 是断档，线断开。
- * - 有上限的那条画一道虚线，超过的那一截换成珊瑚色。
+ * - 样子是 F3 里的刻耗时图：一格一根柱子，第 i 格是 `from + i * step` 起的那一段；`null` 是断档，空着。
+ * - 有上限的那条画一道虚线，超过的柱子是红的。
  * - 鼠标停在哪、左右键走到哪，旁边写出那一格的几个数。读屏先听到一句摘要，再一格一格听。
  *
  * One time axis with aligned lanes under it. Shapes are on a canvas, words are real text, and it
- * paints only when data arrives. Gaps break the line, whatever passes the limit turns coral, and the
+ * paints only when data arrives. Gaps stay empty, bars over the limit turn red, and the
  * pointer or the arrow keys read any point.
  */
 export interface ChartLane {
@@ -77,6 +78,7 @@ export interface ChartProps {
   /** 第一条多高，缺省 200。 */
   height?: number;
   className?: string;
+  style?: CSSProperties;
 }
 
 const MINUTE = 60_000;
@@ -98,6 +100,12 @@ const SCALES = [
   [DAY, DAY / 2],
   [2 * DAY, DAY],
 ] as const;
+
+/** F3 里那几种颜色：好着是绿，过线是红；浅的一道是柱子的亮边。 / The debug screen's colours. */
+const INK = {
+  bar: "#3f9a24", barTop: "#80ff20", peak: "#2c4a1c", over: "#c8322a", overTop: "#ff8a7a", overPeak: "#5a1c18",
+  line: "#ffffff", tick: "#8f939f", lag: "#ff4a3a",
+};
 
 const TOP = 64;
 const RULER = 30;
@@ -133,13 +141,8 @@ const Name = styled.div`
   line-height: 20px;
   pointer-events: none;
 
-  & > b {
-    font-weight: 500;
-  }
-
   & > span {
-    color: var(--dim);
-    font-size: 13px;
+    color: var(--green);
   }
 
   &[data-flat] {
@@ -152,16 +155,18 @@ const Mark = styled.span`
   position: absolute;
   left: 0;
   color: var(--dim);
-  font-size: 12px;
+  font-size: var(--tiny);
   line-height: 18px;
   text-align: right;
   white-space: nowrap;
   pointer-events: none;
 `;
 
-const Hour = styled(Pixel)`
+const Hour = styled.span`
   position: absolute;
-  top: 40px;
+  top: 38px;
+  font-size: var(--tiny);
+  line-height: 18px;
   color: var(--dim);
   white-space: nowrap;
   pointer-events: none;
@@ -169,9 +174,11 @@ const Hour = styled(Pixel)`
 
 const Limit = styled.span`
   position: absolute;
-  color: var(--dim);
-  font-size: 12px;
-  line-height: 16px;
+  padding: 0 6px;
+  background: rgb(60 60 60 / 0.8);
+  font-size: var(--tiny);
+  line-height: 18px;
+  text-shadow: none;
   white-space: nowrap;
   pointer-events: none;
 `;
@@ -189,7 +196,9 @@ const Segment = styled.button`
   position: absolute;
   top: 26px;
   height: 12px;
-  background: var(--coral);
+  border: 2px solid #000000;
+  background: #ff4a3a;
+  box-shadow: inset 0 2px 0 #ffb0a0, inset 0 -2px 0 #8f1511;
 
   /* 看着细，上下左右多出一圈能点。 */
   &::after {
@@ -200,8 +209,12 @@ const Segment = styled.button`
 
   &:hover,
   &[aria-pressed="true"] {
-    top: 24px;
-    height: 16px;
+    border-color: #ffffff;
+    transform: translateY(-2px);
+  }
+
+  &:active {
+    transform: translateY(2px);
   }
 `;
 
@@ -216,23 +229,9 @@ const Cross = styled.i`
   position: absolute;
   top: 34px;
   bottom: 0;
-  width: 1px;
-  background: var(--text);
+  width: 2px;
+  background: #ffffff;
   pointer-events: none;
-`;
-
-const Dot = styled.i`
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  margin: -4px;
-  background: var(--wave);
-  outline: 2px solid var(--panel);
-  pointer-events: none;
-
-  &[data-over] {
-    background: var(--coral);
-  }
 `;
 
 const Tip = styled.div`
@@ -241,10 +240,11 @@ const Tip = styled.div`
   z-index: 2;
   min-width: 148px;
   padding: 8px 12px;
-  background: var(--deep);
-  outline: 2px solid var(--line);
-  font-size: 13px;
-  line-height: 20px;
+  border: 2px solid;
+  border-image: linear-gradient(#5000ff, #28007f) 1;
+  background: rgb(16 0 16 / 0.95);
+  box-shadow: 0 0 0 2px rgb(16 0 16 / 0.95);
+  ${onDark}
   white-space: nowrap;
   pointer-events: none;
 
@@ -253,7 +253,7 @@ const Tip = styled.div`
   }
 
   & > p:last-child:not(:first-child) {
-    color: var(--coral);
+    color: var(--bad);
   }
 
   & > dl {
@@ -261,10 +261,6 @@ const Tip = styled.div`
     grid-template-columns: auto auto;
     justify-content: start;
     gap: 0 12px;
-  }
-
-  dt {
-    font-weight: 600;
   }
 
   dd {
@@ -348,10 +344,10 @@ export function Chart({
   summary,
   height = 200,
   className,
+  style,
 }: ChartProps) {
   const id = useId();
   const phone = usePhone();
-  const mode = useColorMode();
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
@@ -373,7 +369,7 @@ export function Chart({
       const top = y + (phone ? 24 : 0);
       const { max, ticks } = scaleOf(lane);
       y = top + own + (phone ? 12 : 20);
-      return { lane, top, height: own, max, ticks, y: (value) => Math.round(own - (Math.min(value, max) / max) * own) };
+      return { lane, top, height: own, max, ticks, y: (value) => Math.round((own - (Math.min(value, max) / max) * own) / 2) * 2 };
     });
     return { laid, tall: y - (phone ? 12 : 20) + 2 };
   }, [lanes, height, phone]);
@@ -396,74 +392,55 @@ export function Chart({
     surface.width = Math.round(width * ratio);
     surface.height = Math.round(tall * ratio);
     pen.scale(ratio, ratio);
-    const [wave, coral, line, tick, dim] = (["--wave", "--coral", "--line", "--tick", "--dim"] as const).map(cssColor);
     const box = (color: string, alpha: number, left: number, top: number, wide: number, high: number) => {
       pen.globalAlpha = alpha;
       pen.fillStyle = color;
       pen.fillRect(left, top, wide, high);
     };
+    for (const { top, height } of laid) box("#000000", 0.55, 0, top, width, height);
     // 卡的那一段从轴上一直透到最底下。
     for (const span of seen) {
       const [left, right] = edges(span);
-      box(coral, span.id === selected ? 0.26 : 0.12, left, RULER, right - left, tall - RULER);
+      box(INK.lag, span.id === selected ? 0.4 : 0.2, left, RULER, right - left, tall - RULER);
     }
-    // 刻度一格有一格没有，和地图的图框一样。
-    hours(from, to, stripe).forEach((at, index) => {
-      if (Math.round(at / stripe) % 2 === 0 || index < 0) {
-        const left = Math.max(0, x(at));
-        const right = Math.min(width, x(at + stripe));
-        if (right > left) box(tick, 1, left, RULER, right - left, 4);
-      }
-    });
+    // 刻度一格有一格没有。
+    for (const at of hours(from, to, stripe)) {
+      if (Math.round(at / stripe) % 2 !== 0) continue;
+      const left = Math.max(0, x(at));
+      const right = Math.min(width, x(at + stripe));
+      if (right > left) box(INK.tick, 1, left, RULER, right - left, 4);
+    }
+    // 一格一根柱子，至少 2 像素宽；一根里有好几格时取最高的，尖顶不会漏掉。
+    const columns = Math.max(1, Math.floor(width / 2));
+    const wide = Math.max(2, Math.floor(width / 2 / count) * 2);
     for (const { lane, top, height, ticks, y } of laid) {
-      for (const at of ticks) if (at !== lane.limit?.value) box(line, 0.55, 0, top + y(at), width, 1);
-      /** 一段一段的台阶。`each` 拿到每一格的左右边和高度，断开时 `lift` 叫一次。 */
-      const walk = (values: readonly (number | null)[], each: (left: number, right: number, y: number, fresh: boolean) => void) => {
-        let fresh = true;
+      for (const at of ticks) if (at !== lane.limit?.value && at !== 0) box(INK.line, 0.16, 0, top + y(at), width, 2);
+      const draw = (values: readonly (number | null)[], colors: readonly [string, string, string, string], cap: boolean) => {
+        const most = new Map<number, number>();
         values.forEach((value, index) => {
-          if (value === null) fresh = true;
-          else {
-            each(x(from + index * step), x(from + (index + 1) * step), top + y(value), fresh);
-            fresh = false;
-          }
+          if (value === null) return;
+          const at = Math.min(columns - 1, Math.floor((index / count) * columns)) * 2;
+          most.set(at, Math.max(most.get(at) ?? 0, value));
         });
+        for (const [left, value] of most) {
+          const over = lane.limit !== undefined && value > lane.limit.value;
+          const at = Math.min(height - 2, Math.round(y(value) / 2) * 2);
+          // 柱子之间留一像素缝，密的时候连成一片。
+          const own = wide > 6 ? wide - 2 : wide;
+          box(over ? colors[2] : colors[0], 1, left, top + at, own, height - at);
+          if (cap) box(over ? colors[3] : colors[1], 1, left, top + at, own, 2);
+        }
       };
-      if (lane.peaks) walk(lane.peaks, (left, right, at) => box(wave, 0.22, left, at, right - left, top + height - at));
-      walk(lane.values, (left, right, at) => box(wave, 0.12, left, at, right - left, top + height - at));
-      if (lane.limit) {
-        pen.globalAlpha = 1;
-        pen.strokeStyle = dim;
-        pen.lineWidth = 1.5;
-        pen.setLineDash([6, 4]);
-        pen.beginPath();
-        pen.moveTo(0, top + y(lane.limit.value));
-        pen.lineTo(width, top + y(lane.limit.value));
-        pen.stroke();
-        pen.setLineDash([]);
-      }
-      const path = new Path2D();
-      walk(lane.values, (left, right, at, fresh) => {
-        if (fresh) path.moveTo(left, at);
-        else path.lineTo(left, at);
-        path.lineTo(right, at);
-      });
-      const stroke = (color: string, above: number, below: number) => {
-        pen.save();
-        pen.beginPath();
-        pen.rect(0, above, width, below - above);
-        pen.clip();
-        pen.globalAlpha = 1;
-        pen.lineWidth = 2;
-        pen.strokeStyle = color;
-        pen.stroke(path);
-        pen.restore();
-      };
-      const cut = lane.limit ? top + y(lane.limit.value) : top - 2;
-      stroke(wave, cut, top + height + 2);
-      if (lane.limit) stroke(coral, top - 2, cut);
+      if (lane.peaks) draw(lane.peaks, [INK.peak, INK.peak, INK.overPeak, INK.overPeak], false);
+      draw(lane.values, [INK.bar, INK.barTop, INK.over, INK.overTop], true);
+      if (lane.limit) for (let left = 0; left < width; left += 8) box(INK.line, 0.6, left, top + y(lane.limit.value), 4, 2);
+      // 井一样的边：左上暗，右下亮。
+      box("#000000", 1, 0, top, width, 2);
+      box("#000000", 1, 0, top, 2, height);
+      box("#ffffff", 0.16, 0, top + height - 2, width, 2);
+      box("#ffffff", 0.16, width - 2, top, 2, height);
     }
     pen.globalAlpha = 1;
-    // 颜色从变量里取，明暗换了要重画。 / Repaint on a mode change: the colours are read here.
   });
 
   const gaps = useMemo(() => {
@@ -483,7 +460,7 @@ export function Chart({
 
   const chosen = seen.find((span) => span.id === selected);
   return (
-    <Frame ref={frame} className={className} style={{ height: tall, "--gutter": `${gutter}px` } as CSSProperties} data-mode={mode}>
+    <Frame ref={frame} className={className} style={{ height: tall, "--gutter": `${gutter}px`, ...style } as CSSProperties}>
       <Unseen id={`${id}-summary`}>{summary ?? summarize(lanes)}</Unseen>
       {laid.map(({ lane, top, ticks, y }) => {
         const last = lane.values.at(-1);
@@ -521,7 +498,7 @@ export function Chart({
             if (left < 0 || left > width - 34) return null;
             const midnight = new Date(at).getHours() === 0 && new Date(at).getMinutes() === 0;
             return (
-              <Hour key={at} small aria-hidden style={{ left }}>
+              <Hour key={at} aria-hidden style={{ left }}>
                 {every >= DAY ? formatDay(at) : `${formatClock(at).replace(/^0/, "")}${midnight ? ` ${formatDay(at)}` : ""}`}
               </Hour>
             );
@@ -669,18 +646,6 @@ function Overlay({ label, describedBy, count, from, step, width, laid, spans, on
       {some && (
         <>
           <Cross style={{ left }} />
-          {laid.map(({ lane, top, y }, index) => {
-            const value = points[index].value;
-            return (
-              value !== null && (
-                <Dot
-                  key={lane.id}
-                  data-over={lane.limit && value > lane.limit.value ? "" : undefined}
-                  style={{ left, top: top + y(value) }}
-                />
-              )
-            );
-          })}
           <Tip ref={tip} aria-hidden style={{ left: left + 16 + tipWidth > width ? Math.max(0, left - 16 - tipWidth) : left + 16 }}>
             <p>{time}</p>
             <dl>
