@@ -1173,6 +1173,12 @@ pub(super) extern "C" fn current_component() -> u32 {
     })
 }
 
+/// 正在调宿主的是第几个插件，不在回调里就没有。
+/// Which plugin is calling the host; none outside a callback.
+pub fn caller() -> Option<usize> {
+    frame(|f| f.map(|f| f.index))
+}
+
 /// 当前 `retired` 回调的任务为什么没执行；别的回调里没有。
 /// Why the task of the current `retired` callback never ran; none in other callbacks.
 pub fn retire_reason() -> Option<RetireReason> {

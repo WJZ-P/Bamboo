@@ -39,7 +39,7 @@ pub use runtime::{
 };
 pub use runtime::{
     Command, Context, Event, Lease, PENDING_TASKS, RetireReason, Scheduled, SlotChange, Target,
-    addressed, retire_reason,
+    addressed, caller, retire_reason,
 };
 
 pub use mc_bamboo_plugin_abi as abi;

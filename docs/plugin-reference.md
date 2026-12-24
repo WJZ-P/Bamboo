@@ -378,7 +378,7 @@ Rust 高层写法读配置用 `app.config`，旧写法用 `settings::load::<T>(&
 | `set_name_tag` | 设置名牌前后缀、颜色和可见性 | `api.set_name_tag(player, None)?` | 传 `Some(NameTag {..})` 设置，`None` 撤掉自己这一层，人走了也撤。和计分板队伍合成一份，不动存档，规则见[名牌](plugin-api.md#名牌)。不在线 `GONE`。 |
 | `set_tab_order` | 设置列表里的次序 | `api.set_tab_order(player, 10)?` | 大的在前，缺省 0，几个插件都设过时后装载的算数，人走了就还原。不在线 `GONE`。 |
 | `open_player` | 打开离线玩家的存档 | `api.open_player(uuid, 1)?` | 读好以后在 `on_task` 里拿到存档句柄，用 `abi::DataTarget::player_file` 包起来用。人在线时改到他的岛上回调。没来过走 `on_retired`（`GONE`）。同一个人已经有插件开着 `BUSY`，自己同时开着的到了 256 份 `REFUSED`。能做什么、他中途进服怎样见[离线玩家的存档](plugin-api.md#离线玩家的存档14)。 |
-| `close_player` | 关掉离线存档 | `api.close_player(data, true)?` | 第二项是要不要存盘，`false` 丢掉这次改的；他已经进服的话改动已经交给他了，丢不掉。关掉以后句柄作废，再关 `NOT_FOUND`。 |
+| `close_player` | 关掉离线存档 | `api.close_player(data, true)?` | 第二项是要不要存盘，`false` 丢掉这次改的；他已经进服的话改动已经交给他了，丢不掉。关掉以后句柄作废，再关 `NOT_FOUND`；别的插件打开的也是 `NOT_FOUND`。 |
 
 ## 标题、侧栏和假画面（1.4）
 
@@ -696,7 +696,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 - `TOO_OLD`：宿主没有这个函数。1.3 以前的函数在 C 插件给的缓冲不够大时也是它，需要的长度写在长度参数里。
 - `TOO_SMALL`：只有 1.4 的函数会返回，缓冲不够大，需要的长度同样写回。这两种 Rust SDK 都会自己加大缓冲再读。
 
-表里的 `UNAVAILABLE` 除非另有说明，都是「当前这种回调碰不到它」，见[在哪条线程上](plugin-guide.md#你的代码会在哪条线程上跑)。做完才回头叫你的函数（返回以后进 `on_task` 或 `on_retired`）还会因为等着的太多返回 `REFUSED`，和 `run_global` 一样。失败的函数名和原因写在日志的 `last_failed_call` 里。目标是 `open_player` 的存档时，还可能是 `NOT_FOUND`（已经关了）、`GONE`（他进服以后又走了）、`BUSY`（他这一刻正在进服）。这几张表由测试 `statuses` 拿随机参数在各种回调里核对。
+表里的 `UNAVAILABLE` 除非另有说明，都是「当前这种回调碰不到它」，见[在哪条线程上](plugin-guide.md#你的代码会在哪条线程上跑)。做完才回头叫你的函数（返回以后进 `on_task` 或 `on_retired`）还会因为等着的太多返回 `REFUSED`，和 `run_global` 一样。失败的函数名和原因写在日志的 `last_failed_call` 里。目标是 `open_player` 的存档时，还可能是 `NOT_FOUND`（已经关了，或者是别的插件打开的）、`GONE`（他进服以后又走了）、`BUSY`（他这一刻正在进服）。这几张表由测试 `statuses` 拿随机参数在各种回调里核对。
 
 #### 登记与日志
 
@@ -850,7 +850,7 @@ BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float
 | `effects` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：不是生物，或已经死了 |
 | `set_held_slot` `set_player_spawn` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：被监听器拒绝 |
 | `respawn` | `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `REFUSED`：人没死 |
-| `capture_player` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：传的存档句柄已经关了。`REFUSED`：死着的人、有物品编不出来，或超过 100 MiB |
+| `capture_player` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` | `NOT_FOUND`：传的存档句柄已经关了，或者是别的插件打开的。`REFUSED`：死着的人、有物品编不出来，或超过 100 MiB |
 | `restore_player` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` `REFUSED` `TOO_OLD` | `NOT_FOUND` 同上。`REFUSED`：死着的人，或换模式被监听器拒绝。`TOO_OLD`：数据比服务端新 |
 | `player_spawn` | `NOT_FOUND` `NOT_OWNED` `UNAVAILABLE` | `NOT_FOUND`：没设过 |
 | `set_hidden` `set_sees_hidden` `set_name_tag` `set_tab_order` | `GONE` | `GONE`：已经不在线 |

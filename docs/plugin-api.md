@@ -1270,9 +1270,9 @@ api.give_item(save, diamond)?;
 api.close_player(data, true)?;
 ```
 
-在存档上能用的：持久数据、`copy_slot`、`write_slot`、`commit_slots`（背包 0–40、98–103，末影箱 200–226）、`give_item`、`take_items`、`count_items`、`teleport`，还有把句柄直接当玩家传的 `capture_player`、`restore_player`。别的是 `INVALID`。改动先留在内存里，全部插件看到的是同一份，全局任务和任何岛上都能改。
+在存档上能用的：持久数据、`copy_slot`、`write_slot`、`commit_slots`（背包 0–40、98–103，末影箱 200–226）、`give_item`、`take_items`、`count_items`、`teleport`，还有把句柄直接当玩家传的 `capture_player`、`restore_player`。别的是 `INVALID`。改动先留在内存里，全局任务和任何岛上都能改。
 
-- **一个人同时只有一份。** 已经有插件开着时 `open_player` 返回 `BUSY`，过会儿再试。
+- **一个人同时只有一份。** 已经有插件开着时 `open_player` 返回 `BUSY`，过会儿再试。句柄只有打开它的插件能用，别的插件拿着读写、关闭都是 `NOT_FOUND`。
 - **他中途进服**：改过的那份当场交给他并写盘，登录不用等插件。句柄接着能用，指的就是在线的他，规矩和 `DataTarget::player` 一样，要在他的岛上。他再走，句柄就是 `GONE`，仍然要 `close_player`。
 - 打开时就在线的，回调在他的岛上，句柄同样指着在线的他。
 - `close_player(data, false)` 丢掉这次改的。他已经进服就丢不掉了。

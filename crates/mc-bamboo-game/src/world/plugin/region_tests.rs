@@ -211,17 +211,31 @@ fn with_script(h: &mut Harness) {
     install(h, "script", bamboo_plugin_v1);
 }
 
-fn install(h: &mut Harness, id: &str, entry: extern "C" fn() -> *const abi::PluginDescriptor) {
+type Entry = extern "C" fn() -> *const abi::PluginDescriptor;
+
+fn install(h: &mut Harness, id: &str, entry: Entry) {
+    install_all(h, &[(id, entry)]);
+}
+
+/// 脚本插件和 `other` 一起装。 / Install the script plugin together with `other`.
+pub(super) fn with_script_and(h: &mut Harness, id: &str, other: Entry) {
+    install_all(h, &[("script", bamboo_plugin_v1), (id, other)]);
+}
+
+fn install_all(h: &mut Harness, plugins: &[(&str, Entry)]) {
     if let Some(session) = h.world.plugins.take() {
         session.hooks.disable();
         h.world.master.global.plugin_timers = Default::default();
+        h.world.master.global.packs.commands = None;
     }
     let mut loader = mc_bamboo_plugin::Loader::default();
     // 静态描述符存活至进程结束。 / Static descriptors live for the process.
-    unsafe {
-        loader
-            .register(id, std::path::Path::new("."), entry())
-            .unwrap()
+    for (id, entry) in plugins {
+        unsafe {
+            loader
+                .register(id, std::path::Path::new("."), entry())
+                .unwrap()
+        }
     }
     h.world.install_plugins(loader.freeze().unwrap(), true);
 }

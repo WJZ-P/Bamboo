@@ -178,11 +178,12 @@ impl Api {
     }
     /// 打开不在线的人的存档。`on_task` 的第一个参数是存档句柄，配 [`DataTarget::player_file`] 用；
     /// 他在线时回调在他的岛上。没来过进 `on_retired`，已经有插件开着是
-    /// `BUSY`。用完要 [`Self::close_player`]。
+    /// `BUSY`，句柄给了别的插件也用不了。用完要 [`Self::close_player`]。
     ///
     /// Open the save of someone offline. The first argument of `on_task` is the save's handle for
     /// [`DataTarget::player_file`]; when online the callback runs on their island. Ends in
-    /// `on_retired` for someone who never played, and `BUSY` means a plugin has the save open.
+    /// `on_retired` for someone who never played, and `BUSY` means a plugin has the save open. The
+    /// handle is of no use to other plugins.
     /// Finish with [`Self::close_player`].
     pub fn open_player(self, uuid: Uuid, user: u64) -> Result<(), Status> {
         let f = self.0.open_player.ok_or(Status::TOO_OLD)?;

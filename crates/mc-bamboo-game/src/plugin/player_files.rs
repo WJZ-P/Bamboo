@@ -130,6 +130,8 @@ impl Files {
         Ok(())
     }
 
+    /// 是不是调用的人打开的由 [`Call::saved_player`] 查，读写都先过那里。
+    /// Whether the caller opened it is for [`Call::saved_player`], which every access passes first.
     fn with<T>(
         &self,
         file: Handle,
@@ -267,8 +269,8 @@ impl Call<'_, '_> {
         self.session()?.files.close(plugin, file, keep)
     }
 
-    /// 离线存档的目标。他已经在线时把目标换成他本人，返回 `None`，照在线的办。
-    /// A saved player's target. Once they are online it becomes the player and the answer is
+    /// 离线存档的目标，只认调用的插件自己打开的。他已经在线时把目标换成他本人，返回 `None`，照在线的办。
+    /// A saved player's target, for the plugin that opened it only. Once they are online it becomes the player and the answer is
     /// `None`, to be treated as any online player.
     pub(super) fn saved_player(
         &self,
@@ -276,6 +278,11 @@ impl Call<'_, '_> {
     ) -> Result<Option<Arc<super::Session>>, Status> {
         if target.kind != abi::DATA_PLAYER_FILE {
             return Ok(None);
+        }
+        // 高 32 位就是谁打开的，不是自己的和没开着一样。
+        // The high 32 bits tell who opened it; someone else's is as good as not open.
+        if mc_bamboo_plugin::caller() != Some(owner(target.owner)) {
+            return Err(unknown());
         }
         let session = self.session()?;
         let person = match session.files.books().files.get(&target.owner) {

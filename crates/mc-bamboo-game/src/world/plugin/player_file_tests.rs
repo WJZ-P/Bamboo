@@ -425,6 +425,80 @@ fn an_online_player_is_opened_on_their_island() {
     }
 }
 
+/// 拿着别人打开的存档句柄，读、写、关每条路都试一遍。
+/// Tries the handle of a save someone else opened: every way to read, write and close it.
+struct Snoop(Api);
+static SNOOPED: std::sync::Mutex<Vec<Vec<Status>>> = std::sync::Mutex::new(Vec::new());
+
+impl bamboo_plugin::Plugin for Snoop {
+    fn on_load(reg: &bamboo_plugin::Registrar) -> Result<Self, Status> {
+        reg.command("snoop", 0, 0)?;
+        Ok(Self(reg.api()))
+    }
+    fn on_command(&self, _: u64, args: &str, _: u64) -> Result<(), Status> {
+        let api = self.0;
+        let file = args.parse().map_err(|_| Status::INVALID)?;
+        let save = DataTarget::player_file(file);
+        let item = || api.new_item(DIAMOND, 1).unwrap();
+        let away = abi::Location::default();
+        let answers = vec![
+            api.persistent_keys(save).err(),
+            COINS.set(api, save, &9).err(),
+            api.count_items(save, item()).err(),
+            api.give_item(save, item(), 1, 0).err(),
+            api.take_items(save, item(), 1, 0).err(),
+            api.copy_slot(save, 0).err(),
+            api.write_slot(save, 0, item()).err(),
+            api.capture_player(file, abi::PART_ALL).err(),
+            api.teleport(save, away, 0., 0., 0, 9).err(),
+            api.close_player(file, false).err(),
+        ];
+        let answers = answers.into_iter().map(|error| error.unwrap_or(Status::OK));
+        SNOOPED.lock().unwrap().push(answers.collect());
+        Ok(())
+    }
+}
+mod snoop {
+    use super::Snoop;
+    bamboo_plugin::export_plugin!(Snoop, static_when = test);
+}
+
+/// 存档只有打开它的插件能用，他在线时也一样。
+/// A save is only for the plugin that opened it, also while its owner is online.
+#[test]
+fn a_save_another_plugin_opened_is_out_of_reach() {
+    for threads in [0, 2] {
+        let mut s = start("snoop", threads);
+        super::region_tests::with_script_and(&mut s.h, "snoop", snoop::bamboo_plugin_v1);
+        let bob = Uuid::from_u128(0xb0b9);
+        s.visit(bob, 3);
+        let mine = s.open(bob, |api, file| {
+            give(api, file, 5);
+            file
+        });
+        let alice = s.h.player(&s.alice).uuid;
+        let online = s.open(alice, |_, file| file);
+        SNOOPED.lock().unwrap().clear();
+        for file in [mine, online] {
+            let line = format!("snoop {file}");
+            let ask = PlayRequest::unsigned_command(&line);
+            s.s.h.request(&s.s.alice, ask);
+            s.ticks(2);
+            let answers = SNOOPED.lock().unwrap().pop().expect("问过了");
+            assert_eq!(answers, vec![Status::NOT_FOUND; answers.len()]);
+        }
+        // 自己的照常。 / Its own keeps working.
+        let left = s.ask(At::Here, move |api, _| {
+            let left = diamonds(api, mine);
+            api.close_player(mine, true).unwrap();
+            api.close_player(online, true).unwrap();
+            left
+        });
+        assert_eq!(left, 5);
+        s.s.h.shut_down();
+    }
+}
+
 #[test]
 fn only_one_copy_per_person_and_only_people_who_played() {
     let mut s = start("one", 0);
