@@ -47,8 +47,11 @@ use crate::{
     global_port::GlobalEffect,
     island_partition::SectionPos,
     profiler::{Metric, SubPhase},
-    region::{Region, RegionColumn, dirty::EntitySaves},
+    region::{Region, RegionColumn, content_id::miss, dirty::EntitySaves},
 };
+
+mod seats;
+pub(crate) use seats::Seats;
 
 /// 收回的积压大了之后，每刻收掉其中的这么多分之一。
 ///
@@ -745,6 +748,9 @@ pub(crate) struct Islands {
     /// 测试专用：最近一条借岛的命令是不是退回了全拼。
     #[cfg(test)]
     pub(crate) last_fallback: bool,
+    /// 测试专用：有几条命令动过发起人以外的岛。
+    #[cfg(test)]
+    pub(crate) reached: usize,
     /// 测试专用：故意改坏按需借（等价性对照的改坏确认）。
     #[cfg(test)]
     pub(crate) borrow_break: BorrowBreak,
@@ -790,6 +796,8 @@ impl Islands {
             last_borrowed: 0,
             #[cfg(test)]
             last_fallback: false,
+            #[cfg(test)]
+            reached: 0,
             #[cfg(test)]
             borrow_break: BorrowBreak::None,
         }
@@ -1557,7 +1565,7 @@ impl Islands {
             return gathered;
         }
         let others: Vec<RegionId> = match borrow {
-            Borrow::All | Borrow::World(_) | Borrow::Islands(..) => self
+            Borrow::All | Borrow::World(_) | Borrow::Islands(..) | Borrow::Seats(_) => self
                 .parked_ids()
                 .into_iter()
                 .filter(|&id| id != into)
@@ -1734,49 +1742,36 @@ impl Islands {
             .filter(|&id| id != into && islands.contains(&id) && dim_of(id) == dim)
             .collect();
         for id in others {
-            let region = &mut self.get_mut(id).expect("在表里").region;
-            let chunks: std::collections::BTreeSet<ChunkPos> =
-                region.chunks.loaded_positions().into_iter().collect();
-            let players: std::collections::BTreeSet<_> = region.players.keys().copied().collect();
-            crate::region::island_split::lap("unify record");
-            if chunks.is_empty() && players.is_empty() {
-                continue;
-            }
-            if !region.chunks.ready_to_split() {
-                region.chunks.finish_light_updates();
-            }
-            let island = self.slots.get_mut(&id).expect("在表里").lift();
-            let (shell, region) = island.into_shell();
-            let target = &mut self.get_mut(into).expect("发起人的岛在表里").region;
-            if !target.chunks.ready_to_split() {
-                target.chunks.finish_light_updates();
-            }
-            let delta = target.tick.game_time() - region.tick.game_time();
-            let identity = target.absorb_island_keeping(region, delta);
-            crate::region::island_split::lap("unify absorbed");
-            unified.0.push(UnifiedIsland {
-                shell,
-                chunks,
-                players,
-                identity,
-                delta,
-            });
+            let [target, slot] = self.pair_mut(into, id);
+            let target = &mut target.parked_mut().expect("发起人的岛停放着").region;
+            unified.0.extend(absorb_slot(target, slot));
         }
         if !unified.0.is_empty() {
-            let r = &mut self.get_mut(into).expect("joined island").region;
-            if r.entities.hooks.mask != 0 {
-                let owners = unified
-                    .0
-                    .iter()
-                    .filter_map(|part| {
-                        let local = part.identity.plugins.as_ref()?;
-                        Some((part.chunks.clone(), local.bridge.clone()))
-                    })
-                    .collect();
-                crate::plugin::bind_borrowed_entities(r, owners);
-            }
+            let owners = plugin_owners(unified.0.iter());
+            bind_joined(
+                &mut self.get_mut(into).expect("joined island").region,
+                owners,
+            );
         }
         unified
+    }
+
+    /// 两个不同的槽位，同时可写。 / Two different slots, writable at once.
+    fn pair_mut(&mut self, a: RegionId, b: RegionId) -> [&mut IslandSlot; 2] {
+        let (low, high) = (a.min(b), a.max(b));
+        let mut slots = self
+            .slots
+            .range_mut(low..=high)
+            .filter(|(id, _)| **id == low || **id == high)
+            .map(|(_, slot)| slot);
+        let (Some(first), Some(second)) = (slots.next(), slots.next()) else {
+            unreachable!("两个岛都在表里");
+        };
+        if a < b {
+            [first, second]
+        } else {
+            [second, first]
+        }
     }
 
     /// [`Self::unify`] 的逆操作：把每个并进来的岛按记下的区块和玩家拆回去，换上它自己的
@@ -1795,9 +1790,12 @@ impl Islands {
     pub(crate) fn divide(&mut self, into: RegionId, unified: Unified) {
         if !unified.0.is_empty() {
             let r = &mut self.get_mut(into).expect("joined island").region;
-            if r.entities.hooks.mask != 0 {
-                crate::plugin::bind_entities(r);
-            }
+            crate::plugin::bind_entities(r);
+        }
+        let mut unified = unified;
+        if !unified.0.is_empty() {
+            let joined = &mut self.get_mut(into).expect("发起人的岛在表里").region;
+            keep_riders_together(joined, &mut unified.0);
         }
         #[cfg(test)]
         let break_identity = self.borrow_break == BorrowBreak::MissIdentity;
@@ -1842,29 +1840,86 @@ impl Islands {
     }
 }
 
-/// 测试专用：故意漏借一类东西，验证等价性对照真的能抓到（计划 4.5.1 第 7 节）。
+/// 故意弄坏命令看全部岛时的一处，验证等价性对照真的能抓到（计划 4.5.1 第 7 节）。只有测试会
+/// 打开（`Islands::borrow_break`）。
 ///
-/// Test-only: deliberately miss a class so the equivalence checks must fail.
-#[cfg(test)]
+/// Break one part of how a command sees every island on purpose, so the equivalence checks
+/// must fail (plan 4.5.1, section 7). Only tests switch it on (`Islands::borrow_break`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "改坏开关只在测试里打开"))]
 pub(crate) enum BorrowBreak {
     None,
-    /// 规划器漏借一个涉及的岛。
+    /// 方块盒碰到别的岛也留在家里动手。 / Act at home though the block box is elsewhere.
     MissIsland,
-    /// 选择器筛查漏一个岛的实体。
+    /// 选择器漏看一个岛上的实体。 / Selectors skip one island's entities.
     MissSelector,
-    /// 不借 `R` 外的玩家。
+    /// 不借别的岛上的玩家。 / Other islands' players are not lent.
     MissPlayers,
-    /// `/tp` 非玩家实体到别的岛时漏借目的地岛。
+    /// 实体要挪到别的岛上时不管落点。 / An entity's landing island is ignored.
     MissDestination,
-    /// 规划期漏查 `/summon` NBT 里的显式 UUID。
+    /// 别的岛上用掉的 UUID 没登记。 / A UUID used on another island is not registered.
     MissUuid,
-    /// `divide` 少还原一个岛的随机源。
+    /// 拆岛时少还原一个岛的时钟。 / Splitting forgets one island's clock.
     MissIdentity,
-    /// 候选筛查漏掉目标玩家（`gamemode` / `kill` / `damage` / `/execute`）。
+    /// 不管目标玩家脚下是哪个岛。 / The island under a target player is ignored.
     MissCandidatePlayer,
-    /// `/effect` 漏借目标非玩家实体所在的岛。
+    /// 要动别的岛上的实体时不站过去。 / Not standing on the island of a target entity.
     MissEffect,
+    /// 几个岛上选出来的实体不按编号归并。 / Entities of several islands are not merged by id.
+    MissMerge,
+    /// 新生成的实体落在没加载的地方时不收拢。
+    /// New entities off the loaded ground are not gathered.
+    MissStrays,
+    /// 随机源不跟着帽子走。 / The random sources do not travel with the hat.
+    MissRandom,
+    /// 全局快照不跟着帽子走。 / The global snapshot does not travel with the hat.
+    MissSnapshot,
+    /// 戴上帽子的岛的插件钩子没接到家的桥上。
+    /// The plugin hooks of the island wearing the hat are not connected to home's bridge.
+    MissHooks,
+}
+
+#[cfg(test)]
+thread_local! {
+    static BREAK: std::cell::Cell<BorrowBreak> = const { std::cell::Cell::new(BorrowBreak::None) };
+}
+
+/// 这一处是不是被故意弄坏了（正式构建恒为假）。
+///
+/// Whether this part is broken on purpose (always false in release builds).
+#[inline]
+pub(crate) fn broken(which: BorrowBreak) -> bool {
+    #[cfg(test)]
+    {
+        BREAK.get() == which
+    }
+    #[cfg(not(test))]
+    {
+        let _ = which;
+        false
+    }
+}
+
+/// 测试专用：活着的期间 [`broken`] 认这一处，同一条线程上的别的世界不受影响。
+///
+/// Test-only: while alive, [`broken`] answers for this part; other worlds on the thread are
+/// left alone.
+#[cfg(test)]
+struct Broken;
+
+#[cfg(test)]
+impl Broken {
+    fn enter(which: BorrowBreak) -> Self {
+        BREAK.set(which);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Broken {
+    fn drop(&mut self) {
+        BREAK.set(BorrowBreak::None);
+    }
 }
 
 /// 按命令类别给借岛采样（计划 4.5.1：每类命令分开看借了几个岛、兜底几次）。
@@ -1897,15 +1952,23 @@ pub(crate) enum Borrow {
     ///
     /// Every island's players: selectors, server-wide broadcasts, feedback to ops.
     All,
-    /// 整个世界：全部岛的 `Region` 临时拼成一个（[`Islands::unify`]），命令里的方块坐标、
-    /// 容器、实体和读方块的玩家命令都和整个世界一个岛时一样（计划 4.5）。现在只作按需借
-    /// 算不出范围时的兜底（计划 4.5.1）。要全部岛停放。
+    /// 整个世界，谁也不先拼：全部岛并排坐着，命令要在哪个岛上动手就把帽子换过去，一件事同时
+    /// 要几个岛的地才拼那几个（[`Seats`]，计划 4.5.1）。命令、函数和 `/execute` 链走这条。
+    /// 要全部岛停放。
     ///
-    /// The whole world: every island's `Region` is temporarily joined
-    /// ([`Islands::unify`]) so block positions, containers, entities and
-    /// player commands that read blocks behave as on a single island (plan
-    /// 4.5). Now only the fallback when on-demand borrowing cannot work out
-    /// the island set (plan 4.5.1). Needs every island parked.
+    /// The whole world with nothing joined up front: every island sits side by side, the hat
+    /// moves to whichever island the command acts on, and only an action needing the ground of
+    /// several islands at once joins those ([`Seats`], plan 4.5.1). Commands, functions and
+    /// `/execute` chains take this. Needs every island parked.
+    Seats(BorrowClass),
+    /// 整个世界：全部岛的 `Region` 临时拼成一个（[`Islands::unify`]），做的事看到的方块坐标、
+    /// 容器和实体都和整个世界一个岛时一样（计划 4.5）。给不经过命令那一套、直接拿 `Region`
+    /// 用的主控任务。要全部岛停放。
+    ///
+    /// The whole world: every island's `Region` is temporarily joined ([`Islands::unify`]) so
+    /// block positions, containers and entities look as on a single island (plan 4.5). For
+    /// master tasks that use a `Region` directly instead of going through commands. Needs
+    /// every island parked.
     World(BorrowClass),
     /// 只把这几座岛的 `Region` 并进发起人的岛，其余岛只借玩家（计划 4.5.1）。
     /// 集合恒含发起人的岛；只有一座岛时完全不拼。
@@ -1948,6 +2011,120 @@ struct UnifiedIsland {
     identity: crate::region::IslandIdentity,
     /// 发起人的岛的时钟减它的时钟（并进去时平移了这么多，拆回来时平移回去）。
     delta: i64,
+}
+
+/// 命令把几个岛的玩家放上了同一棵骑乘树：拆岛之前把他们都归到载具所在区块的那个岛，要换岛的
+/// 当场清场（[`Region::clear_for_crossing`]）。载具不在拼起来的地上时跟编号最小的骑手走。都在
+/// 一个岛的不动：连人带树留在他们的岛上，之后由 `World::relocate_players` 搬。
+///
+/// A command put players of several islands on one riding tree: before the split they all go to
+/// the island owning the vehicle's chunk, those switching islands being cleared at once
+/// ([`Region::clear_for_crossing`]). With the vehicle off the joined ground they follow the rider
+/// with the lowest id. Riders of a single island are left alone: they stay there with the tree
+/// until `World::relocate_players` moves them.
+fn keep_riders_together(joined: &mut Region, parts: &mut [UnifiedIsland]) {
+    let riding: Vec<_> = joined
+        .players
+        .values()
+        .filter_map(|player| Some((player.id, player.riding.vehicle?)))
+        .collect();
+    for (id, vehicle) in riding {
+        let riders = crate::riding::riders_with(joined, id);
+        // 每棵树只看一次。 / Each tree is looked at once.
+        if riders.len() < 2 || riders.first() != Some(&id) {
+            continue;
+        }
+        // `None` 是家。 / `None` is home.
+        let owner = |parts: &[UnifiedIsland], rider: &crate::inbound::PlayerId| {
+            parts.iter().position(|part| part.players.contains(rider))
+        };
+        let first = owner(parts, &id);
+        if riders.iter().all(|rider| owner(parts, rider) == first) {
+            continue;
+        }
+        let root = crate::riding::root_vehicle(joined, vehicle);
+        let chunk = joined
+            .entities
+            .public_at(root)
+            .map(|public| public.chunk_position());
+        let side = chunk
+            .filter(|&chunk| joined.chunks.is_loaded(chunk))
+            .map_or(first, |chunk| {
+                parts.iter().position(|part| part.chunks.contains(&chunk))
+            });
+        for rider in riders {
+            if owner(parts, &rider) == side {
+                continue;
+            }
+            joined.clear_for_crossing(rider);
+            for part in parts.iter_mut() {
+                part.players.remove(&rider);
+            }
+            if let Some(side) = side {
+                parts[side].players.insert(rider);
+            }
+        }
+    }
+}
+
+/// 把 `slot` 里停放着的岛的 `Region` 整个并进 `target`（同一个维度），返回拆回去要的东西。
+/// 什么都没有的岛（没有区块也没有玩家，比如空着的家岛）不并：拆的时候按区块和玩家分，它没有
+/// 这两样，并进来的东西就回不去了。正好有算到一半的光照轮次就先算完。
+///
+/// Pour the `Region` of the parked island in `slot` into `target` (same dimension) and return
+/// what splitting it back needs. An island with neither chunks nor players (an empty home) is
+/// left alone: the split goes by those two, so nothing of it could come back. A half-done light
+/// round is finished first.
+fn absorb_slot(target: &mut Region, slot: &mut IslandSlot) -> Option<UnifiedIsland> {
+    let region = &mut slot.parked_mut().expect("只能拼停放着的岛").region;
+    let chunks: BTreeSet<ChunkPos> = region.chunks.loaded_positions().into_iter().collect();
+    let players: BTreeSet<_> = region.players.keys().copied().collect();
+    crate::region::island_split::lap("unify record");
+    if chunks.is_empty() && players.is_empty() {
+        return None;
+    }
+    if !region.chunks.ready_to_split() {
+        region.chunks.finish_light_updates();
+    }
+    let (shell, region) = slot.lift().into_shell();
+    if !target.chunks.ready_to_split() {
+        target.chunks.finish_light_updates();
+    }
+    let delta = target.tick.game_time() - region.tick.game_time();
+    let identity = target.absorb_island_keeping(region, delta);
+    crate::region::island_split::lap("unify absorbed");
+    Some(UnifiedIsland {
+        shell,
+        chunks,
+        players,
+        identity,
+        delta,
+    })
+}
+
+/// 装了插件时每个并进来的岛的区块和它的桥（见 [`bind_joined`]）。
+///
+/// With plugins, the chunks and the bridge of each joined island (see [`bind_joined`]).
+fn plugin_owners<'a>(
+    parts: impl Iterator<Item = &'a UnifiedIsland>,
+) -> Vec<(BTreeSet<ChunkPos>, Arc<crate::plugin::EntityBridge>)> {
+    parts
+        .filter_map(|part| {
+            let local = part.identity.plugins.as_ref()?;
+            Some((part.chunks.clone(), local.bridge.clone()))
+        })
+        .collect()
+}
+
+/// 拼好以后让实体和方块的钩子按区块认出事件属于哪个岛。没装插件时什么都不做。
+///
+/// After joining, let entity and block hooks tell each event's island by its chunk. Does
+/// nothing without plugins.
+fn bind_joined(
+    region: &mut Region,
+    owners: Vec<(BTreeSet<ChunkPos>, Arc<crate::plugin::EntityBridge>)>,
+) {
+    crate::plugin::bind_borrowed_entities(region, owners);
 }
 
 /// 一个岛除了 `Region` 以外的全部字段（见 [`Island::into_shell`]）。
@@ -2346,7 +2523,9 @@ impl Island {
         // 方块实体改过的区块由方块实体表自己记着，一并取走。
         // The block entity table keeps its own set of changed chunks.
         for pos in region.block_entities.take_unsaved() {
-            region.dirty.mark(pos);
+            if !region.dirty.misses(miss::BLOCK_ENTITIES) {
+                region.dirty.mark(pos);
+            }
         }
         for pos in region.chunks.take_changed_chunks() {
             if !region.chunks.is_loaded(pos) {
@@ -2362,8 +2541,13 @@ impl Island {
         }
         // 计划刻的增删单独记在 BlockTicks 里，一并取走。
         for pos in region.block_ticks.take_dirty() {
-            region.dirty.mark(pos);
+            if !region.dirty.misses(miss::BLOCK_TICKS) {
+                region.dirty.mark(pos);
+            }
         }
+        // 上层改过的区块，上次记下的那一份内容不再是现在的（`region/content_id.rs`）。
+        // Upper-layer changes void the chunk's last known content (`region/content_id.rs`).
+        region.dirty.void_pending();
         changes.content = region
             .dirty
             .take()
@@ -2372,13 +2556,15 @@ impl Island {
             .collect();
         // POI 的脏标记按区块分组，照官方 `SectionStorage.tick` 在写盘时取走。
         // 写失败时主控的 `retry_dirty` 会重新标脏（它同时记进 `changes.content`）。
-        changes.content.extend(
-            region
-                .poi
-                .take_dirty_chunks()
-                .into_iter()
-                .filter(|&pos| region.chunks.is_loaded(pos)),
-        );
+        for pos in region.poi.take_dirty_chunks() {
+            if region.dirty.misses(miss::POI) {
+                continue;
+            }
+            region.dirty.forget_content(pos);
+            if region.chunks.is_loaded(pos) {
+                changes.content.push(pos);
+            }
+        }
         region.profiler.end_sub();
         changes
     }
@@ -2395,8 +2581,6 @@ impl Island {
             encode,
             metrics,
             entities,
-            #[cfg(test)]
-            verify,
             ..
         } = plan;
         let region = &mut self.region;
@@ -2411,16 +2595,6 @@ impl Island {
             let whole: std::collections::HashSet<ChunkPos> = encode.iter().copied().collect();
             rounds.retain(|pos| !whole.contains(pos));
         }
-        #[cfg(test)]
-        {
-            // 校验器：被判成「没改过」的已保存区块，重新编码必须和上次写出的字节一致。
-            for (pos, revision) in verify {
-                if region.chunks.revision(pos) == revision {
-                    let immutable: &Region = region;
-                    immutable.dirty.verify_clean(immutable, pos);
-                }
-            }
-        }
         if let Some((candidates, snapshots)) = metrics {
             region
                 .profiler
@@ -2434,12 +2608,16 @@ impl Island {
             .into_iter()
             .zip(results)
             .map(|(pos, result)| {
-                let portals = if matches!(result, Some(Ok(_))) {
-                    // 整柱快照里已经有实体那一份，这一轮不用再单编。
-                    region.dirty.encoded_whole(pos);
-                    Some(crate::portal_index::portals_in_store(&region.poi, pos))
+                let (portals, content) = if let Some(Ok(packed)) = &result {
+                    region
+                        .dirty
+                        .note_entity_file(pos, packed.entities.is_some());
+                    (
+                        Some(crate::portal_index::portals_in_store(&region.poi, pos)),
+                        Some(region.snapshot_content(pos)),
+                    )
                 } else {
-                    None
+                    (None, None)
                 };
                 Encoded {
                     pos,
@@ -2447,6 +2625,7 @@ impl Island {
                     result,
                     entities_only: false,
                     portals,
+                    content,
                 }
             })
             .collect();
@@ -2462,6 +2641,7 @@ impl Island {
                 continue;
             };
             snapshots += 1;
+            region.dirty.note_entity_file(pos, bytes.is_some());
             out.push(Encoded {
                 pos,
                 revision: region.chunks.revision(pos),
@@ -2472,6 +2652,7 @@ impl Island {
                 })),
                 entities_only: true,
                 portals: None,
+                content: None,
             });
         }
         if entities != EntitySaves::None {
@@ -2511,22 +2692,12 @@ impl SavePlan {
             .partition(inside);
         self.encode = kept;
         // 实体存盘轮由各岛自己的集合推进：两边照同一个口径做。
-        #[cfg(test)]
-        let verify = {
-            let (verify, kept) = std::mem::take(&mut self.verify)
-                .into_iter()
-                .partition(|(pos, _)| chunks.contains(pos));
-            self.verify = kept;
-            verify
-        };
         Self {
             remark,
             encode,
             metrics: None,
             drain: self.drain,
             entities: self.entities,
-            #[cfg(test)]
-            verify,
         }
     }
 
@@ -2539,8 +2710,6 @@ impl SavePlan {
         self.metrics = self.metrics.or(other.metrics);
         self.drain |= other.drain;
         self.entities = self.entities.max(other.entities);
-        #[cfg(test)]
-        self.verify.extend(other.verify);
     }
 }
 
@@ -2599,9 +2768,6 @@ pub(crate) struct SavePlan {
     /// 实体存盘轮这一次怎么推进（各岛按自己的实体改动集合做）。
     /// How this pass advances the entity-save round (each island on its own set).
     pub(crate) entities: EntitySaves,
-    /// 测试专用：主控判成「没改过」的已存区块和它们存时的版本号，岛复核没漏标脏。
-    #[cfg(test)]
-    pub(crate) verify: Vec<(ChunkPos, ChunkRevision)>,
 }
 
 /// 一个版本号变过的已加载区块。
@@ -2634,6 +2800,9 @@ pub(crate) struct Encoded {
     /// Portal positions captured alongside a whole-chunk snapshot so the
     /// master keeps the portal index in sync with what is queued to disk.
     pub(crate) portals: Option<Vec<mc_bamboo_core::BlockPos>>,
+    /// 整柱快照成功时，拍下的是哪一份内容。
+    /// The content a successful whole-chunk snapshot holds.
+    pub(crate) content: Option<crate::region::content_id::ContentId>,
 }
 
 /// 岛交回的存盘报告。

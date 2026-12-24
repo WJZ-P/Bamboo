@@ -754,20 +754,21 @@ pub fn resume_due_ticks(
 ) -> (Outcome, Option<CommandBlockTick>) {
     let ids = CommandBlockIds::get();
     let commands_due = ticks.due_blocks_any(|block| ids.contains(block));
-    if let Some(cache) = cache
-        && !cache.dormant(now)
-    {
-        return if commands_due {
-            due_ticks_cached::<true>(level, ticks, now, cache)
-        } else {
-            due_ticks_cached::<false>(level, ticks, now, cache)
-        };
-    }
     if commands_due {
-        due_ticks::<true>(level, ticks)
+        ticks.remember_ran();
     } else {
-        due_ticks::<false>(level, ticks)
+        ticks.forget_ran();
     }
+    let done = match cache.and_then(|cache| (!cache.dormant(now)).then_some(cache)) {
+        Some(cache) if commands_due => due_ticks_cached::<true>(level, ticks, now, cache),
+        Some(cache) => due_ticks_cached::<false>(level, ticks, now, cache),
+        None if commands_due => due_ticks::<true>(level, ticks),
+        None => due_ticks::<false>(level, ticks),
+    };
+    if done.1.is_none() {
+        ticks.forget_ran();
+    }
+    done
 }
 
 /// 取出的方块计划刻跑完（`STOP` 时碰到命令方块就停），然后收流体刻跑完。

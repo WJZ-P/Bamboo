@@ -208,6 +208,19 @@ struct Pending {
     ///
     /// The command source that receives `commands.reload.failure` if loading fails.
     source: Bound,
+    /// 加载线程；没起来时是 `None`。 / The loading thread, `None` when it failed to start.
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Pending {
+    /// 加载线程做完了（或者根本没起来）：下一次 [`PackState::poll`] 一定有结果。
+    ///
+    /// The loading thread is done (or never started), so the next [`PackState::poll`] has a
+    /// result.
+    fn is_done(&self) -> bool {
+        let worker = self.worker.as_ref();
+        worker.is_none_or(std::thread::JoinHandle::is_finished)
+    }
 }
 
 /// 数据包的可变状态，放在 `Global` 里，只有主控动。
@@ -876,13 +889,16 @@ impl PackState {
             })();
             let _ = sender.send(result);
         };
-        if let Err(error) = std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("bamboo-datapack".to_owned())
             .spawn(work)
-        {
-            warn!("Failed to start data pack loader: {error}");
-        }
-        self.pending = Some(Pending { receiver, source });
+            .inspect_err(|error| warn!("Failed to start data pack loader: {error}"))
+            .ok();
+        self.pending = Some(Pending {
+            receiver,
+            source,
+            worker,
+        });
     }
 
     /// 改用世界给的「现在这一代」单元格（入站通道两端共用的那个），并把当前这一代发布
@@ -904,6 +920,11 @@ impl PackState {
         while self.pending.is_some() && !self.poll().is_break() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    /// 还在等后台加载。 / Still waiting for the background load.
+    pub(crate) fn is_loading(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// 收一次后台结果。`Break` 表示这一刻换了代或者加载失败了（要通知来源）。
@@ -1026,13 +1047,15 @@ pub(crate) fn suggestion_snapshot(
     }
 }
 
-/// 这一刻函数阶段有没有事要做。没有时主控不用为它借岛。
+/// 这一刻函数阶段有没有事要做。没有时主控不用为它借岛。重载还在后台加载时没有：加载要好些刻，
+/// 每刻都把全部岛拼起来等它，全服会一直顿到加载完。
 ///
 /// Whether the function phase has anything to do this tick. If not, the master need not
-/// borrow islands for it.
+/// borrow islands for it. A reload still loading in the background is not work: it takes many
+/// ticks, and joining every island each tick to wait for it would stall the server until then.
 pub(crate) fn has_work(global: &Global) -> bool {
     let packs = &global.packs;
-    packs.pending.is_some()
+    packs.pending.as_ref().is_some_and(Pending::is_done)
         || (packs.post_reload && !packs.data.functions.load.is_empty())
         || (!global.functions_on_islands && !packs.data.functions.tick.is_empty())
 }

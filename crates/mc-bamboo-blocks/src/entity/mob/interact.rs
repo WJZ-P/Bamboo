@@ -10,7 +10,7 @@
 //! player's inventory. The live path and the oracle share this function.
 
 use mc_bamboo_core::{Hand, Vec3};
-use mc_bamboo_data::{items, tags::item_tags};
+use mc_bamboo_data::{items, sounds, tags::item_tags};
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::{Mob, MobEvent, MobType, chicken, living, mooshroom, pig, sheep};
@@ -743,33 +743,13 @@ pub(crate) fn shear_off_all(
             req.map(|r| r.player_uid),
             req.is_some_and(|r| r.sneaking),
         );
-        if req.is_none() {
-            use mc_bamboo_data::sounds;
-            let source = match mob.mob() {
-                Some(mob) if mob.mob_type.sound_is_hostile() => sounds::HOSTILE,
-                _ => sounds::NEUTRAL,
-            };
-            let pos = mc_bamboo_core::BlockPos::containing(me.position);
-            world.play_sound(
-                crate::world::block_center_public(pos),
-                sounds::sound_event("minecraft:item.shears.snip"),
-                source,
-                1.0,
-                1.0,
-                false,
-            );
-            return Some(true);
-        }
-        // `shearOffAllLeashConnections`：`ServerLevel.playSound(null, blockPosition,
-        // SHEARS_SNIP, player.getSoundSource())`。Bamboo 的音源按玩家的处理，这里记实体事件。
-        mob.events().push(MobEvent::Sound {
-            sound: "minecraft:item.shears.snip",
-            volume: 1.0,
-            pitch: 1.0,
-            position: me.position,
-            hostile: false,
-            seed: None,
-        });
+        // `player != null ? player.getSoundSource() : getSoundSource()`。
+        let source = match mob.mob() {
+            _ if req.is_some() => sounds::PLAYERS,
+            Some(mob) if mob.mob_type.sound_is_hostile() => sounds::HOSTILE,
+            _ => sounds::NEUTRAL,
+        };
+        world.play_shears_snip(me.position, source);
     }
     (dropped || !refused).then_some(dropped)
 }
@@ -990,7 +970,7 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
             me,
             mob,
             "minecraft:entity.frog.eat",
-            mc_bamboo_data::sounds::NEUTRAL,
+            sounds::NEUTRAL,
             2.0,
             1.0,
             None,
@@ -1029,7 +1009,7 @@ fn sniffer_eat_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
         me,
         mob,
         "minecraft:entity.sniffer.eat",
-        mc_bamboo_data::sounds::NEUTRAL,
+        sounds::NEUTRAL,
         1.0,
         pitch,
         None,
@@ -1043,7 +1023,6 @@ pub(super) fn shear_sound(
     sound: &'static str,
     dispenser: bool,
 ) {
-    use mc_bamboo_data::sounds;
     let source = if dispenser {
         sounds::BLOCKS
     } else {
@@ -1273,7 +1252,7 @@ mod tests {
                     } else {
                         play_eating_sound(me, mob, &mut || 0.5);
                     }
-                    check_sound(mob, name, mc_bamboo_data::sounds::NEUTRAL, volume, None);
+                    check_sound(mob, name, sounds::NEUTRAL, volume, None);
                 })
                 .unwrap();
         }

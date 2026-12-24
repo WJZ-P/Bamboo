@@ -458,6 +458,23 @@ impl BlockEntities {
         }
     }
 
+    /// 这个区块卸载时要不要当成改过：方块实体改过，或者有计时器正在走（见
+    /// [`Self::mark_timers_unsaved`]），不存的话重新加载以后进度就倒回去了。
+    ///
+    /// Whether an unloading chunk counts as changed: a block entity changed, or a timer is
+    /// running (see [`Self::mark_timers_unsaved`]) and would fall back without a save.
+    pub fn owes_save(&self, chunk: ChunkPos) -> bool {
+        self.unsaved.contains(&chunk)
+            || self.by_chunk.get(&chunk).is_some_and(|positions| {
+                positions.iter().any(|pos| {
+                    self.positions
+                        .get(pos)
+                        .and_then(|&index| self.slots[index]?.wake_at)
+                        .is_some_and(|at| at != i64::MAX)
+                })
+            })
+    }
+
     /// 取走方块实体改过的区块。 / Take the chunks whose block entities changed.
     pub fn take_unsaved(&mut self) -> BTreeSet<ChunkPos> {
         std::mem::take(&mut self.unsaved)
@@ -840,6 +857,19 @@ impl BlockEntities {
         }
     }
 
+    /// 睡着的条目被提前叫醒或者停住：正在走的计时器走到了哪里从此记在实体里，不再能从
+    /// [`Self::owes_save`] 的日程里看出来，算作改过。
+    ///
+    /// A sleeper is woken or paused early. From here on the entity itself holds how far its
+    /// timer got and the schedule no longer shows it ([`Self::owes_save`]), so it counts as
+    /// changed.
+    fn end_sleep(&mut self, ticker: Ticker) {
+        self.unschedule(ticker.ordinal, ticker.wake_at);
+        if ticker.wake_at.is_some_and(|at| at != i64::MAX) {
+            self.unsaved.insert(ticker.pos.chunk());
+        }
+    }
+
     /// 外部变化叫醒这一格。实体正在被拿着时（它自己的 tick 里写方块）跳过，
     /// 免得 tick 自己的写入把自己叫醒；别的实体这一刻写它时会叫醒。
     ///
@@ -860,7 +890,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -1020,7 +1050,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -1042,7 +1072,7 @@ impl BlockEntities {
         if ticker.wake_at.is_none() {
             return;
         }
-        self.unschedule(ticker.ordinal, ticker.wake_at);
+        self.end_sleep(ticker);
         self.slots[index] = Some(Ticker {
             wake_at: None,
             ..ticker
@@ -2087,6 +2117,63 @@ fn pop_jukebox(world: &mut World, pos: BlockPos, stack: ItemStack) {
     world.spawn_at_location(at, stack);
 }
 
+/// `LecternBlockEntity.preRemoveSideEffects`：`HAS_BOOK` 为真才掉书，落点朝讲台正面偏 0.25，
+/// 高一格。`ItemEntity` 用实体自己的 `RandomSource`，不取 `level.random`。
+///
+/// `LecternBlockEntity.preRemoveSideEffects`: the book drops only when `HAS_BOOK` is set, 0.25
+/// towards the front and one block up. The item entity uses its own `RandomSource`, not
+/// `level.random`.
+fn drop_lectern_book(state: BlockState, world: &mut World, pos: BlockPos) {
+    if !state.get(crate::state::HAS_BOOK) {
+        return;
+    }
+    let Some(book) = world.take_lectern_book(pos) else {
+        return;
+    };
+    let (step_x, _, step_z) = state.get(crate::state::HORIZONTAL_FACING).normal();
+    let at = Vec3::new(
+        f64::from(pos.x) + 0.5 + f64::from(0.25_f32 * step_x as f32),
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 0.5 + f64::from(0.25_f32 * step_z as f32),
+    );
+    world.spawn_at_location(at, book);
+}
+
+/// 这种方块的方块实体在游戏层有内容或者菜单要跟着去掉，见 [`crate::Level::clear_container`]。
+/// 红石机器里不停换来换去的移动活塞、比较器没有这些，不必问。
+///
+/// Whether this block's entity has contents or menus in the game layer that go with it, see
+/// [`crate::Level::clear_container`]. The moving pistons and comparators that redstone keeps
+/// replacing have none and need not ask.
+pub(crate) fn holds_contents(state: BlockState) -> bool {
+    use registries::block_entity_type as E;
+    matches!(
+        state.block().block_entity_type,
+        Some(
+            E::CHEST
+                | E::TRAPPED_CHEST
+                | E::ENDER_CHEST
+                | E::BARREL
+                | E::SHULKER_BOX
+                | E::FURNACE
+                | E::SMOKER
+                | E::BLAST_FURNACE
+                | E::BREWING_STAND
+                | E::HOPPER
+                | E::DISPENSER
+                | E::DROPPER
+                | E::CRAFTER
+                | E::SHELF
+                | E::DECORATED_POT
+                | E::CAMPFIRE
+                | E::CHISELED_BOOKSHELF
+                | E::JUKEBOX
+                | E::LECTERN
+                | E::BEACON
+        )
+    )
+}
+
 /// `BlockEntity.preRemoveSideEffects`。`stacks` 是这一格自己那张物品表。
 ///
 /// `BlockEntity.preRemoveSideEffects`. `stacks` is this block entity's own item list.
@@ -2145,12 +2232,7 @@ pub(crate) fn pre_remove_side_effects(
                 stacks.first().cloned().unwrap_or_else(ItemStack::empty),
             );
         }
-        // `LecternBlockEntity.preRemoveSideEffects` 生成的 `ItemEntity` 用实体自己的
-        // `RandomSource`，不取 `level.random`。书在游戏层，这里不掉落、不取数。
-        //
-        // The item entity uses its own `RandomSource`, not `level.random`. The book
-        // itself lives in the game layer, so this arm neither drops it nor draws.
-        E::LECTERN => {}
+        E::LECTERN => drop_lectern_book(state, world, pos),
         // 潜影盒把 `preRemoveSideEffects` 覆盖成空的。
         _ => {}
     }
@@ -2185,7 +2267,7 @@ pub(crate) fn removed_side_effects(state: BlockState, world: &mut World, pos: Bl
 }
 
 /// `state.shouldChangedStateKeepBlockEntity(old)`：新状态的方块决定旧的方块实体留不留。
-pub(crate) fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
+pub fn keeps_block_entity(state: BlockState, old: BlockState) -> bool {
     match state.class() {
         BlockClass::CopperChestBlock | BlockClass::WeatheringCopperChestBlock => {
             old.is_tagged(block_tags::COPPER_CHESTS)

@@ -92,7 +92,7 @@ impl World {
         }
         let mut previous = None;
         while let Some(from) = self.islands.next_position_handoff(previous) {
-            self.handoff_data_position_changes(from);
+            self.handoff_moved_entities(from);
             self.refresh_rider_origins(from);
             previous = Some(from);
         }
@@ -486,6 +486,12 @@ impl World {
             // Record the crossing first (the invariant check skips players
             // in transit), then see whether the move can happen now.
             let now = self.master.director_tick;
+            // 同乘的人搬走时把他一起带走了。 / A fellow rider's move already took them along.
+            let source = &self.islands.get(from).expect("在表里").region;
+            if !source.players.contains_key(&id) {
+                continue;
+            }
+            let riders = crate::riding::riders_with(source, id);
             let since = *self.master.transit.entry(id).or_insert(now);
             // 目的地的岛不在主控手里（混合驱动）：等它停放再搬。两边谁这一刻开头收了信、回执
             // 还没交回，也等交回以后（这一刻收尾那次照做）再搬：搬人要从原来的岛拆出一块，
@@ -506,8 +512,12 @@ impl World {
             }
             let waited = now.saturating_sub(since);
             let region = &self.islands.get(from).expect("在表里").region;
-            let clean = player_clear_of(region, id);
-            if !clean {
+            let unclear: Vec<PlayerId> = riders
+                .iter()
+                .copied()
+                .filter(|&rider| !player_clear_of(region, rider, &riders))
+                .collect();
+            if !unclear.is_empty() {
                 if waited <= TRANSIT_PATIENCE {
                     continue;
                 }
@@ -515,11 +525,16 @@ impl World {
                     player = id.0,
                     from, to, "a crossing player was not cleared in time; clearing forcibly"
                 );
-                clear_crossing(&mut self.islands.get_mut(from).expect("在表里").region, id);
+                let region = &mut self.islands.get_mut(from).expect("在表里").region;
+                for rider in unclear {
+                    region.clear_for_crossing(rider);
+                }
             }
-            self.move_player(from, to, id, chunk);
-            self.master.transit.remove(&id);
-            moved += 1;
+            self.move_player(from, to, id, &riders, chunk);
+            for rider in &riders {
+                self.master.transit.remove(rider);
+            }
+            moved += riders.len();
         }
         moved
     }
@@ -603,10 +618,13 @@ impl World {
             .rider_origins = origins;
     }
 
-    /// 只检查数据写入实际移出本岛的实体。没加载的落点保留，等区块在任一岛交付。
-    /// Check only entities moved outside this island by data writes. Keep pending moves
-    /// to unloaded chunks until the chunk is delivered to an island.
-    pub(super) fn handoff_data_position_changes(&mut self, from: RegionId) {
+    /// 只看命令放到本岛没加载的区块里的那几个实体（[`crate::region::Region::entity_data_moves`]）。
+    /// 哪个岛都没加载的落点留着，等区块在任一岛交付。
+    ///
+    /// Look only at the entities a command put on a chunk this island lacks
+    /// ([`crate::region::Region::entity_data_moves`]). Where no island is loaded they stay noted
+    /// until the chunk is delivered to one.
+    pub(super) fn handoff_moved_entities(&mut self, from: RegionId) {
         let Some(island) = self.islands.get_mut(from) else {
             return;
         };
@@ -660,39 +678,56 @@ impl World {
         true
     }
 
-    /// 把一名玩家（和跟着他走的表）从岛 `from` 搬到岛 `to`（离境再到达）。
+    /// 把一名玩家和同乘的人 `riders`（含他；还有跟着他们走的表）从岛 `from` 搬到岛 `to`（离境
+    /// 再到达）。
     ///
-    /// Move one player (and the tables that follow players) from island
-    /// `from` to island `to`: a departure and an arrival.
+    /// Move one player with everyone riding along, `riders` (themselves included; and the tables
+    /// that follow players), from island `from` to island `to`: a departure and an arrival.
     pub(super) fn move_player(
         &mut self,
         from: RegionId,
         to: RegionId,
         id: PlayerId,
+        riders: &BTreeSet<PlayerId>,
         chunk: ChunkPos,
     ) {
         let origin = self.master.host.of(to).island_origin(to, chunk);
         let source = self.islands.get_mut(from).expect("在表里");
-        // 只装这名玩家的小岛：随机源用不上（合进目标岛时丢掉）。
+        // 只装这几名玩家的小岛：随机源用不上（合进目标岛时丢掉）。
         // 玩家骑着的整棵树单独搬（直接改实体表，避免把原岛的已加载区块拆开
         // 而违反两部分的间隔前提）。
-        // A one-player carrier; its random sources are dropped on the merge.
+        // A carrier of just these players; its random sources are dropped on the merge.
         // The riding tree is moved separately through the entity tables so the
         // carrier does not split off chunks that are adjacent to the old island.
         let tree = crate::riding::riding_entities(&source.region, id);
         let random = source.region.derive_island_random(0, SectionPos::of(chunk));
         let mut carrier = source
-            .split_off_island_boxed(to, &BTreeSet::new(), &BTreeSet::from([id]), random)
+            .split_off_island_boxed(to, &BTreeSet::new(), riders, random)
             .unwrap_or_else(|_| panic!("tick 边界上搬不走玩家 {id:?}"));
         let data = source
             .region
             .entities
             .take_persistent_data(tree.iter().copied());
         carrier.region.entities.persistent_data_mut().extend(data);
-        for uid in tree {
+        for &uid in &tree {
             if let Some(row) = source.region.entities.take_row(uid) {
                 carrier.region.entities.insert_row_preserving(row);
             }
+        }
+        if !tree.is_empty() {
+            // 追踪条目跟着实体走（官方的 `ServerEntity` 从头到尾是同一个）：留在原岛的观察者
+            // 当场收移除包，新岛接着原来的同步基准发。
+            // Tracking entries follow their entities (vanilla keeps one `ServerEntity`
+            // throughout): viewers staying behind get the removal now, and the new island
+            // syncs on from the same baseline.
+            let region = &mut source.region;
+            let tracking = region.entity_tracking.split_off_after_command(
+                &tree.into_iter().collect(),
+                riders,
+                &region.entities,
+                &mut region.links,
+            );
+            carrier.region.entity_tracking.absorb(tracking);
         }
         let target = self.islands.ensure(to, origin);
         let delta = target.region.tick.game_time() - carrier.region.tick.game_time();
@@ -746,7 +781,8 @@ impl World {
                     continue;
                 };
                 assert!(
-                    island.region.entities.public_at(vehicle).is_some(),
+                    island.region.entities.public_at(vehicle).is_some()
+                        || crate::riding::awaits_dismount(&island.region, player.id, vehicle),
                     "玩家 {:?} 的载具 {vehicle} 不在岛 {} 上",
                     player.id,
                     island.id
@@ -968,62 +1004,28 @@ pub(crate) fn split_ready(
     !region.entity_tracking.straddles(players)
 }
 
-/// 人已经站到别的岛上，当场把他在原来的岛上清干净，不等平常那几刻。
-/// Clear a player who already stands on another island off the old one at once, without the
-/// usual few ticks.
-pub(super) fn clear_crossing(region: &mut crate::region::Region, id: PlayerId) {
-    // 视野先跟到新位置（发中心和 forget），再把配对、菜单清掉。
-    // Move the view first (centre and forgets), then drop pairings and menus.
-    let view_distance = region.view_distance;
-    if let Some(player) = region.players.get_mut(&id) {
-        crate::chunk_tracking::update_player_view(
-            player,
-            &mut region.links,
-            &mut region.chunk_observers,
-            &mut region.chunk_cache,
-            view_distance,
-        );
-    }
-    // 他眼前的人和东西留在这座岛上，不收走就一直停在他的画面里。
-    // Whoever and whatever he sees stays on this island; unremoved, they would freeze on his
-    // screen.
-    let seen: Vec<i32> = region
-        .players
-        .values()
-        .filter(|other| other.sync.seen_by().contains(&id))
-        .map(|other| other.id.0)
-        .chain(region.entity_tracking.watched(id))
-        .collect();
-    if !seen.is_empty() {
-        region.links.send(
-            id,
-            &mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &seen },
-        );
-    }
-    crate::entity_sync::on_change_dimension(region, id);
-    crate::entity_tracking::on_leave(region, id);
-    crate::menu::on_leave(region, id);
-    crate::lectern::on_leave(region, id);
-    crate::player_fishing::remove_on_leave(region, id);
-}
-
 /// 跨岛的玩家在原来的岛上已经清干净：视野跟到了新位置（原来的岛没有那里的区块，什么都
-/// 没跟踪），谁也看不见他、他也看不见谁，不看着任何实体，没开着菜单和讲台。
+/// 没跟踪），谁也看不见他、他也看不见谁（一起搬的 `along` 之间不算），不看着任何实体，没开着
+/// 菜单和讲台。
 ///
 /// A crossing player is clear of the old island: the view followed the new
 /// position (the old island has no chunks there, so nothing is tracked),
-/// nobody sees them and they see nobody, they watch no entity, and no menu
-/// or lectern is open.
-fn player_clear_of(region: &crate::region::Region, id: PlayerId) -> bool {
+/// nobody sees them and they see nobody (those moving `along` aside), they
+/// watch no entity, and no menu or lectern is open.
+fn player_clear_of(
+    region: &crate::region::Region,
+    id: PlayerId,
+    along: &BTreeSet<PlayerId>,
+) -> bool {
     let Some(player) = region.players.get(&id) else {
         return true;
     };
     player.chunks.view_center() == Some(player.chunk_pos())
-        && player.sync.seen_by().is_empty()
+        && player.sync.seen_by().is_subset(along)
         && region
             .players
             .values()
-            .all(|other| other.id == id || !other.sync.seen_by().contains(&id))
+            .all(|other| along.contains(&other.id) || !other.sync.seen_by().contains(&id))
         && !region.entity_tracking.watched_by(id)
         && !region.menus.contains_key(&id)
         && !region.lecterns.has_view(id)

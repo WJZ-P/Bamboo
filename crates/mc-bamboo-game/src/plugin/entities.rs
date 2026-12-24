@@ -410,17 +410,20 @@ impl EntitiesContext for Call<'_, '_> {
                 Tag::Float(pitch.clamp(-90.0, 90.0)),
             ]),
         ));
-        let (uid, _) = summon::summon_tree(r, None, name, pos, Some(&nbt), SpawnReason::Summon)
-            .map_err(|error| match error {
-                SummonError::InvalidPosition => {
-                    fail!(
-                        INVALID,
-                        "a position in the entity data is outside the world"
-                    )
-                }
-                error => fail!(REFUSED, "{name} was not spawned: {error:?}"),
-            })?;
-        r.entities
+        let mut world = CommandWorld::single(r);
+        let (uid, _) =
+            summon::summon_tree(&mut world, None, name, pos, Some(&nbt), SpawnReason::Summon)
+                .map_err(|error| match error {
+                    SummonError::InvalidPosition => {
+                        fail!(
+                            INVALID,
+                            "a position in the entity data is outside the world"
+                        )
+                    }
+                    error => fail!(REFUSED, "{name} was not spawned: {error:?}"),
+                })?;
+        world
+            .entities
             .public_at(uid)
             .is_some()
             .then(|| handle(PlayerId(uid)))

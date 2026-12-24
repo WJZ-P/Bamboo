@@ -152,12 +152,13 @@ pub(crate) enum CommandScope {
     /// Only players' own state, their links and global state: borrowing the
     /// other islands' players is enough.
     Players,
-    /// 可能读写方块、方块实体、容器或者非玩家实体（含读目标玩家脚下的方块）：全部岛
-    /// 临时拼成一个再执行。
+    /// 可能读写方块、方块实体、容器或者非玩家实体（含读目标玩家脚下的方块）：全部岛都要停放着，
+    /// 命令在要动的那个岛上动手，说不清要动哪些岛的先把它们拼成一个（[`super::settle`]）。
     ///
     /// May read or write blocks, block entities, containers or non-player
-    /// entities (including the block under a target player): every island is
-    /// temporarily joined into one first.
+    /// entities (including the block under a target player): every island must
+    /// be parked, the command acts on the island it needs, and one whose reach
+    /// is unknown joins them all first ([`super::settle`]).
     World,
 }
 

@@ -165,7 +165,7 @@ impl Containers {
             if targeted.contains(pos) {
                 return true;
             }
-            self.entries.remove(pos);
+            self.entries.forget(pos);
             false
         });
     }
@@ -210,6 +210,11 @@ impl Containers {
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ContainerEntry> {
         self.active.extend(self.entries.keys().copied());
         self.entries.values_mut()
+    }
+
+    /// 见 [`PosMap::take_touched`]。 / See [`PosMap::take_touched`].
+    pub(crate) fn take_touched(&mut self, chunk: ChunkPos) -> bool {
+        self.entries.take_touched(chunk)
     }
 
     #[cfg(test)]

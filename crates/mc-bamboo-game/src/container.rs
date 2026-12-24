@@ -24,7 +24,6 @@ use mc_bamboo_data::{
     BlockAncestor, blocks,
     registries::{block_entity_type, entity_type, menu},
     sounds::{self, sound_event},
-    tags::block_tags,
 };
 use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
 use mc_bamboo_world::store::ChunkStore;
@@ -171,16 +170,6 @@ impl ContainerEntry {
             recheck_at: None,
             dead: false,
         }
-    }
-
-    /// 清掉开合状态，内容不动。人数不进存档，复制出来的方块实体也不带它。
-    ///
-    /// Clear the opener state and keep the contents. The count is never saved, and a copied
-    /// block entity does not carry it.
-    pub(crate) fn close(&mut self) {
-        self.open_count = 0;
-        self.max_range = 0.0;
-        self.recheck_at = None;
     }
 }
 
@@ -559,27 +548,6 @@ pub(crate) fn change_openers_by_mob(
         entry.recheck_at.get_or_insert(now.plus(RECHECK_DELAY));
     }
     entry.max_range = entry.max_range.max(COPPER_GOLEM_RANGE);
-}
-
-/// 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了，开合人数也跟着没了。
-/// 铜箱子氧化、打蜡时方块实体留着，人数也留着。
-///
-/// The old block entity goes when the block changes, and its opener count with it. A copper
-/// chest that weathers or is waxed keeps both.
-pub(crate) fn forget_openers_if_replaced(
-    containers: &mut Containers,
-    pos: BlockPos,
-    previous: Option<BlockState>,
-    state: BlockState,
-) {
-    let replaced = previous.is_some_and(|previous| {
-        let still_copper = previous.is_tagged(block_tags::COPPER_CHESTS)
-            && state.is_tagged(block_tags::COPPER_CHESTS);
-        previous.has_block_entity() && !previous.is_same_block(state) && !still_copper
-    });
-    if replaced && let Some(entry) = containers.get_mut(&pos) {
-        entry.close();
-    }
 }
 
 /// `level.gameEvent(entity, CONTAINER_OPEN / CONTAINER_CLOSE, pos)`：方块中心，没有受影响状态。

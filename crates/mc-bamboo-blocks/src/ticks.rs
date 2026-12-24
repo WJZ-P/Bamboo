@@ -286,7 +286,15 @@ struct TickQueue<T> {
     /// 搁置的刻也留在里面：官方 `sortContainersToTick` 不放行时条目仍在区块容器里。
     scheduled: TickSet<T>,
     /// 这一刻已经取出、还没有执行的计划刻。
-    running: VecDeque<(BlockPos, T)>,
+    running: VecDeque<(TickOrder, T)>,
+    /// 这一刻已经执行过的计划刻（官方 `alreadyRunThisTick`）。只有 `/clone` 要看，而计划刻
+    /// 跑到一半时只有命令方块能执行命令，所以这一刻有命令方块到期时才记
+    /// （[`BlockTicks::remember_ran`]）。
+    ///
+    /// The ticks already run this tick (vanilla `alreadyRunThisTick`). Only `/clone` reads
+    /// them, and only a command block can run a command halfway through the scheduled ticks,
+    /// so they are kept only when one is due this tick ([`BlockTicks::remember_ran`]).
+    ran: Option<Vec<(TickOrder, T)>>,
     /// `running` 里有哪些，`willTickThisTick` 看的就是它（官方 `toRunThisTickSet`）。中继器、
     /// 比较器和火把每次被通知都要问，同一刻到期几千条时逐条找会按平方变贵。
     ///
@@ -308,6 +316,7 @@ impl<T> Default for TickQueue<T> {
             scheduled: TickSet::default(),
             running: VecDeque::new(),
             running_set: TickSet::default(),
+            ran: None,
             deferred: BTreeMap::new(),
         }
     }
@@ -471,7 +480,8 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
             !entries.is_empty()
         });
         let due = &mut self.running_set;
-        self.running.retain(|&(pos, kind)| {
+        self.running.retain(|&(order, kind)| {
+            let pos = order.pos;
             let gone = inside(pos);
             if gone {
                 due.remove(&(pos, kind));
@@ -557,7 +567,7 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
             let (pos, kind) = entry.remove();
             if can_tick(pos.chunk()) {
                 self.scheduled.remove(&(pos, kind));
-                self.running.push_back((pos, kind));
+                self.running.push_back((order, kind));
                 self.running_set.insert((pos, kind));
             } else {
                 // 条目只移一次：从此不再经过主队列，直到区块恢复。
@@ -570,9 +580,35 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
     }
 
     fn next_due(&mut self) -> Option<(BlockPos, T)> {
-        let next = self.running.pop_front()?;
+        let (order, kind) = self.running.pop_front()?;
+        let next = (order.pos, kind);
         self.running_set.remove(&next);
+        if let Some(ran) = &mut self.ran {
+            ran.push((order, kind));
+        }
         Some(next)
+    }
+
+    /// 盒子里的计划刻，官方 `copyAreaFrom` 收集的先后：跑过的、正要跑的、排着的。
+    ///
+    /// The ticks inside a box in the order vanilla `copyAreaFrom` gathers them: already run,
+    /// about to run, queued.
+    fn in_area(&self, min: BlockPos, max: BlockPos) -> Vec<(TickOrder, T)> {
+        let deferred = self.deferred.values().flatten();
+        self.ran
+            .iter()
+            .flatten()
+            .chain(&self.running)
+            .map(|&(order, kind)| (order, kind))
+            .chain(self.queue.iter().map(|(&order, &(_, kind))| (order, kind)))
+            .chain(deferred.map(|&(order, _, kind)| (order, kind)))
+            .filter(|(order, _)| {
+                let pos = order.pos;
+                (min.x..=max.x).contains(&pos.x)
+                    && (min.y..=max.y).contains(&pos.y)
+                    && (min.z..=max.z).contains(&pos.z)
+            })
+            .collect()
     }
 }
 
@@ -879,6 +915,71 @@ impl BlockTicks {
         self.blocks.running.iter().any(|&(_, block)| matches(block))
     }
 
+    /// 从现在起记下跑过的方块计划刻，到 [`Self::forget_ran`] 为止。
+    ///
+    /// Remember the block ticks run from now on, until [`Self::forget_ran`].
+    pub(crate) fn remember_ran(&mut self) {
+        self.blocks.ran.get_or_insert_default();
+    }
+
+    /// 这一刻的方块计划刻跑完了（官方 `cleanupAfterTick`）。
+    ///
+    /// This tick's block ticks are done (vanilla `cleanupAfterTick`).
+    pub(crate) fn forget_ran(&mut self) {
+        self.blocks.ran = None;
+    }
+
+    /// 抄出 `min` 到 `max`（两端都算）的方块计划刻，交给 [`Self::paste_area`]。扫一遍队列。
+    ///
+    /// Copy the block ticks from `min` to `max` inclusive for [`Self::paste_area`]. Scans the
+    /// queue once.
+    pub fn copy_area(&self, min: BlockPos, max: BlockPos) -> AreaTicks {
+        AreaTicks(self.blocks.in_area(min, max))
+    }
+
+    /// 官方 `LevelTicks.copyAreaFrom` 排入的那一半：每条挪 `offset`，到期时刻和优先级照旧，
+    /// 目标那一格同一种方块已经排着就不排。`shift` 是两边时钟的差，同一张表是 0。
+    ///
+    /// 顺序号重新取，彼此的先后和源头相同，都排在已有的后面。官方从源头最大的那个号接着往上
+    /// 编，不推进世界的计数，会和别处的撞号（撞了先后不定）；这里的号不能撞，见 [`TickOrder`]。
+    ///
+    /// The scheduling half of vanilla `LevelTicks.copyAreaFrom`: each tick moves by `offset` with
+    /// its trigger time and priority kept, and is skipped where the same block is already
+    /// scheduled at the target. `shift` is the difference between the two clocks, 0 within one
+    /// table.
+    ///
+    /// Order numbers are taken anew: the copies keep their order among themselves and follow
+    /// what is there. Vanilla numbers on from the source's highest without advancing the
+    /// level's counter, so its numbers may repeat (leaving the order open); here they must
+    /// not, see [`TickOrder`].
+    pub fn paste_area(&mut self, ticks: AreaTicks, offset: BlockPos, shift: i64) {
+        // 同一格同一种方块有两条（这一刻跑过又重新排上）时先收集到的那条算数。
+        // Where one cell has two of the same block (run this tick and scheduled again), the one
+        // gathered first counts.
+        let mut seen = TickSet::default();
+        let mut fresh: Vec<(TickOrder, usize)> = ticks
+            .0
+            .into_iter()
+            .map(|(mut order, block)| {
+                order.pos = order.pos.offset(offset.x, offset.y, offset.z);
+                order.trigger_tick = order.trigger_tick.saturating_add(shift);
+                (order, block)
+            })
+            .filter(|&(order, block)| {
+                !self.blocks.has_scheduled(order.pos, block) && seen.insert((order.pos, block))
+            })
+            .collect();
+        fresh.sort_by_key(|(order, _)| (order.sub_tick_order, order.pos));
+        for (copied, block) in fresh {
+            let order = TickOrder {
+                trigger_tick: copied.trigger_tick,
+                ..self.order(copied.pos, 0, copied.priority)
+            };
+            self.blocks.schedule(copied.pos, block, order);
+            self.mark_scheduled(copied.pos.chunk());
+        }
+    }
+
     /// 方块的刻都跑完以后，取出这一刻到期的流体计划刻。
     pub(crate) fn collect_due_fluids(&mut self, can_tick: &ChunkTickCheck<'_>) {
         self.fluids.collect_due(self.now, can_tick);
@@ -1127,6 +1228,12 @@ impl BlockTicks {
         self.last_chunk = None;
     }
 }
+
+/// [`BlockTicks::copy_area`] 抄出来的方块计划刻。
+///
+/// The block ticks [`BlockTicks::copy_area`] copied.
+#[derive(Debug, Clone)]
+pub struct AreaTicks(Vec<(TickOrder, usize)>);
 
 /// 一个区块的全部计划刻，方块和流体各一条，按各自原来的执行顺序排。
 ///
@@ -1716,8 +1823,121 @@ mod tests {
         let taken = ticks.clone().take_chunks(&wanted).unwrap();
         assert_eq!(format!("{copied:?}"), format!("{taken:?}"));
 
-        ticks.blocks.running.push_back((POS, 1));
+        ticks.schedule(POS, 1, 0, TickPriority::Normal);
+        ticks.collect_due(ticks.now(), &all_chunks_tick);
         assert!(ticks.snapshot_chunks(&wanted).is_none());
+    }
+
+    /// 抄一块范围：挪过去、时刻和优先级照旧、彼此的先后不变，已经排着的留着原来那条，
+    /// 范围外的和流体的不动。
+    ///
+    /// Copying a box: moved over with trigger time, priority and mutual order kept; what is
+    /// already scheduled stays, and ticks outside the box and fluid ticks are left alone.
+    #[test]
+    fn copying_an_area_keeps_time_priority_and_order() {
+        let at = |x: i32| BlockPos::new(x, 5, 0);
+        let mut ticks = BlockTicks::new();
+        ticks.schedule(at(1), 7, 4, TickPriority::Normal);
+        ticks.schedule(at(0), 7, 4, TickPriority::Normal);
+        ticks.schedule(at(2), 7, 4, TickPriority::High);
+        ticks.schedule(at(2), 8, 2, TickPriority::Normal);
+        ticks.schedule(at(3), 7, 1, TickPriority::Normal);
+        ticks.schedule(BlockPos::new(1, 6, 0), 7, 1, TickPriority::Normal);
+        ticks.schedule_fluid(at(1), 1, 1, TickPriority::Normal);
+        // 目标那格已经有同一种方块的刻：留着它的 9 刻。
+        // The target already has a tick for the same block: its 9 ticks stay.
+        ticks.schedule(at(12), 7, 9, TickPriority::Low);
+        let copied = ticks.copy_area(at(0), at(2));
+        ticks.paste_area(copied.clone(), BlockPos::new(10, 0, 0), 0);
+        let found: Vec<_> = ticks
+            .pending()
+            .filter(|tick| tick.pos.x >= 10)
+            .map(|tick| (tick.pos.x, tick.block, tick.trigger_tick))
+            .collect();
+        assert_eq!(found, [(12, 8, 2), (11, 7, 4), (10, 7, 4), (12, 7, 9)]);
+        assert_eq!(ticks.pending_fluids().count(), 1);
+        assert!(ticks.dirty_contains(at(10).chunk()));
+
+        // 抄到另一张表，时钟差 100。
+        // Into another table whose clock is 100 ahead.
+        let mut other = BlockTicks::new();
+        other.set_time(100);
+        other.paste_area(copied, BlockPos::new(0, 0, 0), 100);
+        assert_eq!(drain(&mut other, 102), [(at(2), 8)]);
+        assert_eq!(drain(&mut other, 104), [(at(2), 7), (at(1), 7), (at(0), 7)]);
+        assert_eq!(other.pending().count(), 0);
+    }
+
+    /// 源和目标重叠：先抄齐再排，新排的不会再被抄一遍。
+    ///
+    /// Overlapping source and target: everything is gathered first, so nothing just scheduled
+    /// is copied again.
+    #[test]
+    fn copying_onto_an_overlapping_area_moves_each_tick_once() {
+        let at = |x: i32| BlockPos::new(x, 5, 0);
+        let mut ticks = BlockTicks::new();
+        for x in 0..3 {
+            ticks.schedule(at(x), 7 + x as usize, 1 + x, TickPriority::Normal);
+        }
+        let copied = ticks.copy_area(at(0), at(2));
+        ticks.paste_area(copied, BlockPos::new(1, 0, 0), 0);
+        let mut found: Vec<_> = ticks
+            .pending()
+            .map(|tick| (tick.pos.x, tick.block, tick.trigger_tick))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                (0, 7, 1),
+                (1, 7, 1),
+                (1, 8, 2),
+                (2, 8, 2),
+                (2, 9, 3),
+                (3, 9, 3)
+            ]
+        );
+    }
+
+    /// 跑到一半时抄：跑过的、正要跑的、搁置的都算；跑过又重新排上的，先跑过的那条算数。
+    /// 不记跑过的刻时、这一刻跑完以后都没有那些。
+    ///
+    /// Copying halfway through a tick: ticks already run, about to run and held back all count,
+    /// and of one run and scheduled again the one already run counts. Without remembering, or
+    /// once the tick is over, those are gone.
+    #[test]
+    fn copying_halfway_through_a_tick_takes_what_ran() {
+        let at = |x: i32| BlockPos::new(x, 5, 0);
+        let start = |remember: bool| {
+            let gate = FrozenMask::new(1 << 2);
+            let mut ticks = BlockTicks::new();
+            for x in [0, 1, 40] {
+                ticks.schedule(at(x), 7, 1, TickPriority::Normal);
+            }
+            ticks.collect_due(1, &gate.check());
+            if remember {
+                ticks.remember_ran();
+            }
+            assert_eq!(ticks.next_due(), Some((at(0), 7)));
+            ticks.schedule(at(0), 7, 5, TickPriority::Normal);
+            ticks
+        };
+        let copies = |ticks: &mut BlockTicks| {
+            let copied = ticks.copy_area(at(0), at(40));
+            ticks.paste_area(copied, BlockPos::new(0, 0, 3), 0);
+            let mut found: Vec<_> = ticks
+                .pending()
+                .filter(|tick| tick.pos.z == 3)
+                .map(|tick| (tick.pos.x, tick.trigger_tick))
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        assert_eq!(copies(&mut start(true)), [(0, 1), (1, 1), (40, 1)]);
+        assert_eq!(copies(&mut start(false)), [(0, 6), (1, 1), (40, 1)]);
+        let mut over = start(true);
+        over.forget_ran();
+        assert_eq!(copies(&mut over), [(0, 6), (1, 1), (40, 1)]);
     }
 
     /// 只读查询和 `take_chunks` 用的是同一个前提，tick 中途问一次就能整批不动。

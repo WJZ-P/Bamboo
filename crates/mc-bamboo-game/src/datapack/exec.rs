@@ -402,9 +402,19 @@ pub(crate) fn as_island<T>(primary: bool, f: impl FnOnce() -> T) -> T {
 /// single island. Any other source (no fork over entities in the chain) is the same on
 /// every island, so only the primary island keeps its commands.
 pub(crate) fn keeps_global(region: &Region, id: PlayerId) -> bool {
-    if PRIMARY.with(Cell::get) {
-        return true;
-    }
+    is_primary() || bound_here(region, id)
+}
+
+/// 见 [`as_island`]。 / See [`as_island`].
+pub(crate) fn is_primary() -> bool {
+    PRIMARY.with(Cell::get)
+}
+
+/// 这个来源是从本岛来的（见 [`keeps_global`]），别的岛不会有同一条命令。
+///
+/// Whether this source comes from this island (see [`keeps_global`]), so that no other island
+/// has the same command.
+pub(crate) fn bound_here(region: &Region, id: PlayerId) -> bool {
     let source = source::of(region, id);
     source.island_bound || source.entity.is_some()
 }

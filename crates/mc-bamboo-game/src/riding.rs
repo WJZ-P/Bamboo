@@ -13,7 +13,7 @@
 //! This module keeps that shape: [`tick`] handles dismounting and rider
 //! placement, [`on_move_vehicle`] takes the position the client reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::entity::{
     EntityKind, EntityPublic, EntityUid, FIRST_ENTITY_ID, KindPublic, enclosed_in_air,
@@ -139,6 +139,7 @@ pub(crate) fn check_consistency(region: &Region) -> Vec<String> {
     for (id, player) in &region.players {
         match (player.riding.vehicle, listed.get(id)) {
             (Some(vehicle), Some(&other)) if vehicle == other => {}
+            (Some(vehicle), None) if awaits_dismount(region, *id, vehicle) => {}
             (None, None) => {}
             (vehicle, found) => problems.push(format!(
                 "player {:?}: riding.vehicle={vehicle:?}, passenger list={found:?}",
@@ -157,6 +158,17 @@ pub(crate) fn check_consistency(region: &Region) -> Vec<String> {
     problems
 }
 
+/// 玩家骑的载具已经离表（比如刚被 `/kill`），他到这一刻的骑乘步骤（[`tick`]）才下来。
+///
+/// Whether the player's vehicle has already left (just `/kill`ed, say) and they get off in this
+/// tick's riding step ([`tick`]).
+pub(crate) fn awaits_dismount(region: &Region, id: PlayerId, vehicle: EntityUid) -> bool {
+    region
+        .entities
+        .departed_vehicle(vehicle)
+        .is_some_and(|departed| departed.passengers.contains(&id.0))
+}
+
 /// 玩家所在骑乘树的全部实体 uid（根 + 嵌套生物乘客，按 uid 升序）。
 /// 跨岛搬迁时按这张表把整棵树从原表搬到目标表，链接原样保留。
 ///
@@ -168,6 +180,21 @@ pub(crate) fn riding_entities(region: &Region, id: PlayerId) -> Vec<EntityUid> {
         return Vec::new();
     };
     riding_subtree(region, root_vehicle(region, vehicle))
+}
+
+/// 和玩家 `id` 在同一棵骑乘树上的玩家，含他自己；没骑着东西时只有他。
+/// The players on the riding tree of player `id`, themselves included; just them when they ride
+/// nothing.
+pub(crate) fn riders_with(region: &Region, id: PlayerId) -> BTreeSet<PlayerId> {
+    let mut riders: BTreeSet<PlayerId> = riding_entities(region, id)
+        .into_iter()
+        .filter_map(|uid| region.entities.public_at(uid))
+        .flat_map(|public| public.passengers.iter())
+        .map(|&passenger| PlayerId(passenger))
+        .filter(|rider| region.players.contains_key(rider))
+        .collect();
+    riders.insert(id);
+    riders
 }
 
 /// 取根和下面的全部非玩家乘客，挂载时整组跟着根走。

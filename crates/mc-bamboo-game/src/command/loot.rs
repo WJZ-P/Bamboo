@@ -189,7 +189,7 @@ fn loot_command(
                 }
                 _ => None,
             };
-            distribute_container(region, pos, &stacks, slots, &mut delivered)?;
+            distribute_container(region.ground_mut(pos), pos, &stacks, slots, &mut delivered)?;
         }
         Target::ReplaceEntity => {
             let selector = parsed
@@ -223,6 +223,7 @@ fn loot_command(
             }
         }
         Target::Spawn => {
+            let region = region.ground_mut(BlockPos::containing(drop_position));
             spawn_items(region, drop_position, &stacks);
             for index in 0..stacks.len() {
                 delivered.track(index);
@@ -366,18 +367,19 @@ fn evaluate(
     command_source: source::Source,
     mine: Option<MineInputs>,
 ) -> Result<(Vec<LootStack>, Option<String>), CommandFail> {
-    let fallback = region.random.source();
-    let level = predicate_view::CommandLevel::new(region).with_source(
+    let sight = region.sight(region.current());
+    let fallback = sight.hat.random.source();
+    let level = predicate_view::CommandLevel::over(sight).with_source(
         command_source
             .entity
-            .map_or(&**region, |entity| region.holder(entity)),
+            .map_or(sight.hat, |entity| region.holder(entity)),
     );
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
     // All three sources put the source entity into `THIS_ENTITY` (optional, left out
     // without an entity).
     let this_entity = command_source
         .entity
-        .and_then(|entity| predicate_view::entity_view(region.holder(entity), entity, 0));
+        .and_then(|entity| predicate_view::entity_view(sight, entity, 0));
     let roll = |table: &LootTable, params: &LootParams<'_>| {
         table
             .get_random_items_with_seed(params, 0, Some(sequences), fallback)
@@ -426,7 +428,7 @@ fn evaluate(
             } = mine.ok_or_else(|| fail("command.failed"))?;
             let mut params = LootParams::new(0.0).with_origin(block_centre(pos));
             params.block_state = Some(state);
-            params.block_entity = crate::block_drops::collect_from_region(region, pos);
+            params.block_entity = crate::block_drops::collect_from_region(sight.under(pos), pos);
             params.this_entity = this_entity;
             params.tool = Some(crate::loot_stacks::from_item(&tool));
             params.level = Some(&level);
@@ -455,7 +457,7 @@ fn evaluate(
                 let holder = region.holder(target);
                 let name = match target {
                     select::Target::World(uid) => holder.entities.public_at(uid).map(|public| {
-                        crate::vehicle_display_name::summoned(&holder.global.scoreboard, public)
+                        crate::vehicle_display_name::entity(&region.global.scoreboard, public)
                     }),
                     select::Target::Player(_) => None,
                 }
@@ -491,7 +493,7 @@ fn evaluate(
             });
             params.direct_attacking_entity = this_entity.clone();
             params.attacking_entity = this_entity;
-            params.this_entity = predicate_view::entity_view(region.holder(target), target, 0);
+            params.this_entity = predicate_view::entity_view(sight, target, 0);
             Ok((roll(&table, &params)?, Some(table_name)))
         }
     }
@@ -519,6 +521,7 @@ fn mine_inputs(
     let pos = loaded_pos(region, parsed, command_source)?;
     let tool = tool(region, parsed, command_source)?;
     let state = region
+        .ground(region.current(), pos)
         .chunks
         .block(pos)
         .map(BlockState)
@@ -573,7 +576,7 @@ fn release_bees_for_blast_source(
     if !blast || !(state.is(blocks::BEEHIVE) || state.is(blocks::BEE_NEST)) {
         return;
     }
-    let region: &mut Region = region;
+    let region = region.ground_mut(inputs.pos);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -713,7 +716,7 @@ fn loot_table(region: &Region, parsed: &ParsedCommand) -> Result<Arc<LootTable>,
 
 /// `BlockPosArgument.getLoadedBlockPos(context, "pos")`。
 fn loaded_pos(
-    region: &Region,
+    region: &CommandWorld<'_>,
     parsed: &ParsedCommand,
     command_source: source::Source,
 ) -> Result<BlockPos, CommandFail> {
@@ -721,7 +724,8 @@ fn loaded_pos(
         .get("pos")
         .and_then(Value::as_block_pos)
         .ok_or_else(|| fail("command.failed"))?;
-    loaded_block(region, block_position(coords, command_source))
+    let pos = block_position(coords, command_source);
+    loaded_block(region.ground(region.current(), pos), pos)
 }
 
 /// `Vec3.atCenterOf(pos)`。

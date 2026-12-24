@@ -162,6 +162,8 @@ pub struct DecodedColumn {
     /// `entities/` 里那一份读不懂，当成了空的，下次存盘就会盖掉。
     /// The `entities/` part made no sense; it counts as empty and the next save replaces it.
     pub entities_unreadable: bool,
+    /// 三份都读得出，没有跳过任何一项。 / All three parts were readable and nothing was skipped.
+    pub(crate) intact: bool,
 }
 
 /// 解析/序列化接口。以后可以换成把工作丢进计算池的实现。
@@ -200,6 +202,23 @@ pub(crate) fn encode_entities(
     chunk_content::encode_entity_file(pos, entities, &mut problems)
         .as_ref()
         .map(named_bytes)
+}
+
+/// 编卸载的盒子：整柱，或者只编实体（盘上的方块还是现在这一份）。
+/// Encode an unloaded box: whole, or entities only when the blocks on disk are current.
+pub(crate) fn encode_unloaded(
+    pos: ChunkPos,
+    column: &RegionColumn,
+    entities_only: bool,
+) -> Result<PackedChunk, String> {
+    if entities_only {
+        return Ok(PackedChunk {
+            chunk: None,
+            entities: encode_entities(pos, column.entities()),
+            poi: None,
+        });
+    }
+    crate::chunk_jobs::encode_column(pos, column)
 }
 
 /// POI 段编成 `SectionStorage.writeChunk` 的根标签字节。空列返回 `None`。
@@ -312,6 +331,9 @@ fn decode_packed(
     });
     let mut decoded =
         chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)?;
+    let entities_unreadable =
+        decoded.entities_unreadable || packed.entities.is_some() && entities_tag.is_none();
+    let intact = decoded.problems.is_empty() && !entities_unreadable;
     for problem in &decoded.problems {
         warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
     }
@@ -337,8 +359,8 @@ fn decode_packed(
     Ok(DecodedColumn {
         column: decoded.column,
         persisted_status: decoded.persisted_status,
-        entities_unreadable: decoded.entities_unreadable
-            || packed.entities.is_some() && entities_tag.is_none(),
+        entities_unreadable,
+        intact,
     })
 }
 

@@ -140,7 +140,7 @@ fn give_stack(
     template: &ItemStack,
 ) {
     let target = select::Target::Player(id);
-    let Some(player) = world.region_of(target).players.get_mut(&id) else {
+    let Some(player) = world.region_around(target).players.get_mut(&id) else {
         return;
     };
     let creative = player.game_mode == GameMode::Creative;

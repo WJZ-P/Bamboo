@@ -107,7 +107,7 @@ pub(crate) use server::{
 };
 mod stacks;
 pub(crate) use entity_events::{
-    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
+    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities, bind_visited,
 };
 
 pub(crate) struct IslandPlugins {

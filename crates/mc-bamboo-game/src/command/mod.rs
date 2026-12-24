@@ -34,7 +34,7 @@ pub(crate) mod borrow;
 mod bossbar;
 mod catalog;
 mod class;
-mod clone;
+pub(crate) mod clone;
 pub(crate) mod command_world;
 pub(crate) mod console;
 pub(crate) mod damage;
@@ -98,6 +98,7 @@ mod rotate;
 mod save;
 mod scoreboard;
 pub(crate) mod select;
+mod settle;
 pub(crate) mod slots;
 pub(crate) mod source;
 mod spectate;
@@ -558,6 +559,33 @@ fn dispatch_ready(
     command: &str,
     parsed: ParsedCommand,
 ) {
+    // 和 `run_compiled` 一样：先站好，只碰玩家的再把各维度的玩家合到一起。
+    // As in `run_compiled`: find the footing, then pool the dimensions' players for player-only
+    // commands.
+    let action = region_commands(region).actions.get(parsed.action);
+    let action = action.copied().flatten();
+    settle::settle(region, &parsed, action);
+    if pools(&parsed, action) {
+        return region.pooled(|region| dispatch_here(port, region, source, command, parsed));
+    }
+    dispatch_here(port, region, source, command, parsed);
+}
+
+/// 执行时要不要把各维度的玩家合到一起。插件的命令和原版的同名时也不算。
+/// Whether running it pools the dimensions' players. Never a plugin's command, even one sharing
+/// a vanilla name.
+fn pools(parsed: &ParsedCommand, action: Option<Action>) -> bool {
+    !matches!(action, Some(Action::Plugin(_) | Action::PluginTree(..)))
+        && class::pools(&parsed.input)
+}
+
+fn dispatch_here(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source: PlayerId,
+    command: &str,
+    parsed: ParsedCommand,
+) {
     match region_commands(region)
         .actions
         .get(parsed.action)
@@ -626,11 +654,11 @@ pub(crate) fn run_compiled(
     parsed: &ParsedCommand,
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
+    settle::settle(region, parsed, action);
     // 只碰玩家的命令在主控上借了几个维度时合池：别的维度的玩家临时并进当前维度那一份。
     // Player-only commands run pooled when the master lent several dimensions: the other
     // dimensions' players join the current share for the duration.
-    let plugin = matches!(action, Some(Action::Plugin(_) | Action::PluginTree(..)));
-    if !plugin && class::pools(&parsed.input) {
+    if pools(parsed, action) {
         return region.pooled(|region| run_compiled_here(port, region, source, parsed, action));
     }
     run_compiled_here(port, region, source, parsed, action)
@@ -670,6 +698,8 @@ fn run_compiled_here(
                 receiver: crate::command_block::QueuedOutput::bind(region, source, true),
                 action: run_resolved,
                 token,
+                // 主控那时看得到全部岛，由它选。 / The master selects: it sees every island.
+                picked: select::picked::Picked::default(),
             });
             return Ok(());
         }
@@ -784,7 +814,9 @@ pub(crate) fn run_resolved(
 /// - 其余的（`bossbar`、`schedule`……）只进队列，刻末落地。
 ///
 /// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
-/// 执行实体的来源只留主岛那一份。
+/// 执行实体的来源只留主岛那一份。命令自己选了实体（`scoreboard players set @e[…]`）时每个岛各留
+/// 自己选中的那一份（[`select::picked`]）；只选玩家的选择器在这个岛上选不到人时照样排队，主控
+/// 重选才看得到别的岛上的人。
 ///
 /// One global command under the queued port (islands running functions on their own
 /// threads, or the queued port in tests):
@@ -801,7 +833,10 @@ pub(crate) fn run_resolved(
 ///   queued and lands at the end of the tick.
 ///
 /// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
-/// islands a source without an executing entity is kept by the primary island only.
+/// islands a source without an executing entity is kept by the primary island only. When the
+/// command itself selects entities (`scoreboard players set @e[…]`) every island keeps its own
+/// share ([`select::picked`]); a players-only selector that finds nobody on this island is still
+/// queued, since only the master selecting again sees players of other islands.
 fn run_queued(
     queue: &mut Vec<GlobalEffect>,
     region: &mut CommandWorld<'_>,
@@ -809,15 +844,29 @@ fn run_queued(
     parsed: &ParsedCommand,
     action: CommandFn,
 ) -> Result<(), CommandFail> {
+    use crate::datapack::exec;
+
     let local = shared_root(parsed);
     let island_only = local == Some("data") && !data::targets_storage(parsed);
-    if local.is_some() {
-        crate::global::with_shadow(region, !island_only, |global, region| {
-            action(global, region, source, parsed)
-        })?;
-    }
     let mut result = Ok(());
-    if !island_only && crate::datapack::exec::keeps_global(region, source) {
+    let mut picked = select::picked::Picked::default();
+    let mut own = false;
+    if local.is_some() {
+        let missing;
+        (result, picked, missing) = select::picked::remember(|| {
+            crate::global::with_shadow(region, !island_only, |global, region| {
+                action(global, region, source, parsed)
+            })
+        });
+        if island_only || result.is_err() && !missing {
+            return result;
+        }
+        own = result.is_ok() && select::picked::picks_entities(parsed);
+    }
+    if exec::keeps_global(region, source) || own {
+        if exec::bound_here(region, source) {
+            picked = picked.unless_players();
+        }
         let preview = previews_settings(parsed)
             && !feedback::is_silent()
             && crate::base_command_block::tracks_output(source).is_some();
@@ -828,15 +877,18 @@ fn run_queued(
         }
         // 另一岛可能先交回，`store` 仍需跟随主控的最终结果。
         // Another island can land first. A `store` must follow the master's final result.
-        let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
+        let token = ((local.is_none() || result.is_err()) && exec::tail_mode().wants_result)
             .then(|| feedback::mark_pending(preview));
         queue.push(GlobalEffect::Deferred {
-            bound: crate::datapack::exec::Bound::current(region, source),
-            command: crate::datapack::exec::share(parsed),
+            bound: exec::Bound::current(region, source),
+            command: exec::share(parsed),
             receiver: crate::command_block::QueuedOutput::bind(region, source, result.is_ok()),
             action,
+            picked,
             token,
         });
+    } else if local.is_none() && exec::tail_mode().wants_result {
+        feedback::mark_unknown();
     }
     result
 }
@@ -1176,25 +1228,53 @@ pub(crate) fn on_command(
 /// Official suggestions. The packet has no cursor, so the cursor is the end of the string.
 /// At most 1000 entries.
 pub(crate) fn on_suggestion(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     transaction: i32,
     command: &str,
     snapshot: datapack_suggestions::Snapshot,
 ) {
-    prepare_suggestions(region, id, transaction, command, snapshot, false);
+    prepare_suggestions(world, id, transaction, command, snapshot, false);
+}
+
+/// 这一行的补全要不要在全部岛上选实体：`tag … remove`、`attribute … modifier …` 的候选取自
+/// 选中的实体，官方照执行时的规则去选。选不了的人（没有权限）不为他看别的岛。
+///
+/// Whether completing this line selects entities on every island: the candidates of
+/// `tag … remove` and `attribute … modifier …` come from the selected entities, which vanilla
+/// selects as execution does. Other islands are not looked at for someone without permission.
+pub(crate) fn completion_selects_entities(
+    region: &Region,
+    id: PlayerId,
+    line: &str,
+    level: u8,
+) -> bool {
+    let line = line.strip_prefix('/').unwrap_or(line);
+    // 大多数补全不是这两条，别为它们去要命令树。
+    // Most completions are neither of these; do not ask for the tree on their account.
+    if !line.contains(" remove ") && !line.contains(" modifier ") {
+        return false;
+    }
+    let graph = player_graph(region, id, level);
+    let name = graph.canonical(line);
+    let named = (name.starts_with("tag ") && name.contains(" remove "))
+        || (name.starts_with("attribute ") && name.contains(" modifier "));
+    named && may_use_root(&graph, line, level)
 }
 
 pub(crate) fn prepare_suggestions(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     transaction: i32,
     command: &str,
     snapshot: datapack_suggestions::Snapshot,
     plugins: bool,
 ) -> Option<crate::plugin::suggestions::Request> {
-    let level = level_of(region, id);
+    use command_world::Dims;
+
+    let level = level_of(world, id);
     let mut providers = Vec::new();
+    let region: &Region = world;
     let session = region
         .plugins
         .as_ref()
@@ -1206,13 +1286,16 @@ pub(crate) fn prepare_suggestions(
         .unwrap_or((command, 0));
     let cursor = body.chars().count();
     let list = {
-        let sight = select::Sight::of(region, id);
-        let names: Vec<&str> = region
-            .players
-            .values()
-            .filter(|player| sight.sees(player))
-            .map(|player| player.name.as_str())
+        // 官方 `getOnlinePlayerNames` 是全服的；按进服先后，和一个岛时一样。
+        // Official `getOnlinePlayerNames` spans the server; in join order, as on one island.
+        let sight = select::Sight::of(world, id);
+        let names: std::collections::BTreeMap<PlayerId, &str> = world
+            .shares()
+            .flat_map(|share| &share.players)
+            .filter(|(_, player)| sight.sees(player))
+            .map(|(&id, player)| (id, player.name.as_str()))
             .collect();
+        let names: Vec<&str> = names.into_values().collect();
         // 官方 `TriggerCommand.suggestObjectives` 要读来源玩家的分数。
         // Official `TriggerCommand.suggestObjectives` reads the source player's scores.
         let asker = region.players.get(&id).map_or("", |player| &player.name);
@@ -1221,8 +1304,8 @@ pub(crate) fn prepare_suggestions(
             // Data pack candidates arrive as a master-side snapshot; the island's
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
-                tag::while_suggesting(region, id, body, || {
-                    attribute::while_suggesting(region, id, body, || {
+                tag::while_suggesting(world, id, body, || {
+                    attribute::while_suggesting(world, id, body, || {
                         region.global.data.with_parser(|| {
                             player_graph(region, id, level).suggestions_with(
                                 body,
@@ -1289,7 +1372,7 @@ pub(crate) fn prepare_suggestions(
         });
     }
     list.start += slash;
-    send_suggestions(region, id, transaction, &list);
+    send_suggestions(world, id, transaction, &list);
     None
 }
 

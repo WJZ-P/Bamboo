@@ -3401,6 +3401,10 @@ impl World {
         {
             borrow = Borrow::World(*class);
         }
+        debug_assert!(
+            !matches!(borrow, Borrow::Seats(_)),
+            "坐着的世界走 on_master_world"
+        );
         #[cfg(test)]
         {
             if self.islands.always_borrow && matches!(borrow, Borrow::Nobody) {
@@ -3463,47 +3467,14 @@ impl World {
             self.islands.divide(into, unified);
             let divided = dividing.elapsed();
             let (borrowed, class, fallback) = match &borrow {
-                Borrow::World(class) => (self.islands.ids().len() as u64, *class, true),
-                Borrow::Islands(ids, class) => (ids.len() as u64, *class, false),
+                Borrow::World(class) => (self.islands.ids().len(), *class, true),
+                Borrow::Islands(ids, class) => (ids.len(), *class, false),
                 _ => (0, BorrowClass::Other, false),
             };
-            #[cfg(test)]
-            {
-                self.islands.last_borrowed = borrowed as usize;
-                self.islands.last_fallback = fallback;
-            }
-            let profiler = self.profiler();
-            profiler.record_duration(Metric::IslandUnify, joined);
-            profiler.record_duration(Metric::IslandWorldCommand, worked);
-            profiler.record_duration(Metric::IslandDivide, divided);
-            profiler.record(Metric::IslandBorrowedIslands, borrowed);
-            if fallback {
-                profiler.record(Metric::IslandWorldCommandFallbacks, 1);
-            }
-            // 每类命令各记一条「借了几个岛」/「兜底了一次」（计划 4.5.1 第 8 节）。
-            // One borrowed-island sample and one fallback sample per class
-            // (plan 4.5.1, section 8).
-            let borrowed_metric = match class {
-                BorrowClass::Other => None,
-                BorrowClass::Gamemode => Some(Metric::IslandBorrowedGamemode),
-                BorrowClass::Hurt => Some(Metric::IslandBorrowedHurt),
-                BorrowClass::Effect => Some(Metric::IslandBorrowedEffect),
-                BorrowClass::Execute => Some(Metric::IslandBorrowedExecute),
-            };
-            if let Some(metric) = borrowed_metric {
-                profiler.record(metric, borrowed);
-                if fallback {
-                    let metric = match class {
-                        BorrowClass::Gamemode => Metric::IslandFallbackGamemode,
-                        BorrowClass::Hurt => Metric::IslandFallbackHurt,
-                        BorrowClass::Effect => Metric::IslandFallbackEffect,
-                        _ => Metric::IslandFallbackExecute,
-                    };
-                    profiler.record(metric, 1);
-                }
-            }
+            let joins = (borrowed > 1).then_some((joined, divided));
+            self.record_borrow(class, borrowed, fallback, joins, worked);
             self.publish_global();
-            self.handoff_data_position_changes(into);
+            self.handoff_moved_entities(into);
             if has_credits {
                 self.master.dim_transits.credits.apply_fan_out(&fan_out);
             }
@@ -3515,7 +3486,7 @@ impl World {
         let (away, fan_out_credits) = match borrow {
             Borrow::All => (away, has_credits),
             Borrow::PlayersOf(_) => (Vec::new(), false),
-            Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
+            Borrow::Seats(_) | Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
                 unreachable!("上面已经返回")
             }
         };
@@ -3549,6 +3520,54 @@ impl World {
         out
     }
 
+    /// 一条借岛的命令记一次：碰了几个岛、是不是退回全部拼起来、拼和拆各多久（没拼就不记）、
+    /// 命令本身多久；每类命令另记一条「碰了几个岛」/「退回了一次」（计划 4.5.1 第 8 节）。
+    ///
+    /// Record one island-borrowing command: how many islands it touched, whether it fell back
+    /// to joining everything, how long joining and dividing took (nothing without a join) and
+    /// how long it ran, plus one touched-islands sample and one fallback sample per class
+    /// (plan 4.5.1, section 8).
+    fn record_borrow(
+        &mut self,
+        class: BorrowClass,
+        borrowed: usize,
+        fallback: bool,
+        joins: Option<(Duration, Duration)>,
+        worked: Duration,
+    ) {
+        #[cfg(test)]
+        {
+            self.islands.last_borrowed = borrowed;
+            self.islands.last_fallback = fallback;
+            self.islands.reached += usize::from(borrowed > 1);
+        }
+        let borrowed = borrowed as u64;
+        let profiler = self.profiler();
+        if let Some((joined, divided)) = joins {
+            profiler.record_duration(Metric::IslandUnify, joined);
+            profiler.record_duration(Metric::IslandDivide, divided);
+        }
+        profiler.record_duration(Metric::IslandWorldCommand, worked);
+        profiler.record(Metric::IslandBorrowedIslands, borrowed);
+        if fallback {
+            profiler.record(Metric::IslandWorldCommandFallbacks, 1);
+        }
+        let (borrows, fallbacks) = match class {
+            BorrowClass::Other => return,
+            BorrowClass::Gamemode => (
+                Metric::IslandBorrowedGamemode,
+                Metric::IslandFallbackGamemode,
+            ),
+            BorrowClass::Hurt => (Metric::IslandBorrowedHurt, Metric::IslandFallbackHurt),
+            BorrowClass::Effect => (Metric::IslandBorrowedEffect, Metric::IslandFallbackEffect),
+            BorrowClass::Execute => (Metric::IslandBorrowedExecute, Metric::IslandFallbackExecute),
+        };
+        profiler.record(borrows, borrowed);
+        if fallback {
+            profiler.record(fallbacks, 1);
+        }
+    }
+
     /// [`Self::on_master`] 的 [`Borrow::Nobody`]：别的岛一个玩家都不动，给他们的投递收集下来，
     /// 停放着的岛当场发，`away`（不在主控手里的岛）排进出站队列，片尾照旧。
     ///
@@ -3562,20 +3581,47 @@ impl World {
         work: impl FnOnce(&mut Global, &mut Region) -> R,
     ) -> R {
         let _scope = scope("on_master.alone");
+        let (out, items) = self.work_alone(into, work);
+        self.publish_global();
+        self.deliver_elsewhere(into, away, items);
+        out
+    }
+
+    /// 在岛 `into` 上做一件事，别的岛一个玩家都不动，返回给他们的投递。
+    ///
+    /// Run something on island `into` without moving any player of another island; returns what
+    /// is for them.
+    fn work_alone<R>(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        work: impl FnOnce(&mut Global, &mut Region) -> R,
+    ) -> (R, Vec<crate::links::FanOut>) {
         let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
         region.links.begin_fan_out_elsewhere();
         let out = work(&mut self.master.global, region);
-        let items = region.links.end_fan_out();
-        self.publish_global();
+        (out, region.links.end_fan_out())
+    }
+
+    /// 把 [`Self::work_alone`] 收集的投递发给别的岛。走这条路的只有分数、队伍、名单、命令存储和
+    /// 进出服消息，都不挪实体，所以不像 [`Self::on_master`] 那样把 `into` 的实体全看一遍找走散的。
+    ///
+    /// Hand what [`Self::work_alone`] collected to the other islands. Only scores, teams, the
+    /// player list, command storage and join and leave messages come this way. None of them
+    /// moves an entity, so unlike [`Self::on_master`] this does not go through every entity of
+    /// `into` looking for strays.
+    fn deliver_elsewhere(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        away: &[mc_bamboo_world::director::RegionId],
+        items: Vec<crate::links::FanOut>,
+    ) {
         if !items.is_empty() {
             for island in self.islands.parked_mut().filter(|island| island.id != into) {
                 crate::links::deliver(&mut island.region, &items);
             }
         }
-        self.move_stray_entities(into);
         self.master.dim_transits.credits.apply_fan_out(&items);
         self.post_fan_out(away, items);
-        out
     }
 
     /// 分离驱动的第 2 段：岛交给 tick 线程跑它的一刻，主控同时推进 Director，再等岛交回。
@@ -5340,17 +5386,26 @@ impl World {
             }
             PlayRequest::CommandSuggestion { id, command } => {
                 let (transaction, command) = (*id, command.clone());
-                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样）。
-                // Name completion must see every island's players, as on one island.
+                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样），补全标签、修饰符还要看得见
+                // 全部岛的实体。
+                // Name completion must see every island's players, as on one island; completing
+                // tags and modifiers must see every island's entities too.
+                let everywhere =
+                    self.islands.several() && self.completion_selects_entities(player, &command);
+                let borrow = if everywhere {
+                    Borrow::Seats(BorrowClass::Other)
+                } else {
+                    Borrow::All
+                };
                 // 数据包候选从主控的权威副本拷一份快照：补全在岛上处理，函数指针拿不到世界。
                 // Data pack candidates are a snapshot of the master's authoritative
                 // state: suggestions run on an island where the functions cannot reach it.
                 let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
                 if let Some(suggestions) = &mut self.plugin_suggestions {
                     suggestions.forget(player);
-                    let prepared = self.on_master(island, Borrow::All, |_, region| {
+                    let prepared = self.on_master_world(island, borrow, |_, world| {
                         command::prepare_suggestions(
-                            region,
+                            world,
                             player,
                             transaction,
                             &command,
@@ -5365,8 +5420,8 @@ impl World {
                             .submit(self.plugins.as_ref().unwrap(), prepared);
                     }
                 } else {
-                    self.with_players(island, Borrow::All, |_, region| {
-                        command::on_suggestion(region, player, transaction, &command, snapshot);
+                    self.with_players_world(island, borrow, |_, world| {
+                        command::on_suggestion(world, player, transaction, &command, snapshot);
                     });
                 }
                 return;
@@ -7147,7 +7202,7 @@ mod borrow_nobody_tests;
 mod command_dims;
 #[cfg(test)]
 #[path = "world/command_dims_tests.rs"]
-mod command_dims_tests;
+pub(crate) mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
@@ -7209,6 +7264,9 @@ mod island_alone_tests;
 #[path = "world/island_borrow_tests.rs"]
 mod island_borrow_tests;
 #[cfg(test)]
+#[path = "world/island_clone_tests.rs"]
+mod island_clone_tests;
+#[cfg(test)]
 #[path = "world/island_command_tests.rs"]
 mod island_command_tests;
 #[cfg(test)]
@@ -7233,14 +7291,23 @@ mod island_inbound;
 #[path = "world/island_inbound_tests.rs"]
 mod island_inbound_tests;
 #[cfg(test)]
+#[path = "world/island_names_tests.rs"]
+mod island_names_tests;
+#[cfg(test)]
 #[path = "world/island_partition_tests.rs"]
 mod island_partition_tests;
+#[cfg(test)]
+#[path = "world/island_plugin_tests.rs"]
+mod island_plugin_tests;
 #[cfg(test)]
 #[path = "world/tests/island_pool_tests.rs"]
 mod island_pool_tests;
 #[cfg(test)]
 #[path = "world/island_review_tests.rs"]
 mod island_review_tests;
+#[cfg(test)]
+#[path = "world/island_riding_tests.rs"]
+mod island_riding_tests;
 #[path = "world/island_runtime.rs"]
 mod island_runtime;
 #[cfg(test)]
@@ -7255,6 +7322,9 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+#[path = "world/island_wide_tests.rs"]
+mod island_wide_tests;
 #[cfg(test)]
 #[path = "world/light_backlog_bench.rs"]
 mod light_backlog_bench;
@@ -7277,6 +7347,9 @@ mod survival_bench;
 #[cfg(test)]
 #[path = "world/typical_day_bench.rs"]
 mod typical_day_bench;
+#[cfg(test)]
+#[path = "world/unload_save_tests.rs"]
+mod unload_save_tests;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[path = "world/convoy.rs"]
@@ -7339,6 +7412,9 @@ mod watchdog;
 #[cfg(test)]
 #[path = "world/waypoint_tests.rs"]
 mod waypoint_tests;
+#[cfg(test)]
+#[path = "world/wide_command_bench.rs"]
+mod wide_command_bench;
 
 #[path = "world/end_gateway_landing.rs"]
 mod end_gateway_landing;

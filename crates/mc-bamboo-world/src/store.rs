@@ -782,6 +782,20 @@ impl ChunkStore {
             .is_ok()
     }
 
+    /// 取走这一格原样保留的方块实体条目。[`Self::set_block`] 只在方块实体的类型变了时丢它；
+    /// 换成同一类型的另一种方块（白旗帜换成红旗帜）官方也是新的方块实体，由写方块的一方来丢。
+    ///
+    /// Take this cell's preserved block entity entry. [`Self::set_block`] drops it only when the
+    /// block entity type changes; another block of the same type (a white banner to a red one)
+    /// is a new block entity in vanilla too, and whoever writes the block drops it here.
+    pub fn take_preserved_block_entity(&mut self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        if !self.is_inside_world(pos.y) {
+            return None;
+        }
+        let chunk = self.edited.chunks.get_mut(&pos.chunk())?;
+        chunk.take_preserved_block_entity(local(pos.x), pos.y, local(pos.z))
+    }
+
     /// 正在被某名玩家编辑的告示牌和它们的编辑器。
     pub fn sign_editors(&self) -> impl Iterator<Item = (BlockPos, [u8; 16])> + '_ {
         self.edited.iter().flat_map(|(chunk_pos, chunk)| {
@@ -1225,7 +1239,17 @@ impl ChunkStore {
             inhabited,
         } = other;
         self.edited.chunks.extend(edited.chunks);
-        self.edited.revisions.extend(edited.revisions);
+        // 卸载过的区块在表里留着旧版本号；它后来加载在另一边，就只认那一边的。盖掉以后可能正好
+        // 等于上次存盘记下的那个，改过的区块被当成没改过。
+        // An unloaded chunk leaves its old revision behind. If the other side has since loaded the
+        // chunk, only that side's counts: overwritten, it might equal the one noted at the last
+        // save and an edited chunk would pass for unchanged.
+        for (pos, revision) in edited.revisions {
+            let elsewhere = self.loaded.as_ref().is_some_and(|set| set.contains(&pos));
+            if !elsewhere {
+                self.edited.revisions.insert(pos, revision);
+            }
+        }
         self.edited.last_revision = self.edited.last_revision.max(edited.last_revision);
         self.light.absorb(light);
         self.loaded

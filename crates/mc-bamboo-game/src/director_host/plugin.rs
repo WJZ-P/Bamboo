@@ -106,7 +106,13 @@ impl DirectorHost {
     /// when the discard fails only costs one more save.
     fn forget_unloaded(&mut self, pos: ChunkPos) {
         self.saved_entities.remove(&pos);
+        // 「盘上就是这一份」连同还没回执的都不算了：之后同一格的是新生成的一块。
+        // What the disk is known to hold goes too, acknowledged or not: whatever sits here next is
+        // generated anew.
         self.saved_revisions.remove(&pos);
+        self.acked_revisions.retain(|_, (at, ..)| *at != pos);
+        self.entity_writes.remove(&pos);
+        self.stale_reads.remove(&pos);
         self.loaded_save_tick.remove(&pos);
         self.dirty_pending.remove(&pos);
         self.retry_dirty.remove(&pos);

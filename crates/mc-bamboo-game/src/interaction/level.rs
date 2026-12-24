@@ -59,7 +59,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
-    pub(crate) lecterns: &'a crate::lectern::Tables,
+    pub(crate) lecterns: &'a mut crate::lectern::Tables,
     /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
@@ -1406,13 +1406,6 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.block_entities.notify_cell(pos);
         let previous = self.chunks.block(pos).map(BlockState);
-        // `/setblock` / `/fill` 没有玩家，破坏路径经过这里：官方的
-        // `preRemoveSideEffects` 在读内容之前解包。
-        // `/setblock` and `/fill` have no player; their destruction path passes here,
-        // and vanilla's `preRemoveSideEffects` unpacks before reading the contents.
-        if previous.is_some_and(|previous| !previous.is_same_block(state)) {
-            self.unpack_loot_table(pos);
-        }
         let written = self.chunks.set_block(pos, state.0);
         if written {
             // `ServerLevel.updatePOIOnBlockStateChange`：旧 / 新状态对应的 POI 类型
@@ -1441,10 +1434,21 @@ impl Level for RegionLevel<'_> {
                     .editors
                     .invalidate(self.dimension.dim, pos);
             }
-            self.block_items.remove(&pos);
+            // 铜傀儡像氧化时方块实体留着，名字也留着。
+            // A weathering copper golem statue keeps its block entity, name included.
+            if previous
+                .is_some_and(|old| !mc_bamboo_blocks::block_entity::keeps_block_entity(state, old))
+            {
+                self.block_items.remove(&pos);
+                // 类型相同时区块里原样保留的那份还在，不去掉的话旧的图案、蜜蜂会跟着存盘回来。
+                // The chunk keeps the preserved entry when the type is the same; left there, old
+                // patterns or bees would come back through the save.
+                if state.has_block_entity() && previous.is_some_and(BlockState::has_block_entity) {
+                    self.chunks.take_preserved_block_entity(pos);
+                }
+            }
         }
         if written {
-            crate::container::forget_openers_if_replaced(self.containers, pos, previous, state);
             crate::command_block::forget_if_replaced(self.command_blocks, pos, previous, state);
         }
         // 官方 `Level.setBlock` 只在 `UPDATE_CLIENTS` 时才 `sendBlockUpdated`，
@@ -2506,6 +2510,12 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         self.containers.remove(&pos);
+        self.lecterns.books.remove(&pos);
+        self.changes.replaced.push(pos);
+    }
+
+    fn take_lectern_book(&mut self, pos: BlockPos) -> Option<ItemStack> {
+        self.lecterns.books.remove(&pos).map(|book| book.stack)
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::CommandBlockFlags> {

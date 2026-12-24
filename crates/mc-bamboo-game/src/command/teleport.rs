@@ -107,6 +107,7 @@ fn teleport_to_entity(
         }
         Target::World(uid) => {
             let public = region
+                .holder(destination)
                 .entities
                 .public_at(uid)
                 .ok_or_else(|| fail("argument.entity.notfound.entity"))?;
@@ -364,11 +365,24 @@ fn move_to(
 ) {
     let to = world.current();
     let from = world.dim_of(target).unwrap_or(to);
-    let region = world.region_of(target);
     if from == to {
+        let region = standing(world, target, absolute);
         move_target(region, target, absolute, plan, cause);
     } else {
+        let region = world.region_around(target);
         move_across(region, target, to, absolute, plan, cause);
+    }
+}
+
+/// 目标在当前维度里挪到 `to` 之前站好：玩家要起床、下车，站在他脚下的地上；实体见
+/// [`CommandWorld::stand_to_move`]。
+///
+/// Stand before the target moves to `to` within the current dimension: on the ground under a
+/// player, who may wake up or dismount; for an entity see [`CommandWorld::stand_to_move`].
+fn standing<'w>(world: &'w mut CommandWorld<'_>, target: Target, to: Vec3) -> &'w mut Region {
+    match target {
+        Target::Player(_) => world.region_around(target),
+        Target::World(_) => world.stand_to_move(target, to),
     }
 }
 
@@ -1002,10 +1016,11 @@ pub(crate) fn teleport_keeping_rotation_into(
     let cause = abi::TELEPORT_BY_COMMAND;
     let to = world.current();
     if world.dim_of(target).unwrap_or(to) == to {
-        teleport_keeping_rotation(world.region_of(target), target, absolute, cause);
+        let region = standing(world, target, absolute);
+        teleport_keeping_rotation(region, target, absolute, cause);
         return;
     }
-    let region = world.region_of(target);
+    let region = world.region_around(target);
     let plan = match target {
         Target::Player(id) => match region.players.get(&id) {
             Some(player) => RotationPlan::Absolute {

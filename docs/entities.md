@@ -1089,7 +1089,7 @@ B 退出：
 - **交互实体**：左键记 `attack`、触发 `player_hurt_entity`，`response` 为假时攻击到此为止；右键记 `interaction`、返回 `CONSUME`
   并触发 `player_interacted_with_entity`；`execute on attacker|target` 按记下的 UUID 找玩家。距离按碰撞箱算。
 - **坐垫**：`CushionItem.useOn` 只认顶面，`#cushion_uses_collision_shape` 先按碰撞形状重算点击；右键坐上、潜行下来落在
-  `(x, 碰撞箱顶, z)`；手打（冒险模式打不掉）、箭、爆炸、着火、雷击都会掉成带名字的坐垫。玩家下车后官方 `Player.removeVehicle`
+  `(x, 碰撞箱顶, z)`；手打、箭、三叉戟、潜影弹、扔的东西（冒险模式的玩家和出生点保护范围里的都打不掉）、爆炸、着火、雷击都会掉成带名字的坐垫。玩家下车后官方 `Player.removeVehicle`
   把冷却清零，所以马上能再坐（这条对所有载具都改了）。
 - **对拍**：`entity-oracle` 的 `decor` 行（同一份 `/summon` NBT 比配对包、第一刻包、存档往返和 `/data merge` 后的包）和
   `cushionScene` 行（放置、支撑被挖、被打掉、坐上去）；探针里 `/summon minecraft:text_display` 等由官方解码器解开。

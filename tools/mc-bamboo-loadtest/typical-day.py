@@ -9,6 +9,10 @@
 服务端是正式的可执行文件，配置全是缺省值（只改端口、离线登录、种子、白名单）。地形是真实生成的，
 每处基地在 y=70 平出 65×65 格。六种基地轮着来：交易大厅、刷铁机和牧场、耕地和蜜蜂、暗室刷怪塔、
 漏斗和熔炉、自由走动的小村庄。玩家走走停停、挖了又填、隔一会儿开箱子；另有几名侦察兵飞着跑图。
+
+run 加 --commands 时每刻再跑十条选实体的命令（装了数据包、摆了命令方块时钟的服）：function 放在
+`#minecraft:tick` 里，blocks 是第一处基地上十个循环命令方块，console 每 50 毫秒从控制台发一遍
+（--every 20 改成每秒一遍）。
 """
 # A typical survival server: a few dozen players at a few dozen bases, one common kind each. `build`
 # makes the map once; every `run` starts from a copy of it, so the load can be replayed.
@@ -259,6 +263,8 @@ class Server:
         raise SystemExit(f"server never said {text!r}")
 
     def stop(self):
+        if self.process.poll() is not None:
+            return
         self.send("stop")
         try:
             self.process.wait(120)
@@ -349,6 +355,47 @@ def build(args):
 
 TIMES = {"day": 1500, "night": 14000}
 
+# 选中的从没有、几个到几百个。 / From none and a few to hundreds selected.
+COMMANDS = [
+    "execute as @e[type=cow,tag=nobody] at @s run particle flame ~ ~1 ~",
+    "execute as @e[type=iron_golem] at @s run particle flame ~ ~1 ~",
+    "execute as @e[type=villager] at @s run particle flame ~ ~1 ~",
+    "execute as @a at @s if entity @e[type=!player,distance=..5] run effect give @s speed 5 0 true",
+    "kill @e[type=item,tag=trash]",
+    "execute if entity @e[type=villager] run scoreboard players set #any wide 1",
+    "scoreboard players set @e[type=cow] wide 1",
+    "tag @e[type=cow] add seen",
+    "execute as @e[type=iron_golem] at @s run tp @s ~ ~ ~",
+    "execute store result score #health wide run data get entity @e[type=cow,limit=1] Health",
+]
+
+
+def install_pack(world):
+    pack = world / "datapacks" / "wide"
+    for path, text in {
+        "pack.mcmeta": '{"pack":{"description":"wide","min_format":121,"max_format":121}}',
+        "data/wide/function/tick.mcfunction": "\n".join(COMMANDS) + "\n",
+        "data/minecraft/tags/function/tick.json": '{"values":["wide:tick"]}',
+    }.items():
+        (pack / path).parent.mkdir(parents=True, exist_ok=True)
+        (pack / path).write_text(text)
+
+
+def command_blocks():
+    x, z = center(0)
+    lines = [line.replace('"', '\\"') for line in COMMANDS]
+    return [f'setblock {x + 2 * i} {Y + 25} {z} repeating_command_block'
+            f'{{auto:1b,TrackOutput:0b,Command:"{line}"}}' for i, line in enumerate(lines)]
+
+
+def type_commands(server, every, stop):
+    """每 `every` 刻从控制台发一遍。 / Type them on the console every `every` ticks."""
+    due = time.monotonic()
+    while not stop.is_set() and server.process.poll() is None:
+        server.send(*COMMANDS)
+        due += 0.05 * every
+        stop.wait(max(0, due - time.monotonic()))
+
 
 def run(args):
     root, out = Path(args.dir), Path(args.out)
@@ -359,8 +406,14 @@ def run(args):
     if subprocess.call(["cp", "-cR", str(root / "template"), str(live)], stderr=subprocess.DEVNULL):
         shutil.copytree(root / "template", live, dirs_exist_ok=True)
     (live / "server.properties").write_text(properties(args))
-    server = Server(args.bamboo, live, out / "server.log", {})
-    result = {}
+    if args.commands == "function":
+        install_pack(live / "world")
+    # 控制台的命令每个分叉回一行，一秒上万行；不写日志，量的才是命令本身。
+    # Every fork of a console command answers with a line, ten thousand a second; keep them out
+    # of the log so that the commands themselves are measured.
+    quiet = {"RUST_LOG": "info,mc_bamboo_game::command::feedback=warn"}
+    server = Server(args.bamboo, live, out / "server.log", quiet if args.commands == "console" else {})
+    result, quit_typing = {}, threading.Event()
     try:
         server.wait("listening", 120)
         duration = args.settle + args.window + 4
@@ -368,6 +421,13 @@ def run(args):
         time.sleep(12)
         server.send(f"time set {TIMES[args.time]}", *equip(args), *places(args),
                     *[f"gamemode creative Scout{i:04}" for i in range(args.scouts)])
+        if args.commands:
+            server.send("scoreboard objectives add wide dummy")
+        if args.commands == "blocks":
+            server.send(*command_blocks())
+        if args.commands == "console":
+            threading.Thread(target=type_commands, args=(server, args.every, quit_typing),
+                             daemon=True).start()
         time.sleep(args.settle - 12)
         if args.autosave:
             # 间隔按 300 秒算，刻速一降就提前到 300 刻以后；调回来不会再推迟。
@@ -385,6 +445,13 @@ def run(args):
         span = ended - began
         busy = {name: round((seconds - busy.get(name, 0)) / span, 4)
                 for name, seconds in threads(server.process.pid).items()}
+        quit_typing.set()
+        if server.process.poll() is not None:
+            raise SystemExit(f"the server died during the run, see {out / 'server.log'}")
+        # 数实体要把全部实体看一遍，等窗口里最后一份报告出完再数，免得那一刻算进去。
+        # Counting looks at every entity. Wait for the last report of the window, or that tick
+        # ends up in it.
+        time.sleep(1.5)
         server.send("list", "execute if entity @e", *[f"execute if entity @e[type={k}]" for k in
                     ("villager", "item", "zombie", "skeleton", "creeper", "spider", "cow", "bat", "bee")])
         time.sleep(2)
@@ -404,6 +471,7 @@ def run(args):
                   "threads": dict(sorted(busy.items(), key=lambda item: -item[1])),
                   **summarize(server.lines, began, ended)}
     finally:
+        quit_typing.set()
         server.stop()
         shutil.rmtree(live, ignore_errors=True)
     (out / "result.json").write_text(json.dumps(result, indent=1))
@@ -420,14 +488,16 @@ def summarize(lines, began, ended):
     out = {}
     if ticks:
         n = sum(int(m[1]) for m in ticks)
+        out["tps"] = n / len(ticks) / 10  # 每 10 秒一份报告 / one report every 10 seconds
         out["master_mean"] = sum(int(m[1]) * float(m[2]) for m in ticks) / n
         out["master_p99"] = max(float(m[3]) for m in ticks)
         out["master_max"] = max(float(m[4]) for m in ticks)
     for name in ("storage_candidates", "storage_snapshots", "storage_write_bytes", "storage_encode"):
         rows = [m for m in (re.search(rf"{name}\s+(?:samples|count)=(\d+)\s+mean=\s*([\d.]+)", line)
                             for line in text) if m]
-        if rows:
-            out[name] = sum(int(m[1]) * float(m[2]) for m in rows) / sum(int(m[1]) for m in rows)
+        total = sum(int(m[1]) for m in rows)
+        if total:
+            out[name] = sum(int(m[1]) * float(m[2]) for m in rows) / total
     if island:
         out["islands"] = len({m[1] for m in island})
         out["island_busy_sum"] = sum(int(m[2]) * float(m[4]) for m in island) / max(len(ticks), 1) / 200
@@ -453,6 +523,10 @@ def main():
     parser.add_argument("--time", choices=TIMES, default="night")
     parser.add_argument("--settle", type=int, default=60)
     parser.add_argument("--window", type=int, default=40)
+    parser.add_argument("--commands", choices=["function", "blocks", "console"],
+                        help="run: ten commands that select entities every tick, from there")
+    parser.add_argument("--every", type=int, default=1,
+                        help="run --commands console: once every this many ticks instead")
     parser.add_argument("--autosave", action="store_true",
                         help="run: an autosave 15 seconds into the window")
     parser.add_argument("--sample", action="store_true")

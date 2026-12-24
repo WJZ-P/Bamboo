@@ -12,7 +12,9 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
     // （`Block.getName`，即 `block.minecraft.<名字>`）。
     // `FallingBlockEntity.getTypeName`: `entity.minecraft.falling_block_type` with the block
     // name (`Block.getName`, i.e. `block.minecraft.<name>`) as its argument.
-    if let KindPublic::FallingBlock { state, .. } = &public.kind {
+    if let KindPublic::FallingBlock { state, .. } = &public.kind
+        && public.base_name.is_none()
+    {
         let block = Component::translate(
             state.block().name.replace("minecraft:", "block.minecraft."),
             [],
@@ -30,9 +32,12 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
     }
     if let KindPublic::Item { stack, .. } = &public.kind {
         // `ItemEntity.getName`：`getItem().getItemName()`，药水这类按组件取名。
+        // 有自定义名时原样用它，点击动作也留着。
         // `ItemEntity.getName`: `getItem().getItemName()`, so potions and the like are
-        // named by their components.
-        let name = if stack.is_empty() {
+        // named by their components. A custom name is used as it is, click actions included.
+        let name = if let Some(custom) = public.base_name.as_deref() {
+            Component::trusted(custom.clone())
+        } else if stack.is_empty() {
             Component::text("")
         } else {
             crate::item_names::item_name(stack)
@@ -60,9 +65,12 @@ pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Compo
     Some(styled_with_uuid(scoreboard, uuid, entity_type, name))
 }
 
-/// 召唤成功消息包含目标的队伍样式、悬停信息与插入文本。
-/// Summon feedback includes team styling, hover data and insertion text.
-pub(crate) fn summoned(scoreboard: &Scoreboard, public: &EntityPublic) -> Component {
+/// 官方 `Entity.getDisplayName()`，任何非玩家实体都行：自定义名或者种类名，套上队伍样式、悬停
+/// 信息和插入文本。
+///
+/// Official `Entity.getDisplayName()` for any non-player entity: its custom name or type name
+/// with the team style, hover data and insertion text.
+pub(crate) fn entity(scoreboard: &Scoreboard, public: &EntityPublic) -> Component {
     if let Some(display) = of(scoreboard, public) {
         return display;
     }
@@ -71,14 +79,32 @@ pub(crate) fn summoned(scoreboard: &Scoreboard, public: &EntityPublic) -> Compon
         KindPublic::Mob(mob) => mob.custom_name.as_ref(),
         KindPublic::Painting(painting) => painting.custom_name.as_ref(),
         KindPublic::ItemFrame(frame) => frame.custom_name.as_ref(),
-        _ => None,
+        _ => public.base_name.as_deref(),
     };
     let display = custom.map_or_else(
-        || Component::translate(format!("entity.{}", name.replace(':', ".")), []),
+        || type_name(public, name),
         |tag| Component::trusted(without_click_actions(tag.clone())),
     );
     let uuid = uuid::Uuid::from_bytes(archive::entity::public_uuid(public));
     styled_with_uuid(scoreboard, uuid, name, display)
+}
+
+/// 官方 `Entity.getTypeName()`：村民是职业名，别的是种类名。
+///
+/// Official `Entity.getTypeName()`: a villager's profession, otherwise the type's name.
+fn type_name(public: &EntityPublic, kind: &str) -> Component {
+    let profession = match &public.kind {
+        KindPublic::Mob(mob) => mob.villager.as_ref().map(|villager| {
+            mc_bamboo_data::villager::profession(villager.profession)
+                .map_or("minecraft:none", |profession| profession.name)
+        }),
+        _ => None,
+    };
+    let key = match profession.map(|name| name.split_once(':').unwrap_or(("minecraft", name))) {
+        Some((namespace, path)) => format!("entity.{namespace}.villager.{path}"),
+        None => format!("entity.{}", kind.replace(':', ".")),
+    };
+    Component::translate(key, [])
 }
 
 /// 用生物自己的 UUID、种类和自定义名字构造悬停信息。

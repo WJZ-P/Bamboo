@@ -421,12 +421,19 @@ impl World {
         let chunk = ChunkPos::containing(spot.x, spot.z);
         for &id in &party.players {
             let source = &mut self.islands.get_mut(from).expect("停放着").region;
-            crate::menu::close_menu(source, id);
-            super::island_runtime::clear_crossing(source, id);
+            source.clear_for_crossing(id);
         }
         for &id in &party.players {
-            self.move_player(from, target, id, chunk);
-            self.master.transit.remove(&id);
+            // 同乘的人搬走时把他一起带走了。 / A fellow rider's move already took them along.
+            let source = &self.islands.get(from).expect("停放着").region;
+            if !source.players.contains_key(&id) {
+                continue;
+            }
+            let riders = crate::riding::riders_with(source, id);
+            self.move_player(from, target, id, &riders, chunk);
+            for rider in &riders {
+                self.master.transit.remove(rider);
+            }
         }
         // 没有玩家骑的树留在原来的岛上，按落点区块交过去；绳子等牵的人在那边再接上。
         // Trees without a player are still on the old island and go by landing chunk; leads

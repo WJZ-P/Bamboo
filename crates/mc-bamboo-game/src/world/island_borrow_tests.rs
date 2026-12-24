@@ -1,13 +1,14 @@
 //! 按需借岛的等价性验证（岛的实施计划 4.5.1 第 7 节）。
 //!
 //! 同一个多岛世界搭两份，逐位相同之后，一份强制「全拼」、一份走按需借，执行同一条
-//! 命令，比较每个岛的内容指纹、随机源、每名玩家收到的全部字节。另有逐命令逐形态用例、
-//! 固定种子模糊测试、六种改坏确认。
+//! 命令，比较每个岛的内容指纹、随机源、全局状态、每名玩家收到的全部字节。另有逐命令逐形态
+//! 用例、固定种子模糊测试、改坏确认。选实体的命令一类一类的长串在 `island_wide_tests`。
 //!
 //! Equivalence checks for on-demand island borrowing (plan 4.5.1, section 7).
 //! Two identical multi-island worlds run the same command, one forced to join
 //! every island and one borrowing on demand; per-island fingerprints, random
-//! sources and every byte each player receives are compared.
+//! sources, the global state and every byte each player receives are compared. The
+//! longer runs of entity-selecting commands, class by class, are in `island_wide_tests`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +16,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::entity::Entity;
-use mc_bamboo_core::{ChunkPos, Vec3};
+use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::PlayRequest;
 use mc_bamboo_world::director::RegionId;
 
@@ -28,12 +29,12 @@ use super::{
 use crate::island::BorrowBreak;
 
 /// 一份对照场景：`borrow_all` 为真时强制全拼。
-struct Side {
-    scene: Scene,
+pub(super) struct Side {
+    pub(super) scene: Scene,
 }
 
 impl Side {
-    fn new(seed: u64, borrow_all: bool) -> Self {
+    pub(super) fn new(seed: u64, borrow_all: bool) -> Self {
         let mut scene = set_up(seed, Harness::new_islands(2, 0));
         for group in 0..scene.centers.len() {
             let client = first_of(&scene, group);
@@ -107,12 +108,13 @@ fn frames(side: &Side) -> BTreeMap<crate::inbound::PlayerId, Vec<Frame>> {
         .collect()
 }
 
-/// 一份世界的状态快照：内容指纹、随机源、实体种子源、岛时钟。
+/// 一份世界的状态快照：内容指纹、随机源、实体种子源、岛时钟，和计分板、命令存储、Boss 栏。
 struct Snapshot {
     prints: BTreeMap<RegionId, Vec<String>>,
     randoms: BTreeMap<RegionId, String>,
     seeds: BTreeMap<RegionId, i64>,
     clocks: BTreeSet<i64>,
+    global: String,
 }
 
 fn snapshot(side: &mut Side) -> Snapshot {
@@ -129,12 +131,34 @@ fn snapshot(side: &mut Side) -> Snapshot {
         .iter()
         .map(|island| island.region.tick.game_time())
         .collect();
+    let global = &world.master.global;
+    let global = format!(
+        "{:#?}\n{:#?}\n{:#?}",
+        global.scoreboard(),
+        global.command_storage,
+        global.boss_bars()
+    );
     Snapshot {
         prints,
         randoms,
         seeds,
         clocks,
+        global,
     }
+}
+
+/// 一行里从第一处不一样往前一点开始的那一段。
+/// The part of a line starting a little before its first difference.
+fn around_difference(line: &str, other: &str) -> String {
+    let same = line
+        .chars()
+        .zip(other.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    line.chars()
+        .skip(same.saturating_sub(120))
+        .take(240)
+        .collect()
 }
 
 /// 找到两组按岛指纹里第一行不一样的内容，失败信息只打这一行。
@@ -154,8 +178,8 @@ fn first_difference(
                 if line_l != line_r {
                     return format!(
                         "岛 {id} 第 {group} 组：\n  全拼: {}\n  按需: {}",
-                        &line_l[..line_l.len().min(240)],
-                        &line_r[..line_r.len().min(240)]
+                        around_difference(line_l, line_r),
+                        around_difference(line_r, line_l)
                     );
                 }
             }
@@ -178,30 +202,40 @@ fn assert_equal(a: &Snapshot, b: &Snapshot, what: &str) {
     assert_eq!(a.randoms, b.randoms, "{what}：岛的随机源");
     assert_eq!(a.seeds, b.seeds, "{what}：岛的实体种子源");
     assert_eq!(a.clocks, b.clocks, "{what}：岛的时钟");
+    if a.global != b.global {
+        let line = a
+            .global
+            .lines()
+            .zip(b.global.lines())
+            .find(|(left, right)| left != right);
+        panic!("{what}：计分板、命令存储或者 Boss 栏：{line:?}");
+    }
 }
 
-/// 一条命令的两种形态：玩家发或控制台发。
+/// 比较窗口里的一刻：玩家发一条、控制台发一条，或者控制台在同一刻里连着发几条。
 #[derive(Clone)]
-enum Step {
+pub(super) enum Step {
     Player(usize, String),
     Console(String),
+    Tick(Vec<String>),
 }
 
 impl Step {
-    fn line(&self) -> &str {
+    pub(super) fn lines(&self) -> &[String] {
         match self {
-            Step::Player(_, line) | Step::Console(line) => line,
+            Step::Player(_, line) | Step::Console(line) => std::slice::from_ref(line),
+            Step::Tick(lines) => lines,
         }
     }
 }
 
 /// 第 `group` 组中心里的一格，写成命令里的坐标。
-fn spot(centers: &[ChunkPos], group: usize, x: i32, dy: i32, z: i32) -> String {
+pub(super) fn spot(centers: &[ChunkPos], group: usize, x: i32, dy: i32, z: i32) -> String {
     let pos = at(centers[group], x, Y + dy, z);
     format!("{} {} {}", pos.x, pos.y, pos.z)
 }
 
-fn perform(side: &mut Side, step: &Step) {
+pub(super) fn perform(side: &mut Side, step: &Step) {
     match step {
         Step::Player(group, line) => {
             let client = first_of(&side.scene, *group);
@@ -209,12 +243,15 @@ fn perform(side: &mut Side, step: &Step) {
                 .server
                 .request(&client, PlayRequest::unsigned_command(line.clone()));
         }
-        Step::Console(line) => side
-            .scene
-            .server
-            .inbox_sender()
-            .send(crate::inbound::Inbound::ConsoleCommand(line.clone()))
-            .expect("世界还在"),
+        Step::Console(_) | Step::Tick(_) => {
+            for line in step.lines() {
+                side.scene
+                    .server
+                    .inbox_sender()
+                    .send(crate::inbound::Inbound::ConsoleCommand(line.clone()))
+                    .expect("世界还在");
+            }
+        }
     }
 }
 
@@ -485,45 +522,241 @@ fn furnish_entities(side: &mut Side, miss_uuid: bool) {
     }
 }
 
-/// 一次双跑对照：同一串命令在两份世界里各执行一次，每步比较整个世界。
-fn compare(seed: u64, steps: &[Step], break_kind: BorrowBreak, furnish: bool) -> usize {
+/// 对照场景的布置。 / How the compared scene is set up.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Setting {
+    /// 每组中心放一头牛。 / A cow at each group centre.
+    pub(super) cows: bool,
+    /// 每个岛的时钟都不一样（混合驱动下丢过刻的岛）。
+    /// Every island on its own clock (as after dropped ticks under the hybrid drive).
+    pub(super) skewed: bool,
+    /// 下界也有一个岛，站着一名玩家（[`DEEP`]）。
+    /// The nether has an island too, with a player on it ([`DEEP`]).
+    pub(super) nether: bool,
+    /// 装一个什么事件都听的插件，也比它收到的事件（`island_plugin_tests`）。
+    /// A plugin listening to everything is installed and its events are compared too
+    /// (`island_plugin_tests`).
+    pub(super) recorder: bool,
+}
+
+impl Setting {
+    pub(super) const COWS: Self = Self {
+        cows: true,
+        skewed: false,
+        nether: false,
+        recorder: false,
+    };
+}
+
+/// 下界的那名玩家算第几组。 / The group of the player in the nether.
+pub(super) const DEEP: usize = 3;
+
+/// 让下界有一个岛：强制加载区块 (0, 0)，一名 OP 站在上面。由他发的命令，主世界就是有好几个岛的
+/// 「别的维度」。
+///
+/// Give the nether an island: chunk (0, 0) is force-loaded with an op on it. For the commands he
+/// sends, the overworld is the other dimension, with several islands.
+fn load_nether(side: &mut Side) {
+    let scene = &mut side.scene;
+    scene
+        .server
+        .world
+        .force_chunk_in(DimId::Nether, ChunkPos::new(0, 0), true);
+    let client = scene.server.join_and_settle("deep");
+    make_op(scene, &client);
+    scene.clients.push((DEEP, client.clone()));
+    let line = "execute in minecraft:the_nether run tp deep 8 100 8";
+    perform(side, &Step::Console(line.to_owned()));
+    for _ in 0..64 {
+        side.scene.server.tick();
+        let islands = &side.scene.server.world.islands;
+        let island = islands.island_of_player(client.id);
+        if island.is_some_and(|id| crate::island::dim_of(id) == DimId::Nether) {
+            side.scene.server.receive_all_chunks(&client);
+            return;
+        }
+    }
+    panic!("没有到下界");
+}
+
+/// 对照里任何一处恐慌（包括世界内部的断言）时，打出跑到哪一步和整串步骤。
+/// Prints the step reached and the whole run when anything in a comparison panics, including
+/// assertions inside the world.
+struct Running<'a> {
+    seed: u64,
+    steps: &'a [Step],
+    index: usize,
+    side: &'static str,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let lines: Vec<String> = self
+                .steps
+                .iter()
+                .take(self.index + 1)
+                .map(|step| step.lines().join("\n    "))
+                .collect();
+            eprintln!(
+                "seed {} step {}（{}）：\n    {}",
+                self.seed,
+                self.index,
+                self.side,
+                lines.join("\n  | ")
+            );
+        }
+    }
+}
+
+/// 时钟不同时相邻两个岛差几刻。 / Ticks between one skewed island clock and the next.
+const SKEW: i64 = 7;
+
+/// 时钟不同的岛之间，生物身上从没用过的几个时刻没有意义（还是缺省值：0 或者最小的整数）：在
+/// 发起人的岛上生成、再拆到自己的岛上会按时钟差平移它们，直接生成在自己的岛上不会。`spread` 是
+/// 时钟最多差几刻，用过的时刻都在它之后。
+///
+/// Between islands on different clocks the instants a mob never used mean nothing (they still
+/// hold the default, 0 or the least integer): spawned on the sender's island and split onto its
+/// own they shift by the clock difference, spawned on its own island they do not. Clocks differ
+/// by at most `spread` ticks and every used instant is later than that.
+fn without_unused_stamps(
+    prints: BTreeMap<RegionId, Vec<String>>,
+    spread: i64,
+) -> BTreeMap<RegionId, Vec<String>> {
+    const STAMPS: [&str; 9] = [
+        "last_damage_stamp: ",
+        "last_timeout_check: ",
+        "time_last_recompute: ",
+        "last_can_use_check: ",
+        "last_decision: ",
+        "last_active: ",
+        "awake_until: ",
+        "villager_last_brain: ",
+        "villager_lobotomize_checked: ",
+    ];
+    let clean = |text: String, field: &str| {
+        let mut parts = text.split(field);
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            out.push_str(field);
+            let end = part
+                .find(|c: char| c != '-' && !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            let unused = part[..end].parse::<i64>().is_ok_and(|at| at <= spread);
+            out.push_str(if unused { "unused" } else { &part[..end] });
+            out.push_str(&part[end..]);
+        }
+        out
+    };
+    prints
+        .into_iter()
+        .map(|(id, groups)| {
+            let groups = groups
+                .into_iter()
+                .map(|text| STAMPS.into_iter().fold(text, clean));
+            (id, groups.collect())
+        })
+        .collect()
+}
+
+/// 一次双跑对照：同一串命令在两份世界里各执行一次，每步比较整个世界。返回按需那一份里还是把
+/// 全部岛拼起来做的那几条命令（一刻里连着发的几条只看最后一条）。
+///
+/// One comparison: the same run of commands in both worlds, comparing everything after each
+/// step. Returns the commands the on-demand world still joined every island for (of several
+/// sent in one tick only the last is looked at).
+pub(super) fn compare(
+    seed: u64,
+    steps: &[Step],
+    break_kind: BorrowBreak,
+    setting: Setting,
+) -> Vec<String> {
     let mut full = Side::new(seed, true);
     let mut on_demand = Side::new(seed, false);
-    if furnish {
+    for side in [&mut full, &mut on_demand] {
+        super::island_wide_tests::install_pack(side);
+        if setting.nether {
+            load_nether(side);
+        }
+    }
+    if setting.cows {
         furnish_entities(&mut full, false);
         furnish_entities(&mut on_demand, break_kind == BorrowBreak::MissUuid);
     }
+    let _recorders = setting
+        .recorder
+        .then(|| [&mut full, &mut on_demand].map(super::island_plugin_tests::Installed::new));
     align(&mut full, &mut on_demand);
+    let mut spread = 0;
+    if setting.skewed {
+        for side in [&mut full, &mut on_demand] {
+            for (index, island) in side.scene.server.world.islands.iter_mut().enumerate() {
+                spread = spread.max(index as i64 * SKEW);
+                island.region.rebase_clock(index as i64 * -SKEW);
+            }
+            let mut islands = side.scene.server.world.islands.iter();
+            assert!(
+                islands.all(|island| island.region.tick.game_time() > spread),
+                "用过的时刻要和没用过的分得开"
+            );
+        }
+    }
     on_demand.scene.server.world.islands.borrow_break = break_kind;
-    let mut joins = 0;
+    let mut joined_everything = Vec::new();
+    let mut running = Running {
+        seed,
+        steps,
+        index: 0,
+        side: "全拼",
+    };
     for (index, step) in steps.iter().enumerate() {
-        let what = format!("seed {seed} step {index} `{}`", step.line());
+        running.index = index;
+        let what = format!("seed {seed} step {index} `{}`", step.lines().join("` `"));
         for side in [&mut full, &mut on_demand] {
             let _ = frames(side);
         }
         // `sort=random` 用进程级随机源，命令在下一刻的收包阶段执行：两份
         // 世界各自「发请求 → 跑一刻」之间重置一次，取数序列才相同。
+        // `/spreadplayers` 每次换一个种子（和官方一样），两边也要固定成同一个。
         // `sort=random` uses a process-wide source and the command runs in
         // the next tick's inbound phase: reset between each world's request
-        // and tick so both draw the same sequence.
-        crate::command::select::reset_shuffle_random();
-        perform(&mut full, step);
-        full.scene.server.tick();
-        crate::command::select::reset_shuffle_random();
-        perform(&mut on_demand, step);
-        on_demand.scene.server.tick();
+        // and tick so both draw the same sequence. `/spreadplayers` takes a new seed every
+        // time, like vanilla, and is pinned to one seed on both sides too.
+        let [left_events, right_events] =
+            [("全拼", &mut full), ("按需", &mut on_demand)].map(|(name, side)| {
+                running.side = name;
+                crate::command::select::reset_shuffle_random();
+                crate::command::spread::pin_random_seed(index as i64);
+                let _ = super::island_plugin_tests::take_events();
+                perform(side, step);
+                side.scene.server.tick();
+                super::island_plugin_tests::take_events()
+            });
+        for (left, right) in left_events.iter().zip(&right_events) {
+            assert_eq!(left, right, "{what}：插件收到的事件");
+        }
+        assert_eq!(left_events.len(), right_events.len(), "{what}：事件数");
         let left_frames = frames(&full);
         let right_frames = frames(&on_demand);
         assert_eq!(left_frames, right_frames, "{what}：每名玩家收到的字节");
-        let left = snapshot(&mut full);
-        let right = snapshot(&mut on_demand);
+        running.side = "对照";
+        let mut left = snapshot(&mut full);
+        let mut right = snapshot(&mut on_demand);
+        if setting.skewed {
+            for snapshot in [&mut left, &mut right] {
+                let prints = std::mem::take(&mut snapshot.prints);
+                snapshot.prints = without_unused_stamps(prints, spread);
+            }
+        }
         assert_equal(&left, &right, &what);
-        on_demand.scene.server.world.assert_island_invariants();
-        joins += on_demand.scene.server.world.islands.last_borrowed;
-        on_demand.scene.server.world.islands.last_borrowed = 0;
+        let world = &mut on_demand.scene.server.world;
+        world.assert_island_invariants();
+        if std::mem::take(&mut world.islands.last_fallback) {
+            joined_everything.extend(step.lines().last().cloned());
+        }
     }
-    on_demand.scene.server.world.islands.borrow_break = BorrowBreak::None;
-    joins
+    joined_everything
 }
 
 /// 逐条命令逐形态：同一条命令全拼和按需借逐字节相同。
@@ -540,7 +773,7 @@ fn every_command_shape_matches_a_full_join() {
         // 每条用例各自搭两份世界，避免前一条留下的改动影响后一条。
         let seeds = (0..count).map(|index| (index, 51 + index as u64 % 7));
         for (index, seed) in seeds {
-            compare(seed, &pools[&seed][index], BorrowBreak::None, true);
+            compare(seed, &pools[&seed][index], BorrowBreak::None, Setting::COWS);
         }
     });
 }
@@ -548,7 +781,7 @@ fn every_command_shape_matches_a_full_join() {
 /// 一个种子的命令池：坐标和玩家名都按这个种子的岛布局。
 ///
 /// One seed's command pool, with coordinates and names from its layout.
-fn pool_for(seed: u64) -> Vec<Vec<Step>> {
+pub(super) fn pool_for(seed: u64) -> Vec<Vec<Step>> {
     let mut scene = Side::new(seed, true);
     let mut names = BTreeMap::new();
     for group in 0..scene.scene.centers.len() {
@@ -588,14 +821,22 @@ fn fuzzed_commands_match_a_full_join() {
                 let Some((seed, steps)) = rounds.get(round) else {
                     return;
                 };
-                compare(*seed, steps, BorrowBreak::None, round.is_multiple_of(2));
+                let setting = Setting {
+                    cows: round.is_multiple_of(2),
+                    ..Setting::default()
+                };
+                compare(*seed, steps, BorrowBreak::None, setting);
             }
         });
     });
 }
 
 /// 改坏确认：漏借一个岛 / 漏一个候选岛 / 不借玩家 / 漏目的地岛 / 漏查 UUID /
-/// 少还原一个岛的时钟，都必须被双跑对照抓到（不许为通过删用例、放宽比较）。
+/// 少还原一个岛的时钟，都必须被双跑对照抓到（不许为通过删用例、放宽比较）。先不改坏跑一遍，
+/// 抓到的差异才算改坏造成的。
+///
+/// Break-it checks: each break must be caught by the comparison. The unbroken run comes first,
+/// so a catch is the break's.
 #[test]
 fn missing_an_island_is_caught() {
     with_stack(|| {
@@ -606,7 +847,27 @@ fn missing_an_island_is_caught() {
             names.insert(group, name_of(&mut scene.scene, &client));
         }
         let centers = scene.scene.centers.clone();
-        let steps: Vec<Step> = cases(&centers, &names).into_iter().flatten().collect();
+        // 别的岛上骑着船的玩家下船要动他的岛；挪到哪个岛都没加载的地方的实体归发起人的岛。
+        // Another island's player leaving a boat acts on their island; an entity moved to where
+        // no island is loaded goes to the sender's island.
+        let boat = spot(&centers, 1, 11, 1, 11);
+        let mut steps = vec![
+            Step::Console(format!("summon minecraft:oak_boat {boat}")),
+            Step::Console(format!(
+                "ride {} mount @e[type=oak_boat,limit=1]",
+                names[&1]
+            )),
+            Step::Console(format!("ride {} dismount", names[&1])),
+        ];
+        steps.extend(cases(&centers, &names).into_iter().flatten());
+        steps.extend([
+            Step::Console(format!("summon minecraft:pig {boat}")),
+            Step::Console(format!(
+                "tp @e[type=pig] {}",
+                super::island_wide_tests::gap(&centers)
+            )),
+        ]);
+        compare(51, &steps, BorrowBreak::None, Setting::COWS);
         for kind in [
             BorrowBreak::MissPlayers,
             BorrowBreak::MissIsland,
@@ -618,7 +879,7 @@ fn missing_an_island_is_caught() {
             BorrowBreak::MissEffect,
         ] {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                compare(51, &steps, kind, true);
+                compare(51, &steps, kind, Setting::COWS);
             }));
             assert!(caught.is_err(), "改坏 {kind:?} 没有被抓到");
         }
@@ -626,11 +887,10 @@ fn missing_an_island_is_caught() {
 }
 
 /// 第二轮的两条改坏各自用对应的命令单独确认：只放一条（或一组）命令，抓到的一定是
-/// 这条命令的形态。`/kill` 别的岛上的玩家要先给他东西，死亡掉落才会落在他的岛上。
+/// 这条命令的形态。
 ///
 /// The two second-round breaks are each confirmed on their own command: with
-/// only that command in the run, the catch must come from its shape. The
-/// other-island player gets items first so their death drops land there.
+/// only that command in the run, the catch must come from its shape.
 #[test]
 fn narrowing_breaks_are_caught_by_their_own_commands() {
     with_stack(|| {
@@ -648,17 +908,21 @@ fn narrowing_breaks_are_caught_by_their_own_commands() {
             (
                 BorrowBreak::MissCandidatePlayer,
                 vec![
-                    Step::Console(format!("give {name} minecraft:stone 5")),
-                    Step::Player(0, format!("kill {name}")),
+                    Step::Console(format!(
+                        "summon minecraft:oak_boat {}",
+                        spot(&scene.scene.centers, 1, 11, 1, 11)
+                    )),
+                    Step::Console(format!("ride {name} mount @e[type=oak_boat,limit=1]")),
+                    Step::Player(0, format!("ride {name} dismount")),
                 ],
             ),
         ];
         for (kind, steps) in runs {
             // 不改坏时同一串命令必须相等，抓到的差异才算改坏造成的。
             // Unbroken, the same run must match, so a catch is the break's.
-            compare(51, &steps, BorrowBreak::None, true);
+            compare(51, &steps, BorrowBreak::None, Setting::COWS);
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                compare(51, &steps, kind, true);
+                compare(51, &steps, kind, Setting::COWS);
             }));
             assert!(caught.is_err(), "改坏 {kind:?} 没有被它自己的命令抓到");
         }
@@ -725,22 +989,21 @@ fn block_updates_at_the_gap_match_a_full_join() {
                 1,
                 "setblock ~ ~1 ~ minecraft:stone".to_owned(),
             ));
-            compare(seed, &steps, BorrowBreak::None, true);
+            compare(seed, &steps, BorrowBreak::None, Setting::COWS);
         }
     });
 }
 
-/// 第二轮收紧的常用写法：每条命令只借候选目标所在的岛，借几个岛按场景推算后写死
+/// 常用写法：每条命令只动目标所在的岛，动几个岛按场景推算后写死，一个岛都不拼
 /// （计划 4.5.1 第 7 节第 2 条；不许悄悄退回全拼）。
 ///
 /// 场景（种子 51）：三组各一座岛，第 0 组就在家岛上；每组中心一头牛；发起人是
-/// 第 0 组的第一名玩家（管理员）。借岛数含发起人自己的岛：只用自己的岛是 1、
-/// 不拼；大于 1 才拼一次。
+/// 第 0 组的第一名玩家（管理员）。岛数含发起人自己的岛。
 ///
-/// The common shapes narrowed in the second round, with the island counts
-/// worked out from the scene and pinned: three groups on three islands
+/// The common shapes act only on their targets' islands, with the island counts
+/// worked out from the scene and pinned, and join none: three groups on three islands
 /// (group 0 on home), a cow at each group centre, the sender is group 0's
-/// first player. Counts include the sender's island; 1 means nothing joined.
+/// first player. Counts include the sender's island.
 #[test]
 fn narrow_commands_borrow_only_their_targets() {
     with_stack(|| {
@@ -778,6 +1041,8 @@ fn narrow_commands_borrow_only_their_targets() {
         }
         let sender = first_of(&side.scene, 0);
         let other = &names[&1];
+        let hooks = &side.scene.server.region().entities.hooks;
+        let heard = hooks.mask & mc_bamboo_blocks::entity::hooks::POTION != 0;
         let cases = [
             // 改自己的模式：只读自己脚下，自己的岛。
             ("gamemode creative".to_owned(), 1),
@@ -799,8 +1064,9 @@ fn narrow_commands_borrow_only_their_targets() {
                 "effect clear @e[type=minecraft:cow] minecraft:slowness".to_owned(),
                 3,
             ),
-            // 只选玩家的选择器：一个别的岛都不借。
-            ("effect clear @a".to_owned(), 1),
+            // 只选玩家的选择器：一个别的岛都不借。带着听效果事件的空插件跑时
+            // （`BAMBOO_TEST_PLUGIN`）要站到每名玩家的岛上，事件算那个岛的。
+            ("effect clear @a".to_owned(), if heard { 3 } else { 1 }),
             // 打别的岛上的玩家：可能致死，掉落物按他的位置归属，借他的岛。
             (format!("damage {other} 1"), 2),
             // 只选身边 5 格的牛：别的岛上的牛都离得远，只用自己的岛。
@@ -821,12 +1087,8 @@ fn narrow_commands_borrow_only_their_targets() {
             side.scene.server.tick();
             let islands = &side.scene.server.world.islands;
             assert!(!islands.last_fallback, "`{line}` 不该退回全拼");
-            assert_eq!(islands.last_borrowed, expected, "`{line}` 借了几个岛");
-            assert_eq!(
-                islands.unified,
-                usize::from(expected > 1),
-                "`{line}` 拼了几次"
-            );
+            assert_eq!(islands.last_borrowed, expected, "`{line}` 动了几个岛");
+            assert_eq!(islands.unified, 0, "`{line}` 不该拼岛");
         }
     });
 }

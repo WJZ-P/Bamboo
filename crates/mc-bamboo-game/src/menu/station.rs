@@ -901,6 +901,20 @@ impl Station {
         inventory.slots[45] = self.hidden[4].clone();
     }
 
+    /// 菜单里的东西在 `pos` 的方块实体上：官方这几种的 `stillValid` 认方块实体，别的（工作台、
+    /// 铁砧、附魔台、信标）只认方块。
+    ///
+    /// Whether the menu's contents live in the block entity at `pos`: vanilla's `stillValid` for
+    /// these asks the block entity, while the others (crafting table, anvil, enchanting table,
+    /// beacon) only ask the block.
+    pub(crate) fn backed_by(&self, pos: BlockPos) -> bool {
+        self.pos == pos
+            && matches!(
+                self.kind,
+                Kind::Crafter | Kind::Furnace | Kind::BlastFurnace | Kind::Smoker | Kind::Brewing
+            )
+    }
+
     pub(crate) fn still_valid(&self, region: &Region, id: PlayerId) -> bool {
         if let Kind::Mount(_) = self.kind {
             return mount::still_valid(self, region, id);

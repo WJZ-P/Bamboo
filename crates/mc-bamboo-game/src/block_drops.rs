@@ -303,6 +303,12 @@ pub(crate) struct ChunkLevel<'a> {
     pub(crate) players: Option<&'a LootPlayers>,
     pub(crate) cells: Option<&'a dyn BlockAccess>,
     pub(crate) entities: Option<&'a mc_bamboo_blocks::entity::Entities>,
+    /// 同一个维度别的岛的实体，主控让全部岛坐着时有（`command::command_world::Sight`）；文本里的
+    /// 选择器从这里和 `entities` 一起选。
+    ///
+    /// Entities of the dimension's other islands, present while the master seats every island
+    /// (`command::command_world::Sight`); selectors in text pick from these and `entities`.
+    pub(crate) elsewhere: Vec<&'a mc_bamboo_blocks::entity::Entities>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -393,6 +399,7 @@ impl<'a> ChunkLevel<'a> {
             players: None,
             cells: None,
             entities: None,
+            elsewhere: Vec::new(),
             chunks,
             weather: global.block_weather,
             global: Some(global),

@@ -637,6 +637,11 @@ impl Region {
         let none = const { &BTreeSet::new() };
         let pick = |part: IslandPart| if moves(part) { players } else { none };
         let new_players = split_players(&mut self.players, pick(IslandPart::Players));
+        // 载具刚离表、还没落地的玩家：记录跟着他走。
+        // Players whose vehicle just left and who have not landed yet take the record along.
+        self.entities.hand_over_ejected(&mut entities, |uid| {
+            new_players.contains_key(&PlayerId(uid))
+        });
         // 原岛留下的玩家不能还引用已经搬走的载具名单（双向一致检查）。只装
         // 一名玩家的跨岛小岛例外：调用方在返回后立刻把整棵树搬走，此刻源表
         // 还暂时留着名单里的玩家 ID。
@@ -885,15 +890,52 @@ impl Region {
         Ok(region)
     }
 
+    /// 玩家要去别的岛，却等不到视野和配对自己散开：当场清干净。视野跟到他现在的位置，看得见他的
+    /// 人和他看得见的玩家、实体互相收到移除包，菜单和讲台关掉，鱼钩收回。
+    ///
+    /// A player leaves for another island without waiting for views and pairings to come apart:
+    /// clear them now. The view follows their position, they and everything they see or are seen
+    /// by get removal packets, menus and lecterns close and the fishing hook goes.
+    pub(crate) fn clear_for_crossing(&mut self, id: PlayerId) {
+        let view_distance = self.view_distance;
+        if let Some(player) = self.players.get_mut(&id) {
+            crate::chunk_tracking::update_player_view(
+                player,
+                &mut self.links,
+                &mut self.chunk_observers,
+                &mut self.chunk_cache,
+                view_distance,
+            );
+        }
+        let players = self.players.values();
+        let gone: Vec<i32> = players
+            .filter(|other| other.sync.seen_by().contains(&id))
+            .map(|other| other.id.0)
+            .chain(self.entity_tracking.watched(id))
+            .collect();
+        if !gone.is_empty() {
+            self.links.send(
+                id,
+                &mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &gone },
+            );
+        }
+        crate::entity_sync::on_change_dimension(self, id);
+        crate::entity_tracking::on_leave(self, id);
+        crate::menu::close_for_crossing(self, id);
+        crate::lectern::close_for_crossing(self, id);
+        crate::player_fishing::remove_on_leave(self, id);
+    }
+
     /// 骑乘树有区块落在切口另一侧（相对骑手要去的那一边）的那些树：取出整棵树的实体行，
     /// 标上要放到哪一边（`true` 是拆出去的新岛）。按玩家编号的顺序走，结果确定；同一棵树
-    /// 有两名骑手时只取一次，跟第一名骑手走。
+    /// 有几名骑手时只取一次，他们都在同一边（`Islands::divide` 先把分在几个岛的归拢了）。
     ///
     /// The riding trees with a chunk across the cut from the side their
     /// rider goes to: take every row of the tree out, tagged with the side it
     /// belongs on (`true` for the new island). Walked in player order, so the
-    /// result is deterministic; a tree with two riders is taken once and
-    /// follows the first.
+    /// result is deterministic; a tree with several riders is taken
+    /// once, all of them being on one side (`Islands::divide` first brings together those of
+    /// several islands).
     fn take_cut_riding_trees(
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
@@ -1245,6 +1287,10 @@ impl LentViews {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn holds(&self, player: PlayerId) -> bool {
+        self.0.iter().any(|&(id, _)| id == player)
     }
 }
 

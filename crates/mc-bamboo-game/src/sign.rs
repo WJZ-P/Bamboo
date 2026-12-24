@@ -323,7 +323,6 @@ pub(crate) fn resolve_op_lines(region: &mut Region, pos: BlockPos) {
                     &*region,
                     RESOLVE_SOURCE,
                     RESOLVE_SOURCE,
-                    uuid::Uuid::nil(),
                     line,
                     0,
                 )

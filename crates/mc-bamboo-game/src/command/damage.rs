@@ -50,6 +50,10 @@ pub(crate) fn damage(
         None => DamageKind::Generic,
     };
     let mut source = DamageSource::environment(kind);
+    // 受伤时要读攻击者（死亡消息、仇恨、击杀归属），他们和目标得在一块地上。
+    // Being hurt reads the attackers (death messages, anger, kill credit), so they need to
+    // share a ground with the target.
+    let mut involved = Vec::new();
     if let Some(at) = parsed.get("location").and_then(Value::as_vec3) {
         source = source.with_position(source::position(at, command_source));
     }
@@ -72,14 +76,17 @@ pub(crate) fn damage(
                 }
             }
             set_causing_entity(&mut source, holder, target);
+            involved.push(target);
         }
     }
     if let Some(cause) = parsed.get("cause").and_then(Value::as_entity) {
         let targets = select::targets(region, id, level, cause)?;
         if let Some(&target) = targets.first() {
             set_causing_entity(&mut source, region.holder(target), target);
+            involved.push(target);
         }
     }
+    involved.retain(|attacker| matches!(attacker, Target::World(_)));
     let targets = select::targets(region, id, level, selector)?;
     let mut success = 0;
     let mut last_name = None;
@@ -93,8 +100,15 @@ pub(crate) fn damage(
             source::entity_name(region, target),
         )
         .or(last_name);
+        if super::kill::tells_the_fight(region, target) {
+            region.join_everything();
+        }
         // 在目标自己所在的维度里受伤。
         // The target is hurt in its own dimension.
+        let dim = region.dim_of(target).unwrap_or(region.current());
+        involved.push(target);
+        region.stand_among(dim, &involved, &[]);
+        involved.pop();
         let region = region.region_of(target);
         if strike(region, target, source, amount, Some(id)) {
             success += 1;

@@ -23,6 +23,7 @@ use crate::{
         CommandFn, CommandWorld, apply_global_action,
         borrow::{stays_on_island, store_stays_on_island},
         feedback,
+        select::picked::{Picked, recall},
     },
     global::Global,
     inbound::PlayerId,
@@ -110,16 +111,19 @@ pub(crate) enum GlobalEffect {
         /// following [`GlobalEffect::Store`] with the same `pending`.
         token: Option<u64>,
         receiver: Option<crate::command_block::QueuedOutput>,
+        /// 岛上试做时选中了谁，重做时照用。 / Whom the trial on the island selected.
+        picked: Picked,
     },
-    /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
+    /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果、写给谁。
     ///
     /// The write-back of an `/execute store` run on an island: the command, which step
-    /// of its chain, and the tail's outcome.
+    /// of its chain, the tail's outcome, and whom it goes to.
     Store {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         step: u32,
         outcome: crate::command::execute::Outcome,
+        picked: Picked,
     },
     /// 客户端的 `set_game_rule` 包。权限已经在岛上查过。
     ///
@@ -282,14 +286,18 @@ impl GlobalEffect {
                 bound,
                 command,
                 receiver: None,
+                picked,
                 ..
-            } if stays_on_island(region, bound, command.parsed()) => Reach::Links,
+            } if stays_on_island(region, bound, command.parsed(), picked) => Reach::Links,
             Self::Store {
                 bound,
                 command,
                 step,
+                picked,
                 ..
-            } if store_stays_on_island(region, bound, command.parsed(), *step) => Reach::Links,
+            } if store_stays_on_island(region, bound, command.parsed(), *step, picked) => {
+                Reach::Links
+            }
             _ => Reach::Players,
         }
     }
@@ -383,13 +391,21 @@ pub(crate) enum FunctionWrite {
         action: CommandFn,
         token: Option<u64>,
         receiver: Option<crate::command_block::QueuedOutput>,
+        picked: Picked,
     },
     Store {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         step: u32,
         outcome: crate::command::execute::Outcome,
+        picked: Picked,
     },
+    /// 清掉离世实体的分数（[`GlobalEffect::RemoveEntityScores`]）：前面还排着写时跟在它们后面，
+    /// 先清掉的话，那些写又会给它记上分数。
+    ///
+    /// Clear the scores of entities that are gone ([`GlobalEffect::RemoveEntityScores`]), kept
+    /// behind writes still held: cleared first, those writes would give them scores again.
+    RemoveScores(Vec<[u8; 16]>),
 }
 
 /// 一条排着的函数写和它的先后。
@@ -402,22 +418,30 @@ pub(crate) struct HeldWrite {
 }
 
 impl FunctionWrite {
-    /// 函数写取出来；别的改动原样放进 `rest`。
+    /// 函数写取出来；别的改动原样放进 `rest`。`behind` 是这个岛前面还有写没落地。
     ///
-    /// Take a function write out; any other change goes unchanged into `rest`.
-    pub(crate) fn take(effect: GlobalEffect, rest: &mut Vec<GlobalEffect>) -> Option<Self> {
+    /// Take a function write out; any other change goes unchanged into `rest`. `behind` when
+    /// earlier writes of this island have not landed.
+    pub(crate) fn take(
+        effect: GlobalEffect,
+        rest: &mut Vec<GlobalEffect>,
+        behind: bool,
+    ) -> Option<Self> {
         match effect {
+            GlobalEffect::RemoveEntityScores(uuids) if behind => Some(Self::RemoveScores(uuids)),
             GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             }),
             GlobalEffect::Store {
@@ -425,11 +449,13 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => Some(Self::Store {
                 bound,
                 command,
                 step,
                 outcome,
+                picked,
             }),
             other => {
                 rest.push(other);
@@ -445,12 +471,14 @@ impl FunctionWrite {
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             } => GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
                 receiver,
+                picked,
                 token,
             },
             Self::Store {
@@ -458,12 +486,15 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => GlobalEffect::Store {
                 bound,
                 command,
                 step,
                 outcome,
+                picked,
             },
+            Self::RemoveScores(uuids) => GlobalEffect::RemoveEntityScores(uuids),
         }
     }
 
@@ -482,6 +513,7 @@ impl FunctionWrite {
                 command,
                 action,
                 receiver,
+                picked,
                 ..
             } => {
                 let parsed = command.parsed();
@@ -500,7 +532,9 @@ impl FunctionWrite {
                 } else if crate::command::replays_on_snapshot(parsed) {
                     crate::global::with_shadow(region, true, |global, region| {
                         let world = &mut CommandWorld::single(region);
-                        let _ = bound.enter(|| action(global, world, bound.id, parsed));
+                        let _ = recall(picked, || {
+                            bound.enter(|| action(global, world, bound.id, parsed))
+                        });
                     });
                 }
             }
@@ -509,19 +543,43 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
+                picked,
             } => {
                 let parsed = command.parsed();
                 crate::global::with_shadow(region, true, |global, region| {
                     let world = &mut CommandWorld::single(region);
                     bound.enter(|| {
                         crate::command::execute::apply_queued_store(
-                            global, world, bound.id, parsed, *step, *outcome,
+                            global, world, bound.id, parsed, *step, *outcome, picked,
                         );
                     });
                 });
             }
+            Self::RemoveScores(uuids) => {
+                crate::global::with_shadow(region, true, |global, region| {
+                    remove_scores(global, region, uuids);
+                });
+            }
         }
     }
+}
+
+/// 清掉这些实体的分数和队伍，返回有没有清掉什么。
+/// Clear the scores and team membership of these entities; whether there were any.
+fn remove_scores(global: &mut Global, region: &mut Region, uuids: &[[u8; 16]]) -> bool {
+    let mut changed = false;
+    for &uuid in uuids {
+        let mut buf = uuid::Uuid::encode_buffer();
+        let id = uuid::Uuid::from_bytes(uuid);
+        let name = id.hyphenated().encode_lower(&mut buf);
+        if global.scoreboard().has_holder(name) {
+            let board = global.scoreboard_mut();
+            board.reset_player(name, region);
+            board.leave(name, region);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// 岛写全局状态的口子。
@@ -721,6 +779,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             command,
             action,
             receiver,
+            picked,
             token,
         } => {
             let parsed = command.parsed();
@@ -738,7 +797,9 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
                         if receiver.is_some() {
                             global.refresh_settings(region);
                         }
-                        apply_global_action(action, global, region, bound.id, parsed)
+                        recall(&picked, || {
+                            apply_global_action(action, global, region, bound.id, parsed)
+                        })
                     });
                     if let Err(failure) = result {
                         if !receiver.is_some_and(|r| r.forked) {
@@ -779,11 +840,12 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             command,
             step,
             outcome,
+            picked,
         } => {
             let parsed = command.parsed();
             bound.enter(|| {
                 crate::command::execute::apply_queued_store(
-                    global, region, bound.id, parsed, step, outcome,
+                    global, region, bound.id, parsed, step, outcome, &picked,
                 );
             });
             global.refresh_shared(region);
@@ -851,19 +913,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::RemoveEntityScores(uuids) => {
-            let mut changed = false;
-            for uuid in uuids {
-                let mut buf = uuid::Uuid::encode_buffer();
-                let id = uuid::Uuid::from_bytes(uuid);
-                let name = id.hyphenated().encode_lower(&mut buf);
-                if global.scoreboard().has_holder(name) {
-                    let board = global.scoreboard_mut();
-                    board.reset_player(name, region);
-                    board.leave(name, region);
-                    changed = true;
-                }
-            }
-            if changed {
+            if remove_scores(global, region, &uuids) {
                 global.publish(region);
             }
         }

@@ -3064,8 +3064,11 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
     } else {
         (range.min_reach, range.max_reach)
     };
-    // `getHitEntitiesAlong` 的两端：`min_point` 是实体射线的终点，`max_point`
-    // 是方块裁剪的终点（`effectiveMaxRange + max(0, look · knownMovement)`）。
+    // `getHitEntitiesAlong` 的两端：实体射线从 `min_point`（`effectiveMinRange`）开始，到
+    // `max_point`（`effectiveMaxRange + max(0, look · knownMovement)`）或先碰到的方块为止。
+    // Both ends of `getHitEntitiesAlong`: the entity ray runs from `min_point`
+    // (`effectiveMinRange`) to `max_point` or the first block in the way, so nothing closer than
+    // the minimum range is hit.
     let movement = player.motion.known_movement;
     let speed = look.x * movement.x + look.y * movement.y + look.z * movement.z;
     let min_point = eye.add(look.scale(f64::from(min_reach)));
@@ -3340,7 +3343,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
     let (mut level, ticks) = region.block_level();
     let world = World::new(&mut level, ticks);
     for (bb, hit, _) in candidates {
-        if spear_clip_hit(&world, bb, setup.eye, setup.min_point, context, margin) {
+        if spear_clip_hit(&world, bb, setup.min_point, to2, context, margin) {
             hits.push(hit);
         }
     }
@@ -5647,6 +5650,42 @@ mod tests {
         );
     }
 
+    /// 铁长矛打 2 到 4.5 格：眼睛和最近点之间的打不到，再远一点的、排成一串的都打得到，
+    /// 超出最远点和墙后面的打不到。改坏确认：射线从眼睛打到最近点时这条失败。
+    ///
+    /// An iron spear reaches from 2 to 4.5 blocks: nothing between the eyes and the minimum
+    /// range is hit, everything in line beyond it is, and nothing past the maximum or behind a
+    /// wall.
+    #[test]
+    fn a_spear_reaches_between_its_minimum_and_maximum_range() {
+        use mc_bamboo_blocks::entity::Entity;
+        let hit = |distances: &[f64], wall: Option<i32>| {
+            let (mut region, id) = spear_region(GameMode::Survival);
+            if let Some(z) = wall {
+                assert!(
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(0, 65, z), mc_bamboo_data::blocks::STONE)
+                );
+            }
+            let cows: Vec<_> = distances
+                .iter()
+                .map(|z| Entity::cow(Vec3::new(0.5, 64.8, 0.5 + z)))
+                .map(|cow| region.entities.spawn(cow))
+                .collect();
+            on_stab(&mut region, id);
+            let health = |cow: &i32| {
+                let cow = region.entities.get(*cow).expect("牛");
+                cow.kind.mob().expect("牛").health
+            };
+            cows.iter()
+                .map(|cow| health(cow) < 10.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hit(&[1.2, 3.0, 4.5, 6.0], None), [false, true, true, false]);
+        assert_eq!(hit(&[3.0, 4.5], Some(4)), [true, false]);
+    }
+
     /// `PiercingWeapon.canHitEntity` 只要 `canBeHitByProjectile`：船也算，`Player.stabAttack`
     /// 走 `VehicleEntity.hurtServer`。
     ///
@@ -5720,7 +5759,7 @@ mod tests {
         let painting = region
             .entities
             .spawn(mc_bamboo_blocks::entity::Entity::painting(
-                BlockPos::new(0, 65, 1),
+                BlockPos::new(0, 65, 3),
                 Direction::North,
                 0,
             ));
@@ -5956,7 +5995,7 @@ mod tests {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
         use mc_bamboo_core::Direction;
         let (mut region, id) = spear_region(GameMode::Survival);
-        let mut entity = Entity::painting(BlockPos::new(0, 65, 1), Direction::North, 0);
+        let mut entity = Entity::painting(BlockPos::new(0, 65, 3), Direction::North, 0);
         if let EntityKind::Painting(painting) = &mut entity.kind {
             painting.invulnerable = true;
         }
@@ -5983,7 +6022,7 @@ mod tests {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
         for invulnerable in [false, true] {
             let (mut region, id) = spear_region(GameMode::Survival);
-            let mut entity = Entity::leash_knot(BlockPos::new(0, 65, 1));
+            let mut entity = Entity::leash_knot(BlockPos::new(0, 65, 3));
             if let EntityKind::LeashKnot(knot) = &mut entity.kind {
                 knot.invulnerable = invulnerable;
             }

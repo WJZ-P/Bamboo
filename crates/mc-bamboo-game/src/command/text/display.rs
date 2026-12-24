@@ -124,7 +124,8 @@ impl<D: Dims> Context<'_, D> {
 
     fn selected(&self, selector: &EntitySelector) -> Option<Vec<Selected>> {
         if selector.current_entity {
-            let found = select::matches_self(self.world.here(), self.row, selector);
+            let dim = self.source.dim.unwrap_or(self.world.here_dim());
+            let found = select::matches_self(self.world, dim, self.row, selector);
             return Some(found.then_some(Selected::Source).into_iter().collect());
         }
         select::targets_with(
@@ -148,30 +149,10 @@ impl<D: Dims> Context<'_, D> {
 
     fn name(&self, target: Selected) -> Option<Component> {
         let board = &self.world.here().global.scoreboard;
-        let public = match target {
-            Selected::Source => &self.row.public,
-            Selected::Live(target @ select::Target::World(id)) => {
-                self.world.holder(target).entities.public_at(id)?
-            }
-            Selected::Live(target @ select::Target::Player(id)) => {
-                let player = self.world.holder(target).players.get(&id)?;
-                return Some(crate::player_death::player_display_name(
-                    board,
-                    &player.name,
-                    *player.uuid.as_bytes(),
-                ));
-            }
-        };
-        crate::vehicle_display_name::of(board, public).or_else(|| {
-            let kind = mc_bamboo_data::registries::entity_type::name_of(public.kind.entity_type())?;
-            let name = source::display_name(self.world, select::Target::World(public.uid))?;
-            Some(crate::vehicle_display_name::styled_with_uuid(
-                board,
-                uuid::Uuid::from_bytes(archive::entity::public_uuid(public)),
-                kind,
-                name,
-            ))
-        })
+        match target {
+            Selected::Source => Some(crate::vehicle_display_name::entity(board, &self.row.public)),
+            Selected::Live(target) => source::full_name(self.world, board, target),
+        }
     }
 
     fn component(&mut self, tag: &Tag, depth: u32) -> Option<Component> {
@@ -189,14 +170,7 @@ impl<D: Dims> Context<'_, D> {
                 .into_iter()
                 .filter_map(|target| self.name(target))
                 .collect();
-            let mut names = names.into_iter();
-            match (names.next(), names.len()) {
-                (None, _) => Component::text(""),
-                (Some(one), 0) => one,
-                (Some(first), _) => names.fold(Component::text("").extra(first), |out, name| {
-                    out.extra(sep.clone()).extra(name)
-                }),
-            }
+            crate::scoreboard::format_list_with(&names, &sep)
         } else if let Some(Tag::Compound(score)) = field(fields, "score") {
             let name = string_field(score, "name")?;
             let holder = if name == "*" {

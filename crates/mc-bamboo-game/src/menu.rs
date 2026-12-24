@@ -1757,6 +1757,43 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
     finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
+/// 这一格的方块实体被换掉了：关掉开着它的菜单。
+///
+/// The block entity in this cell was replaced: close the menus open on it.
+pub(crate) fn block_entity_removed(region: &mut Region, pos: BlockPos) {
+    if region.menus.is_empty() {
+        return;
+    }
+    let ids: Vec<PlayerId> = region
+        .menus
+        .iter()
+        .filter(|(_, menu)| match &menu.station {
+            Some(station) => station.backed_by(pos),
+            None => menu.target.contains(pos),
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        close_menu(region, id);
+    }
+}
+
+/// 关掉方块实体刚被换掉的菜单，讲台也算。官方的 `stillValid` 认方块实体对象，同一刻里又放回
+/// 同一种方块也照样失效；所以记在换掉的时候，不能等到下一次检查再看方块。
+///
+/// Close the menus whose block entity was just replaced, lecterns included. Vanilla's
+/// `stillValid` checks the block entity object and fails even when the same block is back within
+/// the tick, so this is noted at the replacement rather than read off the block later.
+pub(crate) fn close_replaced(region: &mut Region) {
+    if region.block_changes.replaced.is_empty() {
+        return;
+    }
+    for pos in std::mem::take(&mut region.block_changes.replaced) {
+        block_entity_removed(region, pos);
+        crate::lectern::block_entity_removed(region, pos);
+    }
+}
+
 /// 客户端自己关掉了菜单。官方不看 `container_id`，也不回包。
 ///
 /// 官方 `doCloseContainer` 调的是 `containerMenu.removed`：没开别的菜单时关的就是物品栏
@@ -1793,6 +1830,18 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     if let Some(mut menu) = region.menus.remove(&id) {
         finish_menu(region, id, &mut menu, GiveBack::Inventory);
     }
+    station::return_player_grid(region, id, GiveBack::Inventory);
+}
+
+/// 同 [`on_leave`]，客户端也收到关窗：他人已经在别的岛上，不等他自己关。
+///
+/// Like [`on_leave`], telling the client too: the player already stands on another island and
+/// nobody waits for them to close it.
+pub(crate) fn close_for_crossing(region: &mut Region, id: PlayerId) {
+    if virtual_chest::plugin_menu(region, id) {
+        window::because(region, id, mc_bamboo_plugin::abi::CLOSED_GONE);
+    }
+    close_menu(region, id);
     station::return_player_grid(region, id, GiveBack::Inventory);
 }
 
@@ -2200,6 +2249,7 @@ fn official_index(slot: usize) -> Option<i32> {
 /// Each tick broadcasts changes, then closes a menu that is no longer valid. Vanilla
 /// `ServerPlayer.tick` calls `broadcastChanges` before `stillValid`.
 pub(crate) fn tick(region: &mut Region) {
+    close_replaced(region);
     let ids: Vec<PlayerId> = region.menus.keys().copied().collect();
     for id in ids {
         // 工作台这一类菜单自己同步熔炉和酿造台的进度，不走箱子那套槽位广播。
