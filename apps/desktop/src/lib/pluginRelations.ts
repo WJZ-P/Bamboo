@@ -1,4 +1,4 @@
-import type { PluginView } from "../api/bamboo";
+import type { PluginView } from "../api";
 
 type Requirement = PluginView["dependencies"][number];
 

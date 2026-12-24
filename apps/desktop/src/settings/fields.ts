@@ -10,7 +10,7 @@
  * 读一次，现在没有改完立刻生效的选项。
  */
 
-import type { ServerSettings } from "../api/bamboo";
+import type { ServerSettings } from "../api";
 
 /** 两个分区。每个分区下面再按用途分小组，页面把分区标题单独渲染。 */
 export const SECTIONS = [

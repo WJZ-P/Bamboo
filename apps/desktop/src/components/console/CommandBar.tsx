@@ -1,12 +1,11 @@
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { listPlugins } from "../../api/bamboo";
+import { listPlugins, runCommand } from "../../api";
 import { Glyph } from "../../art/Pix";
 import { readList, writeList } from "../../state/prefs";
-import { useServer } from "../../state/ServerContext";
+import { server, useRunning } from "../../state/server";
 import { appear } from "../../theme/mixins";
-import { Button } from "../ui";
 import { type CommandSuggestion, matchingCommands, pluginSuggestions } from "./commandSuggestions";
 
 /**
@@ -156,8 +155,9 @@ const SuggestionHint = styled.span<{ $active: boolean }>`
   }
 `;
 
-export function CommandBar() {
-  const { phase, snapshot, runCommand } = useServer();
+export function CommandBar({ onFailed }: { onFailed: (reason: unknown) => void }) {
+  const running = useRunning();
+  const startedAtMs = server.use((view) => view.snapshot?.startedAtMs);
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(0);
@@ -170,7 +170,6 @@ export function CommandBar() {
   const stash = useRef("");
   const history = useRef<string[]>(readList(HISTORY_KEY));
   const inputRef = useRef<HTMLInputElement>(null);
-  const running = phase === "running";
   const editingRoot = running && focused && cursor < 0 && !composing && /^\/?[a-z0-9_:]+$/i.test(text);
 
   // Only request a live snapshot while editing a root. Prefix changes reuse the same
@@ -195,7 +194,7 @@ export function CommandBar() {
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [editingRoot, snapshot?.startedAtMs]);
+  }, [editingRoot, startedAtMs]);
 
   // 和游戏里一样，按 / 就开始打命令。 / Slash starts a command, as it does in the game.
   useEffect(() => {
@@ -241,7 +240,7 @@ export function CommandBar() {
     writeList(HISTORY_KEY, history.current);
     setText("");
     setCursor(-1);
-    await runCommand(command);
+    await runCommand(command).catch(onFailed);
   };
 
   const recall = (next: number) => {
@@ -338,10 +337,10 @@ export function CommandBar() {
           onBlur={() => setFocused(false)}
         />
       </Field>
-      <Button type="submit" $variant="bamboo" disabled={!running || text.trim().length === 0}>
+      <button type="submit" disabled={!running || text.trim().length === 0}>
         <Glyph name="enter" />
         发送
-      </Button>
+      </button>
     </Bar>
   );
 }

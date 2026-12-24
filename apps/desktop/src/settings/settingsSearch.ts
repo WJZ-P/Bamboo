@@ -1,4 +1,4 @@
-import type { ServerSettings } from "../api/bamboo";
+import type { ServerSettings } from "../api";
 import type { SettingField } from "./fields";
 
 /**

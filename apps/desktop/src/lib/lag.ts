@@ -1,4 +1,4 @@
-import type { LagCause, LagCost, LagDetail, LagPlace, LagReport, LagSpot } from "../api/bamboo";
+import type { LagCause, LagCost, LagDetail, LagPlace, LagReport, LagSpot } from "../api";
 
 /** 每类活的叫法，和没有更具体的原因时该怎么办。 */
 const COSTS: Record<LagCost, { name: string; advice: string }> = {

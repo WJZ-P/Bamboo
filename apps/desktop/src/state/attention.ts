@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useSyncExternalStore } from "react";
 
 import { isPanel } from "../api/panel";
 
@@ -97,6 +98,8 @@ export const attention = {
   },
   getSnapshot: () => state,
 };
+
+export const useAttention = () => useSyncExternalStore(attention.subscribe, attention.getSnapshot);
 
 /**
  * 高频数据的发布节流：闲着时来一条就立刻通知，连着来时每 `gap` 毫秒最多通知一次；

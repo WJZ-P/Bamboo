@@ -1,4 +1,4 @@
-import type { ServerSnapshot } from "../api/bamboo";
+import type { ServerSnapshot } from "../api";
 
 const hostOf = (address: string) => address.slice(0, address.lastIndexOf(":")).replace(/^\[|\]$/g, "");
 const portOf = (address: string) => address.slice(address.lastIndexOf(":") + 1);

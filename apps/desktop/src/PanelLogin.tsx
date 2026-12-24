@@ -1,11 +1,7 @@
 import { useState } from "react";
-import { ThemeProvider } from "styled-components";
+
 import { connect, login, type SignedOut } from "./api/panel";
-import { Item } from "./art/Pix";
-import { Button, Panel, TextInput } from "./components/ui";
-import { useColorMode } from "./state/prefs";
-import { GlobalStyle } from "./theme/GlobalStyle";
-import { lightTheme, theme } from "./theme/theme";
+import { errorText, t } from "./i18n";
 
 interface PanelLoginProps {
   start: () => void;
@@ -15,72 +11,38 @@ interface PanelLoginProps {
   reason?: Error;
 }
 
+/** 网页面板的登录。令牌换成 cookie 以后网页手里不留它。 / Signing in to the web panel. */
 export function PanelLogin({ start, onExpired, reason }: PanelLoginProps) {
-  const [mode] = useColorMode();
-  const palette = mode === "light" ? lightTheme : theme;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(reason?.message ?? "");
+  const [error, setError] = useState(reason && errorText(reason));
+  const submit = async (form: FormData) => {
+    setBusy(true);
+    try {
+      await login(form.get("token") as string, form.has("remember"));
+      await connect(onExpired);
+      start();
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(false);
+    }
+  };
   return (
-    <ThemeProvider theme={palette}>
-      <GlobalStyle />
-      <main
-        style={{
-          height: "100%",
-          display: "grid",
-          placeItems: "center",
-          gridTemplateRows: "minmax(max-content, 1fr)",
-          overflow: "auto",
-          paddingBlock: 12,
-          background: palette.light ? palette.color.void : "var(--tex-deepslate)",
-          backgroundSize: 32,
+    <main>
+      <h1>{t("Bamboo 服务器面板", "Bamboo server panel")}</h1>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(new FormData(event.currentTarget));
         }}
       >
-        <Panel style={{ width: "min(410px, 94vw)", padding: 24 }}>
-          <h1 style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 24, margin: "0 0 16px" }}>
-            <Item name="bamboo" />
-            Bamboo 服务器面板
-          </h1>
-          <form
-            style={{ display: "grid", gap: 12 }}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              const form = new FormData(e.currentTarget);
-              try {
-                await login(form.get("token") as string, form.has("remember"));
-                await connect(onExpired);
-                start();
-              } catch (e) {
-                setError(e instanceof Error ? e.message : "连接失败");
-                setBusy(false);
-              }
-            }}
-          >
-            <label htmlFor="token">输入启动面板时设置的管理令牌</label>
-            <TextInput
-              required
-              autoFocus
-              type="password"
-              autoComplete="current-password"
-              name="token"
-              id="token"
-              placeholder="BAMBOO_PANEL_TOKEN"
-            />
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" name="remember" style={{ width: 18, height: 18, margin: 0 }} />
-              记住这台设备 30 天
-            </label>
-            {error && (
-              <span role="alert" style={{ color: palette.color.red }}>
-                {error}
-              </span>
-            )}
-            <Button type="submit" $variant="bamboo" disabled={busy}>
-              {busy ? "连接中…" : "连接服务器"}
-            </Button>
-          </form>
-        </Panel>
-      </main>
-    </ThemeProvider>
+        <label htmlFor="token">{t("管理令牌", "Admin token")}</label>
+        <input required autoFocus type="password" autoComplete="current-password" name="token" id="token" />
+        <label>
+          <input type="checkbox" name="remember" /> {t("记住这台设备 30 天", "Remember this device for 30 days")}
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>{busy ? t("正在连接", "Connecting") : t("进去", "Sign in")}</button>
+      </form>
+    </main>
   );
 }

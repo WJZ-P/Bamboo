@@ -11,11 +11,10 @@ import {
 } from "react";
 import styled, { useTheme } from "styled-components";
 
-import type { LogLevel, LogLine } from "../../api/bamboo";
-import { formatClock } from "../../lib/format";
-import { appear } from "../../theme/mixins";
+import type { LogLevel, LogLine } from "../../api";
+import { formatSeconds } from "../../i18n";
+import { appear, wellSurface } from "../../theme/mixins";
 import { theme } from "../../theme/theme";
-import { Well } from "../ui";
 import { protectLog } from "./logSelection";
 
 /**
@@ -106,7 +105,8 @@ function wrap(message: string, firstWidth: number, restWidth: number): Rows {
 
 // ---------------------------------------------------------------- 样式
 
-const Frame = styled(Well)<{ $columns: typeof WIDE }>`
+const Frame = styled.div<{ $columns: typeof WIDE }>`
+  ${wellSurface}
   --time-width: ${({ $columns }) => $columns.time}px;
   --level-width: ${({ $columns }) => $columns.level}px;
   --log-padding: ${({ $columns }) => $columns.padding}px;
@@ -248,7 +248,7 @@ const VisualRow = memo(function VisualRow({ line, start, end, first, query }: Vi
     <Row style={{ background: TINT[line.level], color: theme.light ? theme.color.text : MESSAGE_COLOR[line.level] }}>
       {first ? (
         <>
-          <Time>{formatClock(line.timestampMs)} </Time>
+          <Time>{formatSeconds(line.timestampMs)} </Time>
           <Level style={{ color: theme.log[line.level] }}>{line.level} </Level>
         </>
       ) : (

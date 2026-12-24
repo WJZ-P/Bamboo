@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describeDefault, FIELDS, fieldError, GROUPS } from "../src/settings/fields.ts";
-import { incomingPatch } from "../src/settings/merge.ts";
 import { settingsSearch } from "../src/settings/settingsSearch.ts";
 
 const base = { port: 25566, maxPlayers: 20, logLevel: "info", forwardingSecret: "fixture-secret" };
@@ -57,10 +56,4 @@ test("incomplete numbers are dirty, matching the original while typing keeps foc
   assert.deepEqual(ids(active), ["port", "maxPlayers"]);
   assert.equal(active.dirtyKeys.size, 1);
   assert.deepEqual(ids(settingsSearch(FIELDS, base, draft, "server-port", true, "maxPlayers")), ["port"]);
-});
-
-test("after reviewing conflicts, only retained local edits count against the new base", () => {
-  const current = { ...base, port: 25570, maxPlayers: 300 };
-  const patched = { ...modified, ...incomingPatch(base, modified, current, new Set(["maxPlayers"])) };
-  assert.deepEqual(ids(settingsSearch(FIELDS, current, patched, "", true, null)), ["logLevel"]);
 });

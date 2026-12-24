@@ -1,17 +1,17 @@
 /**
  * 假后端的插件数据：每一种状态和每一种跳过原因都有一个，运行时累计回调和异步任务耗时，
- * 也有登记了通道、带随附数据包的插件。
- * 地址栏 `plugins=0` 时 `plugins/` 是空的。
+ * 也有登记了通道、带随附数据包的插件。装、停、删在 `plugin-desk.ts`。
  *
- * Demo plugins for the fake backend: one of every state and skip reason, with callback
- * time growing while the server runs. `plugins=0` in the address bar empties `plugins/`.
+ * Demo plugins for the fake backend: one of every state and skip reason, with callback time growing
+ * while the server runs. Installing, switching and removing is in `plugin-desk.ts`.
  */
 
-import type { PluginView, PluginsView } from "../api/bamboo";
+import type { PluginView, PluginsView } from "../api";
 
 const TARGET = "aarch64-apple-darwin";
 
 const base = (directory: string, id: string, overrides: Partial<PluginView>): PluginView => ({
+  file: overrides.source?.kind === "archive" ? `${id}.zip` : id,
   id,
   name: id,
   version: "1.0.0",
@@ -23,6 +23,8 @@ const base = (directory: string, id: string, overrides: Partial<PluginView>): Pl
   state: "ready",
   reason: null,
   detail: null,
+  facts: null,
+  targets: [TARGET],
   commands: [],
   permissions: [],
   channels: [],
@@ -31,6 +33,10 @@ const base = (directory: string, id: string, overrides: Partial<PluginView>): Pl
   callbackCalls: 0,
   asyncNanos: 0,
   asyncCalls: 0,
+  msPerTick: 0,
+  canReload: false,
+  pending: null,
+  pendingVersion: null,
   ...overrides,
 });
 
@@ -51,6 +57,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       abi: running ? "1.1" : "1",
       callbackCalls: running ? 3 + rate * calls : 0,
       callbackNanos: running ? (3 + rate * calls) * nanos : 0,
+      msPerTick: running ? (rate * nanos) / 20 / 1e6 : 0,
       ...overrides,
     });
   };
@@ -72,6 +79,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       source: { kind: "archive", path: `${directory}/economy.zip`, target: TARGET },
       commands: ["money", "pay", "baltop"],
       permissions: ["economy.pay", "economy.admin"],
+      canReload: running,
       channels: ["coins:balance", "coins:sync"],
       datapack: "plugin/economy",
       asyncCalls: running ? 1 + Math.floor(calls / 10) : 0,
@@ -101,6 +109,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "dependency",
       detail: "requires economy >=4",
+      facts: { kind: "dependency", needs: [{ id: "economy", requirement: ">=4", installed: "3.2.1", off: false }] },
     }),
     base(directory, "chat-format", {
       name: "Chat Format",
@@ -108,6 +117,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "cycle",
       detail: "cyclic plugin dependency",
+      facts: { kind: "cycle", ids: ["chat-format", "teams"] },
     }),
     base(directory, "legacy-ranks", {
       name: "Legacy Ranks",
@@ -116,6 +126,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "abi",
       detail: "requires ABI major 2, host provides 1",
+      facts: { kind: "abi", needs: "2.0", host: "1.1" },
     }),
     base(directory, "teams", {
       name: "Teams",
@@ -123,6 +134,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "cycle",
       detail: "cyclic plugin dependency",
+      facts: { kind: "cycle", ids: ["chat-format", "teams"] },
     }),
     base(directory, "worldedit-lite", {
       name: "WorldEdit Lite",
@@ -131,6 +143,8 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "missingLibrary",
       detail: `missing library for ${TARGET}`,
+      facts: { kind: "missingLibrary", wanted: TARGET, has: ["x86_64-pc-windows-msvc"] },
+      targets: ["x86_64-pc-windows-msvc"],
     }),
     base(directory, "notes", {
       name: "",
@@ -139,6 +153,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       state: "skipped",
       reason: "manifest",
       detail: "TOML parse error at line 3, column 8: expected `=`",
+      facts: { kind: "manifest", line: 3, key: null },
     }),
   ];
 }
@@ -167,5 +182,8 @@ export function pluginsView(
     devRestart: running && list.some((plugin) => plugin.state === "enabled"),
     directory,
     plugins: list,
+    restartNeeded: false,
+    trouble: list.filter(({ state, reason }) => state === "disabled" || (state === "skipped" && reason !== "turnedOff")).length,
+    strays: count < 0 ? [{ file: "EssentialsX-2.21.0.jar", why: "bukkit" }] : [],
   };
 }

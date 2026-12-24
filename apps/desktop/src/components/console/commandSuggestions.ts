@@ -1,4 +1,4 @@
-import type { PluginsView } from "../../api/bamboo";
+import type { PluginsView } from "../../api";
 
 export interface CommandSuggestion {
   text: string;

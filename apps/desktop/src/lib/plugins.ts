@@ -1,7 +1,8 @@
-import type { PluginStateName, PluginView, SkipReasonName } from "../api/bamboo";
+import type { PluginStateName, PluginView, SkipReasonName } from "../api";
 
 /** 跳过原因的中文说明，和 Rust 侧 `SkipReason` 一一对应。 */
 export const SKIP_REASONS: Record<SkipReasonName, string> = {
+  turnedOff: "已停用",
   manifest: "清单有错",
   duplicateId: "ID 重复",
   abi: "ABI 版本不符",

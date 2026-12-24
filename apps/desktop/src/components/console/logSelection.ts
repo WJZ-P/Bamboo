@@ -1,4 +1,4 @@
-import type { LogLevel, LogLine } from "../../api/bamboo";
+import type { LogLevel, LogLine } from "../../api";
 
 function firstAfter(lines: LogLine[], id: number) {
   let low = 0;
