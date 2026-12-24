@@ -529,6 +529,35 @@ fn an_island_split_and_merge_keeps_blocks_light_and_revisions() {
     );
 }
 
+/// 正在编辑告示牌的人跟着区块走：拆到另一座岛上只在那边看得见，合回来都在。
+/// Whoever edits a sign goes with its chunk: after a split only that island reports them, and
+/// merging brings them back.
+#[test]
+fn sign_editors_follow_their_chunk_through_splits_and_merges() {
+    use mc_bamboo_core::sign::SignContent;
+    let (mut store, _, second) = two_cluster_store();
+    let near = BlockPos::new(8, -59, 8);
+    let far = BlockPos::new(second[0].x * 16 + 8, -59, second[0].z * 16 + 8);
+    for (pos, who) in [(near, 1), (far, 2)] {
+        store.set_block(pos, blocks::OAK_SIGN);
+        let content = SignContent {
+            editor: Some([who; 16]),
+            ..SignContent::default()
+        };
+        assert!(store.set_sign(pos, content));
+    }
+    store.finish_light_updates();
+    let both = store.sign_editors();
+    assert_eq!(both.len(), 2);
+
+    let moved = second.iter().copied().collect();
+    let mut island = store.split_off(&moved).expect("光照已算完");
+    assert_eq!(island.sign_editors(), [(far, [2; 16])]);
+    assert_eq!(store.sign_editors(), [(near, [1; 16])]);
+    store.absorb_ok(&mut island);
+    assert_eq!(store.sign_editors(), both);
+}
+
 /// 两片区块各改一批方块（不算光照）。`many` 为真时每片改一千多格：光照任务每 1000 个
 /// 排成一轮，这样拆合时既有排好的轮次、又有正在攒的一轮，还有留着的区块副本；最后
 /// 再把一处光源放上又拆掉（排好的轮次之后的改动）。
