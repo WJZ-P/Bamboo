@@ -593,15 +593,15 @@ impl World {
                     return wait(Inbound::ConsoleRequest(line, reply));
                 }
                 let before = self.master.console_saves.len();
-                console::listen(console::Answer::default());
-                let done = self.try_message(Inbound::ConsoleCommand(line));
+                let waiting = console::Waiting::new(reply);
+                let done = console::heard_by(Some(waiting.clone()), || {
+                    self.try_message(Inbound::ConsoleCommand(line))
+                });
                 debug_assert!(done.is_ok(), "岛都停放着，不会再等");
-                let answer = console::heard();
-                match self.master.console_saves.get_mut(before) {
-                    // `save-all` 成没成要等落盘，见 `World::report_save`。
-                    // How `save-all` went is known once it is on disk, see `World::report_save`.
-                    Some(save) => *save = (answer, Some(reply)),
-                    None => reply(answer),
+                // `save-all` 成没成要等落盘，见 `World::report_save`。
+                // How `save-all` went is known once it is on disk, see `World::report_save`.
+                if let Some(save) = self.master.console_saves.get_mut(before) {
+                    *save = Some(waiting);
                 }
                 Ok(())
             }

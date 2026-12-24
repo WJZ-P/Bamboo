@@ -763,10 +763,8 @@ pub(crate) struct Master {
     deferred_save_all: Vec<(bool, PlayerId)>,
     /// 控制台发的 `save-all`，先发的在前，存盘也按这个次序完成；有人等着结果的带着他。
     /// Each `save-all` of the console in the order the saves finish, with whoever waits for it.
-    console_saves: std::collections::VecDeque<(
-        crate::command::console::Answer,
-        Option<crate::command::console::Reply>,
-    )>,
+    console_saves:
+        std::collections::VecDeque<Option<std::sync::Arc<crate::command::console::Waiting>>>,
     /// 分离驱动下岛开头收信用的信件列表，跨刻复用容量。
     posted_scratch: Vec<Posted>,
     /// 多岛开着（`WorldConfig::islands`，且不是无限超平坦）。
@@ -5143,19 +5141,14 @@ impl World {
         self.run_or_hold(Box::new(move |world: &mut Self| {
             let waiting = (source == console::SOURCE)
                 .then(|| world.master.console_saves.pop_front())
+                .flatten()
                 .flatten();
-            let reply = waiting.and_then(|(answer, reply)| {
-                console::listen(answer);
-                reply
-            });
             let island = world.island_for_feedback(source);
-            world.on_master(island, Borrow::All, |_, region| {
-                crate::command::feedback::save_completed(region, source, ok);
+            console::heard_by(waiting, || {
+                world.on_master(island, Borrow::All, |_, region| {
+                    crate::command::feedback::save_completed(region, source, ok);
+                });
             });
-            let answer = console::heard();
-            if let Some(reply) = reply {
-                reply(answer);
-            }
         }));
     }
 

@@ -169,66 +169,74 @@ impl World {
             return Some(cmd);
         }
         let mut waiting = false;
-        self.on_master_world(owner, Borrow::World(BorrowClass::Other), |global, world| {
-            let mut run = |world: &mut crate::command::CommandWorld<'_>| {
-                world.with_dim(cmd.dim, |world| match &mut cmd.task {
-                    Task::Place { parsed, .. } => crate::command::run_ready(
-                        &mut crate::global_port::GlobalPort::Direct(global),
-                        world,
-                        cmd.bound.id,
-                        &parsed.input,
-                        parsed.clone(),
-                    ),
-                    Task::Spread {
-                        plan,
-                        line,
-                        callbacks,
-                    } => {
-                        let Some(result) = plan.advance(world, cmd.bound.id) else {
-                            waiting = true;
-                            return;
-                        };
-                        match &result {
-                            Ok(_) => base_command_block::record_success(cmd.bound.id),
-                            Err(failure) if !callbacks.as_ref().is_some_and(|c| c.forked) => {
-                                crate::command::feedback::report(world, cmd.bound.id, line, failure)
+        let heard = cmd.waiting.clone();
+        crate::command::console::heard_by(heard, || {
+            self.on_master_world(owner, Borrow::World(BorrowClass::Other), |global, world| {
+                let mut run = |world: &mut crate::command::CommandWorld<'_>| {
+                    world.with_dim(cmd.dim, |world| match &mut cmd.task {
+                        Task::Place { parsed, .. } => crate::command::run_ready(
+                            &mut crate::global_port::GlobalPort::Direct(global),
+                            world,
+                            cmd.bound.id,
+                            &parsed.input,
+                            parsed.clone(),
+                        ),
+                        Task::Spread {
+                            plan,
+                            line,
+                            callbacks,
+                        } => {
+                            let Some(result) = plan.advance(world, cmd.bound.id) else {
+                                waiting = true;
+                                return;
+                            };
+                            match &result {
+                                Ok(_) => base_command_block::record_success(cmd.bound.id),
+                                Err(failure) if !callbacks.as_ref().is_some_and(|c| c.forked) => {
+                                    crate::command::feedback::report(
+                                        world,
+                                        cmd.bound.id,
+                                        line,
+                                        failure,
+                                    )
+                                }
+                                Err(_) => {}
                             }
-                            Err(_) => {}
+                            if let Some(callbacks) = callbacks {
+                                callbacks.finish(global, world, result.ok());
+                            }
                         }
-                        if let Some(callbacks) = callbacks {
-                            callbacks.finish(global, world, result.ok());
-                        }
-                    }
-                })
-            };
-            if let Some((receiver, track)) = cmd.receiver.clone() {
-                let block = matches!(receiver, Owner::Block(_));
-                let output = crate::command::feedback::with_silence(cmd.bound.silent, || {
-                    base_command_block::capture(
-                        cmd.bound.id,
-                        receiver,
-                        track,
-                        cmd.bound.source,
-                        || run(world),
-                    )
-                });
-                if waiting {
-                    return;
-                }
-                if block {
-                    crate::command_block::finish_output(world, pos, output);
-                } else {
-                    world.entities.with_mut(cmd.bound.id.0, |e| {
-                        if let EntityKind::Minecart(cart) = &mut e.kind
-                            && let Some(base) = &mut cart.command_block
-                        {
-                            crate::minecart_command::finish_output(base, output);
-                        }
+                    })
+                };
+                if let Some((receiver, track)) = cmd.receiver.clone() {
+                    let block = matches!(receiver, Owner::Block(_));
+                    let output = crate::command::feedback::with_silence(cmd.bound.silent, || {
+                        base_command_block::capture(
+                            cmd.bound.id,
+                            receiver,
+                            track,
+                            cmd.bound.source,
+                            || run(world),
+                        )
                     });
+                    if waiting {
+                        return;
+                    }
+                    if block {
+                        crate::command_block::finish_output(world, pos, output);
+                    } else {
+                        world.entities.with_mut(cmd.bound.id.0, |e| {
+                            if let EntityKind::Minecart(cart) = &mut e.kind
+                                && let Some(base) = &mut cart.command_block
+                            {
+                                crate::minecart_command::finish_output(base, output);
+                            }
+                        });
+                    }
+                } else {
+                    cmd.bound.enter(|| run(world));
                 }
-            } else {
-                cmd.bound.enter(|| run(world));
-            }
+            });
         });
         if waiting && let Task::Spread { plan, .. } = &cmd.task {
             self.spread_lease(Some((cmd.dim, plan.chunks().collect())));

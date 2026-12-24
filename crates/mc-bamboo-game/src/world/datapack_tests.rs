@@ -1332,6 +1332,21 @@ fn a_console_request_is_answered_with_its_own_output() {
         assert_eq!(saved.output.len(), 2, "{saved:?}");
         assert_eq!(saved.output[1], "Saved the game");
     }
+
+    // 要等区块的，等到真的有了结果才回话，成没成都不能猜。
+    // One that waits for chunks is answered once it is known how it went.
+    let _kitten = server.join_and_settle("Kitten");
+    ask(&server, "spreadplayers 4000 4000 0 8 false Kitten");
+    let answer = wait(&mut server);
+    assert!(!answer.failed && answer.output.len() == 1, "{answer:?}");
+    assert!(answer.output[0].starts_with("Spread 1"), "{answer:?}");
+    ask(
+        &server,
+        "spreadplayers 8000 8000 0 8 under -64 false Kitten",
+    );
+    let answer = wait(&mut server);
+    assert!(answer.failed, "{answer:?}");
+    assert!(answer.output[0].starts_with("Could not"), "{answer:?}");
     server.shut_down();
 }
 
