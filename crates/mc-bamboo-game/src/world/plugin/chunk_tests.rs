@@ -590,6 +590,9 @@ fn a_chunk_generated_for_a_plugin_matches_the_pipeline() {
         ..WorldConfig::default()
     };
     let mut world = World::new(config, receiver);
+    // 没有玩家，走满 1200 刻就会暂停；慢机器上那时还没生成完。
+    // Without players the world pauses after 1200 ticks, before a slow machine is done generating.
+    world.master.global.properties.pause_when_empty_seconds = 0;
     for (dim, pos) in [
         (DimId::Overworld, ChunkPos::new(5, -3)),
         (DimId::Overworld, ChunkPos::new(-20, 11)),
@@ -640,6 +643,9 @@ fn a_chunk_neighbours_depend_on_generates_the_same_after_a_discard() {
         ..WorldConfig::default()
     };
     let mut world = World::new(config, receiver);
+    // 没有玩家，走满 1200 刻就会暂停；慢机器上那时还没生成完。
+    // Without players the world pauses after 1200 ticks, before a slow machine is done generating.
+    world.master.global.properties.pause_when_empty_seconds = 0;
     let (at, beside) = (ChunkPos::new(40, -3), ChunkPos::new(41, -3));
     let ticket = |pos| (TicketType::Plugin, pos, FULL_CHUNK_LEVEL);
     let add = |(ty, pos, level)| TicketOp::Add { ty, pos, level };

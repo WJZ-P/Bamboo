@@ -12,6 +12,7 @@
 mod common;
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -55,7 +56,12 @@ fn log() -> &'static Mutex<Vec<u8>> {
 /// 含有 `part` 的行，去掉时间、级别和模块。 / Lines with `part`, without time, level and module.
 fn lines_with(part: &str) -> Vec<String> {
     let text = String::from_utf8(log().lock().unwrap().clone()).unwrap();
-    text.lines()
+    let starts = STARTS.lock().unwrap();
+    let from = starts.iter().filter(|(address, _)| part.contains(*address));
+    let from = from.map(|(_, &from)| from).max().unwrap_or(0);
+    drop(starts);
+    text[from..]
+        .lines()
         .filter(|line| line.contains(part))
         .map(|line| {
             let (_, line) = line.split_once(" INFO ").expect("只该有 INFO");
@@ -96,6 +102,19 @@ fn address(client: &Client) -> String {
     format!("/{}", client.stream.local_addr().unwrap())
 }
 
+/// 每个地址连上之前日志写到了哪。关掉的端口系统会再发给后来的连接，前一条留下的行不能算它的。
+///
+/// Where the log stood before each address connected. The system hands closed ports to later
+/// connections, which must not be taken for the ones that left lines before.
+static STARTS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+async fn connect(server: &TestServer) -> Client {
+    let from = log().lock().unwrap().len();
+    let client = server.connect().await;
+    STARTS.lock().unwrap().insert(address(&client), from);
+    client
+}
+
 fn small_world() -> ServerConfig {
     log();
     ServerConfig {
@@ -130,7 +149,7 @@ async fn refused(
     reason: serde_json::Value,
     line: &str,
 ) {
-    let mut client = server.connect().await;
+    let mut client = connect(server).await;
     let address = address(&client);
     for packet in packets {
         client.send(packet).await;
@@ -283,7 +302,7 @@ async fn slow_logins_and_lost_connections_are_logged() {
     .await;
 
     // 配置阶段到点。 / The limit expires during configuration.
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let slow = address(&client);
     client.send(&handshake(LOGIN_INTENT)).await;
     client.send(&hello("Slow")).await;
@@ -300,7 +319,7 @@ async fn slow_logins_and_lost_connections_are_logged() {
     );
 
     // 登录到一半自己走了，和解不开的包。 / Leaving halfway through login, and a broken packet.
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let gone = address(&client);
     client.send(&handshake(LOGIN_INTENT)).await;
     client.send(&hello("Gone")).await;
@@ -311,7 +330,7 @@ async fn slow_logins_and_lost_connections_are_logged() {
         lines[0].starts_with(&format!("Gone ({gone}) lost connection: Disconnected")),
         "{lines:?}"
     );
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let broken = address(&client);
     client.send(&frame(b"ET / HTTP/1.1")).await;
     client.assert_closed().await;
@@ -330,7 +349,7 @@ async fn slow_logins_and_lost_connections_are_logged() {
 #[tokio::test]
 async fn pings_and_port_probes_are_not_logged() {
     let server = TestServer::start(small_world()).await;
-    let mut ping = server.connect().await;
+    let mut ping = connect(&server).await;
     let mut quiet = vec![address(&ping)];
     ping.send(&handshake(STATUS_INTENT)).await;
     ping.send(&status_request()).await;
@@ -338,16 +357,16 @@ async fn pings_and_port_probes_are_not_logged() {
     ping.send(&ping_request(1)).await;
     ping.read_frame().await;
     // 列表里只看一眼就关。 / A list that closes after a look.
-    let mut look = server.connect().await;
+    let mut look = connect(&server).await;
     quiet.push(address(&look));
     look.send(&handshake(STATUS_INTENT)).await;
     look.send(&status_request()).await;
     look.read_frame().await;
     // 旧式 ping，和连上就关的端口探测。 / The legacy ping, and a probe that just connects.
-    let mut legacy = server.connect().await;
+    let mut legacy = connect(&server).await;
     quiet.push(address(&legacy));
     legacy.send(&[0xFE, 0x01, 0xFA]).await;
-    let probe = server.connect().await;
+    let probe = connect(&server).await;
     quiet.push(address(&probe));
     drop((ping, look, legacy, probe));
 
@@ -439,7 +458,7 @@ async fn hidden_addresses_stay_out_of_every_line() {
         ..small_world()
     })
     .await;
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let address = address(&client);
     client.send(&handshake(LOGIN_INTENT)).await;
     client.send(&hello("Shy")).await;
@@ -460,7 +479,7 @@ async fn a_flood_from_one_address_does_not_fill_the_log() {
     let server = TestServer::start(small_world()).await;
     let mut addresses = Vec::new();
     for _ in 0..LINES_PER_SOURCE * 2 {
-        let mut client = server.connect().await;
+        let mut client = connect(&server).await;
         addresses.push(address(&client));
         client.send(&handshake_with_protocol(1, LOGIN_INTENT)).await;
         let (id, _) = json_packet(&client.read_frame().await);
@@ -489,9 +508,9 @@ async fn running_out_of_slots_is_logged() {
         ..small_world()
     })
     .await;
-    let waiting = server.connect().await;
+    let waiting = connect(&server).await;
     sleep(Duration::from_millis(100)).await;
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let address = address(&client);
     client.assert_closed().await;
     let lines = wait_for(&address, 1).await;
@@ -509,7 +528,7 @@ async fn running_out_of_slots_is_logged() {
 #[tokio::test]
 async fn a_configuration_disconnect_is_logged() {
     let server = TestServer::start(small_world()).await;
-    let mut client = server.connect().await;
+    let mut client = connect(&server).await;
     let address = address(&client);
     client.send(&handshake(LOGIN_INTENT)).await;
     client.send(&hello("Odd")).await;
