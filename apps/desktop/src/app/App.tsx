@@ -5,7 +5,7 @@ import { errorText, t, useLanguage } from "../i18n";
 import { usePref } from "../state/prefs";
 import { useRunning } from "../state/server";
 import { useWorldClock } from "../state/world";
-import { Button, Empty, Overlays, unseen, Window } from "../ui";
+import { Button, Empty, media, Overlays, unseen, Window } from "../ui";
 import { WorldBackdrop } from "../world/WorldBackdrop";
 import { Hud, PLACES } from "./Hud";
 import { LeaveGuard } from "./leave";
@@ -58,6 +58,10 @@ const Skip = styled.a`
     left: 8px;
     padding: 6px 14px;
     background: #000000;
+  }
+
+  ${media.phone} {
+    display: none;
   }
 `;
 

@@ -23,6 +23,12 @@ const SIZES = [[1440, 900], [1120, 760], [820, 1100], [390, 844]];
 const PAGES = [
   // 名字、地址（不带 lang）、画好了的标志、最多几个节点。
   { name: "gallery", path: "/gallery.html?plain", ready: "#inventory", nodes: 2600, dialogs: true },
+  // 外壳：顶栏、快捷栏、断线提示、登录。各页再各加一行。 / The shell; every page adds its own line.
+  { name: "shell", path: "/?scene=panel&host=panel&quiet=1", ready: "#main > *", nodes: 1200 },
+  { name: "shell-stopped", path: "/?scene=broken&host=panel&quiet=1", ready: "#main > *", nodes: 1200 },
+  { name: "shell-offline", path: "/?scene=offline&host=panel&quiet=1", ready: "[role=alert]", nodes: 1200 },
+  { name: "shell-backup", path: "/?scene=backup&host=panel&quiet=1", ready: "[role=progressbar]", nodes: 1200 },
+  { name: "login", path: "/?scene=login&host=panel&quiet=1", ready: "form", nodes: 200 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
 const skip = chromePath() ? false : "这台机器上没装 Chrome";

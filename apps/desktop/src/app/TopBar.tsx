@@ -62,7 +62,7 @@ const Words = styled.div`
     ${cut}
   }
 
-  & > a {
+  & > [data-tone] {
     flex: 0 1 auto;
     color: var(--dim);
     ${cut}
@@ -71,7 +71,7 @@ const Words = styled.div`
     &[data-tone="wait"] { color: var(--gold); }
 
     ${media.mouse} {
-      &:hover {
+      &:is(a):hover {
         color: #ffffff;
         text-decoration: underline;
         text-decoration-thickness: 2px;
@@ -86,10 +86,10 @@ const Words = styled.div`
     justify-content: center;
     gap: 0;
 
-    & > h1, & > a {
+    & > h1, & > [data-tone] {
       line-height: 22px;
     }
-    & > a {
+    & > [data-tone] {
       font-size: 14px;
     }
   }
@@ -264,10 +264,18 @@ export function TopBar({ children }: { children?: ReactNode }) {
   return (
     <Bar {...drag} data-mac={!isPanel && isMac ? "" : undefined} data-frame={!isPanel && !isMac ? "" : undefined}>
       <Icon name="bamboo" />
-      <Words {...drag}>
-        <h1 {...drag} {...tip(version && { title: name, lore: `Bamboo ${version}`, note: `Minecraft Java ${game}` })}>{name}</h1>
-        <a href={status.href} data-tone={status.tone}>{status.text}</a>
-      </Words>
+      {phone ? (
+        // 整块都能点，手指才按得准。 / One target tall enough for a finger.
+        <Words as="a" href={status.href}>
+          <h1>{name}</h1>
+          <span data-tone={status.tone}>{status.text}</span>
+        </Words>
+      ) : (
+        <Words {...drag}>
+          <h1 {...drag} {...tip(version && { title: name, lore: `Bamboo ${version}`, note: `Minecraft Java ${game}` })}>{name}</h1>
+          <a href={status.href} data-tone={status.tone}>{status.text}</a>
+        </Words>
+      )}
       <Told role="status">{phase && phaseName(phase)}</Told>
       <Tools>
         {phone

@@ -14,7 +14,7 @@ import { installTextures, startTheme } from "./theme";
 // Previewing in a plain browser installs the fake backend first. The condition is a constant false in
 // real builds, so the fake data never ships.
 if ((import.meta.env.DEV || import.meta.env.MODE === "mock") && !("__TAURI_INTERNALS__" in window)) {
-  (await import("./mock")).installMock();
+  await (await import("./mock")).installMock();
 }
 
 startTheme();
