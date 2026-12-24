@@ -337,6 +337,7 @@ function Restored() {
   const event = restored.use((view) => view.events[0]);
   const phase = usePhase();
   const now = useNow();
+  const broken = world.use((view) => view.error !== null);
   const [busy, setBusy] = useState(false);
   const recent = useMemo(() => event !== undefined && now - event.atMs < RECENT_MS, [event, now]);
   if (!event || event.kind !== "restored" || !recent) return null;
@@ -344,7 +345,7 @@ function Restored() {
   return (
     <Notice
       icon="chest"
-      action={phase === "stopped" && (
+      action={phase === "stopped" && !broken && (
         <Button size="small" icon="play" busy={busy} onClick={async () => {
           setBusy(true);
           await told(start(), t("没开起来", "It did not start"));

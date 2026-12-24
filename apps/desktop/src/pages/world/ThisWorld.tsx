@@ -73,7 +73,7 @@ function Saving({ autosave, at, running }: { autosave: boolean; at: number | nul
     setBusy(false);
   };
   return (
-    <Block title={t("存盘", "Saving")} aside={at !== null && <Dim>{t(<>上次是<Ago at={at} /></>, <>Last saved <Ago at={at} /></>)}</Dim>}>
+    <Block title={t("存盘", "Saving")} aside={at !== null && <Dim>{t(<>上次是 <Ago at={at} /></>, <>Last saved <Ago at={at} /></>)}</Dim>}>
       <Line $gap={18}>
         <Lever
           on={autosave}
