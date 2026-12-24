@@ -51,6 +51,8 @@ function fromFacts(facts: PluginFacts, all: readonly PluginView[]): Told {
         ? { why: `它是给旧版 Bamboo 做的（插件接口 ${facts.needs}，现在是 ${facts.host}）。`, fix: "去作者那里找新一点的版本。" }
         : { why: `它要更新的 Bamboo（插件接口 ${facts.needs}，现在是 ${facts.host}）。`, fix: "更新 Bamboo，或者装这个插件早一点的版本。" };
     case "missingLibrary":
+      // 平台是对的，文件名不是 `lib插件id` 那个。 / Right platform, wrong file name.
+      if (facts.has.includes(facts.wanted)) return { why: "包里程序的文件名和插件的 id 对不上。", fix: "包打错了，请作者重新打一个。" };
       return {
         why: `包里没有 ${platform(facts.wanted)} 能用的${facts.has.length ? `，只有 ${facts.has.map(platform).join("、")} 的` : ""}。`,
         fix: OTHER_BUILD,
@@ -58,6 +60,7 @@ function fromFacts(facts: PluginFacts, all: readonly PluginView[]): Told {
     case "badLibrary":
       if (facts.why === "entry") return { why: "里面的程序不是 Bamboo 插件。", fix: "看看是不是下错了文件。" };
       if (facts.why === "glibc") return { why: `它要更新的系统（glibc ${facts.found}）。`, fix: "升级服务器的系统，或者请作者出一份旧系统能用的。" };
+      if (!facts.found) return { why: "里面的程序认不出来，多半是坏了。", fix: OTHER_BUILD };
       return { why: `里面的程序是给别的${facts.why === "system" ? "系统" : " CPU "}做的（${facts.found}）。`, fix: OTHER_BUILD };
     case "dependency":
       return {

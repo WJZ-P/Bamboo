@@ -474,7 +474,7 @@ fn what_is_not_a_plugin_package_says_what_it_is() {
     assert_eq!(found(&place.draft(b"<html>404</html>")), Layout::Nothing);
     assert_eq!(
         found(&place.draft(&whole[..whole.len() / 2])),
-        Layout::Nothing
+        Layout::Damaged
     );
     assert_eq!(
         found(&place.draft(&pack(&[("readme", vec![])]))),

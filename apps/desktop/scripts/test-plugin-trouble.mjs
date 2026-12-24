@@ -28,6 +28,11 @@ test("reasons name plugins, versions and platforms the way people do", () => {
   assert.match(why({ kind: "abi", needs: "1.10", host: "1.9" }), /更新的 Bamboo/);
   assert.equal(why({ kind: "manifest", line: 3, key: "id" }), "它的 plugin.toml 第 3 行「id」写错了。");
   assert.equal(why({ kind: "manifest", line: null, key: null }), "它的 plugin.toml 写错了。");
+  const wanted = "aarch64-apple-darwin";
+  assert.match(why({ kind: "missingLibrary", wanted, has: ["x86_64-pc-windows-msvc"] }), /没有 macOS ARM64 能用的，只有 Windows x64 的/);
+  assert.match(why({ kind: "missingLibrary", wanted, has: [wanted] }), /文件名/);
+  assert.match(why({ kind: "badLibrary", why: "system", found: "linux" }), /别的系统做的（linux）/);
+  assert.doesNotMatch(why({ kind: "badLibrary", why: "system", found: "" }), /（/);
   assert.equal(platform("x86_64-pc-windows-msvc"), "Windows x64");
   assert.equal(platform("riscv64-unknown-haiku"), "riscv64-unknown-haiku");
 });

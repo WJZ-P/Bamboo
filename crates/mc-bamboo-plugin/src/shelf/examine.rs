@@ -61,7 +61,12 @@ pub(super) struct Seen {
 pub(super) fn examine(path: &Path, seen: &mut Seen) -> Result<(), Fault> {
     let ends = Ends::find(path).map_err(Fault::damaged)?;
     let Some(files) = ends.last else {
-        return Err(Fault::layout(Layout::Nothing, "not a zip file"));
+        // 开头像 zip、没有结尾，是没下载完。 / Starting like a zip without an end is a cut download.
+        return Err(if ends.started {
+            Fault::damaged("the zip file ends early")
+        } else {
+            Fault::layout(Layout::Nothing, "not a zip file")
+        });
     };
     if ends.huge {
         let detail = format!("more than {MAX_FILES} files in the package");
@@ -235,6 +240,8 @@ struct Ends {
     /// 最后一个写着有几个文件。 / The file count of the last one.
     last: Option<usize>,
     huge: bool,
+    /// 文件开头是 zip 的样子。 / The file starts the way a zip does.
+    started: bool,
 }
 
 impl Ends {
@@ -246,6 +253,7 @@ impl Ends {
         let mut ends = Self {
             last: None,
             huge: false,
+            started: false,
         };
         let mut count = 0;
         // 每次把上一段的尾巴留在前面，跨在两段中间的也看得到。
@@ -256,6 +264,7 @@ impl Ends {
             let read = file.read(&mut buffer[kept..])?;
             let filled = kept + read;
             let data = &buffer[..filled];
+            ends.started |= start == 0 && data.starts_with(b"PK\x03\x04");
             let usable = (filled + 1).saturating_sub(Self::SIZE);
             for at in 0..usable {
                 if data[at..].starts_with(b"PK\x05\x06") {
