@@ -25,6 +25,15 @@ pub struct RedstoneFacts {
     pub crafter_triggered: bool,
 }
 
+/// 按位置排好的表里 `pos` 那一项，有几项时是最前面那个。
+/// The entry of `pos` in a list sorted by position, the first of several.
+fn at<T>(list: &[(BlockPos, T)], pos: BlockPos) -> Option<&T> {
+    let index = list.partition_point(|(at, _)| *at < pos);
+    list.get(index)
+        .filter(|(at, _)| *at == pos)
+        .map(|(_, value)| value)
+}
+
 /// 按位置把红石记忆写进方块实体条目。一个位置只写属于它那种方块实体的键。
 pub fn write_redstone(
     pos: BlockPos,
@@ -35,23 +44,16 @@ pub fn write_redstone(
     let mut out = Vec::new();
     let kind = kinds::by_name(id);
     if kind == Some(kinds::COMPARATOR) {
-        let signal = memory
-            .comparator_outputs
-            .iter()
-            .find(|(at, _)| *at == pos)
-            .map_or(0, |(_, signal)| *signal);
+        let signal = at(memory.comparator_outputs, pos).map_or(0, |signal| *signal);
         put(&mut out, "OutputSignal", Tag::Int(signal));
     }
     if id == "minecraft:chiseled_bookshelf" {
-        let slot = memory
-            .bookshelf_slots
-            .iter()
-            .find(|(at, _)| *at == pos)
-            .map_or(-1, |(_, slot)| i32::try_from(*slot).unwrap_or(-1));
+        let slot =
+            at(memory.bookshelf_slots, pos).map_or(-1, |slot| i32::try_from(*slot).unwrap_or(-1));
         put(&mut out, "last_interacted_slot", Tag::Int(slot));
     }
     if id == "minecraft:test_block" {
-        let powered = memory.test_blocks_powered.contains(&pos);
+        let powered = memory.test_blocks_powered.binary_search(&pos).is_ok();
         put(&mut out, "powered", Tag::Byte(i8::from(powered)));
     }
     // `saveAdditional` 只在 `getSong() != null`（还在放）时写计时：放完了的唱片留在里面也不写。
@@ -59,21 +61,13 @@ pub fn write_redstone(
     // left in after its song ended writes none.
     if id == "minecraft:jukebox"
         && facts.jukebox_has_record
-        && let Some(&(_, ticks)) = memory.jukebox_playing.iter().find(|(at, _)| *at == pos)
+        && let Some(&ticks) = at(memory.jukebox_playing, pos)
     {
         put(&mut out, "ticks_since_song_started", Tag::Long(ticks));
     }
     if id == "minecraft:crafter" {
-        let mask = memory
-            .crafter_disabled
-            .iter()
-            .find(|(at, _)| *at == pos)
-            .map_or(0, |(_, mask)| *mask);
-        let remaining = memory
-            .crafter_crafting
-            .iter()
-            .find(|(at, _)| *at == pos)
-            .map_or(0, |(_, remaining)| *remaining);
+        let mask = at(memory.crafter_disabled, pos).map_or(0, |mask| *mask);
+        let remaining = at(memory.crafter_crafting, pos).map_or(0, |remaining| *remaining);
         put(&mut out, "crafting_ticks_remaining", Tag::Int(remaining));
         put(&mut out, "disabled_slots", crafter_disabled_slots(mask));
         put(
@@ -216,15 +210,38 @@ mod tests {
         let written = write_redstone(POS, "minecraft:jukebox", &memory.archive_entries(), facts)
             .expect("写得出");
         assert!(written.is_empty());
-        memory.push_archive_entry(RedstoneEntry::Jukebox {
+        memory.extend_from_archive([RedstoneEntry::Jukebox {
             pos: POS,
             ticks: 77,
-        });
+        }]);
         let written = write_redstone(POS, "minecraft:jukebox", &memory.archive_entries(), facts)
             .expect("写得出");
         assert_eq!(
             written,
             vec![("ticks_since_song_started".to_owned(), Tag::Long(77))]
         );
+    }
+
+    /// 盘上的顺序是乱的也查得到，同一格有两项时用先来的。
+    /// Entries are found whatever their order on disk, the first of two for one cell.
+    #[test]
+    fn entries_are_found_in_any_order() {
+        let cell = |x| BlockPos::new(x, 64, 0);
+        let signals = [(9, 1), (2, 2), (7, 3), (2, 4), (-5, 5)];
+        let mut memory = crate::ChunkRedstone::default();
+        memory.extend_from_archive(signals.map(|(x, signal)| RedstoneEntry::Comparator {
+            pos: cell(x),
+            signal,
+        }));
+        for (x, expected) in [(9, 1), (2, 2), (7, 3), (-5, 5), (0, 0), (10, 0)] {
+            let written = write_redstone(
+                cell(x),
+                "minecraft:comparator",
+                &memory.archive_entries(),
+                RedstoneFacts::default(),
+            )
+            .unwrap();
+            assert_eq!(written, [("OutputSignal".to_owned(), Tag::Int(expected))]);
+        }
     }
 }
