@@ -274,8 +274,13 @@ impl Log {
         })
     }
 
-    /// 合岛：接在后面。 / Islands join: append the other's.
+    /// 合岛：接在后面。命令做到一半拼起来时，这边可能刚有账，现在是谁在改随那边的。
+    /// Islands join: append the other's. When a command joins them halfway this side may have only
+    /// just got its record, so who is changing blocks now comes from the other.
     pub(crate) fn absorb(&mut self, other: Self) {
+        if self.actor.is_none() && self.cause == Cause::default() {
+            (self.cause, self.actor) = (other.cause, other.actor);
+        }
         let base = self.actors.len() as u32;
         self.actors.extend(other.actors);
         self.rows.extend(other.rows.into_iter().map(|mut row| {

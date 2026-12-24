@@ -418,6 +418,65 @@ fn every_cause_is_told() {
     }
 }
 
+/// 命令写到别的岛上，或者把别的岛拼过来写，都算发命令的那个人；做完以后哪座岛都不再算他的。
+/// A command that writes on another island, or joins one to write, is its sender's doing; once done
+/// no island puts anything else down to them.
+#[test]
+fn a_command_names_its_sender_on_every_island() {
+    for threads in [0, 2] {
+        for way in [PLAIN, SCOPED] {
+            let mut s = Stage::new(threads, [ALL, ALL], way);
+            let bob = s.h.join_and_settle("Bob");
+            s.h.move_to(&bob, 648.5, 8.5);
+            s.h.receive_all_chunks(&bob);
+            s.h.ensure_loaded(&[ChunkPos::new(40, 0)]);
+            s.ticks(3);
+            let islands = &s.h.world.islands;
+            let homes = [&s.alice, &bob].map(|who| islands.island_of_player(who.id).unwrap());
+            assert_ne!(homes[0], homes[1]);
+            if way == SCOPED {
+                // 只有 Bob 那座岛在听。 / Only Bob's island listens.
+                s.h.request(
+                    &bob,
+                    PlayRequest::unsigned_command("second region 640 90 0 16 20"),
+                );
+                s.ticks(5);
+                assert!(s.region().block_changes.log.is_none());
+            }
+            s.take(1);
+            for (line, pos) in [
+                (
+                    "setblock 648 100 8 barrel{Items:[{Slot:0b,id:stone}]}",
+                    at(648, 100, 8),
+                ),
+                ("execute at Bob run setblock ~ 101 ~ stone", at(648, 101, 8)),
+                ("clone 648 100 8 648 100 8 8 100 8", at(8, 100, 8)),
+                ("clone 8 100 8 8 100 8 650 100 8", at(650, 100, 8)),
+                ("fill 648 100 8 650 101 8 air destroy", at(650, 100, 8)),
+            ] {
+                s.run(line);
+                let seen = s.take(1);
+                if way == PLAIN || pos.x > 100 {
+                    assert!(seen.iter().any(|c| c.pos == spot(pos)), "{line}");
+                }
+                for change in seen {
+                    assert_eq!(change.cause, abi::CAUSE_COMMAND, "{line}: {change:?}");
+                    assert!(s.by_alice(&change), "{line}: {change:?}");
+                }
+            }
+            for x in [8, 648] {
+                let line = format!("setblock {x} 105 8 stone");
+                s.h.world.accept_message(Inbound::ConsoleCommand(line));
+            }
+            s.ticks(2);
+            let seen = s.take(1);
+            assert_eq!(seen.len(), if way == PLAIN { 2 } else { 1 });
+            assert!(seen.iter().all(|c| (c.actor, c.actor_type) == NOBODY));
+            s.h.shut_down();
+        }
+    }
+}
+
 /// 骨粉催的树、催的草被插件拦下，写回去的不留记录。
 /// Bone meal refused by a plugin leaves no record of what was written and taken back.
 #[test]

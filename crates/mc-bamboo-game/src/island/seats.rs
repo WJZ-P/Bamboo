@@ -442,6 +442,11 @@ impl<'a> Seats<'a> {
         out
     }
 
+    /// 全部还坐着的岛，三个维度都算。 / Every island still seated, in all three dimensions.
+    pub(crate) fn regions_mut(&mut self) -> impl Iterator<Item = &mut Region> {
+        self.seats.iter_mut().filter_map(Seat::region_mut)
+    }
+
     /// 命令动过手的岛（拼进家的算在家里）。
     /// The islands the command acted on (one joined into home counts as home).
     pub(crate) fn visited_mut(&mut self, dim: DimId) -> impl Iterator<Item = &mut Region> {

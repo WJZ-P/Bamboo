@@ -1416,7 +1416,7 @@ registrar.monitor(abi::BLOCK_CHANGES, false, 0)?;
 | `CAUSE_GROWTH` | 随机刻，和其他自己变的：长大、融化、结冰、熔炉点着、海绵 |
 | `CAUSE_REDSTONE` | 通电断电引起的状态变化、被点着的 TNT。拉杆和按钮按下去算玩家的，弹起来算红石的 |
 | `CAUSE_PLUGIN` | 插件写的，自己写的也收得到，别拿它再去写方块，会没完没了 |
-| `CAUSE_COMMAND` | `/setblock`、`/fill`、`/clone`、`/place` 写的。`actor` 是发命令的玩家；控制台、命令方块、写到别的岛上去的是 0 |
+| `CAUSE_COMMAND` | `/setblock`、`/fill`、`/clone`、`/place` 写的。`actor` 是发命令的玩家，写到别的岛、别的维度也是；控制台、命令方块是 0 |
 
 - 计划刻、方块事件里的变化从前后状态认原因，因为红石缓存命中时逻辑没有真跑。登记这个事件**不会**停掉红石缓存。
 - 被别的插件拦下、写回原样的不记。

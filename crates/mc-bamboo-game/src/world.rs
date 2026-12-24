@@ -5375,9 +5375,9 @@ impl World {
                 }
                 let actor = self.region_of(island).player_blame(Cause::Player, player);
                 self.with_players_world(island, borrow, |port, world| {
-                    let outer = world.block_changes.blame(actor);
-                    command::on_player_command(port, world, player, &command, signed.as_ref());
-                    world.block_changes.blame(outer);
+                    world.done_by(actor, |world| {
+                        command::on_player_command(port, world, player, &command, signed.as_ref());
+                    });
                 });
                 if self.plugins.is_some() {
                     self.finish_plugin_borrow(island);
