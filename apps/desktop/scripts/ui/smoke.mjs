@@ -28,6 +28,12 @@ const PAGES = [
   { name: "shell-stopped", path: "/?scene=broken&host=panel&quiet=1", ready: "#main > *", nodes: 1200 },
   { name: "shell-offline", path: "/?scene=offline&host=panel&quiet=1", ready: "[role=alert]", nodes: 1200 },
   { name: "shell-backup", path: "/?scene=backup&host=panel&quiet=1", ready: "[role=progressbar]", nodes: 1200 },
+  { name: "world", path: "/?scene=panel&host=panel&quiet=1", hash: "#/world", ready: "[data-map] canvas", nodes: 1200 },
+  { name: "world-rules", path: "/?scene=panel&host=panel&quiet=1", hash: "#/world/rules/keep_inventory", ready: "[role=tabpanel] [role=switch]", nodes: 1600 },
+  { name: "world-about", path: "/?scene=panel&host=panel&quiet=1", hash: "#/world/about", ready: "[role=tabpanel] dl", nodes: 1200 },
+  { name: "world-backups", path: "/?scene=panel&host=panel&quiet=1", hash: "#/world/backups", ready: "[role=tabpanel] nav", nodes: 1400 },
+  { name: "plugins", path: "/?scene=panel&host=panel&quiet=1", hash: "#/plugins", ready: "[data-flip]", nodes: 1200 },
+  { name: "plugin", path: "/?scene=panel&host=panel&quiet=1", hash: "#/plugins/economy", ready: "#main textarea", nodes: 1200 },
   { name: "login", path: "/?scene=login&host=panel&quiet=1", ready: "form", nodes: 200 },
 ].filter(({ name }) => !process.env.PAGES || process.env.PAGES.split(",").includes(name));
 
@@ -44,7 +50,7 @@ before(async () => {
   chrome = await openChrome();
   // 头一次要先编一遍，不算在每页的时间里。 / Warm up the transform cache.
   const page = await chrome.tab();
-  await page.open(`http://localhost:${PORT}${PAGES[0].path}`, PAGES[0].ready);
+  await page.open(`http://localhost:${PORT}${PAGES[0].path}${PAGES[0].hash ?? ""}`, PAGES[0].ready);
   await page.close();
 });
 
@@ -125,7 +131,7 @@ async function walkFocus(page, most = 160) {
   return stops;
 }
 
-for (const { name, path, ready, nodes } of PAGES) {
+for (const { name, path, hash = "", ready, nodes } of PAGES) {
   test(`${name}: every size and language`, { skip, concurrency: 4 }, async (group) => {
     await Promise.all(
       SIZES.flatMap(([width, height]) =>
@@ -134,7 +140,7 @@ for (const { name, path, ready, nodes } of PAGES) {
             const page = await chrome.tab();
             const touch = width < 768;
             await page.size(width, height, { touch });
-            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}`, ready);
+            await page.open(`http://localhost:${PORT}${path}${path.includes("?") ? "&" : "?"}lang=${lang}${hash}`, ready);
             const found = {
               errors: [...page.errors],
               overflow: await page.run(overflow),
