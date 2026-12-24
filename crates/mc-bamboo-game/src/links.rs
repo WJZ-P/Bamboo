@@ -541,6 +541,11 @@ impl Links {
         debug_assert!(other.depth == 0 && other.mail.is_empty(), "出站信箱还开着");
         other.settle_here();
         self.for_others.append(&mut other.for_others);
+        // 来的人里有隐身的，在这里弄出的动静也得瞒着。
+        // Hidden people among those arriving keep making no noise here.
+        if let Some(cloak) = other.cloak.take() {
+            crate::plugin::hiding::Cloak::join(&mut self.cloak, *cloak);
+        }
         for (id, mut link) in other.links {
             link.reader = self.multicasts.join();
             let previous = self.links.insert(id, link);

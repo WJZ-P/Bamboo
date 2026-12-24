@@ -7311,6 +7311,9 @@ mod island_inbound;
 #[path = "world/island_inbound_tests.rs"]
 mod island_inbound_tests;
 #[cfg(test)]
+#[path = "world/island_mixed_tests.rs"]
+mod island_mixed_tests;
+#[cfg(test)]
 #[path = "world/island_names_tests.rs"]
 mod island_names_tests;
 #[cfg(test)]

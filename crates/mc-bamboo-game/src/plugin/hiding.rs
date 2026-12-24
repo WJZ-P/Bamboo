@@ -229,6 +229,26 @@ impl Links {
 }
 
 impl Cloak {
+    /// 两座岛的人到了一处：两边隐身的、看得见的都算。正在办谁的请求只看这边的，那边的是拆出去时
+    /// 抄走的。
+    /// The people of two islands are together: count the hidden and the seers of both. Whose request
+    /// is being handled is this side's to say; the other's was copied when it was split off.
+    #[cold]
+    pub(crate) fn join(own: &mut Option<Box<Self>>, other: Self) {
+        let Some(own) = own else {
+            *own = Some(Box::new(Self {
+                acting: None,
+                ..other
+            }));
+            return;
+        };
+        for (all, more) in [(&mut own.quiet, other.quiet), (&mut own.seers, other.seers)] {
+            all.extend(more);
+            all.sort_unstable();
+            all.dedup();
+        }
+    }
+
     #[cold]
     fn few(
         &self,
