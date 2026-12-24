@@ -12,6 +12,8 @@ import { Readable } from "node:stream";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { PANEL_BIN } from "./lib/panel.mjs";
+
 const plugins = process.env.BAMBOO_BUILT_PLUGINS;
 const expectedIds = ["bamboo_essentials", "bamboo_lands", "bamboo_welcome"];
 test("every tab sees each restart, all bundled plugins reload and the world still saves", {
@@ -43,7 +45,7 @@ test("every tab sees each restart, all bundled plugins reload and the world stil
   reservation.close();
   await once(reservation, "close");
   const token = randomBytes(32).toString("hex");
-  child = spawn(process.env.PANEL_BIN || "target/debug/bamboo-panel", ["--server-dir", dir, "--port", "0"], {
+  child = spawn(PANEL_BIN, ["--server-dir", dir, "--port", "0"], {
     env: { ...process.env, BAMBOO_PANEL_TOKEN: token, RUST_LOG: "info" },
     stdio: ["ignore", "pipe", "inherit"],
   });
