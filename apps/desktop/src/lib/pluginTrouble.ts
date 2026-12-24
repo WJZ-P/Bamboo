@@ -36,9 +36,9 @@ function fromFacts(facts: PluginFacts, all: readonly PluginView[]): Told {
   const called = (id: string) => `「${nameOf(all.find((plugin) => plugin.id === id) ?? { id, name: "", file: id })}」`;
   switch (facts.kind) {
     case "manifest": {
-      const where = facts.line === null ? "里" : ` 第 ${facts.line} 行`;
+      const where = [facts.line !== null ? `第 ${facts.line} 行` : facts.key && "里", facts.key && `「${facts.key}」`].filter(Boolean).join("");
       return {
-        why: `它的 plugin.toml${facts.line === null && !facts.key ? "" : where}${facts.key ? `「${facts.key}」` : ""}写错了。`,
+        why: `它的 plugin.toml ${where}写错了。`,
         fix: "自己写的插件照着改；别人的，去作者那里重新下载。",
       };
     }

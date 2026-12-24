@@ -269,7 +269,9 @@ interface LogViewProps {
   /** 搜索词，已经转成小写；空串表示不搜索。 */
   query: string;
   follow: boolean;
-  onFollowChange: (follow: boolean) => void;
+  onFollowChange?: (follow: boolean) => void;
+  /** 翻旧日志：快到头、快到底时再取一页，取来的接上去也不动正在看的那几行。 / Paging through an old log. */
+  pages?: { earlier: () => void; later: () => void; goTo: { id: number } | null };
   containsPrivateValue: (message: string) => boolean;
   empty: ReactNode;
   /** 浮在日志底部的按钮，不占一行，出现和消失都不会顶动日志。 */
@@ -283,10 +285,22 @@ const Overlay = styled.div`
   z-index: 1;
 `;
 
+/** 头一条满足 `reached` 的在第几个；前面的都不满足，后面的都满足。没有就是总数。 */
+function lineAt(lines: LogLine[], reached: (line: LogLine, index: number) => boolean) {
+  let low = 0;
+  let high = lines.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (reached(lines[middle], middle)) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
 // 同一窗口切回控制台时复用折行，淘汰的日志随对象回收。 / Reuse wrapping across page switches.
 const cachedRows = new WeakMap<LogLine, { width: number; rows: Rows }>();
 
-export function LogView({ lines, query, follow, onFollowChange, containsPrivateValue, empty, overlay }: LogViewProps) {
+export function LogView({ lines, query, follow, onFollowChange, pages, containsPrivateValue, empty, overlay }: LogViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -357,20 +371,46 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
   }, [lines, viewport.width, firstWidth, restWidth, fontReady]);
 
   // 暂停时父组件保留原始日志，实时缓存淘汰旧行也不会移走正在阅读的内容。
+  const paging = pages !== undefined;
+  const goTo = pages?.goTo ?? null;
+  /** 旧日志里正看着的最上面一行，和它露出来多少。 / The line at the top of the view and its offset. */
+  const anchor = useRef<{ id: number; past: number } | null>(null);
+  const went = useRef<typeof goTo>(null);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
+    if (paging) {
+      const jump = goTo && went.current !== goTo;
+      const target = jump ? { id: goTo.id, past: 0 } : anchor.current;
+      // 行号从小到大，被级别筛掉了就落在它后面那一条。 / Ids ascend; a filtered line gives way to the next.
+      const index = target ? lineAt(lines, (line) => line.id >= target.id) : lines.length;
+      if (target && total > 0) {
+        went.current = goTo;
+        if (index < lines.length) scroller.scrollTop = offsets[index] * ROW + target.past;
+        else if (jump) scroller.scrollTop = scroller.scrollHeight;
+      }
+      setScrollTop(scroller.scrollTop);
+      return;
+    }
     if (follow) {
       scroller.scrollTop = scroller.scrollHeight;
     } else {
       setScrollTop(scroller.scrollTop);
     }
-  }, [follow, offsets, viewport.height]);
+  }, [follow, offsets, viewport.height, paging, goTo, lines, total]);
+
+  useEffect(() => {
+    // 刚接上一页时位置已经挪好了，`scrollTop` 这个状态还没跟上，所以问滚动条本身。 / The state lags a prepend.
+    const at = scrollerRef.current?.scrollTop ?? 0;
+    if (!pages || !total || !viewport.height) return;
+    if (at < viewport.height) pages.earlier();
+    if (total * ROW - at - viewport.height < viewport.height * 2) pages.later();
+  }, [pages, total, scrollTop, viewport.height]);
 
   const pause = useCallback(() => {
     if (followRef.current) {
       followRef.current = false;
-      onFollowChange(false);
+      onFollowChange?.(false);
     }
   }, [onFollowChange]);
 
@@ -380,11 +420,17 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
       return;
     }
     if (!followRef.current) setScrollTop(scroller.scrollTop);
+    if (paging) {
+      const row = Math.floor(scroller.scrollTop / ROW);
+      const index = lineAt(lines, (_, at) => offsets[at + 1] > row);
+      anchor.current = index < lines.length ? { id: lines[index].id, past: scroller.scrollTop - offsets[index] * ROW } : null;
+      return;
+    }
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 1;
     // Filtering or resizing may clamp the offset. Resume only when scrolling down to the end.
     if (atBottom && !followRef.current && scroller.scrollTop > scrollTop) {
       followRef.current = true;
-      onFollowChange(true);
+      onFollowChange?.(true);
     } else if (!atBottom && followRef.current && total * ROW > scroller.clientHeight) {
       // 用户自己往上翻了（拖滚动条、按键）：停下跟随，不和新日志抢滚动位置。
       pause();
@@ -412,17 +458,7 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
   const rows: ReactNode[] = [];
   if (total > 0) {
     // 二分找到第一条露出来的日志，再往后数。
-    let low = 0;
-    let high = lines.length - 1;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (offsets[middle + 1] > firstRow) {
-        high = middle;
-      } else {
-        low = middle + 1;
-      }
-    }
-    for (let index = low; index < lines.length && offsets[index] < lastRow; index += 1) {
+    for (let index = lineAt(lines, (_, at) => offsets[at + 1] > firstRow); index < lines.length && offsets[index] < lastRow; index += 1) {
       const line = lines[index];
       const wrapped = cachedRows.get(line)?.rows ?? [[0, line.message.length] as const];
       for (let part = 0; part < wrapped.length; part += 1) {

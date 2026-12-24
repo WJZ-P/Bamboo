@@ -1,54 +1,26 @@
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { listPlugins } from "../../api/bamboo";
 import { Glyph } from "../../art/Pix";
 import { readList, writeList } from "../../state/prefs";
 import { useServer } from "../../state/ServerContext";
 import { appear } from "../../theme/mixins";
 import { Button } from "../ui";
-import { type CommandSuggestion, matchingCommands, pluginSuggestions } from "./commandSuggestions";
+import { send } from "./answers";
+import type { Option } from "./grammar";
+import { useKnown } from "./useKnown";
 
 /**
  * 控制台最下面的命令输入栏，样子像游戏里的聊天栏。
  *
- * 回车发送，上下键翻历史（存在 localStorage，最多 50 条）；打字时上面浮出常用命令的
- * 提示，Tab 补全。命令交给服务器控制台执行，权限和命令行版的终端一样，输出走日志。
+ * 回车发送，上下键翻历史（存在 localStorage，最多 50 条）；打字时上面照命令树浮出接下来能写的、是做什么的，
+ * 写错了说错在哪，Tab 补全。命令交给服务器控制台执行，权限和命令行版的终端一样，结果显示在上面一小块里。
  *
- * The command line under the log, styled like the in-game chat bar: Enter sends, the
- * arrow keys walk the history, Tab completes from a short list of common commands.
+ * The command line under the log, styled like the in-game chat bar: Enter sends, the arrow keys
+ * walk the history, and the popup offers what may follow by the official command tree.
  */
 const HISTORY_KEY = "bamboo.console.history";
 const HISTORY_LIMIT = 50;
-
-const COMMANDS: readonly { text: string; hint: string }[] = [
-  { text: "help", hint: "列出能用的命令" },
-  { text: "list", hint: "看现在谁在线" },
-  { text: "say ", hint: "以服务器的名义说一句话" },
-  { text: "save-all", hint: "立刻把世界存盘" },
-  { text: "stop", hint: "存盘并停止服务器" },
-  { text: "time set day", hint: "把时间调到白天" },
-  { text: "time set night", hint: "把时间调到夜晚" },
-  { text: "weather clear", hint: "放晴" },
-  { text: "weather rain", hint: "下雨" },
-  { text: "difficulty peaceful", hint: "难度改成和平" },
-  { text: "difficulty normal", hint: "难度改成普通" },
-  { text: "gamemode creative ", hint: "把一名玩家改成创造模式" },
-  { text: "gamemode survival ", hint: "把一名玩家改成生存模式" },
-  { text: "tp ", hint: "传送玩家" },
-  { text: "give ", hint: "给玩家物品" },
-  { text: "kick ", hint: "把一名玩家请出去" },
-  { text: "ban ", hint: "封禁一名玩家" },
-  { text: "pardon ", hint: "解除封禁" },
-  { text: "op ", hint: "给一名玩家管理员权限" },
-  { text: "deop ", hint: "收回管理员权限" },
-  { text: "whitelist add ", hint: "把玩家加进白名单" },
-  { text: "whitelist list", hint: "看白名单" },
-  { text: "seed", hint: "显示世界种子" },
-  { text: "version", hint: "显示服务端版本" },
-  { text: "plugins", hint: "列出装上的插件" },
-  { text: "plugins dev-restart", hint: "插件开发重启：存状态、重启、交回状态" },
-];
 
 const Bar = styled.form`
   position: relative;
@@ -111,6 +83,10 @@ const Popup = styled.div`
     padding: 5px 8px;
     font-size: 14px;
     color: ${({ theme }) => theme.color.textDim};
+    overflow-wrap: anywhere;
+    &:first-child { border-top: 0; }
+    &[data-bad] { color: ${({ theme }) => theme.color.red}; }
+    b { font-weight: normal; color: ${({ theme }) => theme.color.gold}; }
   }
 `;
 
@@ -157,12 +133,15 @@ const SuggestionHint = styled.span<{ $active: boolean }>`
 `;
 
 export function CommandBar() {
-  const { phase, snapshot, runCommand } = useServer();
+  const { phase } = useServer();
   const [text, setText] = useState("");
+  /** 光标在第几个字，补全看它前面的。 */
+  const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(0);
   const [composing, setComposing] = useState(false);
-  const [plugins, setPlugins] = useState<CommandSuggestion[]>([]);
+  /** 按 Esc 收起来了，再打字才出来。 */
+  const [folded, setFolded] = useState(false);
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
   /** 正在翻的历史位置，-1 表示没在翻；翻之前打的字留在 `stash` 里。 */
@@ -171,31 +150,22 @@ export function CommandBar() {
   const history = useRef<string[]>(readList(HISTORY_KEY));
   const inputRef = useRef<HTMLInputElement>(null);
   const running = phase === "running";
-  const editingRoot = running && focused && cursor < 0 && !composing && /^\/?[a-z0-9_:]+$/i.test(text);
+  const { read, known } = useKnown(running && focused, text);
 
-  // Only request a live snapshot while editing a root. Prefix changes reuse the same
-  // request; the next poll catches disabled plugins and in-process restarts.
-  useEffect(() => {
-    setPlugins([]);
-    if (!editingRoot) return;
-    let disposed = false;
-    let timer = 0;
-    const refresh = async () => {
-      try {
-        const view = await listPlugins();
-        if (!disposed) setPlugins(pluginSuggestions(view));
-      } catch {
-        // Keep built-in completions available if the plugin list cannot be refreshed.
-        if (!disposed) setPlugins([]);
-      }
-      if (!disposed) timer = window.setTimeout(refresh, 2000);
-    };
-    void refresh();
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-    };
-  }, [editingRoot, snapshot?.startedAtMs]);
+  /** 填进去以后光标该在哪。画之前就放好，接着打的字才不会插错地方。 / Placed before paint. */
+  const placing = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (placing.current === null) return;
+    inputRef.current?.setSelectionRange(placing.current, placing.current);
+    placing.current = null;
+  });
+  const write = (next: string, to = next.length) => {
+    setText(next);
+    setCaret(to);
+    setActive(0);
+    setFolded(false);
+    placing.current = to;
+  };
 
   // 和游戏里一样，按 / 就开始打命令。 / Slash starts a command, as it does in the game.
   useEffect(() => {
@@ -208,40 +178,50 @@ export function CommandBar() {
         target?.closest("input, textarea, select, [contenteditable]")
       ) return;
       event.preventDefault();
-      setText((current) => current || "/");
+      if (!inputRef.current?.value) write("/");
       inputRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [running]);
 
-  const matches = useMemo(() => matchingCommands(text, COMMANDS, editingRoot ? plugins : []), [text, editingRoot, plugins]);
-  const showMatches = focused && running && !composing && cursor < 0 && matches.length > 0;
+  const slash = text.startsWith("/") ? 1 : 0;
+  const reading = useMemo(
+    () => (read && text ? read(text.slice(slash), Math.max(0, caret - slash), known) : null),
+    [read, known, text, slash, caret],
+  );
+  const open = focused && running && !composing && !folded && cursor < 0 && reading !== null;
+  const matches = open ? reading.options : [];
+  const error = open ? reading.error : null;
+  // 能执行了、只剩当前这一项时不再重复它的名字。 / Nothing to add once the command is complete.
+  const usage = open && !error && !(reading.ready && reading.usage.length <= 1) ? reading.usage : [];
+  const showPopup = matches.length > 0 || error !== null || usage.length > 0;
   const activeIndex = Math.min(active, matches.length - 1);
-  const hasPlugin = matches.some(option => option.root);
+  const hasPlugin = matches.some((option) => option.from === 0 && option.text.includes(":"));
 
-  const complete = (option: CommandSuggestion) => {
-    setText(option.text);
-    setActive(0);
+  /** 换掉正在写的那一段，后面还有要写的就带上空格。 */
+  const complete = (option: Option) => {
+    const head = text.slice(0, slash + option.from) + option.text;
+    const rest = text.slice(caret);
+    write(head + (option.more && !rest.startsWith(" ") ? " " : "") + rest, head.length + (option.more ? 1 : 0));
     inputRef.current?.focus();
+    listRef.current?.scrollTo({ top: 0 });
   };
 
   const move = (delta: number) => {
-    const next = Math.max(0, Math.min(matches.length - 1, activeIndex + delta));
+    const next = (activeIndex + delta + matches.length) % matches.length;
     setActive(next);
     listRef.current?.children[next]?.scrollIntoView({ block: "nearest" });
   };
 
-  const send = async () => {
+  const submit = () => {
     const command = text.trim();
-    if (command.length === 0 || !running || composing) {
-      return;
-    }
+    if (!command || command === "/" || !running || composing) return;
     history.current = [command, ...history.current.filter((item) => item !== command)].slice(0, HISTORY_LIMIT);
     writeList(HISTORY_KEY, history.current);
-    setText("");
+    write("");
     setCursor(-1);
-    await runCommand(command);
+    void send(command, reading?.error?.why);
   };
 
   const recall = (next: number) => {
@@ -252,30 +232,31 @@ export function CommandBar() {
       stash.current = text;
     }
     setCursor(next);
-    setText(next === -1 ? stash.current : history.current[next]);
+    write(next === -1 ? stash.current : history.current[next]);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.key === "Tab" && !event.shiftKey && showMatches) {
+    if (event.key === "Tab" && !event.shiftKey && matches.length > 0) {
       event.preventDefault();
       complete(matches[activeIndex]);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (showMatches) {
+      if (matches.length > 0) {
         move(-1);
       } else {
         recall(cursor + 1);
       }
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (showMatches) {
+      if (matches.length > 0) {
         move(1);
       } else {
         recall(cursor - 1);
       }
     } else if (event.key === "Escape") {
-      setText("");
+      if (showPopup) return setFolded(true);
+      write("");
       setCursor(-1);
     }
   };
@@ -284,12 +265,12 @@ export function CommandBar() {
     <Bar
       onSubmit={(event) => {
         event.preventDefault();
-        void send();
+        submit();
       }}
     >
-      {showMatches && (
+      {showPopup && (
         <Popup>
-          <Suggestions ref={listRef} id={listId} role="listbox" aria-label="命令补全">
+          {matches.length > 0 && <Suggestions ref={listRef} id={listId} role="listbox" aria-label="命令补全">
             {matches.map((command, index) => (
               <Suggestion
                 key={command.text}
@@ -301,12 +282,14 @@ export function CommandBar() {
                 onPointerDown={event => event.preventDefault()}
                 onClick={() => complete(command)}
               >
-                <span>{command.text.trim()}</span>
+                <span>{command.from === 0 && slash > 0 && "/"}{command.text}</span>
                 <SuggestionHint $active={index === activeIndex}>{command.hint}</SuggestionHint>
               </Suggestion>
             ))}
-          </Suggestions>
-          {hasPlugin && <p id={`${listId}-note`}>部分命令仅供玩家使用。点选或 Tab 只填入。</p>}
+          </Suggestions>}
+          {error ? <p data-bad="" id={`${listId}-note`}>{error.why}</p>
+            : usage.length > 0 ? <p id={`${listId}-note`}><b>{usage[0]}</b>{usage.slice(1).map((each) => ` ${each}`)}</p>
+            : hasPlugin && <p id={`${listId}-note`}>部分插件命令只有玩家能用。点选或 Tab 只填入。</p>}
         </Popup>
       )}
       <Field $disabled={!running}>
@@ -320,17 +303,21 @@ export function CommandBar() {
           aria-label="服务器命令"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={showMatches}
-          aria-controls={showMatches ? listId : undefined}
-          aria-activedescendant={showMatches ? `${listId}-${activeIndex}` : undefined}
-          aria-describedby={showMatches && hasPlugin ? `${listId}-note` : undefined}
+          aria-expanded={matches.length > 0}
+          aria-controls={matches.length > 0 ? listId : undefined}
+          aria-activedescendant={matches.length > 0 ? `${listId}-${activeIndex}` : undefined}
+          aria-invalid={error !== null}
+          aria-describedby={showPopup ? `${listId}-note` : undefined}
           placeholder={running ? "输入命令，按 / 直接开始；Tab 补全，上下键翻历史" : "服务器启动后才能发命令"}
           onChange={(event) => {
             setText(event.target.value);
+            setCaret(event.target.selectionStart ?? event.target.value.length);
             setCursor(-1);
             setActive(0);
+            setFolded(false);
             listRef.current?.scrollTo({ top: 0 });
           }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
           onKeyDown={onKeyDown}
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
@@ -338,7 +325,7 @@ export function CommandBar() {
           onBlur={() => setFocused(false)}
         />
       </Field>
-      <Button type="submit" $variant="bamboo" disabled={!running || text.trim().length === 0}>
+      <Button type="submit" $variant="bamboo" disabled={!running || !text.trim() || text.trim() === "/"}>
         <Glyph name="enter" />
         发送
       </Button>
