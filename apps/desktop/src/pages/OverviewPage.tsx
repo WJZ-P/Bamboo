@@ -490,6 +490,7 @@ export function OverviewPage() {
     running: !!snapshot?.running,
     remote: isPanel,
     proxied: !!settings && settings.forwarding !== "off",
+    shared: settings?.publicAddress ?? "",
   });
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;

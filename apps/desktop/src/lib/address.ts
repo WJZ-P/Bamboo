@@ -32,8 +32,29 @@ export interface ConnectGuide {
  * 这台服务器谁能连、该填什么。`listener` 是正在用的（没开时是设置里的）监听地址；
  * `remote` 表示在网页面板里看，看的人多半不在服务器那台机器上，「本机」对他没有意义。
  * `proxied` 是开了代理转发：这时玩家直接连会被拒绝，监听 `127.0.0.1` 反而是推荐的配法。
+ * `shared` 是服主在设置里写的「给朋友的地址」，写了就给它：隧道、域名、代理的地址只有服主知道。
  */
-export function connectGuide({ listener, lan, running, remote, proxied }: {
+export function connectGuide({ shared, ...server }: {
+  listener: string;
+  lan: string | null;
+  running: boolean;
+  remote: boolean;
+  proxied: boolean;
+  shared: string;
+}): ConnectGuide {
+  const own = serverGuide(server);
+  const value = shared.trim();
+  if (!value) return own;
+  const add = "在游戏的「多人游戏」里添加服务器，";
+  return {
+    label: "给朋友的地址", value, copy: true,
+    hint: server.proxied ? `${add}填下面的地址。${own.label}：${own.value}。`
+      : server.lan ? `${add}填下面的地址，同一局域网的也可以填 ${server.lan}。` : `${add}填下面的地址。`,
+    first: `${add}填 ${value}。`,
+  };
+}
+
+function serverGuide({ listener, lan, running, remote, proxied }: {
   listener: string;
   lan: string | null;
   running: boolean;

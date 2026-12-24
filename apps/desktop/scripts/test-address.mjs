@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { connectGuide, joinAddress, localAddress, shownAddress } from "../src/lib/address.ts";
 
 const LAN = "192.168.1.20:25565";
-const guide = (listener, rest) => connectGuide({ listener, lan: null, running: true, remote: false, proxied: false, ...rest });
+const guide = (listener, rest) => connectGuide({ listener, lan: null, running: true, remote: false, proxied: false, shared: "", ...rest });
 
 test("a wildcard listener is never offered as something to type into the game", () => {
   for (const listener of ["0.0.0.0:25565", "[::]:25565"]) {
@@ -66,6 +66,20 @@ test("behind a proxy nobody is told to connect directly or to open the listener 
     [guide("0.0.0.0:26001", { remote: true, running: false, proxied: true })].map(({ value, copy }) => [value, copy]),
     [["26001", false]],
   );
+});
+
+test("the address the owner wrote down for friends comes first", () => {
+  const shared = " mc.example.com:26000 ";
+  for (const rest of [{ lan: LAN }, { proxied: true }, { remote: true, running: false }]) {
+    for (const listener of ["0.0.0.0:25565", "127.0.0.1:25565"]) {
+      const { value, copy, first } = guide(listener, { ...rest, shared });
+      assert.deepEqual([value, copy], ["mc.example.com:26000", true]);
+      assert.match(first, /mc\.example\.com:26000/);
+    }
+  }
+  assert.ok(guide("0.0.0.0:25565", { lan: LAN, shared }).hint.includes(LAN));
+  assert.ok(guide("127.0.0.1:25565", { proxied: true, shared }).hint.includes("127.0.0.1:25565"));
+  assert.equal(guide("0.0.0.0:25565", { lan: LAN, shared: "  " }).value, LAN);
 });
 
 test("a listener bound to one address is that address everywhere", () => {

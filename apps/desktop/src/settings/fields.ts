@@ -6,8 +6,8 @@
  * 这边只负责提示，真正拦住非法值的是 Rust 那一侧。
  *
  * 官方设置写进 `server.properties`，Bamboo 优化设置写进 `bamboo.toml`；
- * 两个文件在「服务器目录」里，命令行版用同一套文件。所有选项都是服务端启动时
- * 读一次，现在没有改完立刻生效的选项。
+ * 两个文件在「服务器目录」里，命令行版用同一套文件。开着服改了马上生效的那几项见
+ * {@link LIVE_FIELDS}，其余的重启后生效。
  */
 
 import type { ServerSettings } from "../api/bamboo";
@@ -34,7 +34,7 @@ export const GROUPS = [
     id: "play",
     section: "official",
     title: "玩法",
-    hint: "难度多高、怎么玩、谁能进。重启服务器后生效，对老存档和老玩家的影响见各项说明。",
+    hint: "难度多高、怎么玩、谁能进。对老存档和老玩家的影响见各项说明。",
   },
   {
     id: "world",
@@ -172,6 +172,12 @@ const MAX_MOB_DISTANCE = 4096;
 /** 服务端能接受的区块计算线程数上限，和 `MAX_CHUNK_WORKER_THREADS` 一致。 */
 const MAX_CHUNK_WORKER_THREADS = 64;
 
+/** 开着服改了马上生效的，和后端 `live_changes` 一样。 / Taken up by a running server at once. */
+export const LIVE_FIELDS: readonly (keyof ServerSettings)[] = [
+  "maxPlayers", "motd", "viewDistance", "simulationDistance", "gameMode", "forceGameMode", "difficulty",
+  "whiteList", "spawnProtection", "allowFlight", "playerIdleTimeout", "publicAddress",
+];
+
 export const FIELDS: readonly SettingField[] = [
   {
     key: "host",
@@ -191,6 +197,17 @@ export const FIELDS: readonly SettingField[] = [
     min: 1,
     max: 65535,
     hint: "客户端添加服务器时填的端口。",
+  },
+  {
+    key: "publicAddress",
+    group: "basic",
+    fileKey: "public_address",
+    label: "给朋友的地址",
+    control: "text",
+    maxLength: 260,
+    wide: true,
+    hint: "域名或公网 IP，端口不是 25565 时要写上。写进 bamboo.toml，只在总览页显示和复制，不影响监听；空着就给局域网地址。",
+    validate: (draft) => (/\s/.test(draft.publicAddress.trim()) ? "地址中间不能有空格" : null),
   },
   {
     key: "levelName",
@@ -282,7 +299,7 @@ export const FIELDS: readonly SettingField[] = [
     fileKey: "white-list",
     label: "白名单",
     control: "toggle",
-    hint: "打开后只有名单里的玩家和管理员（OP）能进。加人和看名单在「玩家」页的「白名单」里，那里也能不重启直接开关。",
+    hint: "打开后只有名单里的玩家和管理员（OP）能进。加人和看名单在「玩家」页的「白名单」里，那里也能直接开关。",
   },
   {
     key: "spawnProtection",

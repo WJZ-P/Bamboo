@@ -31,6 +31,7 @@ import {
   fieldError,
   type GroupId,
   GROUPS,
+  LIVE_FIELDS,
   SECTIONS,
   type SettingField,
 } from "../settings/fields";
@@ -650,8 +651,12 @@ export function SettingsPage() {
         return;
       }
       replace(result.settings);
+      const { applied, waiting } = result;
       setMessage(`已保存 · ${
-        dirtyKeys.has("logLevel") ? "重启应用后生效" : running ? "重启后生效" : "下次启动服务器时生效"}`);
+        dirtyKeys.has("logLevel") ? "日志级别需重启应用后生效"
+          : !running ? "下次启动服务器时生效"
+          : waiting.length === 0 ? applied.length > 0 ? "已经生效" : "只对新建的世界生效"
+          : applied.length > 0 ? "一部分已经生效，其余重启服务器后生效" : "重启服务器后生效"}`);
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: errorText(reason), icon: "warning" });
     } finally {
@@ -849,7 +854,11 @@ export function SettingsPage() {
 
   const effect = dirtyKeys.has("logLevel") || (!changed && !filtering && group === "logging")
     ? "日志级别需重启应用后生效"
-    : running ? "保存后重启服务器生效" : "下次启动服务器时生效";
+    : !running ? "下次启动服务器时生效"
+    : !changed ? "有的保存后马上生效，有的要重启服务器"
+    : [...dirtyKeys].every((key) => LIVE_FIELDS.includes(key)) ? "保存后马上生效"
+    : [...dirtyKeys].some((key) => LIVE_FIELDS.includes(key)) ? "保存后一部分马上生效，其余重启服务器后生效"
+    : "保存后重启服务器生效";
   let tone: "idle" | "dirty" | "error" | "done" = "idle";
   let status = effect;
   if (saving) {

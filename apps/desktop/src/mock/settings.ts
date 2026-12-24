@@ -1,4 +1,5 @@
 import type { ServerSettings, SettingsResult } from "../api";
+import { LIVE_FIELDS } from "../settings/fields";
 import { me, settingsChanged } from "./server";
 import { remember } from "./timeline";
 import { fails, params, refuse } from "./stage";
@@ -63,18 +64,13 @@ let notes = params.notes ? ["# 周末开 40 个人，平常 20", "# 种子别外
 
 export const fileSettings = () => ({ ...file });
 
-/** 开着服改了马上生效的，和后端 `live_changes` 一样。 */
-const LIVE: readonly Key[] = [
-  "maxPlayers", "motd", "viewDistance", "simulationDistance", "gameMode", "forceGameMode", "difficulty",
-  "whiteList", "spawnProtection", "allowFlight", "playerIdleTimeout", "publicAddress",
-];
 const differing = (a: ServerSettings, b: ServerSettings) => (Object.keys(a) as Key[]).filter((key) => a[key] !== b[key]);
 
 export const takeUp = (used: ServerSettings): ServerSettings => ({
   ...used,
-  ...Object.fromEntries(LIVE.map((key) => [key, file[key]])),
+  ...Object.fromEntries(LIVE_FIELDS.map((key) => [key, file[key]])),
 });
-export const waiting = (used: ServerSettings) => differing(used, file).filter((key) => !LIVE.includes(key));
+export const waiting = (used: ServerSettings) => differing(used, file).filter((key) => !LIVE_FIELDS.includes(key));
 
 /** 命令、世界页改到文件里的。 */
 export function writeSetting<K extends Key>(key: K, value: ServerSettings[K]) {
@@ -121,8 +117,8 @@ export const settings = {
     return {
       saved: true,
       settings: fileSettings(),
-      applied: keys.filter((key) => LIVE.includes(key)),
-      waiting: keys.filter((key) => !LIVE.includes(key)),
+      applied: keys.filter((key) => LIVE_FIELDS.includes(key)),
+      waiting: keys.filter((key) => !LIVE_FIELDS.includes(key)),
     };
   },
 };

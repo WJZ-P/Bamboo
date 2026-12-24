@@ -228,6 +228,7 @@ export function PlayersPage() {
         running: true,
         remote: isPanel,
         proxied: !!settings && settings.forwarding !== "off",
+        shared: settings?.publicAddress ?? "",
       }).first
       : "",
   };
