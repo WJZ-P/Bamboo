@@ -835,14 +835,8 @@ fn leave_for_home<T>(
     if matched.is_empty() {
         return matched;
     }
-    let Region {
-        players,
-        chunks,
-        dim,
-        ..
-    } = region;
-    if let Some(player) = players.get_mut(&id)
-        && !(player.dim == *dim && chunks.is_loaded(player.chunk_pos()))
+    if !on_own_ground(region, id)
+        && let Some(player) = region.players.get_mut(&id)
     {
         let unjudged = &mut player.advancements.unjudged;
         matched.retain(|criterion| {
@@ -858,10 +852,19 @@ fn leave_for_home<T>(
     matched
 }
 
-/// 玩家在自己的岛上，补判 [`leave_for_home`] 留下的判据。
+/// `region` 里有没有这名玩家脚下的地。 / Whether `region` has the ground this player is on.
+pub(crate) fn on_own_ground(region: &Region, id: PlayerId) -> bool {
+    region.players.get(&id).is_some_and(|player| {
+        player.dim == region.dim && region.chunks.is_loaded(player.chunk_pos())
+    })
+}
+
+/// 玩家在自己的岛上，补判 [`leave_for_home`] 留下的判据，补发欠着的战利品。
 ///
-/// With the player on their own island, judge the criteria [`leave_for_home`] left.
+/// With the player on their own island, judge the criteria [`leave_for_home`] left and hand out
+/// the loot still owed.
 pub(crate) fn judge_at_home(region: &mut Region, id: PlayerId) {
+    crate::advancement_rewards::pay_loot(region, id, false);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -872,6 +875,22 @@ pub(crate) fn judge_at_home(region: &mut Region, id: PlayerId) {
     let data = region.global.data.clone();
     data.loot
         .scope(|| award_matched(region, id, &data.advancements, left));
+}
+
+/// 玩家要离开了：等着下一刻的事件和战利品现在就算，存盘里才有。
+///
+/// The player is leaving: settle the events and loot waiting for the next tick now, so that the
+/// save has them.
+pub(crate) fn settle_before_leaving(region: &mut Region, id: PlayerId) {
+    judge_at_home(region, id);
+    let waiting = split_off(
+        &mut region.pending_triggers,
+        &std::collections::BTreeSet::from([id]),
+    );
+    for event in waiting {
+        fire(region, id, event.trigger, &event.payload);
+    }
+    crate::advancement_rewards::pay_loot(region, id, true);
 }
 
 fn award_each(
