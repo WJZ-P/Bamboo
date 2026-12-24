@@ -369,6 +369,21 @@ impl World {
                 }
                 return;
             }
+            // 看一个人身上的，和他自己的请求排一条队；他不在线就现在答，不等别的事。
+            // What someone carries is in line with their own requests. With them offline it is
+            // answered now, behind nothing.
+            Inbound::Panel(ask) if ask.of_player().is_some() => {
+                let uuid = ask.of_player().expect("刚看过");
+                match self.master.global.player_with_uuid(uuid) {
+                    Some(player) => Source::Player(player),
+                    None => {
+                        if let Err(held) = self.try_message(message) {
+                            self.hold(Source::Master, held);
+                        }
+                        return;
+                    }
+                }
+            }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
             | Inbound::ConsoleRequest(..)
@@ -615,6 +630,9 @@ impl World {
                 }
                 Ok(())
             }
+            Inbound::Panel(ask) if ask.of_player().is_some() => self
+                .answer_carried(*ask)
+                .or_else(|ask| wait(Inbound::Panel(Box::new(ask)))),
             Inbound::Panel(ask) => {
                 if !self.islands.all_parked() {
                     return wait(Inbound::Panel(ask));
@@ -728,10 +746,10 @@ impl World {
                     Inbound::ConsoleCommand(_)
                     | Inbound::ConsoleRequest(..)
                     | Inbound::Management(_)
-                    | Inbound::Panel(_)
                     | Inbound::RconCommand(..)
                     | Inbound::Backup(_)
                     | Inbound::WhitelistReload(_) => true,
+                    Inbound::Panel(ask) => ask.of_player().is_none(),
                     Inbound::Request {
                         player, request, ..
                     } => {

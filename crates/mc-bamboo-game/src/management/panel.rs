@@ -1,7 +1,8 @@
 //! 界面和世界线程之间的一条路：同一个进程里直接递有类型的请求，不经过管理端口，也不拼命令。
 //!
 //! 请求从主控队列进来，和控制台命令排同一条队，所以和游戏里的命令谁先谁后只有一个答案。只看的
-//! （[`look`]、[`rules`]）当场答，不等岛；要改的等全部岛停放，在刻间做，别处的岛照样按时跑。
+//! （[`look`]、[`rules`]）当场答，不等岛；看一个人身上的（[`carried`]）只等他自己的岛；要改的等全部
+//! 岛停放，在刻间做，别处的岛照样按时跑。
 //! 世界线程只搬数据：JSON、给人看的句子、参数对不对，都在外面办。
 //!
 //! The admin UI's way to the world thread: typed requests within the process, with neither the
@@ -9,8 +10,9 @@
 //!
 //! Requests come in through the master's queue, in line with console commands, so there is one
 //! answer to which of a request and an in-game command came first. Those that only look ([`look`],
-//! [`rules`]) are answered at once without waiting for islands; changes wait until every island is
-//! parked and run between ticks. The world thread only moves data: JSON, sentences for people and
+//! [`rules`]) are answered at once without waiting for islands, and what someone carries
+//! ([`carried`]) waits for that player's island only; changes wait until every island is parked and
+//! run between ticks. The world thread only moves data: JSON, sentences for people and
 //! checking the arguments happen outside.
 
 pub use mc_bamboo_core::{BlockPos, DimId, Vec3};
@@ -20,7 +22,7 @@ use mc_bamboo_protocol::text::Component;
 use mc_bamboo_world::director::RegionId;
 use uuid::Uuid;
 
-use super::{SettingValue, lists, roster, settings};
+use super::{SettingValue, carried::Carried, lists, roster, settings};
 use crate::{
     admin::NameAndId,
     command::{CommandWorld, console::SOURCE, feedback, players, teleport, title},
@@ -53,6 +55,8 @@ pub(crate) enum Kind {
     Look(Box<dyn FnOnce(View) + Send>),
     /// 只看规则。 / Only looks at the rules.
     Rules(Box<dyn FnOnce(Vec<SettingValue>) + Send>),
+    /// 看一个人身上的东西，只等他的岛。 / What someone carries; waits for their island only.
+    Carried(Uuid, Box<dyn FnOnce(Carried) + Send>),
     /// 要改，等全部岛停放。`true` 是要每个维度各借一份，不只借玩家。
     /// Changes something once every island is parked. `true` borrows every dimension, not only
     /// the players.
@@ -65,6 +69,14 @@ impl Ask {
     /// 只看的不用等岛停放。 / Those that only look need no parked islands.
     pub(crate) fn looks(&self) -> bool {
         matches!(self.0, Kind::Look(_) | Kind::Rules(_))
+    }
+
+    /// 只看这一个人，只要他的岛。 / Only about this player, needing only their island.
+    pub(crate) fn of_player(&self) -> Option<Uuid> {
+        match self.0 {
+            Kind::Carried(uuid, _) => Some(uuid),
+            _ => None,
+        }
     }
 }
 
@@ -289,6 +301,13 @@ pub fn look(reply: impl FnOnce(View) + Send + 'static) -> Inbound {
 /// 全部游戏规则的值，顺序和 [`RULES`] 一样。 / Every rule's value, in the order of [`RULES`].
 pub fn rules(reply: impl FnOnce(Vec<SettingValue>) + Send + 'static) -> Inbound {
     ask(Kind::Rules(Box::new(reply)))
+}
+
+/// 抄一份一个人身上的东西。他的岛停放着就在下一刻开头答，不然等它回来，别的岛都不等。
+/// Copy what someone carries: at the start of the next tick if their island is parked, else once
+/// it is back. No other island is waited for.
+pub fn carried(uuid: Uuid, reply: impl FnOnce(Carried) + Send + 'static) -> Inbound {
+    ask(Kind::Carried(uuid, Box::new(reply)))
 }
 
 pub(crate) fn rule_values(global: &Global) -> Vec<SettingValue> {

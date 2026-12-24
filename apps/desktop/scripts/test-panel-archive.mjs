@@ -227,6 +227,20 @@ test("players of the past, older logs and command output", { timeout: 120000 }, 
   const steve = online.players.find(player => player.name === "Steve");
   assert.deepEqual([steve.opLevel, steve.whitelisted, steve.banned], [4, false, false]);
   assert.ok(steve.firstSeenMs > 0 && steve.lastSeenMs >= steve.firstSeenMs);
+  // What they carry: right now while online, as saved afterwards, and nothing is changed by looking.
+  await run('item replace entity Alex hotbar.0 with diamond_sword[damage=61,enchantments={sharpness:5},custom_name="Bamboo blade"]');
+  await run("item replace entity Alex armor.head with iron_helmet");
+  await run("item replace entity Alex enderchest.26 with potion[potion_contents={potion:healing}]");
+  const uuid = online.players.find(player => player.name === "Alex").uuid;
+  const carried = await rpc("player_inventory", { uuid });
+  assert.deepEqual([carried.source, carried.damaged, carried.unreadable, carried.selected], ["live", false, 0, 0]);
+  assert.ok(Math.abs(carried.atMs - Date.now()) < 60_000);
+  assert.deepEqual(carried.items, [{
+    slot: 0, id: "minecraft:diamond_sword", count: 1, name: "Bamboo blade", renamed: true,
+    enchantments: [{ id: "minecraft:sharpness", level: 5 }], durability: { left: 1500, max: 1561 },
+  }]);
+  assert.deepEqual([carried.equipment.head.name, carried.equipment.chest], ["Iron Helmet", null]);
+  assert.deepEqual(carried.enderChest.map(item => [item.slot, item.name, item.durability]), [[26, "Potion of Healing", null]]);
   await run("ban Alex being a test");
   const left = await until("Alex is gone", async () => {
     const page = await known("ALE");
@@ -247,13 +261,23 @@ test("players of the past, older logs and command output", { timeout: 120000 }, 
   assert.ok(alex.playedMs >= 0 && alex.advancements === null || alex.advancements.total > 50);
   for (const uuid of ["../../server.properties", "00000000-0000-0000-0000-000000000001"]) {
     assert.match(await rejected("player_detail", { uuid }), /没有这个人/);
+    assert.match(await rejected("player_inventory", { uuid }), /没有这个人的存档/);
   }
   const page = await rpc("known_players", { query: "", cursor: null, limit: 1 });
   const next = await rpc("known_players", { query: "", cursor: page.next, limit: 1 });
   assert.deepEqual([page.players[0].name, next.players[0].name, next.next], ["Steve", "Alex", null]);
 
+  const same = ({ items, equipment, enderChest }) => ({ items, equipment, enderChest });
+  const offline = await until("the save has what Alex left with", async () => {
+    const found = await rpc("player_inventory", { uuid });
+    return found.source === "save" && found.items.length === 1 && found;
+  });
+  assert.deepEqual(same(offline), same(carried));
+  assert.ok(offline.atMs > 0 && !offline.damaged);
+
   // A damaged save shows as empty and stays exactly as it is.
   await rpc("stop_server", {});
+  assert.deepEqual(same(await rpc("player_inventory", { uuid })), same(carried), "also with the server stopped");
   const folder = join(dir, settings.levelName, "players", "data");
   const file = join(folder, alex.uuid + ".dat");
   await rm(file + "_old", { force: true });
@@ -261,6 +285,8 @@ test("players of the past, older logs and command output", { timeout: 120000 }, 
   const names = await readdir(folder);
   const { mtimeMs } = await stat(file);
   const damaged = await rpc("player_detail", { uuid: alex.uuid });
+  const lost = await rpc("player_inventory", { uuid });
+  assert.deepEqual([lost.source, lost.atMs, lost.damaged, lost.items, lost.enderChest], ["save", null, true, [], []]);
   assert.deepEqual([damaged.lastPlace, damaged.name, damaged.ban.reason], [null, "Alex", "being a test"]);
   assert.deepEqual([await readdir(folder), await readFile(file, "utf8")], [names, "damaged"]);
   assert.equal((await stat(file)).mtimeMs, mtimeMs);
