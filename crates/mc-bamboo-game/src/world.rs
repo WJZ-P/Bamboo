@@ -5237,6 +5237,7 @@ impl World {
             .parked_mut()
             .map(|island| {
                 menu::window::leave_all(&mut island.region);
+                settle_everyone(&mut island.region);
                 island.id
             })
             .collect();
@@ -6230,6 +6231,10 @@ impl World {
             }
             self.consume_plugin_tickets(true);
             self.purge_plugin_boss_bars(true);
+        } else {
+            for island in self.islands.parked_mut() {
+                settle_everyone(&mut island.region);
+            }
         }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
@@ -6536,6 +6541,17 @@ fn run_island_simulation(
         entity_pool,
     );
     run_island_players(island, master, entity_pool);
+}
+
+/// 关服：谁都等不到下一刻了，等着的进度事件、回岛再判的进度和欠着的战利品这时就算，存盘里才有。
+///
+/// Shutdown: nobody sees another tick, so settle everyone's waiting advancement events, criteria to
+/// be judged at home and owed loot now, for the save to have them.
+fn settle_everyone(region: &mut Region) {
+    let ids: Vec<_> = region.players.keys().copied().collect();
+    for id in ids {
+        crate::advancement_triggers::settle_before_leaving(region, id);
+    }
 }
 
 /// 对拍以完整岛刻为界，复用正式的世界段和玩家段。

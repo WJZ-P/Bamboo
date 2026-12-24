@@ -297,3 +297,51 @@ fn a_far_hidden_player_makes_no_noise_when_commands_reach_him() {
         }
     });
 }
+
+/// 命令刚让别的岛上的人做完进度，同一刻就关服：等着回岛再判的进度和欠着的战利品都在存档里。
+/// Someone on another island completes advancements by command and the server stops in the same
+/// tick: the save has both what waited to be judged at home and the loot still owed.
+#[test]
+fn stopping_in_the_same_tick_keeps_far_advancements_and_their_loot() {
+    with_stack(|| {
+        let _alone = alone();
+        *ANSWER.lock().unwrap() = 0;
+        for (threads, plugins) in [(0, false), (2, false), (0, true)] {
+            let dir = D6TempDir::new("mixed-stop");
+            let harness = Harness::new_islands_hybrid_with_save(2, &dir.0, threads, 0, false);
+            let mut stage = Stage::over(harness, true);
+            if plugins {
+                install(&mut stage.scene.server, 0);
+            }
+            stage.clear();
+            let far = first_of(&stage.scene, 2);
+            for recipe in ["stick", "bucket"] {
+                let line = format!("recipe give {} minecraft:{recipe}", stage.names[2]);
+                console(&stage.scene, &line);
+            }
+            let uuid = far.uuid;
+            stage.scene.server.shut_down();
+            let saved = std::fs::read_to_string(
+                dir.0
+                    .join("players/advancements")
+                    .join(format!("{uuid}.json")),
+            )
+            .expect("存了进度");
+            assert!(saved.contains("t:air_quiet") && saved.contains("t:here"));
+            let states = stage.states();
+            let far = &states[&{
+                let world = &mut stage.scene.server.world;
+                region_of_player(world, far.id).players[&far.id]
+                    .name
+                    .clone()
+            }];
+            let text = format!("{far:?}");
+            for name in ["t:air_quiet", "t:here"] {
+                assert!(text.contains(name), "{threads} {plugins} {name}：{text}");
+            }
+            let emerald = format!(", {}, 1)", mc_bamboo_data::items::EMERALD);
+            assert!(text.contains(&emerald), "{threads} {plugins}：{text}");
+            uninstall(&mut stage.scene.server);
+        }
+    });
+}
