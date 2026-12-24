@@ -93,6 +93,20 @@ mod c {
             .join(libloading::library_filename(id))
     }
 
+    fn files(folder: &Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).unwrap();
+        entries
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
     fn sources() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
     }
@@ -108,17 +122,27 @@ mod c {
         const PLACES: usize = 4;
 
         let root = tempfile::tempdir().unwrap();
-        let library = package(root.path(), "every_call");
+        let plugins = root.path().join("plugins");
+        std::fs::create_dir(&plugins).unwrap();
+        let library = package(&plugins, "every_call");
         let header = PathBuf::from(format!("{ABI}/include/bamboo_plugin.h"));
         if !compile(&sources().join("every_call.c"), &header, &library) {
             return;
         }
-        let hooks = mc_bamboo_plugin::discover(root.path()).unwrap();
+        let hooks = mc_bamboo_plugin::discover(&plugins).unwrap();
         hooks.enable();
         let mut join = abi::PlayerJoin::default();
         unsafe { hooks.dispatch(&mut join, &mut (), None) };
 
-        let image = unsafe { libloading::Library::new(&library) }.unwrap();
+        // 宿主打开的是缓存里那份。在 Linux 上打开原来的路径会得到另一份映像，表永远是空的。
+        // The host opened the copy in its cache. On Linux the original path would give another
+        // image, whose table stays empty.
+        let name = libloading::library_filename("every_call");
+        let opened = files(root.path()).into_iter().find(|path| {
+            let file = path.file_name().unwrap().to_string_lossy();
+            *path != library && file.ends_with(&*name.to_string_lossy())
+        });
+        let image = unsafe { libloading::Library::new(opened.unwrap()) }.unwrap();
         let done = unsafe { image.get::<*const [AtomicI32; PLACES]>(b"every_call_done") }.unwrap();
         let done = unsafe { &**done };
         let start = Instant::now();

@@ -8,6 +8,7 @@ on:
       - "crates/mc-bamboo-server/**"
       - "crates/mc-bamboo-game/src/island.rs"
       - "crates/mc-bamboo-game/src/world/island_hybrid_tests.rs"
+      - "tools/ci-run.sh"
       - ".github/workflows/panel.yml"
   workflow_dispatch:
 permissions:
@@ -29,16 +30,16 @@ jobs:
         run: |
           npx --yes pnpm@12.23.0 install --frozen-lockfile --ignore-scripts
           npm run build
-          node --test scripts/test-console.mjs scripts/test-command-grammar.mjs scripts/test-tick-health.mjs scripts/test-lag.mjs \
+          bash ../../tools/ci-run.sh node --test scripts/test-console.mjs scripts/test-command-grammar.mjs scripts/test-tick-health.mjs scripts/test-lag.mjs \
             scripts/test-plugins.mjs scripts/test-plugin-trouble.mjs scripts/test-plugin-activity.mjs scripts/test-plugin-relations.mjs \
             scripts/test-player-actions.mjs scripts/test-settings-merge.mjs scripts/test-settings-search.mjs scripts/test-links.mjs \
             scripts/test-address.mjs scripts/test-world-map.mjs
       - name: Build and exercise the panel without a display
         run: |
-          cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
-          cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
-          cargo test --locked -p mc-bamboo-server --test tick_metrics
-          cargo test --locked -p mc-bamboo-server --lib -- tick_metrics:: backup::
-          cargo test --locked -p mc-bamboo --bin bamboo
-          cargo test --locked -p mc-bamboo --test check_plugins
-          node --test --test-concurrency=2 "apps/desktop/scripts/test-panel*.mjs"
+          bash tools/ci-run.sh cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
+          bash tools/ci-run.sh cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
+          bash tools/ci-run.sh cargo test --locked -p mc-bamboo-server --test tick_metrics
+          bash tools/ci-run.sh cargo test --locked -p mc-bamboo-server --lib -- tick_metrics:: backup::
+          bash tools/ci-run.sh cargo test --locked -p mc-bamboo --bin bamboo
+          bash tools/ci-run.sh cargo test --locked -p mc-bamboo --test check_plugins
+          bash tools/ci-run.sh node --test --test-concurrency=2 "apps/desktop/scripts/test-panel*.mjs"

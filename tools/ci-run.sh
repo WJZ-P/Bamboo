@@ -10,6 +10,8 @@ if [ "$status" -ne 0 ]; then
     grep -E '^test .* FAILED$' "$log" | head -60
     grep -E -A4 "panicked at" "$log" | head -160
     grep -E '^test result: FAILED' "$log"
+    # node --test 把失败的用例集中在最后。 / node --test lists its failures at the end.
+    sed -n '/^✖ failing tests:/,$p' "$log" | grep -v -E '^ +at .*node:|^ *$' | head -200
   } | tr -d '\r' | sed 's/%/%25/g' | awk '
     function flush() { if (text != "") print "::error title=" part "::" text; text = ""; count = 0; part++ }
     BEGIN { part = 1 }

@@ -212,7 +212,12 @@ pub(crate) struct Report {
     watchdog: bool,
 }
 
+/// `since` 以后写的崩溃报告里最新的一份。 / The newest crash report written after `since`.
 pub(crate) fn latest_report(directory: &Path, since: SystemTime) -> Option<Report> {
+    // Linux 的文件时刻按时钟中断走，比 `SystemTime::now` 晚几毫秒，刚写的看着会像更早。
+    // File times on Linux follow the clock interrupt and trail `SystemTime::now` by a few
+    // milliseconds, so a report just written can look older.
+    let since = since - Duration::from_millis(20);
     let entries = fs::read_dir(directory.join("crash-reports")).ok()?;
     let (at, path) = entries
         .flatten()

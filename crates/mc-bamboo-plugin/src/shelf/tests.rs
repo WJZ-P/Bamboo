@@ -501,7 +501,14 @@ fn what_is_not_a_plugin_package_says_what_it_is() {
             line: None,
             key: Some("id".into()),
         };
-        assert_eq!(facts(&simple(id, "1.0.0")), named, "{id}");
+        // 库名不跟着坏 ID 走：Windows 的库名没有 `lib` 前缀，`../x` 会先被当成越出去的路径。
+        // The library keeps a sound name: without the `lib` prefix, `../x` on Windows would be
+        // refused first as a path leading outside.
+        let package = pack(&[
+            ("plugin.toml", manifest(id, "1.0.0", "").into_bytes()),
+            (library("shop").as_str(), native("1.0.0")),
+        ]);
+        assert_eq!(facts(&package), named, "{id}");
     }
     let toml = |text: &str| {
         (
