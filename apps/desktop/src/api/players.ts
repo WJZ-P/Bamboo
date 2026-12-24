@@ -125,6 +125,71 @@ export interface PlayerDetail extends KnownPlayer {
 
 export const playerDetail = (uuid: string) => invoke<PlayerDetail>("player_detail", { uuid });
 
+/** 一格里的物品。 / What is in one slot. */
+export interface InventoryItem {
+  /** 注册名，如 `minecraft:diamond_sword`。 / The registry name. */
+  id: string;
+  count: number;
+  /**
+   * 游戏里鼠标指着时显示的名字，纯文字。没改过名的是官方英文名（药水带效果："Potion of Healing"），
+   * 要中文的话照 `id` 自己换。
+   *
+   * The name shown when hovered in the game, as plain text. Unless renamed it is the official
+   * English one, with the effect for potions ("Potion of Healing").
+   */
+  name: string;
+  /** 名字是玩家或者命令起的。 / The name was given by a player or a command. */
+  renamed: boolean;
+  /** 附魔；附魔书上的也在这里。没有就是空的。 / Enchantments, those stored in a book included. */
+  enchantments: { id: string; level: number }[];
+  /** 还剩多少耐久。不会坏的东西是 null；没用过的 `left` 等于 `max`。 / `null` if it cannot wear out. */
+  durability: { left: number; max: number } | null;
+}
+
+/** 空格子不列。 / Empty slots are left out. */
+export interface InventorySlot extends InventoryItem {
+  /** 背包：0–8 快捷栏，9–35 背包从左上到右下。末影箱：0–26。 / Hotbar 0–8, then 9–35; ender chest 0–26. */
+  slot: number;
+}
+
+export interface PlayerInventory {
+  uuid: string;
+  /**
+   * `live`：在线，就是现在的样子。`save`：最后一次存盘的样子；在线的人所在的岛卡住了、一时拿不到
+   * 时也是它，看 `atMs` 是多久以前。
+   *
+   * `live` is right now. `save` is as last saved, which is also used for someone online whose
+   * island is stuck; `atMs` says how old it is.
+   */
+  source: "live" | "save";
+  /** 这份是什么时刻的；存档读不出来时是 null。 / When it looked like this; `null` if unreadable. */
+  atMs: number | null;
+  /** 手里拿的是快捷栏第几格，0–8。 / The selected hotbar slot. */
+  selected: number;
+  equipment: {
+    head: InventoryItem | null;
+    chest: InventoryItem | null;
+    legs: InventoryItem | null;
+    feet: InventoryItem | null;
+    offhand: InventoryItem | null;
+  };
+  /** 按格子排好。 / In slot order. */
+  items: InventorySlot[];
+  enderChest: InventorySlot[];
+  /** 有几件东西读不出来、没列在上面。 / How many items could not be read and are missing above. */
+  unreadable: number;
+  /**
+   * 存档文件坏了。上面是再前一份存档的样子；那份也读不出来时 `atMs` 是 null，格子全空。
+   *
+   * The save file is damaged. The above comes from the save before it, or is empty with a null
+   * `atMs` when that cannot be read either.
+   */
+  damaged: boolean;
+}
+
+/** 一个人身上和末影箱里有什么，只看不改。没来过的人报错。 / What a player carries. Read only. */
+export const playerInventory = (uuid: string) => invoke<PlayerInventory>("player_inventory", { uuid });
+
 export type PlayerAction =
   | { kind: "message"; text: string }
   | { kind: "kick"; reason: string }
