@@ -193,7 +193,9 @@ fn names_of(
     let level = super::source::level(region, id);
     let names = match spec {
         ScoreHolderSpec::Wildcard => board.tracked_players(),
-        ScoreHolderSpec::Text(text) => vec![text.clone()],
+        ScoreHolderSpec::Text(text) => {
+            vec![crate::scoreboard::typed_holder(region, board, id, text).into_owned()]
+        }
         ScoreHolderSpec::Selector(selector) => {
             let found = select::score_holders(region, board, id, level, selector)?;
             crate::command::command_world::holder_names(region, &found)
@@ -820,6 +822,7 @@ fn write_score(
         && let Some(ScoreHolderSpec::Text(name)) =
             parsed.get("targets").and_then(Value::as_score_holder)
     {
+        let name = crate::scoreboard::typed_holder(region, global.scoreboard(), id, name);
         // 仅当前岛和权威表持有它时，暂时放下岛的引用。此处只写已校验的
         // 字面名字并通知连接，不执行选择器或回调，也不改目标和队伍。
         // Release this island's reference when it is the only other owner.
@@ -832,7 +835,7 @@ fn write_score(
             region.global.scoreboard = Arc::clone(&EMPTY);
         }
         let value = global.scoreboard_mut().write_named_score(
-            name,
+            &name,
             objective,
             action.delta,
             action.add,

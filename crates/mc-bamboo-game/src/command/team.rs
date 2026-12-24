@@ -76,7 +76,11 @@ fn members(
     let level = super::source::level(region, id);
     let names = match spec {
         ScoreHolderSpec::Wildcard => global.scoreboard().tracked_players(),
-        ScoreHolderSpec::Text(text) => vec![text.clone()],
+        ScoreHolderSpec::Text(text) => {
+            vec![
+                crate::scoreboard::typed_holder(region, global.scoreboard(), id, text).into_owned(),
+            ]
+        }
         ScoreHolderSpec::Selector(selector) => {
             let found = select::score_holders(region, global.scoreboard(), id, level, selector)?;
             crate::command::command_world::holder_names(region, &found)

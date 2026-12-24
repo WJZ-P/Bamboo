@@ -533,6 +533,14 @@ fn hidden_players_are_missing_from_lists_and_selectors() {
         // 控制台什么都看得见。 / The console sees everyone.
         console(&mut h, "tag Alice add found");
         assert!(h.player(&alice).tags.iter().any(|tag| tag == "found"));
+        // 手写的名字也一样：看不见他的人认不到他，照写的来。
+        // Typed score holders too: whoever cannot see him gets just the name as typed.
+        console(&mut h, "scoreboard objectives add typed dummy");
+        say(&mut h, "scoreboard players set alice typed 1");
+        console(&mut h, "scoreboard players set aLICE typed 2");
+        let board = h.global().scoreboard();
+        assert_eq!(board.score_value("alice", "typed"), Some(1));
+        assert_eq!(board.score_value("Alice", "typed"), Some(2));
         // 后来的人名单上也没有他；看得见的人一直有。 / Newcomers do not get him either.
         let late = settle(&mut h, "Late", 12.5);
         // 命令方块看不见他。 / A command block does not see him.

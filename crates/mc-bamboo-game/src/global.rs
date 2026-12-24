@@ -1358,6 +1358,8 @@ impl Global {
                 Some(crate::management::player(entry.uuid, &entry.name)),
             );
         }
+        self.scoreboard_mut()
+            .player_joined(id, entry.uuid, &entry.name);
         self.roster.insert(id, entry);
         self.list_frames(PlayerInfoUpdate::ALL_ACTIONS, &[id])
             .expect("刚加进去")
@@ -1381,6 +1383,7 @@ impl Global {
         self.tick_requests.remove(&id);
         self.farewells.remove(&id);
         let entry = self.roster.remove(&id)?;
+        self.scoreboard_mut().player_left(id);
         if let Some(service) = &self.management {
             service.notify(
                 "players/left",

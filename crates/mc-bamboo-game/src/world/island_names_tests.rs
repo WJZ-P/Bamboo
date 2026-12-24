@@ -647,3 +647,72 @@ fn enabling_offers_the_triggers_someone_still_has_locked() {
         );
     });
 }
+
+/// 官方 `ScoreHolderArgument` 用 `PlayerList.getPlayerByName` 认手写的名字，不分大小写，分数和队伍
+/// 都记在那名玩家真正的名字上；写他的 UUID 也是他。在哪个岛上、是不是函数里都一样。
+///
+/// Official `ScoreHolderArgument` looks a typed name up with `PlayerList.getPlayerByName`, which
+/// ignores case, so scores and teams go to the player's real name; so does their UUID. The island
+/// they are on and running from a function make no difference.
+#[test]
+fn typed_names_find_the_player_whatever_the_case() {
+    on_every_drive(|scene| {
+        let keeper = scene.keeper.clone();
+        let region = scene.h.player_region(&keeper);
+        region.players.get_mut(&keeper.id).expect("在").is_op = true;
+        let uuid = scene.away.uuid;
+        let dir = super::datapack_tests::WorldDir::new("typed-names");
+        dir.write(
+            "datapacks/counter/data/t/function/go.mcfunction",
+            "scoreboard players add AWAYKEEPER hits 10\n\
+             team join blue AWAYKEEPER\n\
+             execute if score awaykeeper hits matches 13 run scoreboard players set #seen hits 1\n\
+             execute store result score awayKeeper stored run scoreboard players get AwayKEEPER hits",
+        );
+        let world = &mut scene.h.world;
+        world.master.global.packs.data = crate::datapack::PackState::open(
+            Some(dir.root().join("datapacks")),
+            &Default::default(),
+            2,
+        )
+        .expect("数据包读得进来")
+        .data;
+        world.publish_global();
+
+        for line in [
+            "scoreboard objectives add hits dummy",
+            "scoreboard objectives add stored dummy",
+            "team add red",
+            "team add blue",
+            "team join red AWAYKEEPER",
+        ] {
+            scene.run(line);
+        }
+        let board = |scene: &Scene| std::sync::Arc::clone(scene.h.global().scoreboard());
+        assert_eq!(board(scene).team_of("AwayKeeper"), Some("red"));
+        scene.run("scoreboard players set awaykeeper hits 1");
+        scene.run(&format!("scoreboard players add {uuid} hits 2"));
+        // 不在线的名字和 `#` 开头的照写。 / Offline names and `#` names stay as typed.
+        scene.run("scoreboard players set nobody hits 5");
+        scene.run("scoreboard players set #keeper hits 6");
+        assert_eq!(board(scene).score_value("AwayKeeper", "hits"), Some(3));
+        scene.run("function t:go");
+        let after = board(scene);
+        let mut holders = after.tracked_players();
+        // 测试包自己每刻记一次。 / The test pack counts ticks of its own.
+        holders.retain(|name| name != "#ticks");
+        holders.sort();
+        assert_eq!(holders, ["#keeper", "#seen", "AwayKeeper", "nobody"]);
+        assert_eq!(after.score_value("AwayKeeper", "hits"), Some(13));
+        assert_eq!(after.score_value("AwayKeeper", "stored"), Some(13));
+        assert_eq!(after.team_of("AwayKeeper"), Some("blue"));
+
+        // 人走了，名字又只是名字。 / Once they leave it is only a name again.
+        let away = scene.away.clone();
+        scene.h.leave(&away);
+        scene.h.tick();
+        scene.run("scoreboard players set awaykeeper hits 9");
+        assert_eq!(board(scene).score_value("awaykeeper", "hits"), Some(9));
+        assert_eq!(board(scene).score_value("AwayKeeper", "hits"), Some(13));
+    });
+}

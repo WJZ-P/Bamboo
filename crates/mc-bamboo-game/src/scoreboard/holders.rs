@@ -7,12 +7,18 @@
 //! `ScoreHolderArgument` selects every entity: a player's scoreboard name is the player
 //! name, any other entity's is its UUID string (`Entity.getScoreboardName`).
 
+use std::{borrow::Cow, sync::Arc};
+
 use mc_bamboo_blocks::{archive, entity::EntityPublic};
 use mc_bamboo_protocol::text::Component;
 use uuid::Uuid;
 
 use crate::{
-    command::{command_world::Dims, select::Target},
+    command::{
+        command_world::Dims,
+        select::{Sight, Target},
+    },
+    inbound::PlayerId,
     region::Region,
 };
 
@@ -22,6 +28,59 @@ use crate::{
 /// entities derive one from the entity id.
 pub(crate) fn entity_holder(public: &EntityPublic) -> String {
     Uuid::from_bytes(archive::entity::public_uuid(public)).to_string()
+}
+
+/// 一名在线玩家。 / A player online.
+#[derive(Debug, Clone)]
+pub(super) struct Online {
+    id: PlayerId,
+    uuid: Uuid,
+    name: String,
+}
+
+impl super::Scoreboard {
+    pub(crate) fn player_joined(&mut self, id: PlayerId, uuid: Uuid, name: &str) {
+        let name = name.to_owned();
+        Arc::make_mut(&mut self.online).push(Online { id, uuid, name });
+    }
+
+    pub(crate) fn player_left(&mut self, id: PlayerId) {
+        Arc::make_mut(&mut self.online).retain(|player| player.id != id);
+    }
+}
+
+/// 手写的名字是谁（官方 `ScoreHolderArgument`）：`PlayerList.getPlayerByName` 不分大小写，在线就是
+/// 那名玩家；写 UUID 也找得到他。`#` 开头的、找不到的照写的来。插件从名单里隐掉的人，敲命令的看
+/// 不见就找不到。
+///
+/// Whom a typed name means (official `ScoreHolderArgument`): `PlayerList.getPlayerByName` ignores
+/// case and gives the player online, and a UUID finds them too. A name starting with `#`, or one
+/// nobody has, stays as typed. Someone a plugin hid from lists is only found by those who see them.
+pub(crate) fn typed_holder<'a>(
+    world: &impl Dims,
+    board: &super::Scoreboard,
+    source: PlayerId,
+    text: &'a str,
+) -> Cow<'a, str> {
+    if text.starts_with('#') {
+        return Cow::Borrowed(text);
+    }
+    let uuid = (text.len() == 36)
+        .then(|| Uuid::parse_str(text).ok())
+        .flatten();
+    let found = board.online.iter().find(|player| match uuid {
+        Some(uuid) => player.uuid == uuid,
+        None => player.name.eq_ignore_ascii_case(text),
+    });
+    match found {
+        Some(player)
+            if player.name != text
+                && Sight::of(world, source).finds(world, player.id, &player.uuid) =>
+        {
+            Cow::Owned(player.name.clone())
+        }
+        _ => Cow::Borrowed(text),
+    }
 }
 
 /// 把选中的目标换成记分板名字，顺序不变。
