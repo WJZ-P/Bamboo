@@ -519,7 +519,7 @@ export function Chart({
             const wide = x(from + end * step) - left;
             return (
               wide > 72 && (
-                <Gone key={start} style={{ left: left + 16, top: laid[0].top + 12, maxWidth: wide - 24 }}>
+                <Gone key={start} style={{ left: left + 16, top: laid[0].top + Math.round(laid[0].height * 0.45), maxWidth: wide - 24 }}>
                   {gap}
                 </Gone>
               )
