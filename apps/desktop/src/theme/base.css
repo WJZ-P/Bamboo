@@ -209,6 +209,20 @@ p {
   }
 }
 
+/* 设置里关了动效，和上面一样。 / The same when turned off in the settings. */
+:root[data-still] *,
+:root[data-still] *::before,
+:root[data-still] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-still] button:hover,
+:root[data-still] button:active {
+  transform: none !important;
+}
+
 /*
  * Windows 的高对比模式会拿掉所有底色和内阴影，只剩边框和系统给的几种颜色：选中的反过来写。
  *

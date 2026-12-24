@@ -22,8 +22,30 @@ export type Dust = keyof typeof DUST;
 
 const MOST = 90;
 const still = matchMedia("(prefers-reduced-motion: reduce)");
-/** 现在能不能动：系统没要求减少动态，页面也看得见。 */
-export const lively = () => !still.matches && !document.hidden;
+/** 现在能不能动：系统和设置里都没要求减少动态，页面也看得见。 */
+export const lively = () => motion && !still.matches && !document.hidden;
+
+const MOTION_KEY = "bamboo.motion";
+let motion = true;
+try {
+  motion = localStorage.getItem(MOTION_KEY) !== "off";
+} catch {
+  // 读不到就照系统的。 / Without storage the system decides.
+}
+/** 样式那一半在 `base.css`，看 `<html data-still>`。 */
+const applyMotion = () => document.documentElement.toggleAttribute("data-still", !motion);
+applyMotion();
+
+export function setMotion(on: boolean) {
+  motion = on;
+  try {
+    localStorage.setItem(MOTION_KEY, on ? "on" : "off");
+  } catch {
+    // 存不了就只管这一次。
+  }
+  applyMotion();
+  watchers.forEach((watcher) => watcher());
+}
 
 const bits = new Set<HTMLElement>();
 
@@ -103,6 +125,18 @@ export const useSound = () =>
       };
     },
     () => sound,
+  );
+
+/** 设置页用：界面里的东西动不动。 / Whether things on screen move. */
+export const useMotion = () =>
+  useSyncExternalStore(
+    (watcher) => {
+      watchers.add(watcher);
+      return () => {
+        watchers.delete(watcher);
+      };
+    },
+    () => motion,
   );
 
 /** 「咔」一声，开了才响。`pitch` 大一点更脆，小一点更闷。 */
