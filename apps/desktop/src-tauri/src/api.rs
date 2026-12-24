@@ -195,6 +195,9 @@ pub enum Request {
     DefaultSettings,
     /// 写坏的配置文件的名字，没坏时是空的。 / The names of damaged settings files.
     DamagedSettings,
+    /// `server.properties` 里手写的注释，界面一存就没了，存之前要给人看。
+    /// The handwritten comments of `server.properties`, which a save from the UI drops.
+    SettingsNotes,
     /// 坏的配置文件改名留底，写出默认的，返回留底的文件名。
     /// Keep the damaged settings files, write defaults and return the kept names.
     ResetSettings,
@@ -283,6 +286,7 @@ impl Request {
             | Self::CurrentSettings
             | Self::DefaultSettings
             | Self::DamagedSettings
+            | Self::SettingsNotes
             | Self::RecentLogs
             | Self::RunCommand { .. }
             | Self::LogDays
@@ -401,6 +405,7 @@ pub async fn run(cx: Context<'_>, request: Request) -> Answer<Value> {
         CurrentSettings => json!(settings::current(cx)?),
         DefaultSettings => json!(settings::defaults(cx)?),
         DamagedSettings => json!(settings::damaged(cx)?),
+        SettingsNotes => json!(settings::notes(cx)?),
         ResetSettings => json!(settings::reset(cx).await?),
         SaveSettings { settings, expected } => {
             json!(settings::save(cx, &settings, &expected).await?)

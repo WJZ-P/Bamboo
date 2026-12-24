@@ -30,8 +30,10 @@ export const PARAMS = {
   first: "first",
   /** 坏掉的东西：`settings` 设置文件写坏了，`world` 停着时存档读不出来。 */
   broken: "broken",
-  /** 做什么会失败，用逗号隔开：`start`、`backup`、`restore`、`save`、`say`、`plugin`；`all` 是全部。 */
+  /** 做什么会失败，用逗号隔开：`start`、`backup`、`restore`、`save`、`settings`、`say`、`plugin`；`all` 是全部。 */
   fail: "fail",
+  /** `server.properties` 里有手写的注释。 */
+  notes: "notes",
   /** 每个请求等这么多毫秒，缺省 40。 */
   slow: "slow",
   /** 有几个插件；`0` 是一个都没装。 */
