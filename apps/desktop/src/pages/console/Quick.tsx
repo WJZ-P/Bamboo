@@ -111,7 +111,7 @@ function Edit({ first, onClose }: { first: string; onClose: () => void }) {
       width={560}
       onClose={onClose}
       onSubmit={add}
-      actions={<Button type="submit" tone="bamboo" icon="plus" disabled={full}>{t("加进去", "Add")}</Button>}
+      actions={<><Button onClick={onClose}>{t("关上", "Close")}</Button><Button type="submit" tone="bamboo" icon="plus" disabled={full}>{t("加进去", "Add")}</Button></>}
     >
       <Kept aria-label={t("现在有的", "In the slots now")}>
         {list.map((each) => {

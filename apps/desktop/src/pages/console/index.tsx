@@ -261,9 +261,9 @@ export default function ConsolePage() {
 
   const protect = useCallback((text: string) => protectLog(text, (part) => Boolean(secret) && part.includes(secret!)), [secret]);
   const running = phase === "running";
-  const why = phase === "starting" || phase === "restarting" ? t("正在开服，开好了就能发", "Starting. You can send once it is up")
-    : phase === "stopping" ? t("正在停服，不能发了", "Stopping. Nothing can be sent")
-    : t("没开服，能看日志，不能发", "Stopped. You can read but not send");
+  const why = phase === "starting" || phase === "restarting" ? t("正在开服，开好了就能发", "Still starting")
+    : phase === "stopping" ? t("正在停服，不能发了", "Stopping")
+    : t("没开服，能看日志，不能发", "Stopped, read only");
 
   const pickedLine = picked === null ? undefined : lines.find(({ id }) => id === picked);
   const today = dayOf(Date.now());

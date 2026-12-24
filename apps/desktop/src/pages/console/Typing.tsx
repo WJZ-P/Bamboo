@@ -327,7 +327,7 @@ export function Typing({ off, why, ref }: TypingProps) {
           <span style={{ transform: `translateX(${-slid}px)` }}>
             {text || spelling
               ? <>{pieces.map((piece, index) => <i key={index} data-tone={piece.tone}>{piece.text}</i>)}<i data-tone="ghost">{ghost}</i></>
-              : <i data-tone="ghost">{off ? why : t("说句话，或者打 / 用命令", "Say something, or type / for commands")}</i>}
+              : <i data-tone="ghost">{off ? why : t("说句话，或者打 / 用命令", "Say something, or / for commands")}</i>}
           </span>
         </Paint>
         <Typed
@@ -341,7 +341,7 @@ export function Typing({ off, why, ref }: TypingProps) {
           enterKeyHint="send"
           maxLength={32500}
           role="combobox"
-          aria-label={off ? why : t("说话，或者打 / 用命令", "Say something, or type / for commands")}
+          aria-label={off ? why : t("说话，或者打 / 用命令", "Say something, or / for commands")}
           aria-autocomplete="list"
           aria-expanded={options.length > 0}
           aria-controls={options.length ? `${id}-list` : undefined}

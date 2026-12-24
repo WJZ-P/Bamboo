@@ -250,8 +250,8 @@ export function Past({ here }: { here: Here }) {
           value={range}
           onChange={setRange}
           options={[
-            { value: "10m", label: t("10 分钟", "10 min") }, { value: "1h", label: t("1 小时", "1 hour") },
-            { value: "24h", label: t("24 小时", "24 hours") }, { value: "7d", label: t("7 天", "7 days") },
+            { value: "10m", label: t("10 分钟", "10 min") }, { value: "1h", label: t("1 小时", "1 h") },
+            { value: "24h", label: t("24 小时", "24 h") }, { value: "7d", label: t("7 天", "7 days") },
           ]}
         />
       }
