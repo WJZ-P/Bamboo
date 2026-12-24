@@ -14,6 +14,7 @@
 //! name is read from the callback record on the stack, which the host keeps anyway, so nothing is
 //! paid while all is well.
 use std::{
+    cell::UnsafeCell,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -211,6 +212,17 @@ impl Note {
     }
 }
 
+/// 说明在这里拼。Linux 给信号处理函数的备用栈一共才 8 KB，系统存寄存器就能用掉三四 KB，栈上放不下它。
+/// The note is composed here. On Linux a handler's alternate stack has 8 KB in all, and the kernel
+/// may spend three or four of them on registers, so the note does not fit there.
+struct Desk(UnsafeCell<Note>);
+/// 只有抢到 `WRITER` 的线程碰它，一个进程一次。 / Only the thread that won `WRITER` uses it, once.
+unsafe impl Sync for Desk {}
+static DESK: Desk = Desk(UnsafeCell::new(Note {
+    bytes: [0; 2048],
+    len: 0,
+}));
+
 /// 出了什么错。 / What went wrong.
 struct Fault {
     /// `SIGSEGV`、`ACCESS_VIOLATION`；没有名字就写编号。 / Its name, or the number without one.
@@ -243,10 +255,7 @@ fn write_note(fault: &Fault) {
         }
         return;
     }
-    let mut note = Note {
-        bytes: [0; 2048],
-        len: 0,
-    };
+    let note = unsafe { &mut *DESK.0.get() };
     let kind = |note: &mut Note| {
         match fault.name {
             Some(name) => note.put(name.as_bytes()),
@@ -261,7 +270,7 @@ fn write_note(fault: &Fault) {
         }
     };
     note.put("---- Bamboo Crash Report ----\n\n服务端出了致命错误，已经退出：".as_bytes());
-    kind(&mut note);
+    kind(note);
     let named = mc_bamboo_plugin::name_running_callback(&mut |plugin, callback| {
         for part in [
             "\n当时正在运行插件 ",
@@ -273,7 +282,7 @@ fn write_note(fault: &Fault) {
         ] {
             note.put(part.as_bytes());
         }
-        kind(&mut note);
+        kind(note);
         for part in [
             "\nIt was running plugin ",
             plugin,
@@ -294,7 +303,7 @@ fn write_note(fault: &Fault) {
                  或者它先前写坏了内存。\n\nThe server hit a fatal error and ended: "
                 .as_bytes(),
         );
-        kind(&mut note);
+        kind(note);
         note.put(b"\n");
         note.put(OUTSIDE.as_bytes());
         note.put(
