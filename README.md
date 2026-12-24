@@ -174,19 +174,27 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [下载 Windows x64 便携版](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.2/bamboo-windows-x86_64.zip) · [开服和旧存档迁移](tools/windows/README.md)。完整解压后双击根目录的 `Bamboo.exe`。世界、设置、插件、日志和备份默认随包保存，停服退出后复制整个文件夹即可换盘或换电脑。
 
-用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
+用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、世界、备份、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
 便携版三个入口默认共用根目录的 `plugins/`。自选插件目录请放在便携目录内，路径按相对位置保存。旧版用户请先[迁移世界和插件](tools/windows/README.md#换盘和换电脑)。
 
-<img src="assets/readme/app-overview.webp" alt="桌面控制台总览页：像素风的方块世界背景、启停按钮、在线人数、运行时长、CPU 和内存" width="100%" />
+<img src="assets/readme/app-overview.webp" alt="桌面控制台总览页：像素风的方块世界背景、启停按钮、在线玩家、CPU 和内存、最近大事" width="100%" />
 
 <table>
 <tr>
-<td width="50%"><img src="assets/readme/app-console.webp" alt="控制台页：CPU、内存曲线和日志、命令输入" /></td>
+<td width="50%"><img src="assets/readme/app-players.webp" alt="玩家页：每个在线玩家的血量、延迟和位置" /></td>
+<td width="50%"><img src="assets/readme/app-world.webp" alt="世界页：标着玩家的地图，时间、天气和难度" /></td>
+</tr>
+<tr>
+<td align="center">玩家：血量、延迟、位置，点开看背包和管理</td>
+<td align="center">世界：地图、时间天气、规则、备份</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/readme/app-console.webp" alt="控制台页：CPU、内存曲线、日志和命令输入" /></td>
 <td width="50%"><img src="assets/readme/app-settings.webp" alt="设置页：官方设置和 Bamboo 优化设置" /></td>
 </tr>
 <tr>
-<td align="center">控制台：曲线、日志、命令</td>
+<td align="center">控制台：曲线、日志、命令结果</td>
 <td align="center">设置：每项写明用途和默认值</td>
 </tr>
 </table>

@@ -174,17 +174,25 @@ Switch themes from the title bar. [Light mode](assets/readme/app-light.webp) · 
 
 [Download the Windows x64 portable ZIP](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.2/bamboo-windows-x86_64.zip) · [Portable guide and migration](tools/windows/README.md). Extract everything and run `Bamboo.exe` at the root. Stop the server and close the app before copying the entire folder to move your world, settings, plugins, logs and backups. Older builds kept desktop worlds in `%APPDATA%\com.wjz.bamboo\server`. Copy that data and the old plugins into the new folder before starting it.
 
-Start the server with `bamboo-panel` to manage its lifecycle, logs, players, plugins and settings through an SSH tunnel in your browser. [Linux x86_64 installation and packaging](tools/linux/README.md) · [Linux builds](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
+Start the server with `bamboo-panel` to manage its lifecycle, logs, players, world, backups, plugins and settings through an SSH tunnel in your browser. [Linux x86_64 installation and packaging](tools/linux/README.md) · [Linux builds](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
-<img src="assets/readme/app-overview.webp" alt="Desktop console overview: a pixel-art block world, start and stop, players online, uptime, CPU and memory" width="100%" />
+<img src="assets/readme/app-overview.webp" alt="Desktop console overview: a pixel-art block world, start and stop, players online, CPU and memory, recent events" width="100%" />
 
 <table>
+<tr>
+<td width="50%"><img src="assets/readme/app-players.webp" alt="Players page: health, ping and place of everyone online" /></td>
+<td width="50%"><img src="assets/readme/app-world.webp" alt="World page: a map with players on it, time, weather and difficulty" /></td>
+</tr>
+<tr>
+<td align="center">Players: health, ping, place; open one for the inventory and actions</td>
+<td align="center">World: map, time and weather, rules, backups</td>
+</tr>
 <tr>
 <td width="50%"><img src="assets/readme/app-console.webp" alt="Console page: CPU and memory charts, logs and a command line" /></td>
 <td width="50%"><img src="assets/readme/app-settings.webp" alt="Settings page: vanilla settings and Bamboo's own options" /></td>
 </tr>
 <tr>
-<td align="center">Console: charts, logs, commands</td>
+<td align="center">Console: charts, logs, command results</td>
 <td align="center">Settings: purpose and default of every item</td>
 </tr>
 </table>

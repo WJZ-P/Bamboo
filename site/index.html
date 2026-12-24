@@ -467,6 +467,8 @@ mkdir -p server &amp;&amp; cd server
       <div class="tabs" role="tablist" data-aria-zh="截图" data-aria-en="Screenshots" aria-label="截图">
         <button type="button" role="tab" id="tab-overview" aria-controls="shot" aria-selected="true" data-shot="app-overview"><span lang="zh-CN">总览</span><span lang="en">Overview</span></button>
         <button type="button" role="tab" id="tab-console" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-console"><span lang="zh-CN">控制台</span><span lang="en">Console</span></button>
+        <button type="button" role="tab" id="tab-players" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-players"><span lang="zh-CN">玩家</span><span lang="en">Players</span></button>
+        <button type="button" role="tab" id="tab-world" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-world"><span lang="zh-CN">世界</span><span lang="en">World</span></button>
         <button type="button" role="tab" id="tab-light" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-light"><span lang="zh-CN">浅色</span><span lang="en">Light</span></button>
         <button type="button" role="tab" id="tab-settings" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-settings"><span lang="zh-CN">设置</span><span lang="en">Settings</span></button>
       </div>
@@ -474,8 +476,10 @@ mkdir -p server &amp;&amp; cd server
         <img id="shot-img" src="gen/app-overview.webp" width="1280" height="800" alt="桌面控制台截图" loading="lazy">
       </div>
       <ul class="shot-captions">
-        <li data-caption="app-overview"><span lang="zh-CN">总览：启停、在线人数、运行时长、CPU 和内存，背后是 WebGL2 现算的方块世界。</span><span lang="en">Overview: start and stop, players online, uptime, CPU and memory, over a block world rendered live with WebGL2.</span></li>
-        <li data-caption="app-console" hidden><span lang="zh-CN">控制台：近 60 秒的 CPU、内存曲线，按级别筛日志，命令补全和历史。</span><span lang="en">Console: the last 60 seconds of CPU and memory, logs filtered by level, command completion and history.</span></li>
+        <li data-caption="app-overview"><span lang="zh-CN">总览：启停、在线玩家、CPU 和内存、最近大事，背后是 WebGL2 现算的方块世界。</span><span lang="en">Overview: start and stop, players online, CPU and memory and recent events, over a block world rendered live with WebGL2.</span></li>
+        <li data-caption="app-console" hidden><span lang="zh-CN">控制台：近 60 秒的 CPU、内存曲线，按级别筛日志、按天翻旧日志，命令补全和结果。</span><span lang="en">Console: the last 60 seconds of CPU and memory, logs filtered by level or day, command completion and results.</span></li>
+        <li data-caption="app-players" hidden><span lang="zh-CN">玩家：血量、延迟和位置，点开看背包、改模式、传送和封禁。</span><span lang="en">Players: health, ping and place. Open one for the inventory, game mode, teleports and bans.</span></li>
+        <li data-caption="app-world" hidden><span lang="zh-CN">世界：标着玩家的地图，时间、天气、难度、规则和备份。</span><span lang="en">World: a map with players on it, time, weather, difficulty, rules and backups.</span></li>
         <li data-caption="app-light" hidden><span lang="zh-CN">标题栏的太阳按钮可切换浅色模式，偏好保存在本机。</span><span lang="en">Switch themes from the title bar. Your choice is saved locally.</span></li>
         <li data-caption="app-settings" hidden><span lang="zh-CN">设置：官方设置和 Bamboo 的优化项分开列，每项写明用途和默认值。</span><span lang="en">Settings: vanilla settings and Bamboo's own options listed apart, each with its purpose and default.</span></li>
       </ul>
