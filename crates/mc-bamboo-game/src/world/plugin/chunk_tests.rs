@@ -69,6 +69,18 @@ impl Stage {
             .unwrap();
     }
 
+    /// 放手，等 [`FAR`] 卸载、写完，只剩盘上那份。
+    /// Let go and wait until [`FAR`] is unloaded and written, leaving only the stored copy.
+    fn store(&mut self, ticket: u64) {
+        self.release(ticket);
+        self.until("卸载", |h| h.world.islands.island_of_chunk(FAR).is_none());
+        self.until("写完", |h| {
+            h.world.islands.island_of_chunk(FAR).is_none()
+                && !h.world.master.host.is_parked(FAR)
+                && h.world.master.host.io().unwrap().has_chunk(FAR)
+        });
+    }
+
     fn regenerate(&mut self, pos: ChunkPos, id: u64) {
         let asked = self.ask(At::Here, move |api, _| {
             api.regenerate_chunk(0, pos.x, pos.z, id)
@@ -397,6 +409,127 @@ fn an_unwatched_chunk_is_discarded_everywhere_and_generates_anew() {
             assert_eq!(s.read(At::Here, FAR, 0).unwrap(), plain, "箱子和实体都没了");
             s.h.shut_down();
         }
+    }
+}
+
+/// 丢掉以前记着的「盘上就是这一份」不能再算数。重新生成的一块动过又放回原样，内容和生成的一样，
+/// 卸载时照样写盘，再读回来也是它；一点没动过的按老规矩不写，盘上没有，读的时候照种子生成。
+/// What the disk was known to hold before a discard no longer counts. A chunk generated anew, changed
+/// and put back holds what was generated and is still written on unload and read back as such. One
+/// nobody touched is not written, as ever: the disk has none and reading generates it.
+#[test]
+fn a_chunk_generated_after_a_discard_is_stored_again() {
+    for threads in [0, 2] {
+        let (_dir, mut s) = saved("again", threads);
+        let ticket = s.hold_far();
+        let plain = s.read(At::Here, FAR, 0).unwrap();
+        s.furnish();
+        s.store(ticket);
+        // 读回来又没改，这次卸载不写方块。 / Read back unchanged: this unload writes no blocks.
+        let ticket = s.hold_far();
+        s.store(ticket);
+        s.regenerate(FAR, 1);
+        s.until_seen(Seen::Task(1));
+        let ticket = s.hold_far();
+        s.release(ticket);
+        s.until("卸载", |h| {
+            h.world.islands.island_of_chunk(FAR).is_none() && !h.world.master.host.is_parked(FAR)
+        });
+        assert_eq!(s.read(At::Here, FAR, abi::READ_FROM_DISK), None);
+        let made = s.read(At::Here, FAR, abi::READ_GENERATE).unwrap();
+        assert_eq!(made, plain);
+
+        for touched in [true, false] {
+            let ticket = s.hold_far();
+            if touched {
+                let region = s.region_at(FAR);
+                region.chunks.set_block(CHEST, blocks::GOLD_BLOCK);
+                region.chunks.set_block(CHEST, blocks::AIR);
+                region.dirty.mark(FAR);
+            }
+            s.store(ticket);
+            let stored = s.read(At::Here, FAR, abi::READ_FROM_DISK).unwrap();
+            assert_eq!(in_order(stored), plain);
+        }
+        s.h.shut_down();
+    }
+}
+
+/// 区块刚从盘上读出来，插件只改一样就放手：每一样都要写回去，不能当成没改过。
+/// A chunk just read from disk in which a plugin changes a single thing: each kind of change is
+/// written back rather than taken for unchanged.
+#[test]
+fn whatever_a_plugin_changes_is_stored_on_unload() {
+    use bamboo_plugin::{DataTarget, PersistentKey};
+    const NUMBER: PersistentKey<i32> = PersistentKey::new("number");
+    const CELL: abi::BlockPos = abi::BlockPos {
+        x: CHEST.x,
+        y: CHEST.y,
+        z: CHEST.z,
+    };
+    const AREA: abi::Area = abi::Area {
+        dimension: 0,
+        min: abi::BlockPos {
+            x: FAR.x * 16,
+            y: 80,
+            z: FAR.z * 16,
+        },
+        max: abi::BlockPos {
+            x: FAR.x * 16 + 16,
+            y: 96,
+            z: FAR.z * 16 + 16,
+        },
+    };
+    let here = At::Chunk(FAR.x, FAR.z);
+    for threads in [0, 2] {
+        let (_dir, mut s) = saved("changed", threads);
+        let ticket = s.hold_far();
+        s.furnish();
+        s.store(ticket);
+        for kind in 0..5 {
+            let tnt = |s: &mut Stage| {
+                let entities = s.region_at(FAR).entities.snapshot_chunk(FAR).unwrap();
+                crate::plugin::handle(PlayerId(entities.rows()[0].public.uid))
+            };
+            let target = move |tnt| match kind {
+                2 => DataTarget::chunk(0, FAR.x, FAR.z),
+                3 => DataTarget::block_entity(0, CELL),
+                _ => DataTarget::entity(tnt),
+            };
+            let ticket = s.hold_far();
+            let id = tnt(&mut s);
+            s.ask(here, move |api, _| match kind {
+                0 => {
+                    let gold = api.parse_state("minecraft:gold_block").unwrap();
+                    let changed = api.fill_blocks(AREA, gold, &[], abi::EDIT_QUIET);
+                    assert_eq!(changed, Ok(4096));
+                }
+                1 => assert_eq!(api.set_biome(AREA, 5), Ok(64)),
+                _ => NUMBER.set(api, target(id), &31).unwrap(),
+            });
+            s.store(ticket);
+            let ticket = s.hold_far();
+            let id = tnt(&mut s);
+            s.ask(here, move |api, _| match kind {
+                0 => {
+                    let gold = api.parse_state("minecraft:gold_block").unwrap();
+                    assert_eq!(api.read_block(0, AREA.min), Ok(gold));
+                }
+                1 => {
+                    // 避开边上：读的是官方掺了噪声的那种。 / Away from the edge, where vanilla's reading is fuzzed.
+                    let abi::BlockPos { x, y, z } = AREA.min;
+                    let middle = abi::BlockPos {
+                        x: x + 8,
+                        y: y + 8,
+                        z: z + 8,
+                    };
+                    assert_eq!(api.biome(0, middle), Ok(5));
+                }
+                _ => assert_eq!(NUMBER.get(api, target(id)), Ok(Some(31))),
+            });
+            s.store(ticket);
+        }
+        s.h.shut_down();
     }
 }
 
