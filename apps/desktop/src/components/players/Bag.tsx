@@ -133,7 +133,7 @@ export function Bag({ bag, ender }: { bag: PlayerInventory | null; ender: boolea
           <span data-magic={looked.enchantments.length > 0 || undefined} data-renamed={looked.renamed || undefined}>{titleOf(looked)}</span>
           {looked.count > 1 && ` × ${looked.count}`}
           <small>{lore(looked)}</small>
-        </> : <small>{first === undefined ? (bag?.atMs ? "里面是空的。" : "") : "指着一格，这里写它是什么。"}</small>}
+        </> : <small>{first === undefined ? (bag?.atMs ? "里面是空的。" : "") : "指着或者点一格，这里写它是什么。"}</small>}
       </Told>
     </Wrap>
   );
