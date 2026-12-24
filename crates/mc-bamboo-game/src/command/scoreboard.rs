@@ -28,13 +28,10 @@ use crate::{
 /// The score holders parsed from one command.
 struct Holders {
     names: Vec<String>,
-    /// 是不是选择器选出来的实体。写名字或者 `*` 得到的是官方的
-    /// `ScoreHolder.forNameOnly`：没有显示名，反馈里只写纯名字。
-    ///
-    /// Whether these are entities picked by a selector. A typed name or `*` gives
-    /// official `ScoreHolder.forNameOnly`: no display name, and feedback shows the bare
-    /// name.
+    /// 是不是选择器选出来的实体。 / Whether these are entities picked by a selector.
     selected: bool,
+    /// 是不是 `*`。 / Whether this was `*`.
+    wildcard: bool,
 }
 
 impl Holders {
@@ -187,6 +184,7 @@ fn holders(
     Ok(Holders {
         names,
         selected: matches!(spec, ScoreHolderSpec::Selector(_)),
+        wildcard: matches!(spec, ScoreHolderSpec::Wildcard),
     })
 }
 
@@ -210,25 +208,21 @@ fn holder_of(
     }
 }
 
-/// 反馈里的名字（官方 `ScoreHolder.getFeedbackDisplayName`）。选择器选出来的实体用它的
-/// 显示名套队伍格式；写名字或者 `*` 得到的只显示纯名字。
+/// 反馈里的名字，见 [`crate::scoreboard::feedback_name`]。`*` 得到的是官方的
+/// `ScoreHolder.forNameOnly`，只显示纯名字。
 ///
-/// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`). An entity
-/// picked by a selector uses its display name in team format; a typed name or `*` shows
-/// the bare name.
+/// The name shown in feedback, see [`crate::scoreboard::feedback_name`]. `*` gives official
+/// `ScoreHolder.forNameOnly`, shown as the bare name.
 fn display_for(
     global: &Global,
     region: &impl crate::command::command_world::Dims,
     holders: &Holders,
     name: &str,
 ) -> Component {
-    if !holders.selected {
+    if holders.wildcard {
         return Component::text(name);
     }
-    match crate::scoreboard::entity_display(region, name) {
-        Some(display) => global.scoreboard().format_holder_name(name, display),
-        None => global.scoreboard().format_player_name(name),
-    }
+    crate::scoreboard::feedback_name(region, global.scoreboard(), name)
 }
 
 fn objective_name(global: &Global, name: &str) -> Result<Component, CommandFail> {

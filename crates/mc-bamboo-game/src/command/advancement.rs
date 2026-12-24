@@ -360,14 +360,7 @@ fn apply_inner(
     let one_player = counted.len() == 1;
     let mut values = leading(tree);
     values.push(if one_player {
-        Component::text(
-            region
-                .players
-                .get(&counted[0])
-                .map(|player| player.name.clone())
-                .unwrap_or_default(),
-        )
-        .into()
+        super::effects::display_name(region, counted[0]).into()
     } else {
         (counted.len() as i32).into()
     });

@@ -7,10 +7,7 @@
 //! `ScoreHolderArgument` selects every entity: a player's scoreboard name is the player
 //! name, any other entity's is its UUID string (`Entity.getScoreboardName`).
 
-use mc_bamboo_blocks::{
-    archive,
-    entity::{EntityPublic, KindPublic},
-};
+use mc_bamboo_blocks::{archive, entity::EntityPublic};
 use mc_bamboo_protocol::text::Component;
 use uuid::Uuid;
 
@@ -67,23 +64,33 @@ fn entity_of(world: &impl Dims, uuid: Uuid) -> Option<&EntityPublic> {
     })
 }
 
-/// 一个 UUID 形式的记分板名字对应的实体的显示名：自定义名，没有就是实体类型的翻译键。
-/// 看得到的岛上都没有这只实体时返回 `None`，调用方按纯名字显示。
+/// 反馈里的名字（官方 `ScoreHolder.getFeedbackDisplayName`）：在线玩家和找得到的实体是显示名，
+/// 悬停换成计分板里的名字（实体是 UUID）；别的名字原样写。选择器选到的和直接写名字、UUID 的都一样，
+/// 官方 `ScoreHolderArgument` 照名字找回了玩家和实体。
 ///
-/// The display name of the entity behind a UUID-shaped scoreboard name: its custom name,
-/// or the entity type's translation key. `None` when no island in sight has such an entity;
-/// the caller then shows the bare name.
-pub(crate) fn entity_display(world: &impl Dims, holder: &str) -> Option<Component> {
-    let public = entity_of(world, Uuid::parse_str(holder).ok()?)?;
-    if let KindPublic::Mob(mob) = &public.kind
-        && let Some(tag) = &mob.custom_name
-    {
-        return Some(Component::trusted(tag.clone()));
+/// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`): the display name
+/// of an online player or an entity that is found, hovering to its scoreboard name (an entity's
+/// UUID); any other name as it is. Selected or typed makes no difference: official
+/// `ScoreHolderArgument` looks typed names and UUIDs up as well.
+pub(crate) fn feedback_name(
+    world: &impl Dims,
+    board: &super::Scoreboard,
+    holder: &str,
+) -> Component {
+    let display = match Uuid::parse_str(holder) {
+        Ok(uuid) => {
+            entity_of(world, uuid).map(|public| crate::vehicle_display_name::entity(board, public))
+        }
+        Err(_) => world
+            .shares()
+            .flat_map(|region| region.players.values())
+            .find(|player| player.name == holder)
+            .map(|player| {
+                crate::player_death::player_display_name(board, holder, *player.uuid.as_bytes())
+            }),
+    };
+    match display {
+        Some(display) => display.hover_show_text(Component::text(holder)),
+        None => Component::text(holder),
     }
-    let name = mc_bamboo_data::registries::entity_type::NAMES
-        .get(usize::try_from(public.kind.entity_type()).ok()?)?;
-    Some(Component::translate(
-        name.replace("minecraft:", "entity.minecraft."),
-        [],
-    ))
 }

@@ -6,7 +6,7 @@
 
 use mc_bamboo_blocks::entity::Entity;
 use mc_bamboo_core::Vec3;
-use mc_bamboo_data::packets::play::clientbound;
+use mc_bamboo_data::{packets::play::clientbound, registries::entity_type};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::packet::play::PlayRequest;
 
@@ -334,4 +334,229 @@ fn completions_look_at_entities_of_every_island() {
         keeper.expect("在世界里").permission_level = 0;
         assert!(scene.suggestions("/tag @e[tag=herd] remove ").is_empty());
     });
+}
+
+/// 官方反馈里的名字是 `getDisplayName()`：队伍颜色、前后缀和悬停都在。`/scoreboard`、`/team` 用
+/// `ScoreHolder.getFeedbackDisplayName()`，悬停换成计分板里的名字；写名字、写 UUID 和用选择器一样。
+///
+/// Names in vanilla feedback are `getDisplayName()`, with team colour, prefix, suffix and hover.
+/// `/scoreboard` and `/team` use `ScoreHolder.getFeedbackDisplayName()`, which hovers to the
+/// scoreboard name; typing a name or a UUID is the same as selecting.
+#[test]
+fn names_in_feedback_carry_the_team_and_the_hover() {
+    on_every_drive(|scene| {
+        let away = scene.away.clone();
+        let cow = {
+            let region = scene.h.player_region(&away);
+            region
+                .entities
+                .iter_public()
+                .find(|public| public.kind.entity_type() == entity_type::COW)
+                .map(|public| uuid::Uuid::from_bytes(public.uuid).to_string())
+                .expect("有一头牛")
+        };
+        // 管理员发得再快也不算刷屏。 / Operators never count as spamming.
+        let keeper = scene.keeper.clone();
+        let region = scene.h.player_region(&keeper);
+        region.players.get_mut(&keeper.id).expect("在").is_op = true;
+        scene.run("team add red");
+        scene.run("team modify red color red");
+        scene.run(r#"team modify red prefix "[R] ""#);
+        scene.run("team join red AwayKeeper");
+        scene.run("team join red Keeper");
+        scene.run("team join red @e[type=cow]");
+        scene.run("scoreboard objectives add hits dummy");
+        let entity = "show_entity";
+        let text = "show_text";
+        for (line, at, name, hover) in [
+            ("tag @e[type=cow] add one", 1, "[R] Bessie", entity),
+            ("tag AwayKeeper add one", 1, "[R] AwayKeeper", entity),
+            ("tag AwayKeeper list", 0, "[R] AwayKeeper", entity),
+            ("tag AwayKeeper remove one", 1, "[R] AwayKeeper", entity),
+            ("tp @e[type=cow] AwayKeeper", 0, "[R] Bessie", entity),
+            ("tp @e[type=cow] AwayKeeper", 1, "[R] AwayKeeper", entity),
+            (
+                "ride @e[type=cow,limit=1] mount @e[type=pig,limit=1]",
+                0,
+                "[R] Bessie",
+                entity,
+            ),
+            (
+                "ride @e[type=cow,limit=1] dismount",
+                0,
+                "[R] Bessie",
+                entity,
+            ),
+            ("rotate @e[type=cow,limit=1] 0 0", 0, "[R] Bessie", entity),
+            (
+                "data get entity @e[type=cow,limit=1] Air",
+                0,
+                "[R] Bessie",
+                entity,
+            ),
+            ("team join red AwayKeeper", 0, "[R] AwayKeeper", text),
+            ("team join red @e[type=cow]", 0, "[R] Bessie", text),
+            (
+                "scoreboard players set AwayKeeper hits 1",
+                1,
+                "[R] AwayKeeper",
+                text,
+            ),
+            (
+                "scoreboard players set @e[type=cow] hits 1",
+                1,
+                "[R] Bessie",
+                text,
+            ),
+            (
+                &format!("scoreboard players set {cow} hits 1"),
+                1,
+                "[R] Bessie",
+                text,
+            ),
+            ("effect give @e[type=cow] speed", 1, "[R] Bessie", entity),
+            ("effect clear AwayKeeper", 0, "", entity),
+            ("effect give AwayKeeper speed", 1, "[R] AwayKeeper", entity),
+            ("effect clear AwayKeeper", 0, "[R] AwayKeeper", entity),
+            ("title AwayKeeper clear", 0, "[R] AwayKeeper", entity),
+            ("give AwayKeeper iron_sword", 2, "[R] AwayKeeper", entity),
+            ("enchant AwayKeeper sharpness", 1, "[R] AwayKeeper", entity),
+            ("clear AwayKeeper", 1, "[R] AwayKeeper", entity),
+            ("enchant @e[type=cow] sharpness", 0, "", entity),
+            ("gamemode survival AwayKeeper", 0, "[R] AwayKeeper", entity),
+            ("experience add AwayKeeper 1", 1, "[R] AwayKeeper", entity),
+            (
+                "experience query AwayKeeper levels",
+                0,
+                "[R] AwayKeeper",
+                entity,
+            ),
+            ("spawnpoint AwayKeeper", 6, "[R] AwayKeeper", entity),
+            ("damage @e[type=cow,limit=1] 1", 1, "[R] Bessie", entity),
+            ("damage AwayKeeper 1", 1, "[R] AwayKeeper", entity),
+            ("kill @e[type=cow]", 0, "[R] Bessie", entity),
+        ] {
+            if name.is_empty() {
+                scene.run(line);
+                continue;
+            }
+            let message = scene.message(line);
+            let Tag::List(arguments) = field(&message, "with") else {
+                panic!("`{line}`：{message:?}");
+            };
+            is_red(&arguments[at], name, hover, line);
+        }
+        // `*` 是 `ScoreHolder.forNameOnly`：只有名字。 / `*` is `ScoreHolder.forNameOnly`.
+        scene.run("scoreboard players reset *");
+        scene.run("scoreboard players set AwayKeeper hits 1");
+        let message = scene.message("scoreboard players set * hits 2");
+        let Tag::List(arguments) = field(&message, "with") else {
+            panic!("{message:?}");
+        };
+        assert_eq!(plain(&arguments[1]), "AwayKeeper");
+        assert!(!format!("{:?}", arguments[1]).contains("hover_event"));
+    });
+}
+
+/// 管理员看到的命令反馈、进度公告、进服离服消息里的名字也是 `getDisplayName()`；管理员那条的来源
+/// 是 `execute as` 换上的那个实体。
+///
+/// The names in what operators see of commands, in advancement announcements and in join and
+/// leave messages are `getDisplayName()` too; the operators' line names the entity that
+/// `execute as` put in charge.
+#[test]
+fn names_told_to_others_carry_the_team_and_the_hover() {
+    on_every_drive(|scene| {
+        let away = scene.away.clone();
+        scene
+            .h
+            .player_region(&away)
+            .players
+            .get_mut(&away.id)
+            .expect("在")
+            .is_op = true;
+        scene.run("team add red");
+        scene.run("team modify red color red");
+        scene.run(r#"team modify red prefix "[R] ""#);
+        for name in ["AwayKeeper", "Keeper", "Late", "@e[type=cow]"] {
+            scene.run(&format!("team join red {name}"));
+        }
+        let heard = |scene: &mut Scene, line: &str| {
+            scene.keeper.take_frames();
+            scene.away.take_frames();
+            scene.ask(PlayRequest::unsigned_command(line.to_owned()));
+            let frames = scene.away.take_frames();
+            let found = frames_with_id(&frames, clientbound::SYSTEM_CHAT);
+            assert_eq!(found.len(), 1, "`{line}`");
+            text(&found[0].body).0
+        };
+        for (line, name) in [
+            ("weather clear", "[R] Keeper"),
+            ("execute as @e[type=cow] run weather clear", "[R] Bessie"),
+        ] {
+            let message = heard(scene, line);
+            let Tag::List(arguments) = field(&message, "with") else {
+                panic!("{message:?}");
+            };
+            is_red(&arguments[0], name, "show_entity", line);
+        }
+        let line = "advancement grant Keeper only minecraft:story/mine_stone";
+        let frames = scene.run(line);
+        let told: Vec<Tag> = frames_with_id(&frames, clientbound::SYSTEM_CHAT)
+            .iter()
+            .map(|frame| text(&frame.body).0)
+            .collect();
+        assert_eq!(told.len(), 2, "公告和反馈");
+        for (message, key, at) in [
+            (&told[0], "chat.type.advancement.task", 0),
+            (&told[1], "commands.advancement.grant.one.to.one.success", 1),
+        ] {
+            assert_eq!(*field(message, "translate"), Tag::String(key.to_owned()));
+            let Tag::List(arguments) = field(message, "with") else {
+                panic!("{message:?}");
+            };
+            is_red(&arguments[at], "[R] Keeper", "show_entity", key);
+        }
+        scene.keeper.take_frames();
+        let late = scene.h.join("Late");
+        for _ in 0..4 {
+            scene.h.tick();
+        }
+        scene.h.leave(&late);
+        for _ in 0..4 {
+            scene.h.tick();
+        }
+        let frames = scene.keeper.take_frames();
+        let told = frames_with_id(&frames, clientbound::SYSTEM_CHAT);
+        assert_eq!(told.len(), 2, "来了又走");
+        for frame in told {
+            let message = text(&frame.body).0;
+            let Tag::List(arguments) = field(&message, "with") else {
+                panic!("{message:?}");
+            };
+            is_red(&arguments[0], "[R] Late", "show_entity", "进服离服");
+        }
+    });
+}
+
+fn plain(tag: &Tag) -> String {
+    let mut text = String::new();
+    crate::command::rcon_text::append(tag, &mut text);
+    text
+}
+
+/// 名字 `tag` 读起来是 `name`，红色，悬停动作是 `hover`。
+/// The name `tag` reads `name`, is red and has the hover action `hover`.
+fn is_red(tag: &Tag, name: &str, hover: &str, what: &str) {
+    assert_eq!(plain(tag), name, "`{what}`");
+    assert_eq!(
+        *field(tag, "color"),
+        Tag::String("red".to_owned()),
+        "`{what}`"
+    );
+    assert_eq!(
+        *field(field(tag, "hover_event"), "action"),
+        Tag::String(hover.to_owned()),
+        "`{what}`"
+    );
 }

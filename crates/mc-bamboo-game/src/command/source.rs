@@ -222,70 +222,14 @@ pub(crate) fn rotation(
     Some((wrap_degrees(yaw), pitch.clamp(-90.0, 90.0)))
 }
 
-/// 官方 `Entity.getDisplayName()` 的纯文本近似：Bamboo 没有玩家队名和自定义名解析，
-/// 玩家用名字，非玩家实体用注册表翻译键。
+/// [`full_name`]，队伍按这个岛的快照看。命令反馈里的名字都用它。
 ///
-/// A plain-text approximation of official `Entity.getDisplayName()`: players use
-/// their name and non-player entities use the registry translation key.
-pub(crate) fn entity_name(region: &impl Dims, entity: Entity) -> Option<String> {
-    let region = region.holder(entity);
-    match entity {
-        Entity::Player(id) => region.players.get(&id).map(|player| player.name.clone()),
-        Entity::World(uid) => {
-            let public = region.entities.public_at(uid)?;
-            if let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
-                && let Some(mc_bamboo_nbt::Tag::String(text)) = &mob.custom_name
-            {
-                return Some(text.clone());
-            }
-            if let Some(mc_bamboo_nbt::Tag::String(text)) = decor_custom_name(&public.kind) {
-                return Some(text.clone());
-            }
-            mc_bamboo_data::registries::entity_type::NAMES
-                .get(public.kind.entity_type() as usize)
-                .map(|name| name.strip_prefix("minecraft:").unwrap_or(name).to_owned())
-        }
-    }
-}
-
-/// 官方 `Entity.getDisplayName()` 拿来当翻译参数时的组件：玩家是名字，有自定义名字的生物
-/// 是那个名字，其余是实体类型的翻译键（`entity.minecraft.<名字>`）。实体不在这个岛上时
-/// 返回 `None`。
-///
-/// Official `Entity.getDisplayName()` as a translation argument: a player's name, a mob's
-/// custom name, otherwise the entity type's translation key (`entity.minecraft.<name>`).
-/// `None` when the entity is not on this island.
+/// [`full_name`] with the teams of this island's snapshot, for the names in command feedback.
 pub(crate) fn display_name(
-    region: &impl Dims,
+    world: &impl Dims,
     entity: Entity,
 ) -> Option<mc_bamboo_protocol::text::Component> {
-    use mc_bamboo_protocol::text::Component;
-    let region = region.holder(entity);
-    match entity {
-        Entity::Player(id) => region
-            .players
-            .get(&id)
-            .map(|player| Component::text(player.name.clone())),
-        Entity::World(uid) => {
-            let public = region.entities.public_at(uid)?;
-            if let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
-                && let Some(tag) = &mob.custom_name
-            {
-                return Some(Component::trusted(tag.clone()));
-            }
-            if let Some(tag) = decor_custom_name(&public.kind) {
-                return Some(Component::trusted(tag.clone()));
-            }
-            if let mc_bamboo_blocks::entity::KindPublic::Item { stack, .. } = &public.kind {
-                return Some(crate::item_names::item_name(stack));
-            }
-            let key = mc_bamboo_data::registries::entity_type::NAMES
-                .get(public.kind.entity_type() as usize)
-                .map(|name| name.replace("minecraft:", "entity.minecraft."))
-                .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
-            Some(Component::translate(key, []))
-        }
-    }
+    full_name(world, &world.here().global.scoreboard, entity)
 }
 
 /// 官方 `Entity.getDisplayName()` 全套：队伍颜色和前后缀、悬停信息、点击和插入文本。消息、文本里的
@@ -320,24 +264,13 @@ pub(crate) fn speaker(world: &impl Dims, id: PlayerId) -> mc_bamboo_protocol::te
     use mc_bamboo_protocol::text::Component;
     let here = world.here();
     match of(world, id).entity {
-        Some(entity) => full_name(world, &here.global.scoreboard, entity),
+        Some(entity) => display_name(world, entity),
         None if crate::base_command_block::tracks_output(id).is_some() => {
             Some(crate::base_command_block::display_name(here, id))
         }
         None => Some(Component::text(console::name(id))),
     }
     .unwrap_or_else(|| Component::text(""))
-}
-
-/// 装饰实体和坐垫的自定义名。
-///
-/// The custom name of a decor entity or cushion.
-fn decor_custom_name(kind: &mc_bamboo_blocks::entity::KindPublic) -> Option<&mc_bamboo_nbt::Tag> {
-    match kind {
-        mc_bamboo_blocks::entity::KindPublic::Decor(data) => data.base.custom_name.as_ref(),
-        mc_bamboo_blocks::entity::KindPublic::Cushion(cushion) => cushion.base.custom_name.as_ref(),
-        _ => None,
-    }
 }
 
 /// 官方 `CommandSourceStack.getPosition`：控制台用出生点，玩家用脚底。

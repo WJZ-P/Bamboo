@@ -889,7 +889,11 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
     let Some(player) = region.players.get(&player_id) else {
         return;
     };
-    let name = player.name.clone();
+    let name = crate::player_death::player_display_name(
+        &region.global.scoreboard,
+        &player.name,
+        *player.uuid.as_bytes(),
+    );
     // 官方公告的第二个参数是 `Advancement.name(holder)`：带方括号、颜色和悬停的标题。
     // The second argument of the official announcement is `Advancement.name(holder)`:
     // the title with its square brackets, colour and hover.

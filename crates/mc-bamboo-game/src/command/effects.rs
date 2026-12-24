@@ -75,11 +75,5 @@ pub(crate) fn report(
 }
 
 pub(crate) fn display_name(region: &Region, id: PlayerId) -> Component {
-    Component::text(
-        region
-            .players
-            .get(&id)
-            .map(|player| player.name.clone())
-            .unwrap_or_default(),
-    )
+    source::display_name(region, source::Entity::Player(id)).unwrap_or_else(|| Component::text(""))
 }

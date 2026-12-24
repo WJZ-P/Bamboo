@@ -55,7 +55,7 @@ pub(crate) use format::{
     boss_name, format_green_names, format_list, format_list_with, format_player_names,
     objective_name, team_name,
 };
-pub(crate) use holders::{entity_display, entity_holder, holder_display, holder_names};
+pub(crate) use holders::{entity_holder, feedback_name, holder_display, holder_names};
 
 /// 一条玩家死亡消息发给谁（官方 `Team.Visibility` 在 `ServerPlayer.die` 里的四个分支）。
 ///

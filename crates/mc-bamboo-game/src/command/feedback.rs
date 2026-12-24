@@ -388,10 +388,43 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
 ///
 /// Official `sendSuccess`. When `broadcast` is set, other ops receive a grey italic
 /// `chat.type.admin` line.
-pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component, broadcast: bool) {
+///
+/// 管理员那条写的是来源的显示名，`execute as` 换过就是换上的那个实体，它可能在别的岛或者维度上。
+///
+/// The operators' line shows the source's display name: the entity `execute as` put in charge,
+/// possibly on another island or in another dimension.
+pub(crate) fn success(
+    world: &mut impl super::command_world::Dims,
+    source: PlayerId,
+    message: Component,
+    broadcast: bool,
+) {
     if is_silent() {
         return;
     }
+    let teller = broadcast.then(|| teller(world, source)).flatten();
+    tell_success(world.here_mut(), source, message, teller);
+}
+
+/// 官方 `CommandSourceStack.getDisplayName()`；实体已经不在了就写发起人。
+/// Official `CommandSourceStack.getDisplayName()`; the sender once the entity is gone.
+fn teller(world: &impl super::command_world::Dims, id: PlayerId) -> Option<Component> {
+    use super::source::{self, Entity};
+    match source::of(world, id).entity {
+        Some(entity) => source::display_name(world, entity)
+            .or_else(|| source::display_name(world, Entity::Player(id))),
+        None => Some(source::speaker(world, id)),
+    }
+}
+
+/// `teller` 是告诉管理员时写的名字，不用告诉时是 `None`。
+/// `teller` is the name operators are shown, `None` when they are not told.
+fn tell_success(
+    region: &mut Region,
+    source: PlayerId,
+    message: Component,
+    teller: Option<Component>,
+) {
     // 追踪器的 `acceptsSuccess` 恒真、`shouldInformAdmins` 恒假：只记进追踪，不通知 OP。
     // The tracer's `acceptsSuccess` is always true and `shouldInformAdmins` always false:
     // the message only goes into the trace and operators are not told.
@@ -424,33 +457,25 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if command_cart.is_some() && region.links.muted() {
         return;
     }
-    let should_broadcast = broadcast
-        && if source == console::RCON {
-            region.global.properties.broadcast_rcon_to_ops
-        } else if console {
-            region.broadcast_console_to_ops
-        } else if let Some(track_output) = command_cart {
-            track_output
-                && region
-                    .global
-                    .rules
-                    .bool(mc_bamboo_data::gamerules::COMMAND_BLOCK_OUTPUT)
-        } else {
-            true
-        };
+    let Some(name) = teller else {
+        return;
+    };
+    let should_broadcast = if source == console::RCON {
+        region.global.properties.broadcast_rcon_to_ops
+    } else if console {
+        region.broadcast_console_to_ops
+    } else if let Some(track_output) = command_cart {
+        track_output
+            && region
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::COMMAND_BLOCK_OUTPUT)
+    } else {
+        true
+    };
     if !should_broadcast {
         return;
     }
-    let name = if console {
-        Component::text(console::name(source))
-    } else if command_cart.is_some() {
-        crate::base_command_block::display_name(region, source)
-    } else {
-        match region.players.get(&source) {
-            Some(player) => Component::text(player.name.clone()),
-            None => return,
-        }
-    };
     // 官方 `broadcastToAdmins`：来源不是服务器本身时，`log_admin_commands` 再追加一条日志。
     // 控制台来源的 source == server，不记这一条。
     //

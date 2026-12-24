@@ -85,28 +85,24 @@ fn members(
     if names.is_empty() {
         return Err(fail("argument.scoreHolder.empty"));
     }
-    Ok((names, matches!(spec, ScoreHolderSpec::Selector(_))))
+    Ok((names, matches!(spec, ScoreHolderSpec::Wildcard)))
 }
 
-/// 反馈里的名字（官方 `ScoreHolder.getFeedbackDisplayName`）。`selected` 表示它是选择器
-/// 选出来的实体，用显示名套队伍格式；写名字得到的只显示纯名字。
+/// 反馈里的名字，见 [`crate::scoreboard::feedback_name`]。`wildcard` 表示它来自 `*`：官方的
+/// `ScoreHolder.forNameOnly`，只显示纯名字。
 ///
-/// The name shown in feedback (official `ScoreHolder.getFeedbackDisplayName`).
-/// `selected` marks an entity picked by a selector, shown by its display name in team
-/// format; a typed name shows the bare name.
+/// The name shown in feedback, see [`crate::scoreboard::feedback_name`]. `wildcard` marks one
+/// that came from `*`: official `ScoreHolder.forNameOnly`, shown as the bare name.
 fn display_of(
     global: &Global,
     region: &impl crate::command::command_world::Dims,
     name: &str,
-    selected: bool,
+    wildcard: bool,
 ) -> Component {
-    if !selected {
+    if wildcard {
         return Component::text(name);
     }
-    match crate::scoreboard::entity_display(region, name) {
-        Some(display) => global.scoreboard().format_holder_name(name, display),
-        None => global.scoreboard().format_player_name(name),
-    }
+    crate::scoreboard::feedback_name(region, global.scoreboard(), name)
 }
 
 pub(crate) fn list(
@@ -262,7 +258,7 @@ pub(crate) fn join(
 ) -> Result<(), CommandFail> {
     let name = team(global, parsed)?;
     let shown = formatted(global, &name)?;
-    let (names, selected) = members(global, region, id, parsed, "members")?;
+    let (names, wildcard) = members(global, region, id, parsed, "members")?;
     let mut changed: i32 = 0;
     let mut only = String::new();
     for member in &names {
@@ -276,7 +272,7 @@ pub(crate) fn join(
     // Official `CommandResponseTracker` has no onZero handler, so zero changes
     // still produce the multiple message.
     if changed == 1 {
-        let member = display_of(global, region, &only, selected);
+        let member = display_of(global, region, &only, wildcard);
         ok(
             region,
             id,
@@ -307,7 +303,7 @@ pub(crate) fn leave(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let (names, selected) = members(global, region, id, parsed, "members")?;
+    let (names, wildcard) = members(global, region, id, parsed, "members")?;
     let mut changed: i32 = 0;
     let mut only = String::new();
     for member in &names {
@@ -320,7 +316,7 @@ pub(crate) fn leave(
     //
     // Same as above: zero changes still produce the multiple message.
     if changed == 1 {
-        let member = display_of(global, region, &only, selected);
+        let member = display_of(global, region, &only, wildcard);
         ok(
             region,
             id,

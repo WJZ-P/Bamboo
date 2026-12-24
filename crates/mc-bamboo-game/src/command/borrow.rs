@@ -97,6 +97,9 @@ pub(super) fn looks_around(parsed: &ParsedCommand) -> bool {
         Value::Entity(selector) | Value::ScoreHolder(ScoreHolderSpec::Selector(selector)) => {
             select::may_include_non_players(selector)
         }
+        // 写 UUID 也是在找那只实体，反馈里要它的名字。
+        // A typed UUID looks the entity up too, and feedback shows its name.
+        Value::ScoreHolder(ScoreHolderSpec::Text(name)) => uuid::Uuid::parse_str(name).is_ok(),
         Value::Message(message) => message
             .parts
             .iter()

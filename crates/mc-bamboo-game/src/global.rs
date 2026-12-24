@@ -1336,7 +1336,12 @@ impl Global {
 
     fn player_message(&self, id: PlayerId, key: &str) -> Option<Component> {
         let entry = self.roster.get(&id)?;
-        Some(Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow))
+        let name = crate::player_death::player_display_name(
+            self.scoreboard(),
+            &entry.name,
+            *entry.uuid.as_bytes(),
+        );
+        Some(Component::translate(key, [name.into()]).color(Color::Yellow))
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1704,7 +1709,8 @@ mod tests {
             (global.joined_message(STEVE), "multiplayer.player.joined"),
             (global.left_message(STEVE), "multiplayer.player.left"),
         ] {
-            let content = Component::translate(key, ["Steve".into()]).color(Color::Yellow);
+            let name = crate::player_death::victim_component("Steve", *STEVE_UUID.as_bytes());
+            let content = Component::translate(key, [name.into()]).color(Color::Yellow);
             assert_eq!(message, Some(content));
         }
         assert_eq!(global.joined_message(PlayerId(8)), None);

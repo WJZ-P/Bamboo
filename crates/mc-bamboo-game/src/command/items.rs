@@ -14,6 +14,7 @@ use mc_bamboo_protocol::{
 use crate::command::CommandWorld;
 use crate::{
     command::{
+        effects::display_name,
         feedback::{self, CommandFail, fail, fail_with},
         select,
     },
@@ -50,21 +51,20 @@ pub(crate) fn give(
             [TranslateArg::from(max_count), display.into()],
         ));
     }
-    let mut names = Vec::new();
+    let mut given = Vec::new();
     for target in &targets {
         // 玩家在拿着他的那一份里（可能是别的维度那一份）。掉落物和声音落在玩家真正所在的
         // 维度：合池时别的维度的玩家借在当前那一份里。
         // The player lives in the share holding them (possibly another dimension's). Drops
         // and sounds belong to the player's real dimension: a pooled command lends other
         // dimensions' players into the current share.
-        let Some(name) = region
+        if !region
             .region_of(select::Target::Player(*target))
             .players
-            .get(target)
-            .map(|player| player.name.clone())
-        else {
+            .contains_key(target)
+        {
             continue;
-        };
+        }
         let dim = region
             .dim_of(select::Target::Player(*target))
             .unwrap_or_else(|| region.current());
@@ -76,18 +76,18 @@ pub(crate) fn give(
             stack.count = size;
             give_stack(region, *target, dim, stack, &template);
         }
-        names.push(name);
+        given.push(*target);
     }
     for target in &targets {
         send_slots(region.region_of(select::Target::Player(*target)), *target);
     }
-    let message = if names.len() == 1 {
+    let message = if let [only] = given.as_slice() {
         Component::translate(
             "commands.give.success.single",
             [
                 TranslateArg::from(count),
                 display.into(),
-                Component::text(names[0].clone()).into(),
+                display_name(region, *only).into(),
             ],
         )
     } else {
@@ -96,7 +96,7 @@ pub(crate) fn give(
             [
                 TranslateArg::from(count),
                 display.into(),
-                TranslateArg::from(names.len() as i32),
+                TranslateArg::from(given.len() as i32),
             ],
         )
     };
@@ -341,8 +341,8 @@ fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bo
 
 fn clear_failure(region: &Region, only: Option<PlayerId>, count: i32) -> CommandFail {
     if let Some(id) = only {
-        let name = player_name(region, id);
-        fail_with("clear.failed.single", [Component::text(name).into()])
+        let name = display_name(region, id);
+        fail_with("clear.failed.single", [name.into()])
     } else {
         fail_with("clear.failed.multiple", [TranslateArg::from(count)])
     }
@@ -364,10 +364,7 @@ fn clear_success(
     if let Some(id) = only {
         Component::translate(
             key,
-            [
-                TranslateArg::from(total),
-                Component::text(player_name(region, id)).into(),
-            ],
+            [TranslateArg::from(total), display_name(region, id).into()],
         )
     } else {
         Component::translate(key, [TranslateArg::from(total), players.into()])
@@ -386,14 +383,6 @@ fn required_entity<'a>(
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     crate::command::source::level(region, id)
-}
-
-fn player_name(region: &Region, id: PlayerId) -> String {
-    region
-        .players
-        .get(&id)
-        .map(|player| player.name.clone())
-        .unwrap_or_default()
 }
 
 fn send_slots(region: &mut Region, id: PlayerId) {
