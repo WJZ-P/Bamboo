@@ -40,6 +40,14 @@ const Chest = styled.div<{ $width: number }>`
     outline: none;
   }
 
+  /* 浅灰底上白字的链接看不清。 / White links vanish on light grey. */
+  & :is(a, button)[data-tone="link"] {
+    &, &:hover:not(:disabled, [aria-disabled="true"]) {
+      color: #1b3a94;
+      text-shadow: none;
+    }
+  }
+
   & > header {
     display: flex;
     flex: none;
