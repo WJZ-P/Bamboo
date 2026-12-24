@@ -48,7 +48,7 @@ export default function PluginsPage() {
   const { rest: [asked, part] } = useRoute();
   const phase = usePhase();
   const [search, setSearch] = useState("");
-  const { choose, picking, drops, parts } = useInstall(() => go("plugins"));
+  const { choose, picking, parts } = useInstall(() => go("plugins"));
   // 开服、停服以后每个插件的样子都变了。 / A start or stop changes how every plugin stands.
   useEffect(() => {
     if (phase === "running" || phase === "stopped") void plugins.refresh();
@@ -77,7 +77,7 @@ export default function PluginsPage() {
           {asked !== undefined && <Notice action={<Button size="small" onClick={() => go("plugins")}>{t("知道了", "All right")}</Button>}>{t(`没有「${asked}」这个插件了。`, `There is no plugin "${asked}" any more.`)}</Notice>}
           <Line>
             {many && <SearchInput label={t("找插件、命令、作者", "Find a plugin, command or author")} value={search} onChange={setSearch} style={{ maxWidth: 320 }} />}
-            <Grow><Dim>{drops && t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
+            <Grow><Dim>{t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
           </Line>
         </Stack>
       )}

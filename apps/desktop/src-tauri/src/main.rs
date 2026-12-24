@@ -72,6 +72,7 @@ fn main() {
                 tray::close(window.app_handle());
             }
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => Desk::moved(window.app_handle()),
+            WindowEvent::DragDrop(event) => Desk::dragged(window.app_handle(), event),
             _ => {}
         })
         .setup(move |app| {
@@ -95,6 +96,7 @@ fn main() {
             commands::api,
             commands::map_tile,
             commands::pick_plugin,
+            commands::dropped_plugin,
             commands::open_plugins_dir,
             commands::open_server_dir,
             commands::open_connect_help,

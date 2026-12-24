@@ -2,12 +2,18 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import styled, { keyframes } from "styled-components";
 
-import { installPlugin, pickPlugin, type PluginDraft, uploadPlugin } from "../../api";
+import { droppedPlugin, installPlugin, onDragged, pickPlugin, type PluginDraft, uploadPlugin } from "../../api";
 import { errorText, formatBytes, formatList, t } from "../../i18n";
 import { plugins } from "../../state/lists";
 import { server } from "../../state/server";
 import { BossBar, Button, ConfirmDialog, Dialog, Dim, Facts, Field, Icon, Input, Notice, Stack } from "../../ui";
 import { explain, Original } from "./trouble";
+
+/** 拖进桌面窗口的一个，后端认号码。 / One dropped on the desktop window, known by its number. */
+interface Dropped {
+  name: string;
+  number: number;
+}
 
 type Step =
   | { at: "sending"; file: string; part: number }
@@ -23,20 +29,21 @@ type Step =
 export function useInstall(onDone: (id: string) => void) {
   const picks = server.use((view) => view.snapshot?.host.pickFiles ?? false);
   const [step, setStep] = useState<Step | null>(null);
-  const [left, setLeft] = useState<readonly File[]>([]);
+  const [left, setLeft] = useState<readonly (File | Dropped)[]>([]);
   const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   // 传到一半关掉的，结果回来也不理。 / Ignore the answer to an upload that was closed.
   const turn = useRef(0);
 
-  const take = useCallback(async (files: readonly File[]) => {
+  const take = useCallback(async (files: readonly (File | Dropped)[]) => {
     const [file, ...rest] = files;
     const mine = ++turn.current;
     setLeft(rest);
     if (!file) return setStep(null);
-    setStep({ at: "sending", file: file.name, part: 0 });
+    const dropped = "number" in file;
+    setStep({ at: "sending", file: file.name, part: dropped ? 1 : 0 });
     try {
-      const draft = await uploadPlugin(file, (sent) => {
+      const draft = dropped ? await droppedPlugin(file.number) : await uploadPlugin(file, (sent) => {
         if (mine === turn.current) setStep({ at: "sending", file: file.name, part: file.size ? sent / file.size : 1 });
       });
       if (mine === turn.current) setStep({ at: "look", draft, file: file.name });
@@ -66,11 +73,9 @@ export function useInstall(onDone: (id: string) => void) {
   return {
     choose,
     picking,
-    /** 能不能拖进来。桌面窗口拿不到拖进来的文件，那里用选文件。 / The desktop window cannot read dropped files. */
-    drops: !picks,
     parts: (
       <>
-        {!picks && (
+        {picks ? <WindowDrop busy={step !== null} onDrop={(files) => void take(files)} /> : (
           <>
             <input
               ref={input}
@@ -209,6 +214,21 @@ const Zone = styled.div`
   }
 `;
 
+/** 桌面窗口里网页拿不到拖进来的文件，由后端说。 / In the desktop window the backend tells of drops. */
+function WindowDrop({ busy, onDrop }: { busy: boolean; onDrop: (files: Dropped[]) => void }) {
+  const [over, setOver] = useState(false);
+  const act = useRef(onDrop);
+  act.current = onDrop;
+  useEffect(() => {
+    const listening = onDragged(({ over, files }) => {
+      setOver(over);
+      if (!busy && files.length) act.current(files.map(([number, name]) => ({ number, name })));
+    });
+    return () => void listening.then((stop) => stop());
+  }, [busy]);
+  return over && !busy ? <Here /> : null;
+}
+
 /** 整页都能接文件，拖到哪松手都行。 / The whole page takes the drop. */
 function DropZone({ busy, onDrop }: { busy: boolean; onDrop: (files: File[]) => void }) {
   const [over, setOver] = useState(false);
@@ -251,12 +271,13 @@ function DropZone({ busy, onDrop }: { busy: boolean; onDrop: (files: File[]) => 
       window.removeEventListener("drop", drop);
     };
   }, [busy]);
-  if (!over || busy) return null;
-  return createPortal(
-    <Zone aria-hidden>
-      <Icon name="plugin" dots={4} />
-      {t("松手就装", "Drop to install")}
-    </Zone>,
-    document.body,
-  );
+  return over && !busy ? <Here /> : null;
 }
+
+const Here = () => createPortal(
+  <Zone aria-hidden>
+    <Icon name="plugin" dots={4} />
+    {t("松手就装", "Drop to install")}
+  </Zone>,
+  document.body,
+);

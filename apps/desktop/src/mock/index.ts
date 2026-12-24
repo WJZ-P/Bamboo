@@ -78,6 +78,7 @@ async function command(name: string, payload: unknown): Promise<unknown> {
     case "map_tile":
       return tile(args.tile);
     case "pick_plugin":
+    case "dropped_plugin":
       await sleep(300);
       return draftOf("shops-0.5.0.zip", 3.4 * MIB);
     case "change_plugins_dir":
