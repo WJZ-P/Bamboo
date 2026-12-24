@@ -244,7 +244,8 @@ impl World {
     }
 
     fn run_errand_on(&mut self, home: RegionId, id: PlayerId, line: &str) -> i32 {
-        let borrow = crate::command::borrow::plan_borrow(&self.islands, home, id, line);
+        let command = line.strip_prefix('/').unwrap_or(line);
+        let borrow = crate::command::borrow::plan_borrow(&self.islands, home, id, command);
         self.begin_plugin_borrow(home);
         let result = self.on_master_world(home, borrow, |global, world| {
             console::with_mailbox(world, |world| {

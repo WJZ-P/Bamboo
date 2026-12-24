@@ -315,6 +315,39 @@ fn replies_and_senders_follow_whoever_ran_the_command() {
     }
 }
 
+/// 插件排的命令选得到别的岛上的实体，写不写开头的 `/` 都一样，也不用把岛拼起来。
+/// A command a plugin queues selects entities on other islands, with or without the leading `/`,
+/// and joins no islands.
+#[test]
+fn a_queued_command_reaches_entities_on_every_island() {
+    let _alone = alone();
+    for threads in [0, 2] {
+        let mut h = installed(threads, false);
+        let alice = settle(&mut h, "Alice", 8.5);
+        let _bob = settle(&mut h, "Bob", 648.5);
+        set_level(&mut h, &alice, 4);
+        let base = 7000 + threads as u64 * 10;
+        for (at, (slash, who)) in [("", "self"), ("/", "self"), ("/", "console")]
+            .into_iter()
+            .enumerate()
+        {
+            for x in [10, 650] {
+                console(&mut h, &format!("summon marker {x} 80 8"));
+            }
+            let joined = h.world.islands.unified;
+            let user = base + at as u64;
+            let line = format!("errand run 4 {who} {user} {slash}kill @e[type=marker]");
+            run(&mut h, &alice, &line);
+            for _ in 0..3 {
+                h.tick();
+            }
+            assert_eq!(results(user), [2], "{line}");
+            assert_eq!(h.world.islands.unified, joined, "{line}");
+        }
+        h.world.plugins.as_ref().unwrap().hooks.disable();
+    }
+}
+
 /// 单岛走直接执行的那条路，成功数照记，比较器才读得到。
 /// One island runs commands directly; the success count is kept there too, for comparators.
 #[test]
