@@ -1,29 +1,152 @@
+import { useEffect, useState } from "react";
+import styled from "styled-components";
+
+import { changePluginsDir, devRestart, openPluginsDir, type PluginsView } from "../../api";
+import { cancelRestart, restartLater, restartNow, whoLeaves } from "../../app/power";
+import { go, useRoute } from "../../app/route";
 import { errorText, t } from "../../i18n";
 import { plugins } from "../../state/lists";
+import { players } from "../../state/players";
+import { server, usePhase } from "../../state/server";
+import { ask, Button, ConfirmDialog, Dim, Empty, Grow, Line, media, MenuButton, Notice, SearchInput, Skeleton, Unseen, Window } from "../../ui";
+import { Detail } from "./Detail";
+import { useInstall } from "./Install";
+import { Shelf } from "./Shelf";
+import { told } from "./words";
 
 /**
- * 插件。地址：`#/plugins/<文件名>` 是打开着的那个（同一个 id 可能有几份，所以认 `file`）。
+ * 插件。地址：`#/plugins`、`#/plugins/<文件名或 id>`、`…/files` 直接到配置。同一个 id 可能有几份，所以先认文件名；
+ * 通知和搜索给的是 id，认得出在用的那一份。
  *
- * 从哪取数：
- * - 列表：`state/lists` 的 `plugins.useAnswer()`
- * - 装：`snapshot.host.pickFiles` 为真用 `api` 的 `pickPlugin()`，不然让人选文件再 `uploadPlugin(file, 进度)`；
- *   看过草稿再 `installPlugin(token, key)`。网页面板要人再输一次管理令牌当 `key`；桌面端会弹系统的确认框，
- *   没答应时回 null
- * - 停、启、删：`setPlugin(id, on)`、`removePlugin(file, keepData)`。这几个和安装一样，回来的就是新列表：
- *   `plugins.put(…)`
- * - 配置：`pluginFiles`、`readPluginFile`、`writePluginFile`；`checked` 是 false 的（yml）要写明不检查写没写错；
- *   `canReload` 的可以 `reloadPlugin(id)` 马上生效
- * - 搜索和说人话：`lib/plugins`、`lib/pluginRelations`、`lib/pluginActivity`
- *
- * Plugins, opened by file name since several files can share an id.
+ * Plugins. An address names a file, or an id, which means the copy in use.
  */
+const Page = styled.div`
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 14px;
+  height: 100%;
+  min-height: 480px;
+  max-width: max(1240px, 78vw);
+  margin: 0 auto;
+
+  ${media.narrow} {
+    grid-template-rows: none;
+    align-content: start;
+    height: auto;
+  }
+`;
+
+/** 在用的那份排在前面。 */
+const find = ({ plugins: all }: PluginsView, asked: string) =>
+  all.find(({ file }) => file === asked) ?? all.find(({ id, state }) => id === asked && state !== "skipped") ?? all.find(({ id }) => id === asked);
+
+/** 装着这么多个，才值得放一个搜索框。 */
+const MANY = 8;
+
 export default function PluginsPage() {
   const { value, error } = plugins.useAnswer();
+  const { rest: [asked, part] } = useRoute();
+  const phase = usePhase();
+  const [search, setSearch] = useState("");
+  const { choose, picking, drops, parts } = useInstall(() => go("plugins"));
+  // 开服、停服以后每个插件的样子都变了。 / A start or stop changes how every plugin stands.
+  useEffect(() => {
+    if (phase === "running" || phase === "stopped") void plugins.refresh();
+  }, [phase]);
+
+  if (!value) {
+    return (
+      <Page>
+        <Unseen><h1>{t("插件", "Plugins")}</h1></Unseen>
+        <Window>
+          {error
+            ? <Empty bad title={t("插件列表读不出来", "The plugins cannot be listed")} note={errorText(error)}><Button size="small" icon="restart" onClick={() => void plugins.refresh()}>{t("再试一次", "Try again")}</Button></Empty>
+            : <Skeleton rows={5} rowHeight={88} />}
+        </Window>
+      </Page>
+    );
+  }
+  const plugin = asked === undefined ? undefined : find(value, asked);
+  const many = value.plugins.length > MANY;
   return (
-    <>
-      <h1>{t("插件", "Plugins")}</h1>
-      {error != null && <p>{errorText(error)}</p>}
-      <ul>{value?.plugins.map((plugin) => <li key={plugin.file}>{plugin.file} {plugin.state} {plugin.version}</li>)}</ul>
-    </>
+    <Page>
+      <Unseen><h1>{t("插件", "Plugins")}</h1></Unseen>
+      {plugin ? <div /> : (
+        <div>
+          {Boolean(error) && <Notice tone="bad" action={<Button size="small" onClick={() => void plugins.refresh()}>{t("再试一次", "Try again")}</Button>}>{t("下面可能是旧的：", "This may be out of date: ")}{errorText(error)}</Notice>}
+          {asked !== undefined && <Notice action={<Button size="small" onClick={() => go("plugins")}>{t("知道了", "All right")}</Button>}>{t(`没有「${asked}」这个插件了。`, `There is no plugin "${asked}" any more.`)}</Notice>}
+          <Line>
+            {many && <SearchInput label={t("找插件、命令、作者", "Find a plugin, command or author")} value={search} onChange={setSearch} style={{ maxWidth: 320 }} />}
+            <Grow><Dim>{drops && t("把插件的 zip 拖进来也能装。", "You can also drop a plugin zip here.")}</Dim></Grow>
+          </Line>
+        </div>
+      )}
+      {plugin
+        ? <Detail key={plugin.file} plugin={plugin} view={value} files={part === "files"} />
+        : <Shelf view={value} search={many ? search : ""} onChoose={() => void choose()} />}
+      <Foot view={value} picking={picking} onChoose={() => void choose()} detail={plugin !== undefined} />
+      {parts}
+    </Page>
+  );
+}
+
+function Foot({ view, picking, detail, onChoose }: { view: PluginsView; picking: boolean; detail: boolean; onChoose: () => void }) {
+  const host = server.use((state) => state.snapshot?.host);
+  const planned = server.use((state) => state.snapshot?.restartPlanned ?? false);
+  const phase = usePhase();
+  const [asking, setAsking] = useState(false);
+  const count = view.plugins.filter(({ pending }) => pending).length;
+  const waiting = view.restartNeeded && phase === "running";
+  const desk = host?.openFolders ?? false;
+  if (detail && !waiting) return null;
+  return (
+    <Line style={{ justifyContent: "center" }}>
+      {!detail && <Button tone={waiting ? "stone" : "bamboo"} icon="plus" busy={picking} onClick={onChoose}>{t("装插件…", "Install a plugin…")}</Button>}
+      {!detail && desk && <Button icon="folder" onClick={() => void told(openPluginsDir(), t("没打开", "Could not open it"))}>{t("打开插件文件夹", "Open the plugin folder")}</Button>}
+      {!detail && (view.devRestart || host?.kind === "app") && (
+        <MenuButton
+          menuLabel={t("更多", "More")}
+          items={[
+            view.devRestart && {
+              label: t("不断线重装全部插件…", "Reload all plugins without a kick…"),
+              icon: "restart",
+              note: t("写插件时用", "For plugin authors"),
+              onClick: () => void ask({
+                title: t("不断线重装全部插件？", "Reload all plugins?"),
+                note: t("世界先存好，插件全部重新装一遍，改动也会用上。玩家不掉线，会卡几秒。平常换插件还是重启稳当。", "The world is saved and every plugin loads again with your changes. Players stay on through a few seconds of lag. For everyday changes a restart is safer."),
+                confirm: t("重装", "Reload"),
+                run: async () => { await devRestart(); await plugins.refresh(); },
+              }),
+            },
+            host?.kind === "app" && { label: t("换一个插件文件夹…", "Use another plugin folder…"), icon: "folder", note: view.directory, disabled: phase !== "stopped", onClick: () => void told(changePluginsDir(false).then((done) => { if (done) return plugins.refresh(); }), t("没换成", "Could not change it")) },
+            host?.kind === "app" && { label: t("用回原来的文件夹", "Use the usual folder again"), icon: "undo", note: phase === "stopped" ? undefined : t("停服后才能换", "Only while the server is stopped"), disabled: phase !== "stopped", onClick: () => void told(changePluginsDir(true).then(() => plugins.refresh()), t("没换成", "Could not change it")) },
+          ]}
+        >
+          {t("更多", "More")}
+        </MenuButton>
+      )}
+      {waiting && (planned ? (
+        <Button icon="clock" onClick={() => void cancelRestart()}>{t("没人时会重启，点这里取消", "Restarts once empty. Click to cancel")}</Button>
+      ) : (
+        <Button tone="bamboo" icon="restart" onClick={() => setAsking(true)}>
+          {count ? t(`重启，让 ${count} 处改动生效`, `Restart to apply ${count === 1 ? "1 change" : `${count} changes`}`) : t("重启，让改动生效", "Restart to apply the changes")}
+        </Button>
+      ))}
+      {asking && <RestartDialog onClose={() => setAsking(false)} />}
+    </Line>
+  );
+}
+
+function RestartDialog({ onClose }: { onClose: () => void }) {
+  const crowd = players.use((view) => view.list.length);
+  return (
+    <ConfirmDialog
+      title={t("现在重启？", "Restart now?")}
+      note={t(`世界会先存好，一会儿就开回来。${whoLeaves()}`, `The world is saved first and the server comes right back. ${whoLeaves()}`)}
+      confirm={t("现在重启", "Restart now")}
+      extra={crowd > 0 && <Button icon="clock" onClick={() => { void restartLater(); onClose(); }}>{t("没人时再重启", "Once nobody is on")}</Button>}
+      onConfirm={() => void restartNow()}
+      onClose={onClose}
+    />
   );
 }
