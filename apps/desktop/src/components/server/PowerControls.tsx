@@ -5,15 +5,25 @@ import { isPanel } from "../../api/panel";
 import { Glyph } from "../../art/Pix";
 import { useServer } from "../../state/ServerContext";
 import { appear } from "../../theme/mixins";
-import { Button, ConfirmDialog } from "../ui";
+import { Button, ConfirmDialog, HoldButton } from "../ui";
+
+const wide = css`
+  min-width: 248px;
+  @media (max-width: 560px) { flex: 1; min-width: 0; }
+`;
+
+const StopSlot = styled.span`
+  display: flex;
+  ${wide}
+  & > button { flex: 1; }
+`;
 
 const PowerButton = styled(Button)`
-  min-width: 248px;
+  ${wide}
   ${({ $variant }) => $variant === "bamboo" && css`
     background-image: none;
     &:hover:not(:disabled) { background-color: #469d2b; }
   `}
-  @media (max-width: 560px) { flex: 1; min-width: 0; }
 `;
 
 const RestartButton = styled(Button)`
@@ -60,12 +70,12 @@ export function PowerControls() {
   const { phase, settings, start, stop, forceStop } = useServer();
   const online = useOnlineCount();
   const restart = useRestart();
-  const [asking, setAsking] = useState<"stop" | "force" | null>(null);
+  const [asking, setAsking] = useState(false);
   const [canForce, setCanForce] = useState(false);
 
   // 优雅停止要等世界存完盘；等了三秒还没完，才把按钮换成「强制停止」。
   useEffect(() => {
-    setAsking(null);
+    setAsking(false);
     setCanForce(false);
     if (isPanel || phase !== "stopping") {
       return;
@@ -82,27 +92,35 @@ export function PowerControls() {
     stopped: "启动服务器",
   }[phase];
   const press = () => {
-    if (phase === "stopping") setAsking("force");
+    if (phase === "stopping") setAsking(true);
     else if (phase === "stopped") void start();
-    else if (online > 0) setAsking("stop");
-    else void stop();
   };
-  const cancel = () => setAsking(null);
+  const cancel = () => setAsking(false);
+  const face = (
+    <ActionLabel key={label}>
+      <Glyph name={showStop ? "stop" : "play"} scale={3} />
+      {label}
+    </ActionLabel>
+  );
 
   return (
     <>
-      <PowerButton
+      {phase === "running" ? (
+        // 按住才停：不会误点，也不用再弹一次窗口问。
+        <StopSlot><HoldButton $variant="redstone" $size="large" onDone={() => void stop()}
+          holding={online > 0 ? `${online} 人会断开…` : "按住别放…"}
+          title={`按住一秒停止服务器，世界会先存盘${online > 0 ? `。在线的 ${online} 人会断开` : ""}`}>
+          {face}
+        </HoldButton></StopSlot>
+      ) : <PowerButton
         type="button"
         $variant={showStop ? "redstone" : "bamboo"}
         disabled={showStop ? phase === "stopping" && !canForce : phase === "starting" || !settings}
         $size="large"
         onClick={press}
       >
-        <ActionLabel key={label}>
-          <Glyph name={showStop ? "stop" : "play"} scale={3} />
-          {label}
-        </ActionLabel>
-      </PowerButton>
+        {face}
+      </PowerButton>}
       {phase === "running" && (
         <RestartButton type="button" $size="large" disabled={!settings} title="停服存盘，再用已保存的设置开服" onClick={restart.request}>
           <Glyph name="restart" />
@@ -110,12 +128,7 @@ export function PowerControls() {
         </RestartButton>
       )}
       {restart.dialog}
-      {asking === "stop" && phase === "running" && (
-        <ConfirmDialog title="停止服务器？" confirm="停止服务器" onConfirm={() => void stop()} onCancel={cancel}>
-          <p>现在有 {online} 名玩家在线，停服会断开他们的连接。世界会先存盘再停。</p>
-        </ConfirmDialog>
-      )}
-      {asking === "force" && phase === "stopping" && (
+      {asking && phase === "stopping" && (
         <ConfirmDialog
           title="不等存盘，强制停止？"
           confirm="强制停止"

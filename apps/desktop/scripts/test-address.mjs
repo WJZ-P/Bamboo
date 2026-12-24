@@ -20,13 +20,13 @@ test("a wildcard listener is never offered as something to type into the game", 
   }
 });
 
-test("on the desktop the button is for this computer and the LAN address is there to share", () => {
+test("the desktop shows one address, and it is the one everybody on the network can use", () => {
   const running = guide("0.0.0.0:25565", { lan: LAN });
-  assert.equal(running.value, "127.0.0.1:25565");
-  assert.equal(running.share, LAN);
-  assert.ok(running.first.includes("127.0.0.1:25565") && running.first.includes(LAN));
+  assert.equal(running.value, LAN);
+  assert.ok(running.first.includes(LAN));
+  assert.doesNotMatch(running.hint + running.first, /127\.0\.0\.1/);
+  assert.equal(guide("0.0.0.0:25565").value, "127.0.0.1:25565");
   const stopped = guide("0.0.0.0:25565", { running: false });
-  assert.equal(stopped.share, null);
   assert.match(stopped.hint, /启动后/);
 });
 
@@ -44,10 +44,9 @@ test("the panel is read from another machine, so it does not talk about this com
 test("a loopback listener says nobody else can join and how to change that", () => {
   for (const listener of ["127.0.0.1:25565", "localhost:25565", "[::1]:25565"]) {
     for (const remote of [false, true]) {
-      const { hint, first, share, copy } = guide(listener, { remote });
+      const { hint, first, copy } = guide(listener, { remote });
       assert.match(hint, /监听地址改成 0\.0\.0\.0/);
       assert.equal(first, hint);
-      assert.equal(share, null);
       assert.equal(copy, !remote);
     }
   }
@@ -56,11 +55,10 @@ test("a loopback listener says nobody else can join and how to change that", () 
 test("behind a proxy nobody is told to connect directly or to open the listener up", () => {
   for (const listener of ["127.0.0.1:25565", "0.0.0.0:25565", "10.0.0.2:25565"]) {
     for (const remote of [false, true]) {
-      const { hint, first, share, value } = guide(listener, { remote, lan: LAN, proxied: true });
+      const { hint, first, value } = guide(listener, { remote, lan: LAN, proxied: true });
       assert.match(hint, /代理的地址/);
       assert.match(first, /代理的地址/);
       assert.doesNotMatch(hint + first, /改成/);
-      assert.equal(share, null);
       assert.ok(!value.startsWith("0.0.0.0"));
     }
   }

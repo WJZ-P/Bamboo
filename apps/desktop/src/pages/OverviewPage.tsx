@@ -1,14 +1,16 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import styled, { useTheme } from "styled-components";
 
+import { avatarOf } from "../art/avatar";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
 import { PixelChart } from "../components/console/charts";
 import { LogLineRow } from "../components/console/LogLineRow";
+import { RecentEvents } from "../components/overview/RecentEvents";
 import { TickHealth } from "../components/overview/TickHealth";
 import { WorldBackups } from "../components/overview/WorldBackups";
 import { PowerControls } from "../components/server/PowerControls";
-import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
+import { Button, LinkButton, Odometer, Panel, PanelHeader, Segmented, StatusLamp, Well } from "../components/ui";
 import { openConnectHelp } from "../api/bamboo";
 import { CONNECT_HELP_URL } from "../lib/links";
 import { connectGuide, joinAddress } from "../lib/address";
@@ -17,6 +19,7 @@ import { formatBytes, formatDuration, formatPercent, memoryScale } from "../lib/
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { useNav } from "../state/nav";
+import { usePref } from "../state/prefs";
 import { type ServerPhase, useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, textShadow, truncate, wellSurface } from "../theme/mixins";
@@ -116,18 +119,6 @@ const HelpLink = styled(LinkButton)`
   ${textShadow()}
 `;
 
-/** 要给朋友的地址：看得出能点，点一下就复制。 */
-const Share = styled(LinkButton)`
-  padding: 0 8px;
-  border: 2px solid ${({ theme }) => theme.color.rule};
-  background: ${({ theme }) => theme.light ? theme.color.screen : "rgba(8, 9, 14, 0.72)"};
-  color: ${({ theme }) => theme.color.gold};
-  line-height: 24px;
-  cursor: copy;
-
-  &:hover { border-color: currentColor; }
-`;
-
 /** 连不上时的排查步骤在网站上。面板用普通链接，桌面窗口交给系统浏览器。 */
 function ConnectHelp() {
   const text = "朋友连不上怎么办？";
@@ -205,6 +196,16 @@ const Tile = styled.div`
     border-color: ${({ theme }) => theme.color.green};
   }
 
+  /* 能点的：图标跳一下，按下时整块沉一点。 */
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring};
+    & > svg { transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.spring}; }
+    @media (hover: hover) {
+      &:is(button):hover > svg { transform: translateY(-2px) scale(1.1); }
+    }
+    &:is(button):active { transform: translateY(2px); transition-duration: 40ms; }
+  }
+
   @media (max-height: 640px) {
     height: 64px;
   }
@@ -220,6 +221,29 @@ const Tile = styled.div`
     padding: 0 var(--gap);
     gap: 8px;
   }
+`;
+
+/** 在线的几个人的头像。放得下几个就几个，放不下的折到下一行、裁掉。 / As many faces as fit. */
+const Faces = styled.div`
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  margin-top: -4px;
+  overflow: hidden;
+
+  img {
+    display: block;
+    width: 24px;
+    height: 24px;
+    border: 2px solid ${({ theme }) => theme.color.ink};
+    ${appear}
+  }
+
+  & + div { flex: none; }
 `;
 
 const TileText = styled.div`
@@ -368,6 +392,8 @@ function StatTile(props: {
   color?: string;
   children: ReactNode;
   extra?: ReactNode;
+  /** 图标和数字中间的。 */
+  middle?: ReactNode;
   link?: "players" | "console";
 }) {
   const { go } = useNav();
@@ -381,6 +407,7 @@ function StatTile(props: {
     >
       {props.extra}
       <Item name={props.icon} />
+      {props.middle}
       <TileText>
         <TileLabel>{props.label}</TileLabel>
         <TileValue $color={props.color}>{props.children}</TileValue>
@@ -450,9 +477,12 @@ function RecentLogs() {
   );
 }
 
+const RECENT = [{ value: "events", label: "大事记" }, { value: "logs", label: "日志" }] as const;
+
 export function OverviewPage() {
   const { snapshot, settings, phase } = useServer();
   const { go } = useNav();
+  const [recent, setRecent] = usePref("bamboo.recent", ["events", "logs"] as const);
   const mark = useMemo(() => wordmark(), []);
   const guide = connectGuide({
     listener: snapshot?.address ?? (settings ? joinAddress(settings.host.trim(), settings.port) : ""),
@@ -491,18 +521,12 @@ export function OverviewPage() {
         </StatusLine>
         {phase === "stopped" && snapshot?.problem && (
           <ConnectionHint role="alert">
-            {snapshot.problem === "unsaved" ? "上次停止时有东西没存进盘里。" : "上次是出错停的。"}
+            {{ unsaved: "上次停止时有东西没存进盘里。", failed: "上次是出错停的。", killed: "上次是被强行关掉的，可能断过电。" }[snapshot.problem]}
             <HelpLink type="button" onClick={() => go("console")}>看控制台里的红字</HelpLink>
           </ConnectionHint>
         )}
         <ConnectionHint>
           {guide.hint}
-          {guide.share && (
-            <Share type="button" title="复制局域网地址" aria-label={`复制局域网地址 ${guide.share}`}
-              onClick={() => copyAddress(guide.share!)}>
-              {guide.share}<Glyph name="copy" scale={1} />
-            </Share>
-          )}
           <ConnectHelp />
         </ConnectionHint>
         <Actions>
@@ -526,6 +550,11 @@ export function OverviewPage() {
           icon="head"
           label="在线玩家"
           link="players"
+          middle={online > 0 && (
+            <Faces aria-hidden>
+              {snapshot?.players.slice(0, 12).map(({ uuid }) => <img key={uuid} src={avatarOf(uuid)} alt="" />)}
+            </Faces>
+          )}
           extra={
             <Meter>
               <MeterFill style={{ transform: `scaleX(${maxPlayers > 0 ? Math.min(1, online / maxPlayers) : 0})` }} />
@@ -562,13 +591,14 @@ export function OverviewPage() {
           ) : <Hint>请在设置页重新读取配置。</Hint>}
         </Panel>
         <Panel>
-          <PanelHeader title="最近日志" icon="scroll">
+          <PanelHeader title={recent === "events" ? "最近大事" : "最近日志"} icon="scroll">
+            <Segmented value={recent} options={RECENT} label="看什么" onChange={setRecent} />
             <LinkButton type="button" onClick={() => go("console")}>
               打开控制台
               <Glyph name="chevronRight" />
             </LinkButton>
           </PanelHeader>
-          <RecentLogs />
+          {recent === "events" ? <RecentEvents /> : <RecentLogs />}
         </Panel>
       </Lower>
     </>
